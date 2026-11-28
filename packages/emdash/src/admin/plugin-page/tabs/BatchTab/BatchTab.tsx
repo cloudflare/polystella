@@ -529,6 +529,11 @@ export function BatchTab(): ReactNode {
                         value={locales}
                         disabled={running || checkingLocales}
                         onChange={setLocales}
+                        valueTooltip={
+                          scope === "selected"
+                            ? "Every locale at least one selected entry is missing. Each entry is translated only into the locales it lacks, so ones it already has are skipped."
+                            : undefined
+                        }
                         actions={
                           scope === "selected" ? (
                             <Button
