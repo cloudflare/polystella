@@ -16,6 +16,7 @@ import {
   addTranslationUsage,
   isSeoField,
   MAX_CONTENT_FIELDS,
+  type BatchJobSettings,
   type CollectionPolicyResponse,
   type TranslationDebugTrace,
   type TranslationUsage,
@@ -35,6 +36,7 @@ import {
 } from "../utils.js";
 import type { CollectionSchema, TranslationProgressState } from "../types.js";
 import { codeStyle, mutedStyle, rowStyle, stackStyle } from "../styles.js";
+import { EMPTY_JOB_SETTINGS, JobSettingsSection, jobSettingsError, jobSettingsPayload } from "../components/JobSettings/JobSettings.js";
 import { LocalePicker } from "../components/LocalePicker/LocalePicker.js";
 import { NewWindowLink } from "../components/NewWindowLink/NewWindowLink.js";
 import { TranslationDebugView } from "../components/TranslationDebugView/TranslationDebugView.js";
@@ -97,6 +99,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   const [existingLocales, setExistingLocales] = useState<string[]>([]);
   const [createLocales, setCreateLocales] = useState<string[]>([]);
   const [created, setCreated] = useState<Array<{ id: string; locale: string }>>([]);
+  const [runSettings, setRunSettings] = useState<BatchJobSettings>(EMPTY_JOB_SETTINGS);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -151,6 +154,9 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   const eligibleFields = policy === null || schema === null ? [] : schema.fields.filter((field) => isPolicyField(field, policy));
   const seoAllowed = !isLive || policy?.translateSeoWhenPublished === true;
   const fieldsToTranslate = selected.filter((field) => !isSeoField(field) || seoAllowed);
+  const isAdmin = currentUser.data !== undefined && currentUser.data.role >= ADMIN_ROLE;
+  // The server takes run settings from administrators only, as in Translation settings.
+  const settings = isAdmin ? jobSettingsPayload(runSettings) : null;
 
   async function translate(): Promise<void> {
     if (targetLocale === undefined || targetLocale === null || targetLocale.length === 0) {
@@ -180,6 +186,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
         entryId: entry.id,
         locale: targetLocale,
         fields: selected,
+        settings,
         onTranslating: () => setTranslationProgress(stepProgress(SAVE_STEPS, 1, "Translating selected fields", { fraction: 0 })),
         onPart: (part, partCount) => setTranslationProgress(partProgress(SAVE_STEPS, part, partCount, "Translating selected fields")),
         onTranslated: (trace) => {
@@ -227,6 +234,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
         locale: target,
         fields: fieldsToTranslate,
         editorDraft: draft,
+        settings,
         onTranslating: () => setTranslationProgress(stepProgress(DRAFT_STEPS, 1, "Translating selected fields", { fraction: 0 })),
         onPart: (part, partCount) => setTranslationProgress(partProgress(DRAFT_STEPS, part, partCount, "Translating selected fields")),
         onTranslated: (trace) => {
@@ -286,6 +294,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
             sourceLocale: entry.locale ?? undefined,
             locale,
             fields: selected,
+            settings,
             onTranslating: () => step(stepProgress(CREATE_STEPS, 1, `Translating selected fields into ${name}`, { fraction: 0 })),
             onPart: (part, partCount) => step(partProgress(CREATE_STEPS, part, partCount, `Translating selected fields into ${name}`)),
             onTranslated: (trace) => {
@@ -353,7 +362,6 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     if (!translating) setTranslationProgress(null);
   }
 
-  const isAdmin = currentUser.data !== undefined && currentUser.data.role >= ADMIN_ROLE;
   if (hidden) return null;
   if (policy === null || schema === null) {
     return error === null ? (
@@ -521,11 +529,19 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
           {errorView}
         </>
       ) : null}
+      {isAdmin && fieldOptions.length > 0 ? (
+        <JobSettingsSection value={runSettings} disabled={translating} onChange={setRunSettings} />
+      ) : null}
       <div style={{ ...rowStyle, gap: 8, justifyContent: "flex-end" }}>
         <Button
           variant="primary"
           loading={translating}
-          disabled={fieldsToTranslate.length === 0 || currentUser.data === undefined || (isSourceEntry && createLocales.length === 0)}
+          disabled={
+            fieldsToTranslate.length === 0 ||
+            currentUser.data === undefined ||
+            (isSourceEntry && createLocales.length === 0) ||
+            (isAdmin && jobSettingsError(runSettings) !== undefined)
+          }
           onClick={() => void run()}
         >
           {translating
@@ -534,7 +550,9 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
               ? createButtonLabel(createLocales)
               : fieldsToTranslate.length === 0
                 ? "Select fields to translate"
-                : `Translate ${plural(fieldsToTranslate.length, "field")}`}
+                : applied !== null
+                  ? "Translate again"
+                  : `Translate ${plural(fieldsToTranslate.length, "field")}`}
         </Button>
         {isSourceEntry ? null : (
           <InfoTooltip
