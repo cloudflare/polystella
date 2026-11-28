@@ -1,5 +1,6 @@
-import { fetchCollection, fetchCollections } from "@emdash-cms/admin";
+import { fetchCollection, fetchCollections, Link } from "@emdash-cms/admin";
 import { Button, Input, LayerCard, Select, Switch, Table } from "@cloudflare/kumo";
+import { XIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import {
@@ -42,14 +43,16 @@ const batchLayoutStyle: CSSProperties = { alignItems: "flex-start", display: "fl
 const EXISTING_CHECK_DELAY_MS = 300;
 const JOB_POLL_MS = 5000;
 const selectedListStyle: CSSProperties = {
+  border: "1px solid var(--color-kumo-line, #ececef)",
+  borderRadius: 10,
   display: "grid",
-  gap: 4,
   listStyle: "none",
   margin: 0,
   maxHeight: 240,
   overflowY: "auto",
   padding: 0,
 };
+const selectedItemStyle: CSSProperties = { ...rowStyle, flexWrap: "nowrap", justifyContent: "space-between", padding: "6px 8px 6px 12px" };
 
 type Scope = "all" | "selected";
 type Runner = "browser" | "queue";
@@ -602,28 +605,35 @@ export function BatchTab(): ReactNode {
                     disabled={running}
                     onChange={(event) => setSearch(event.target.value)}
                   />
-                  <div style={rowStyle}>
+                  <div style={{ ...rowStyle, justifyContent: "space-between" }}>
                     <span style={mutedStyle}>{selected.size} selected</span>
                     {selected.size === 0 ? null : (
-                      <Button size="sm" variant="ghost" disabled={running} onClick={() => setSelected(new Map())}>
+                      <Button size="sm" variant="secondary" icon={XIcon} disabled={running} onClick={() => setSelected(new Map())}>
                         Clear selection
                       </Button>
                     )}
                   </div>
                   {selected.size === 0 ? null : (
                     <ul aria-label="Selected entries" style={selectedListStyle}>
-                      {[...selected.values()].map((item) => (
-                        <li key={item.id} style={{ ...rowStyle, justifyContent: "space-between" }}>
-                          <span>{item.title}</span>
+                      {[...selected.values()].map((item, index) => (
+                        <li
+                          key={item.id}
+                          style={
+                            index === 0
+                              ? selectedItemStyle
+                              : { ...selectedItemStyle, borderTop: "1px solid var(--color-kumo-line, #f0f0f2)" }
+                          }
+                        >
+                          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{item.title}</span>
                           <Button
                             size="sm"
-                            variant="ghost"
+                            variant="secondary"
+                            shape="square"
+                            icon={XIcon}
                             aria-label={`Remove ${item.title}`}
                             disabled={running}
                             onClick={() => setItemSelected(item, false)}
-                          >
-                            Remove
-                          </Button>
+                          />
                         </li>
                       ))}
                     </ul>
@@ -661,7 +671,21 @@ export function BatchTab(): ReactNode {
                             disabled={running}
                             onCheckedChange={(checked) => setItemSelected(item, checked)}
                           />
-                          <Table.Cell>{item.title}</Table.Cell>
+                          <Table.Cell>
+                            <span style={{ ...rowStyle, gap: 6 }}>
+                              {item.title}
+                              <Link
+                                to="/content/$collection/$id"
+                                params={{ collection, id: item.id }}
+                                search={policy?.sourceLocale == null ? {} : { locale: policy.sourceLocale }}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open ${item.title} in a new tab`}
+                              >
+                                <NewWindowIcon />
+                              </Link>
+                            </span>
+                          </Table.Cell>
                           <Table.Cell>{item.slug === null ? <span style={mutedStyle}>No slug</span> : <code>{item.slug}</code>}</Table.Cell>
                         </Table.Row>
                       ))}
