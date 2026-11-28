@@ -358,7 +358,7 @@ export interface BatchJobResultsResponse {
 
 export interface BatchJobEntriesResponse {
   /** `locale` is the source entry's content locale, for its edit link. `deleted` entries can no longer be opened. */
-  entries: Array<{ id: string; title: string; locale: string | null; deleted: boolean }>;
+  entries: Array<{ id: string; title: string; slug: string | null; locale: string | null; deleted: boolean }>;
   nextCursor: string | null;
 }
 

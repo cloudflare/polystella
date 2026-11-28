@@ -238,20 +238,31 @@ export function jobsLeft(planned: readonly BatchJob[], results: readonly BatchJo
   return planned.filter((job) => !ran.has(batchJobKey(job)));
 }
 
-export function isWrittenResult(result: BatchResult): boolean {
+export function isWrittenResult(result: Pick<BatchResult, "outcome" | "translation">): boolean {
   return (result.outcome === "created" || result.outcome === "updated") && result.translation !== null;
+}
+
+/** A row that can be picked for a retry: failed ones run again, written ones are redone. */
+export function canRetryResult(result: Pick<BatchResult, "outcome" | "translation">): boolean {
+  return result.outcome === "failed" || isWrittenResult(result);
 }
 
 /**
  * A browser-run retry: failed rows keep any redo they had, and with `redo` the rows the run wrote are redone.
+ * With `picked` (keys from `batchJobKey`), only those rows are retried, and written ones among them are redone.
  * Retried rows leave `results` and come back with their new outcome; `planned` keeps their redo for a later continue.
  */
 export function planRetry(
   planned: readonly BatchJob[],
   results: readonly BatchResult[],
   redo: boolean,
+  picked?: ReadonlySet<string>,
 ): { jobs: BatchJob[]; planned: BatchJob[]; results: BatchResult[] } {
-  const retried = results.filter((result) => result.outcome === "failed" || (redo && isWrittenResult(result)));
+  const retried = results.filter((result) =>
+    picked === undefined
+      ? result.outcome === "failed" || (redo && isWrittenResult(result))
+      : picked.has(batchJobKey(result)) && canRetryResult(result),
+  );
   const jobs: BatchJob[] = retried.map(({ item, target, outcome, translation, redo: previousRedo }) => {
     const again = outcome === "failed" ? previousRedo : (translation ?? undefined);
     return again === undefined ? { item, target } : { item, target, redo: again };

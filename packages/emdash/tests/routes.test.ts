@@ -2595,7 +2595,7 @@ describe("EmDash batch queue routes", () => {
       if (content === undefined) throw new Error("missing content access");
       content.get = async () => null;
     })) as BatchJobEntriesResponse;
-    expect(gone.entries[0]).toEqual({ id: "entry-0", title: "entry-0", locale: null, deleted: true });
+    expect(gone.entries[0]).toEqual({ id: "entry-0", title: "entry-0", slug: null, locale: null, deleted: true });
     expect(first.nextCursor).toBe("50");
     await expect(call("batch/entries", { jobId: job.id, cursor: "50" }, "GET", titled)).resolves.toMatchObject({
       entries: [{ id: "entry-50", title: "Title entry-50" }],
@@ -3596,6 +3596,40 @@ describe("EmDash batch queue routes", () => {
         await expect(call("batch/retry", { jobId: job.id, redo: "yes" })).rejects.toMatchObject({ status: 400 });
       });
 
+      it("retries only the picked rows, redoing written ones and leaving skipped ones out", async () => {
+        const { sent, call, job } = await finishedJob([
+          ["a", "failed", false],
+          ["b", "created", true],
+          ["c", "failed", false],
+          ["d", "skipped", true],
+        ]);
+        const pick = (entryId: string) => ({ entryId, locale: "fr-FR" });
+
+        const retry = (await call("batch/retry", { jobId: job.id, rows: [pick("a"), pick("b"), pick("b"), pick("d")] })) as BatchJobView;
+
+        const messages = sent as Array<{ entryId: string; redo?: string }>;
+        expect(messages.map(({ entryId, redo }) => [entryId, redo])).toEqual([
+          ["a", undefined],
+          ["b", "b-fr"],
+        ]);
+        expect(retry).toMatchObject({ retryOf: job.id, total: 2, entryCount: 2, listing: false });
+        await expect(call("batch/retry", { jobId: job.id, rows: [pick("d"), pick("missing")] })).rejects.toMatchObject({ status: 400 });
+        await expect(call("batch/retry", { jobId: job.id, rows: [] })).rejects.toMatchObject({ status: 400 });
+        await expect(call("batch/retry", { jobId: job.id, rows: [{ entryId: "a" }] })).rejects.toMatchObject({ status: 400 });
+      });
+
+      it("redoes a failed redo again, whether the whole job or only that row is retried", async () => {
+        const { sent, call, job, batch } = await finishedJob([["b", "created", true]]);
+        await call("batch/record", { jobId: job.id, entryId: "a", locale: "fr-FR", outcome: "failed", message: "boom", redo: "a-fr" });
+        expect(await batch.results.get(JSON.stringify([job.id, "a", "fr-FR"]))).toMatchObject({ redo: "a-fr" });
+
+        const whole = (await call("batch/retry", { jobId: job.id })) as BatchJobView;
+        expect(sent).toEqual([{ jobId: whole.id, entryId: "a", locale: "fr-FR", redo: "a-fr" }]);
+        sent.length = 0;
+        const picked = (await call("batch/retry", { jobId: job.id, rows: [{ entryId: "a", locale: "fr-FR" }] })) as BatchJobView;
+        expect(sent).toEqual([{ jobId: picked.id, entryId: "a", locale: "fr-FR", redo: "a-fr" }]);
+      });
+
       it("refuses a running job, a missing job, and a job with nothing to retry", async () => {
         const running = await finishedJob([["a", "failed", false]]);
         const open = (await running.call("batch/start", start)) as BatchJobView;
@@ -3638,6 +3672,44 @@ describe("EmDash batch queue routes", () => {
         await call("batch/record", { jobId: retry.id, entryId: "c", locale: "fr-FR", outcome: "created", message: null });
         await call("batch/record", { jobId: retry.id, entryId: "d", locale: "fr-FR", outcome: "created", message: null });
         await expect(call("batch/retry", { jobId: retry.id })).rejects.toMatchObject({ status: 400 });
+      });
+
+      it("retries only the picked rows of a cancelled job that was still listing", async () => {
+        const { sent, call, batch } = settingsSetup();
+        await batch.jobs.put("cancelled", {
+          collection: "posts",
+          locales: ["fr-FR"],
+          total: 2,
+          status: "cancelled",
+          publish: false,
+          createdAt: "2026-09-03T00:00:00.000Z",
+          createdBy: null,
+          listing: { page: 1, cursor: "c1" },
+          truncated: false,
+          entryIds: "all",
+        });
+        const link = { id: "b-fr", locale: "fr-FR", slug: "b", published: false };
+        await call("batch/record", { jobId: "cancelled", entryId: "a", locale: "fr-FR", outcome: "failed", message: "boom" });
+        await call("batch/record", {
+          jobId: "cancelled",
+          entryId: "b",
+          locale: "fr-FR",
+          outcome: "updated",
+          message: null,
+          translation: link,
+        });
+        sent.length = 0;
+
+        const retry = (await call("batch/retry", {
+          jobId: "cancelled",
+          rows: [
+            { entryId: "b", locale: "fr-FR" },
+            { entryId: "never-ran", locale: "fr-FR" },
+          ],
+        })) as BatchJobView;
+
+        expect(sent).toEqual([{ jobId: retry.id, entryId: "b", locale: "fr-FR", redo: "b-fr" }]);
+        expect(await batch.jobs.get(retry.id)).toMatchObject({ entryIds: ["b"], listing: null });
       });
 
       it("hands the rest of a collection a cancelled job was still listing to its retry", async () => {

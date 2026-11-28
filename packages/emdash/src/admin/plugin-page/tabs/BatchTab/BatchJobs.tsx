@@ -1,5 +1,5 @@
 import { Link } from "@emdash-cms/admin";
-import { Badge, Button, LayerCard, Tabs } from "@cloudflare/kumo";
+import { Badge, Button, Checkbox, LayerCard, Tabs } from "@cloudflare/kumo";
 import { CaretDownIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
@@ -19,14 +19,24 @@ import { jobSettingsSummary } from "../../../components/JobSettings/JobSettings.
 import { NewWindowIcon } from "../../../components/NewWindowLink/NewWindowLink.js";
 import { TextTooltip, UsageTooltip } from "../../../components/PageHeader/PageHeader.js";
 import { TranslationLinks } from "./BatchResults.js";
-import { batchJobDone, batchJobFinished, type PublicUrlContext } from "./helpers.js";
+import { batchJobDone, batchJobFinished, canRetryResult, type PublicUrlContext } from "./helpers.js";
 import { OutcomeBadge, OutcomeBar, OutcomeCounts, visuallyHiddenStyle } from "./Outcome.js";
 import { RetryForm } from "./RetryForm.js";
 
 const MAX_LISTED_LOCALES = 3;
 
 type JobAction = "cancel" | "retry" | "delete";
-type RetryOptions = { settings?: BatchJobSettings | null; redo?: boolean };
+type PickedRow = { entryId: string; locale: string };
+type RetryOptions = { settings?: BatchJobSettings | null; redo?: boolean; rows?: PickedRow[] };
+
+/** Rows picked for a retry, and how to change the pick. */
+interface RowPicking {
+  picked: ReadonlyMap<string, PickedRow>;
+  toggle(row: PickedRow, checked: boolean): void;
+  retryOne(row: PickedRow): void;
+}
+
+const pickKey = (row: PickedRow): string => JSON.stringify([row.entryId, row.locale]);
 
 export function BatchJobs({
   jobs,
@@ -141,7 +151,9 @@ function JobRow({
   act(jobIds: readonly string[], action: JobAction, key: string, options?: RetryOptions): Promise<boolean>;
 }): ReactNode {
   const [open, setOpen] = useState(job.status === "running");
-  const [retrying, setRetrying] = useState(false);
+  // A single row's Retry keeps its row apart, so the picked selection stays as it was.
+  const [retrying, setRetrying] = useState<"job" | "picked" | { row: PickedRow } | null>(null);
+  const [picked, setPicked] = useState<ReadonlyMap<string, PickedRow>>(new Map());
   const bodyId = useId();
   const done = batchJobDone(job);
   const finished = batchJobFinished(job);
@@ -151,7 +163,24 @@ function JobRow({
   // A cancel drops queued translations without a result; a selected-entries retry queues them again.
   const notRun = job.status === "cancelled" && typeof job.entryCount === "number" ? Math.max(0, job.total - done) : 0;
   const settingsSummary = jobSettingsSummary(job.settings);
-  const canRetry = (finished || job.status === "cancelled") && (job.counts.failed > 0 || notRun > 0 || written > 0 || job.listing);
+  const settled = finished || job.status === "cancelled";
+  const canRetry = settled && (job.counts.failed > 0 || notRun > 0 || written > 0 || job.listing);
+  const picking: RowPicking | undefined = settled
+    ? {
+        picked,
+        toggle(row, checked) {
+          setPicked((current) => {
+            const next = new Map(current);
+            if (checked) next.set(pickKey(row), row);
+            else next.delete(pickKey(row));
+            return next;
+          });
+        },
+        retryOne(row) {
+          setRetrying({ row });
+        },
+      }
+    : undefined;
 
   return (
     <li style={last ? undefined : itemStyle}>
@@ -238,7 +267,7 @@ function JobRow({
                 : `${job.total - done} of ${job.total} translations didn't finish because the job was cancelled. Retry runs them.`}
             </small>
           ) : null}
-          <JobTabs job={job} done={done} urlContext={urlContext} />
+          <JobTabs job={job} done={done} urlContext={urlContext} picking={picking} />
           <div style={rowStyle}>
             {job.status === "running" ? (
               <Button
@@ -251,16 +280,38 @@ function JobRow({
                 Cancel
               </Button>
             ) : null}
-            {canRetry && !retrying ? (
+            {canRetry && retrying === null ? (
               <Button
                 size="sm"
                 variant="secondary"
                 disabled={working !== null}
                 aria-label={`Retry ${title}`}
-                onClick={() => setRetrying(true)}
+                onClick={() => setRetrying("job")}
               >
                 Retry
               </Button>
+            ) : null}
+            {settled && picked.size > 0 && retrying === null ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={working !== null}
+                  aria-label={`Retry ${plural(picked.size, "selected translation")} of ${title}`}
+                  onClick={() => setRetrying("picked")}
+                >
+                  Retry {plural(picked.size, "selected translation")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={working !== null}
+                  aria-label={`Clear the selection in ${title}`}
+                  onClick={() => setPicked(new Map())}
+                >
+                  Clear selection
+                </Button>
+              </>
             ) : null}
             {canRemove(job) ? (
               <Button
@@ -274,7 +325,28 @@ function JobRow({
               </Button>
             ) : null}
           </div>
-          {retrying ? (
+          {retrying === "picked" || (retrying !== null && typeof retrying === "object") ? (
+            <RetryForm
+              key={retrying === "picked" ? "picked" : pickKey(retrying.row)}
+              picked={retrying === "picked" ? picked.size : 1}
+              failed={0}
+              written={0}
+              initialSettings={job.settings}
+              working={working === job.id}
+              blocked={working !== null}
+              onRetry={(settings) =>
+                void act([job.id], "retry", job.id, { settings, rows: retrying === "picked" ? [...picked.values()] : [retrying.row] }).then(
+                  (retried) => {
+                    if (!retried) return;
+                    if (retrying === "picked") setPicked(new Map());
+                    setRetrying(null);
+                  },
+                )
+              }
+              onCancel={() => setRetrying(null)}
+            />
+          ) : null}
+          {retrying === "job" ? (
             <RetryForm
               failed={job.counts.failed}
               notRun={notRun}
@@ -285,10 +357,10 @@ function JobRow({
               blocked={working !== null}
               onRetry={(settings, redo) =>
                 void act([job.id], "retry", job.id, { settings, redo }).then((retried) => {
-                  if (retried) setRetrying(false);
+                  if (retried) setRetrying(null);
                 })
               }
-              onCancel={() => setRetrying(false)}
+              onCancel={() => setRetrying(null)}
             />
           ) : null}
         </div>
@@ -321,7 +393,17 @@ function StatusBadge({ job, done }: { job: BatchJobView; done: number }): ReactN
 type JobTab = "entries" | "results" | "failures";
 const TAB_NAMES: Record<JobTab, string> = { entries: "Entries", results: "Results", failures: "Failures" };
 
-function JobTabs({ job, done, urlContext }: { job: BatchJobView; done: number; urlContext: PublicUrlContext | undefined }): ReactNode {
+function JobTabs({
+  job,
+  done,
+  urlContext,
+  picking,
+}: {
+  job: BatchJobView;
+  done: number;
+  urlContext: PublicUrlContext | undefined;
+  picking: RowPicking | undefined;
+}): ReactNode {
   const tabs: Array<{ value: JobTab; label: string }> = [
     ...(typeof job.entryCount === "number" ? [{ value: "entries" as const, label: `Entries (${job.entryCount})` }] : []),
     ...(done === 0 ? [] : [{ value: "results" as const, label: `Results (${done})` }]),
@@ -342,8 +424,10 @@ function JobTabs({ job, done, urlContext }: { job: BatchJobView; done: number; u
       />
       <div role="tabpanel" aria-label={TAB_NAMES[active]}>
         {active === "entries" ? <JobEntries job={job} /> : null}
-        {active === "results" ? <JobResults job={job} progress={done} urlContext={urlContext} /> : null}
-        {active === "failures" ? <JobResults job={job} progress={job.counts.failed} urlContext={urlContext} outcome="failed" /> : null}
+        {active === "results" ? <JobResults job={job} progress={done} urlContext={urlContext} picking={picking} /> : null}
+        {active === "failures" ? (
+          <JobResults job={job} progress={job.counts.failed} urlContext={urlContext} picking={picking} outcome="failed" />
+        ) : null}
       </div>
     </div>
   );
@@ -354,11 +438,14 @@ function JobResults({
   job,
   progress,
   urlContext,
+  picking,
   outcome,
 }: {
   job: BatchJobView;
   progress: number;
   urlContext: PublicUrlContext | undefined;
+  /** Set once the job stopped running, so failed and written rows can be picked for a retry. */
+  picking?: RowPicking | undefined;
   outcome?: BatchJobOutcome | undefined;
 }): ReactNode {
   const [results, setResults] = useState<BatchJobResultView[] | null>(null);
@@ -413,9 +500,26 @@ function JobResults({
           {results.map((row) => (
             <li key={`${row.entryId}:${row.locale}`} style={{ display: "grid", gap: 2 }}>
               <div style={{ ...rowStyle, gap: 8 }}>
+                {picking !== undefined && canRetryResult(row) ? (
+                  <Checkbox
+                    aria-label={`Select ${row.title}, ${localeLabel(row.locale)} to retry`}
+                    checked={picking.picked.has(pickKey(row))}
+                    onCheckedChange={(checked) => picking.toggle({ entryId: row.entryId, locale: row.locale }, checked)}
+                  />
+                ) : null}
                 <OutcomeBadge outcome={row.outcome} />
                 <span>{localeLabel(row.locale)}</span>
                 {job.entryCount === 1 ? null : <small style={mutedStyle}>{row.title}</small>}
+                {picking !== undefined && canRetryResult(row) ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Retry ${row.title}, ${localeLabel(row.locale)}`}
+                    onClick={() => picking.retryOne({ entryId: row.entryId, locale: row.locale })}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
               </div>
               {row.message === null ? null : <small style={mutedStyle}>{row.message}</small>}
               {row.translation === null ? (
@@ -514,16 +618,19 @@ function JobEntries({ job }: { job: BatchJobView }): ReactNode {
               {entry.deleted ? (
                 <span style={mutedStyle}>{entry.title} (deleted)</span>
               ) : (
-                <Link
-                  to="/content/$collection/$id"
-                  params={{ collection: job.collection, id: entry.id }}
-                  search={entry.locale === null ? {} : { locale: entry.locale }}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {entry.title}
-                  <NewWindowIcon />
-                </Link>
+                <span style={{ ...rowStyle, gap: 8 }}>
+                  <Link
+                    to="/content/$collection/$id"
+                    params={{ collection: job.collection, id: entry.id }}
+                    search={entry.locale === null ? {} : { locale: entry.locale }}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {entry.title}
+                    <NewWindowIcon />
+                  </Link>
+                  {entry.slug === null || entry.slug === entry.title ? null : <code style={mutedStyle}>{entry.slug}</code>}
+                </span>
               )}
             </li>
           ))}

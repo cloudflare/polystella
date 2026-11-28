@@ -2,7 +2,7 @@ import { Banner, Button, LayerCard } from "@cloudflare/kumo";
 import { CheckCircleIcon, StopCircleIcon, WarningCircleIcon, XCircleIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
-import { errorMessage, localeLabel, pluginPageUrl, rememberLocaleTags, shortModelName } from "../utils.js";
+import { errorMessage, localeLabel, plural, pluginPageUrl, rememberLocaleTags, shortModelName } from "../utils.js";
 import { PageTitle, SectionHeader, TextTooltip, UsageTooltip } from "../components/PageHeader/PageHeader.js";
 import { cardStyle, mutedStyle, pageStyle, rowStyle, sectionStyle, stackStyle } from "../styles.js";
 import { addTranslationUsage, type BatchJobSettings, type TranslationUsage } from "../../contracts.js";
@@ -52,7 +52,9 @@ export function BatchRunPage(): ReactNode {
   const [usage, setUsage] = useState<TranslationUsage | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<BatchJobSettings | null>(plan?.options.settings ?? null);
-  const [retrying, setRetrying] = useState(false);
+  // A single row's Retry keeps its key apart, so the picked selection stays as it was.
+  const [retrying, setRetrying] = useState<"run" | "picked" | { key: string } | null>(null);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const stopRequested = useRef(false);
   const urlContexts = usePublicUrlContexts();
 
@@ -124,11 +126,13 @@ export function BatchRunPage(): ReactNode {
   }
 
   function retry(retrySettings: BatchJobSettings | null, redo: boolean): void {
-    const next = planRetry(planned, results, redo);
+    const only = retrying === "picked" ? picked : retrying !== null && typeof retrying === "object" ? new Set([retrying.key]) : undefined;
+    const next = planRetry(planned, results, redo, only);
     setPlanned(next.planned);
     setResults(next.results);
     setSettings(retrySettings);
-    setRetrying(false);
+    if (retrying === "picked") setPicked(new Set());
+    setRetrying(null);
     void run(next.jobs, retrySettings);
   }
 
@@ -231,27 +235,39 @@ export function BatchRunPage(): ReactNode {
             {stopping && running ? (
               <small style={mutedStyle}>Translations already started finish first. With a slow model, that can take a few minutes.</small>
             ) : null}
-            {!running && !retrying && left > 0 ? (
+            {!running && retrying === null && left > 0 ? (
               <Button variant="primary" onClick={continueRun}>
                 Translate the {left} left
               </Button>
             ) : null}
-            {!running && !retrying && (counts.failed > 0 || written > 0) ? (
-              <Button variant="secondary" onClick={() => setRetrying(true)}>
+            {!running && retrying === null && (counts.failed > 0 || written > 0) ? (
+              <Button variant="secondary" onClick={() => setRetrying("run")}>
                 Retry
               </Button>
             ) : null}
+            {!running && retrying === null && picked.size > 0 ? (
+              <>
+                <Button variant="secondary" onClick={() => setRetrying("picked")}>
+                  Retry {plural(picked.size, "selected translation")}
+                </Button>
+                <Button variant="ghost" onClick={() => setPicked(new Set())}>
+                  Clear selection
+                </Button>
+              </>
+            ) : null}
           </div>
         ) : null}
-        {retrying && !running ? (
+        {retrying !== null && !running ? (
           <LayerCard style={cardStyle}>
             <RetryForm
+              key={typeof retrying === "string" ? retrying : retrying.key}
+              picked={retrying === "run" ? undefined : retrying === "picked" ? picked.size : 1}
               failed={counts.failed}
               written={written}
               initialSettings={settings}
               working={false}
               onRetry={retry}
-              onCancel={() => setRetrying(false)}
+              onCancel={() => setRetrying(null)}
             />
           </LayerCard>
         ) : null}
@@ -268,6 +284,24 @@ export function BatchRunPage(): ReactNode {
           <BatchResultsTable
             collection={plan.collection}
             urlContext={urlContexts[plan.collection]}
+            picking={
+              running
+                ? undefined
+                : {
+                    picked,
+                    toggle(key, checked) {
+                      setPicked((current) => {
+                        const next = new Set(current);
+                        if (checked) next.add(key);
+                        else next.delete(key);
+                        return next;
+                      });
+                    },
+                    retryOne(key) {
+                      setRetrying({ key });
+                    },
+                  }
+            }
             rows={results.map((result) => ({
               key: batchJobKey(result),
               title: result.item.title,
