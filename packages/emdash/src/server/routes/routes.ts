@@ -862,6 +862,7 @@ export function createPluginRoutes(
         const input = readRecord(ctx.input, "request body");
         const jobId = readString(input.jobId, "jobId");
         const redo = input.redo === undefined ? false : readBoolean(input.redo, "redo");
+        const picked = input.rows === undefined ? undefined : readRetryRows(input.rows);
         const env = await dependencies.getEnv();
         const queue = batchQueue(options.batchQueueBinding, env);
         const settings = await readJobSettingsInput(input.settings, options, env, dependencies, ctx.log);
@@ -873,30 +874,13 @@ export function createPluginRoutes(
         }
         const retryId = crypto.randomUUID();
         const messages: BatchMessage[] = [];
-        const recorded = new Set<string>();
-        let cursor: string | undefined;
-        do {
-          const page = await results.query({ where: { jobId }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
-          for (const { data } of page.items) {
-            const row = parseStoredResult(data);
-            if (row === null) continue;
-            recorded.add(JSON.stringify([row.entryId, row.locale]));
-            const message = { jobId: retryId, entryId: row.entryId, locale: row.locale };
-            if (row.outcome === "failed") messages.push(message);
-            // Rows recorded before links existed can't say which translation to redo.
-            else if (redo && row.outcome !== "skipped" && row.translation !== null) messages.push({ ...message, redo: row.translation.id });
-          }
-          cursor = page.hasMore ? page.cursor : undefined;
-        } while (cursor !== undefined);
-        // A cancel drops queued messages without a row, so those translations never ran.
-        if (original.status === "cancelled" && Array.isArray(original.entryIds)) {
-          for (const entryId of original.entryIds) {
-            for (const locale of original.locales) {
-              if (!recorded.has(JSON.stringify([entryId, locale]))) messages.push({ jobId: retryId, entryId, locale });
-            }
-          }
+        await collectRetryMessages(results, original, jobId, retryId, redo, picked, messages);
+        if (picked !== undefined && messages.length === 0) {
+          throw PluginRouteError.badRequest("none of the picked translations can be retried");
         }
         if (messages.length === 0 && original.listing === null) throw PluginRouteError.badRequest("this job has nothing to retry");
+        // A job cancelled while listing hands the rest of the collection to a whole-job retry.
+        const listing = picked === undefined && original.listing !== null ? { page: 0, cursor: original.listing.cursor } : null;
         const job: StoredBatchJob = {
           collection: original.collection,
           locales: original.locales,
@@ -906,10 +890,9 @@ export function createPluginRoutes(
           updateExisting: original.updateExisting,
           createdAt: dependencies.now().toISOString(),
           createdBy: ctx.user?.id ?? original.createdBy,
-          // A job cancelled while listing hands the rest of the collection to its retry.
-          listing: original.listing === null ? null : { page: 0, cursor: original.listing.cursor },
+          listing,
           truncated: false,
-          entryIds: original.listing === null ? [...new Set(messages.map(({ entryId }) => entryId))] : "all",
+          entryIds: listing === null ? [...new Set(messages.map(({ entryId }) => entryId))] : "all",
           settings,
           retryOf: jobId,
         };
@@ -1252,7 +1235,13 @@ export function createPluginRoutes(
         return {
           entries: ids.map((id) => {
             const source = titles.get(id);
-            return { id, title: source?.title ?? id, locale: source?.locale ?? null, deleted: source === undefined };
+            return {
+              id,
+              title: source?.title ?? id,
+              slug: source?.slug ?? null,
+              locale: source?.locale ?? null,
+              deleted: source === undefined,
+            };
           }),
           nextCursor: Array.isArray(job.entryIds) && next < job.entryIds.length ? String(next) : null,
         } satisfies BatchJobEntriesResponse;
@@ -1274,20 +1263,84 @@ export function createPluginRoutes(
   };
 }
 
+/**
+ * The failed rows, with `redo` the written ones, and the rows a cancel kept from running.
+ * With `picked` (keys from `retryRowKey`), only those rows, written ones always redone; skipped ones stay out.
+ */
+async function collectRetryMessages(
+  results: StorageCollection,
+  original: StoredBatchJob,
+  jobId: string,
+  retryId: string,
+  redo: boolean,
+  picked: ReadonlySet<string> | undefined,
+  messages: BatchMessage[],
+): Promise<void> {
+  const recorded = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await results.query({ where: { jobId }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
+    for (const { data } of page.items) {
+      const row = parseStoredResult(data);
+      if (row === null) continue;
+      const key = retryRowKey(row);
+      recorded.add(key);
+      if (picked !== undefined && !picked.has(key)) continue;
+      const message = { jobId: retryId, entryId: row.entryId, locale: row.locale };
+      if (row.outcome === "failed") messages.push(row.redo === undefined ? message : { ...message, redo: row.redo });
+      // Rows recorded before links existed can't say which translation to redo.
+      else if ((redo || picked !== undefined) && row.outcome !== "skipped" && row.translation !== null) {
+        messages.push({ ...message, redo: row.translation.id });
+      }
+    }
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  // A cancel drops queued messages without a row, so those translations never ran.
+  if (picked === undefined && original.status === "cancelled" && Array.isArray(original.entryIds)) {
+    for (const entryId of original.entryIds) {
+      for (const locale of original.locales) {
+        if (!recorded.has(retryRowKey({ entryId, locale }))) messages.push({ jobId: retryId, entryId, locale });
+      }
+    }
+  }
+}
+
+function retryRowKey(row: { entryId: string; locale: string }): string {
+  return JSON.stringify([row.entryId, row.locale]);
+}
+
+function readRetryRows(value: unknown): Set<string> {
+  if (!Array.isArray(value) || value.length === 0) throw PluginRouteError.badRequest("rows must be a non-empty array");
+  if (value.length > MAX_BATCH_TRANSLATIONS) throw tooManyBatchTranslations();
+  return new Set(
+    value.map((item: unknown, index) => {
+      const row = readRecord(item, `rows[${index}]`);
+      return retryRowKey({
+        entryId: readString(row.entryId, `rows[${index}].entryId`),
+        locale: readString(row.locale, `rows[${index}].locale`),
+      });
+    }),
+  );
+}
+
 /** Source titles for one page of result rows; a deleted entry falls back to its id. */
 async function sourceTitles(
   ctx: RouteContext,
   collection: string,
   entryIds: readonly string[],
-): Promise<Map<string, { title: string; locale: string | null }>> {
+): Promise<Map<string, { title: string; slug: string | null; locale: string | null }>> {
   const unique = [...new Set(entryIds)];
   const items = await Promise.all(unique.map((id) => ctx.content?.get(collection, id) ?? Promise.resolve(null)));
-  const titles = new Map<string, { title: string; locale: string | null }>();
+  const titles = new Map<string, { title: string; slug: string | null; locale: string | null }>();
   for (const [index, item] of items.entries()) {
     const id = unique[index];
     if (item === null || id === undefined) continue;
     const title = item.data.title;
-    titles.set(id, { title: typeof title === "string" && title.trim().length > 0 ? title : (item.slug ?? id), locale: item.locale });
+    titles.set(id, {
+      title: typeof title === "string" && title.trim().length > 0 ? title : (item.slug ?? id),
+      slug: item.slug,
+      locale: item.locale,
+    });
   }
   return titles;
 }

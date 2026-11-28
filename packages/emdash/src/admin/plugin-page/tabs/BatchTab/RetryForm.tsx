@@ -14,6 +14,7 @@ import { plural } from "../../../utils.js";
 
 /** Retries failed rows, and optionally the translations the run wrote, with settings prefilled from the run. */
 export function RetryForm({
+  picked,
   failed,
   notRun = 0,
   moreToList = false,
@@ -24,6 +25,8 @@ export function RetryForm({
   onRetry,
   onCancel,
 }: {
+  /** Only these picked rows are retried; written ones among them are always redone. */
+  picked?: number | undefined;
   failed: number;
   /** Translations a cancel stopped before they ran. */
   notRun?: number | undefined;
@@ -40,12 +43,18 @@ export function RetryForm({
 }): ReactNode {
   const [settings, setSettings] = useState(initialSettings ?? EMPTY_JOB_SETTINGS);
   const [redo, setRedo] = useState(failed + notRun === 0);
-  const count = failed + notRun + (redo ? written : 0);
+  const count = picked ?? failed + notRun + (redo ? written : 0);
   return (
     <div style={stackStyle}>
       <span style={mutedStyle}>Change these for this retry only. Anything left empty uses the translation settings.</span>
       <JobSettingsFields value={settings} disabled={working} onChange={setSettings} />
-      {written === 0 ? null : (
+      {picked === undefined ? null : (
+        <span style={mutedStyle}>
+          Failed ones run again. Created or updated ones are translated again and overwritten, unless they were published, scheduled or
+          edited since.
+        </span>
+      )}
+      {picked !== undefined || written === 0 ? null : (
         <Switch
           aria-label={`Also redo the ${plural(written, "translation")} this run created or updated`}
           label={
@@ -64,11 +73,11 @@ export function RetryForm({
           variant="primary"
           size="sm"
           loading={working}
-          disabled={blocked || (count === 0 && !moreToList) || jobSettingsError(settings) !== undefined}
+          disabled={blocked || (count === 0 && (picked !== undefined || !moreToList)) || jobSettingsError(settings) !== undefined}
           onClick={() => onRetry(jobSettingsPayload(settings), redo)}
         >
           Retry {plural(count, "translation")}
-          {moreToList ? " and the rest of the collection" : ""}
+          {picked === undefined && moreToList ? " and the rest of the collection" : ""}
         </Button>
         <Button variant="secondary" size="sm" disabled={working} onClick={onCancel}>
           Cancel

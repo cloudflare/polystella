@@ -53,6 +53,8 @@ export interface StoredBatchResult {
   updatedAt: string;
   /** Every model call of the entry, all parts included; absent on rows recorded before usage was tracked. */
   usage?: TranslationUsage | undefined;
+  /** On a failed redo: the translation it was redoing, so a retry redoes it again. */
+  redo?: string | undefined;
 }
 
 /** One source entry × target locale. `locale` is a catalog locale code. */
@@ -271,7 +273,7 @@ export function parseStoredJob(value: unknown): StoredBatchJob | null {
 
 export function parseStoredResult(value: unknown): StoredBatchResult | null {
   if (!isRecord(value)) return null;
-  const { jobId, entryId, locale, outcome, message, translation, updatedAt, usage } = value;
+  const { jobId, entryId, locale, outcome, message, translation, updatedAt, usage, redo } = value;
   if (
     !isNonEmptyString(jobId) ||
     !isNonEmptyString(entryId) ||
@@ -292,6 +294,7 @@ export function parseStoredResult(value: unknown): StoredBatchResult | null {
     translation: readTranslationLink(translation),
     updatedAt,
     ...withUsage(readTranslationUsage(usage)),
+    ...(outcome === "failed" && isNonEmptyString(redo) ? { redo } : {}),
   };
 }
 
@@ -318,6 +321,7 @@ export async function recordBatchResult(
     translation,
     updatedAt: now.toISOString(),
     ...withUsage(usage),
+    ...(outcome === "failed" && message.redo !== undefined ? { redo: message.redo } : {}),
   };
   await storage.put(batchResultId(message), row);
 }

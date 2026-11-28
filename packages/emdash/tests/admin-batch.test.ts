@@ -71,6 +71,14 @@ describe("retrying a browser run", () => {
     expect(keys(next.results)).toEqual(["c"]);
   });
 
+  it("retries only the picked rows, redoing written ones and ignoring skipped ones", () => {
+    const results = [result("a", "created"), result("b", "failed"), result("c", "skipped")];
+    const next = planRetry(planned, results, false, new Set(["a:fr", "c:fr"]));
+
+    expect(keys(next.jobs)).toEqual(["a+redo"]);
+    expect(keys(next.results)).toEqual(["b", "c"]);
+  });
+
   it("leaves the retried jobs planned with their redo, so a stop then continue redoes them", () => {
     const next = planRetry(planned, [result("a", "updated"), result("b", "skipped"), result("c", "skipped")], true);
 

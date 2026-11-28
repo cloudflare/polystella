@@ -300,7 +300,9 @@ export function BatchTab(): ReactNode {
     const url = batchRunUrl(window.location.pathname, runId);
     if (window.open(url, "_blank") === null) {
       setError(`Your browser blocked the new tab. Allow pop-ups for this site, or open ${url} yourself.`);
+      return;
     }
+    setSelected(new Map());
   }
 
   async function startServerJob(): Promise<void> {
@@ -326,6 +328,7 @@ export function BatchTab(): ReactNode {
           ...(scope === "selected" ? { entryIds: [...selected.keys()] } : {}),
         }),
       });
+      setSelected(new Map());
       setJobsRefresh((current) => current + 1);
     } catch (cause) {
       setError(errorMessage(cause));
