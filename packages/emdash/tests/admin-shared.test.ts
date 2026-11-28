@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { ErrorMessage } from "../src/admin/components/ErrorMessage/ErrorMessage.js";
+import { LocalePicker } from "../src/admin/components/LocalePicker/LocalePicker.js";
 import { UsageTooltip } from "../src/admin/components/PageHeader/PageHeader.js";
 import { TranslationProgress } from "../src/admin/components/TranslationProgress/TranslationProgress.js";
 import { usageTooltipText } from "../src/admin/utils.js";
@@ -66,6 +67,25 @@ describe("shared admin components", () => {
     expect(html).toContain("SYSTEM TEXT");
     expect(html).toContain("Parsed");
     expect(html).not.toContain(">Error<");
+  });
+
+  it("explains a collapsed locale count only when a tooltip is given", () => {
+    const picker = (value: string[], valueTooltip?: string) =>
+      renderToStaticMarkup(
+        createElement(LocalePicker, {
+          legend: "Target locales",
+          options: value.map((locale) => ({ locale, label: locale.toUpperCase() })),
+          value,
+          disabled: false,
+          onChange: () => {},
+          valueTooltip,
+        }),
+      );
+
+    expect(picker(["fr", "de", "es", "it"], "Every locale at least one entry is missing.")).toContain('data-base-ui-tooltip-trigger=""');
+    expect(picker(["fr", "de", "es", "it"])).not.toContain("data-base-ui-tooltip-trigger");
+    // Two locales are named instead of counted, so there is nothing to explain.
+    expect(picker(["fr", "de"], "Every locale at least one entry is missing.")).not.toContain("data-base-ui-tooltip-trigger");
   });
 });
 
