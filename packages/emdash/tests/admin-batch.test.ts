@@ -1,6 +1,12 @@
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// EmDash's Link needs its router; a plain anchor is enough for static markup.
+vi.mock("@emdash-cms/admin", async (importOriginal) => {
+  const { createElement: element } = await import("react");
+  return { ...(await importOriginal<object>()), Link: ({ children }: { children?: ReactNode }) => element("a", null, children) };
+});
 
 import {
   jobSettingsChanges,
@@ -12,7 +18,6 @@ import {
 import { BatchRunPage } from "../src/admin/plugin-page/BatchRunPage.js";
 import { RetryForm } from "../src/admin/plugin-page/tabs/BatchTab/RetryForm.js";
 import { BatchJobs } from "../src/admin/plugin-page/tabs/BatchTab/BatchJobs.js";
-import { BatchResultsTable, type BatchResultRow } from "../src/admin/plugin-page/tabs/BatchTab/BatchResults.js";
 import {
   batchRunEndState,
   batchSizeError,
@@ -160,22 +165,6 @@ describe("batch size limit", () => {
 });
 
 describe("batch result rows", () => {
-  it("shows outcome badges and the first 100 rows behind Show more", () => {
-    const rows: BatchResultRow[] = Array.from({ length: 150 }, (_, index) => ({
-      key: String(index),
-      title: `Entry ${index}`,
-      locale: "fr",
-      outcome: "failed",
-      message: null,
-      translation: null,
-    }));
-    const html = renderToStaticMarkup(createElement(BatchResultsTable, { collection: "posts", rows, urlContext: undefined }));
-    expect(html).toContain("Failed");
-    expect(html).toContain("Entry 99<");
-    expect(html).not.toContain("Entry 100<");
-    expect(html).toContain("Show more");
-  });
-
   it("keeps the failed count on a cancelled job's badge", () => {
     const job: BatchJobView = {
       id: "job-1",
@@ -366,7 +355,26 @@ describe("batch run page", () => {
     expect(html).not.toContain("Start translating");
   });
 
-  it("lists the run's settings once as label and value pairs", () => {
+  it("lists the first 100 entries behind Show more", () => {
+    const items = Array.from({ length: 150 }, (_, index) => ({ id: `e${index}`, title: `Entry ${index}`, slug: null, locale: "en" }));
+    const plan = {
+      collection: "pages",
+      scope: "selected",
+      items,
+      targets: [{ locale: "fr", code: "fr" }],
+      options: { collection: "pages", sourceLocale: "en", fields: ["title"], updateExisting: false, publish: false },
+      createdAt: Date.now(),
+    };
+    vi.stubGlobal("window", { location: { search: "?run=r1" }, localStorage: { getItem: () => JSON.stringify(plan) } });
+    const html = renderToStaticMarkup(createElement(BatchRunPage));
+    expect(html).toContain("Entries (150)");
+    expect(html).toContain("Entry 99<");
+    expect(html).not.toContain("Entry 100<");
+    expect(html).toContain("Show more");
+    expect(text(html)).not.toContain("0 created");
+  });
+
+  it("shows the run like a server job: title, status, info line, progress and entries", () => {
     const plan = {
       collection: "pages",
       collectionLabel: "Pages",
@@ -389,15 +397,14 @@ describe("batch run page", () => {
     });
     const html = renderToStaticMarkup(createElement(BatchRunPage));
     const flat = text(html);
-    expect(flat).toContain("Entries 1");
-    expect(flat).toContain("Translations 1");
-    expect(flat).toContain("Existing Skipped");
-    expect(flat).toContain("Save as Drafts");
-    expect(flat).toContain("Model glm-4.7-flash");
-    expect(flat).toContain(`Max tokens ${(16_000).toLocaleString()}`);
-    expect(flat).toContain("Instructions Added");
-    expect(flat).not.toContain(" × ");
-    expect(flat).not.toContain("Settings:");
+    expect(flat).toContain("Pages · ");
+    expect(flat).toContain("Not started");
+    expect(flat).toContain("1 entry");
+    expect(flat).toContain("Drafts");
+    expect(flat).not.toContain("Updating existing");
+    expect(flat).toContain("Run settings");
+    expect(flat).toContain("0/1");
+    expect(flat).toContain("Entries (1)");
     expect(flat).toContain("Start translating");
   });
 });

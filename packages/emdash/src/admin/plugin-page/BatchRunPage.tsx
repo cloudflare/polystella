@@ -1,20 +1,21 @@
-import { Banner, Button, LayerCard } from "@cloudflare/kumo";
+import { Badge, Banner, Button, LayerCard, Tabs } from "@cloudflare/kumo";
 import { CheckCircleIcon, StopCircleIcon, WarningCircleIcon, XCircleIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
-import { errorMessage, localeLabel, plural, pluginPageUrl, rememberLocaleTags, shortModelName } from "../utils.js";
-import { PageTitle, SectionHeader, TextTooltip, UsageTooltip } from "../components/PageHeader/PageHeader.js";
-import { cardStyle, mutedStyle, pageStyle, rowStyle, sectionStyle, stackStyle } from "../styles.js";
+import { errorMessage, localeLabel, plural, pluginPageUrl, rememberLocaleTags } from "../utils.js";
+import { PageTitle, SectionHeader, UsageTooltip } from "../components/PageHeader/PageHeader.js";
+import { mutedStyle, pageStyle, rowStyle, sectionStyle, stackStyle } from "../styles.js";
 import { addTranslationUsage, type BatchJobSettings, type TranslationUsage } from "../../contracts.js";
 import { ErrorMessage } from "../components/ErrorMessage/ErrorMessage.js";
-import { effortLabel } from "../components/ThinkingSelect/ThinkingSelect.js";
-import { BatchResultsTable, usePublicUrlContexts } from "./tabs/BatchTab/BatchResults.js";
-import { OutcomeBar, OutcomeCounts, visuallyHiddenStyle } from "./tabs/BatchTab/Outcome.js";
+import { usePublicUrlContexts } from "./tabs/BatchTab/BatchResults.js";
+import { EntryItem, JobMeta, JobProgress, jobHeaderStyle, listStyle, ResultItem, startedAt } from "./tabs/BatchTab/JobParts.js";
+import { OutcomeCounts, visuallyHiddenStyle } from "./tabs/BatchTab/Outcome.js";
 import { RetryForm } from "./tabs/BatchTab/RetryForm.js";
 import {
   batchJobKey,
   batchRunEndState,
   batchSizeError,
+  canRetryResult,
   clearBatchRun,
   countOutcomes,
   isWrittenResult,
@@ -30,6 +31,7 @@ import {
   type BatchResult,
   type BatchRunEndState,
   type BatchRunPlan,
+  type PublicUrlContext,
 } from "./tabs/BatchTab/helpers.js";
 
 const CONCURRENCY = 3;
@@ -160,6 +162,7 @@ export function BatchRunPage(): ReactNode {
   const endState = batchRunEndState({ started, running, total, done: results.length, counts, error });
   const endHeadline = endState === null ? "" : `${endState.title}${endState.detail === null ? "" : ` · ${endState.detail}`}`;
   const sizeError = items === null ? null : batchSizeError(items.length * plan.targets.length);
+  const status = runStatus(started, running, stopping, endState);
 
   return (
     <main style={pageStyle}>
@@ -179,139 +182,115 @@ export function BatchRunPage(): ReactNode {
           {endState === null ? "" : `${endHeadline}. ${endState.description}`}
         </div>
         {error === null ? null : <ErrorMessage>{error}</ErrorMessage>}
-        <LayerCard style={cardStyle}>
-          <div style={stackStyle}>
-            <span>
-              <strong>{plan.collectionLabel ?? plan.collection}</strong> →{" "}
-              {plan.targets.map(({ locale, code }) => localeLabel(locale, code)).join(", ")}
-            </span>
-            {items === null ? (
-              <span style={mutedStyle}>Loading source entries...</span>
-            ) : (
-              <dl style={summaryListStyle}>
-                <SummaryItem label="Entries">{items.length.toLocaleString()}</SummaryItem>
-                <SummaryItem label="Translations">{(items.length * plan.targets.length).toLocaleString()}</SummaryItem>
-                <SummaryItem label="Existing">{plan.options.updateExisting ? "Updated" : "Skipped"}</SummaryItem>
-                <SummaryItem label="Save as">{plan.options.publish ? "Published" : "Drafts"}</SummaryItem>
-                <SummaryItem label="Model">
-                  {settings?.model == null
-                    ? "Translation settings"
-                    : `${shortModelName(settings.model)}${settings.reasoning === null ? "" : `, thinking ${effortLabel(settings.reasoning)}`}`}
-                </SummaryItem>
-                {settings?.maxTokens == null ? null : <SummaryItem label="Max tokens">{settings.maxTokens.toLocaleString()}</SummaryItem>}
-                {settings == null || settings.instructions.length === 0 ? null : (
-                  <SummaryItem label="Instructions">
-                    <TextTooltip content={settings.instructions} label={`Additional instructions: ${settings.instructions}`}>
-                      Added
-                    </TextTooltip>
-                  </SummaryItem>
-                )}
-              </dl>
-            )}
-            {started ? null : (
+        <LayerCard style={{ overflow: "hidden", padding: 0 }}>
+          <div style={{ ...jobHeaderStyle, gridTemplateColumns: "minmax(0, 1fr) auto" }}>
+            <div style={{ display: "grid", gap: 4, minWidth: 0 }}>
               <div style={rowStyle}>
-                <Button variant="primary" disabled={items === null || items.length === 0 || sizeError !== null} onClick={start}>
-                  Start translating
-                </Button>
-                {sizeError === null ? null : <small style={mutedStyle}>{sizeError}</small>}
+                <strong>{`${plan.collectionLabel ?? plan.collection} · ${startedAt(plan.createdAt)}`}</strong>
+                <Badge variant={status.variant}>{status.label}</Badge>
               </div>
-            )}
+              <JobMeta
+                locales={plan.targets.map(({ locale, code }) => localeLabel(locale, code))}
+                entries={
+                  items !== null ? plural(items.length, "entry", "entries") : error === null ? "Loading entries..." : "Entries not loaded"
+                }
+                publish={plan.options.publish}
+                updateExisting={plan.options.updateExisting}
+                settings={settings}
+              />
+            </div>
+            <JobProgress
+              counts={counts}
+              done={results.length}
+              total={started ? total : (items?.length ?? 0) * plan.targets.length}
+              usage={usage}
+            />
+          </div>
+          <div style={runBodyStyle}>
+            {started ? <OutcomeCounts counts={counts} /> : null}
+            <RunTabs
+              collection={plan.collection}
+              items={items}
+              results={results}
+              urlContext={urlContexts[plan.collection]}
+              picking={
+                running
+                  ? undefined
+                  : {
+                      picked,
+                      toggle(key, checked) {
+                        setPicked((current) => {
+                          const next = new Set(current);
+                          if (checked) next.add(key);
+                          else next.delete(key);
+                          return next;
+                        });
+                      },
+                      retryOne(key) {
+                        setRetrying({ key });
+                      },
+                    }
+              }
+            />
+            <div style={rowStyle}>
+              {started ? null : (
+                <>
+                  <Button variant="primary" disabled={items === null || items.length === 0 || sizeError !== null} onClick={start}>
+                    Start translating
+                  </Button>
+                  {sizeError === null ? null : <small style={mutedStyle}>{sizeError}</small>}
+                </>
+              )}
+              {running ? (
+                <Button
+                  variant="secondary"
+                  disabled={stopping}
+                  onClick={() => {
+                    stopRequested.current = true;
+                    setStopping(true);
+                  }}
+                >
+                  {stopping ? "Stopping after current entries..." : "Stop"}
+                </Button>
+              ) : null}
+              {stopping && running ? (
+                <small style={mutedStyle}>Translations already started finish first. With a slow model, that can take a few minutes.</small>
+              ) : null}
+              {started && !running && retrying === null && left > 0 ? (
+                <Button variant="primary" onClick={continueRun}>
+                  Translate the {left} left
+                </Button>
+              ) : null}
+              {!running && retrying === null && (counts.failed > 0 || written > 0) ? (
+                <Button variant="secondary" onClick={() => setRetrying("run")}>
+                  Retry
+                </Button>
+              ) : null}
+              {!running && retrying === null && picked.size > 0 ? (
+                <>
+                  <Button variant="secondary" onClick={() => setRetrying("picked")}>
+                    Retry {plural(picked.size, "selected translation")}
+                  </Button>
+                  <Button variant="ghost" onClick={() => setPicked(new Set())}>
+                    Clear selection
+                  </Button>
+                </>
+              ) : null}
+            </div>
+            {retrying !== null && !running ? (
+              <RetryForm
+                key={typeof retrying === "string" ? retrying : retrying.key}
+                picked={retrying === "run" ? undefined : retrying === "picked" ? picked.size : 1}
+                failed={counts.failed}
+                written={written}
+                initialSettings={settings}
+                working={false}
+                onRetry={retry}
+                onCancel={() => setRetrying(null)}
+              />
+            ) : null}
           </div>
         </LayerCard>
-        {started ? (
-          <div style={rowStyle}>
-            {running ? (
-              <Button
-                variant="secondary"
-                disabled={stopping}
-                onClick={() => {
-                  stopRequested.current = true;
-                  setStopping(true);
-                }}
-              >
-                {stopping ? "Stopping after current entries..." : "Stop"}
-              </Button>
-            ) : null}
-            {stopping && running ? (
-              <small style={mutedStyle}>Translations already started finish first. With a slow model, that can take a few minutes.</small>
-            ) : null}
-            {!running && retrying === null && left > 0 ? (
-              <Button variant="primary" onClick={continueRun}>
-                Translate the {left} left
-              </Button>
-            ) : null}
-            {!running && retrying === null && (counts.failed > 0 || written > 0) ? (
-              <Button variant="secondary" onClick={() => setRetrying("run")}>
-                Retry
-              </Button>
-            ) : null}
-            {!running && retrying === null && picked.size > 0 ? (
-              <>
-                <Button variant="secondary" onClick={() => setRetrying("picked")}>
-                  Retry {plural(picked.size, "selected translation")}
-                </Button>
-                <Button variant="ghost" onClick={() => setPicked(new Set())}>
-                  Clear selection
-                </Button>
-              </>
-            ) : null}
-          </div>
-        ) : null}
-        {retrying !== null && !running ? (
-          <LayerCard style={cardStyle}>
-            <RetryForm
-              key={typeof retrying === "string" ? retrying : retrying.key}
-              picked={retrying === "run" ? undefined : retrying === "picked" ? picked.size : 1}
-              failed={counts.failed}
-              written={written}
-              initialSettings={settings}
-              working={false}
-              onRetry={retry}
-              onCancel={() => setRetrying(null)}
-            />
-          </LayerCard>
-        ) : null}
-        {total === 0 ? null : (
-          <>
-            <small style={mutedStyle}>
-              {results.length}/{total} translations
-            </small>
-            <OutcomeBar counts={counts} total={total} width="100%" />
-            <OutcomeCounts counts={counts} />
-          </>
-        )}
-        {results.length === 0 ? null : (
-          <BatchResultsTable
-            collection={plan.collection}
-            urlContext={urlContexts[plan.collection]}
-            picking={
-              running
-                ? undefined
-                : {
-                    picked,
-                    toggle(key, checked) {
-                      setPicked((current) => {
-                        const next = new Set(current);
-                        if (checked) next.add(key);
-                        else next.delete(key);
-                        return next;
-                      });
-                    },
-                    retryOne(key) {
-                      setRetrying({ key });
-                    },
-                  }
-            }
-            rows={results.map((result) => ({
-              key: batchJobKey(result),
-              title: result.item.title,
-              locale: result.target.locale,
-              outcome: result.outcome,
-              message: result.message,
-              translation: result.translation,
-            }))}
-          />
-        )}
       </section>
     </main>
   );
@@ -364,11 +343,112 @@ function EndBanner({ state, usage }: { state: BatchRunEndState; usage: Translati
   );
 }
 
-function SummaryItem({ label, children }: { label: string; children: ReactNode }): ReactNode {
+type StatusVariant = "secondary" | "info" | "success" | "warning" | "error";
+const END_VARIANTS: Record<BatchRunEndState["tone"], StatusVariant> = {
+  success: "success",
+  warning: "warning",
+  neutral: "secondary",
+  error: "error",
+};
+
+function runStatus(
+  started: boolean,
+  running: boolean,
+  stopping: boolean,
+  endState: BatchRunEndState | null,
+): { variant: StatusVariant; label: string } {
+  if (!started) return { variant: "secondary", label: "Not started" };
+  if (running || endState === null) return { variant: "info", label: stopping ? "Stopping" : "Running" };
+  return { variant: END_VARIANTS[endState.tone], label: endState.title };
+}
+
+const ROWS_PER_STEP = 100;
+type RunTab = "entries" | "results" | "failures";
+const RUN_TAB_NAMES: Record<RunTab, string> = { entries: "Entries", results: "Results", failures: "Failures" };
+
+/** The run's entries and results, as tabs like a server job's; `picking` is set once the run stops. */
+function RunTabs({
+  collection,
+  items,
+  results,
+  urlContext,
+  picking,
+}: {
+  collection: string;
+  items: readonly BatchItem[] | null;
+  results: readonly BatchResult[];
+  urlContext: PublicUrlContext | undefined;
+  picking: { picked: ReadonlySet<string>; toggle(key: string, checked: boolean): void; retryOne(key: string): void } | undefined;
+}): ReactNode {
+  const failed = results.filter((result) => result.outcome === "failed");
+  const tabs: Array<{ value: RunTab; label: string }> = [
+    ...(items === null ? [] : [{ value: "entries" as const, label: `Entries (${items.length})` }]),
+    ...(results.length === 0 ? [] : [{ value: "results" as const, label: `Results (${results.length})` }]),
+    ...(failed.length === 0 ? [] : [{ value: "failures" as const, label: `Failures (${failed.length})` }]),
+  ];
+  const [chosen, setChosen] = useState<RunTab | null>(null);
+  const [shown, setShown] = useState(ROWS_PER_STEP);
+  // Once results arrive they're what the run is about, so they open by default.
+  const active = tabs.find((tab) => tab.value === chosen)?.value ?? (results.length > 0 ? "results" : tabs[0]?.value);
+  if (active === undefined) return null;
+  const rows = active === "failures" ? failed : results;
+  const listed = active === "entries" ? (items?.length ?? 0) : rows.length;
   return (
-    <div style={{ display: "flex", gap: 6 }}>
-      <dt style={mutedStyle}>{label}</dt>
-      <dd style={{ margin: 0 }}>{children}</dd>
+    <div style={stackStyle}>
+      <Tabs
+        variant="underline"
+        tabs={tabs}
+        value={active}
+        onValueChange={(value) => {
+          if (value !== "entries" && value !== "results" && value !== "failures") return;
+          setChosen(value);
+          setShown(ROWS_PER_STEP);
+        }}
+      />
+      <div role="tabpanel" aria-label={RUN_TAB_NAMES[active]} style={stackStyle}>
+        {active === "entries" ? (
+          <ul style={{ ...listStyle, gap: 4 }}>
+            {(items ?? []).slice(0, shown).map((item) => (
+              <EntryItem key={item.id} collection={collection} entry={{ ...item, locale: null }} />
+            ))}
+          </ul>
+        ) : (
+          <ul style={{ ...listStyle, gap: 10 }}>
+            {rows.slice(0, shown).map((result) => {
+              const key = batchJobKey(result);
+              return (
+                <ResultItem
+                  key={key}
+                  row={{ ...result, title: result.item.title, locale: result.target.locale }}
+                  sourceId={result.item.id}
+                  collection={collection}
+                  urlContext={urlContext}
+                  showTitle={(items?.length ?? 0) !== 1}
+                  pick={
+                    picking === undefined || !canRetryResult(result)
+                      ? undefined
+                      : {
+                          checked: picking.picked.has(key),
+                          toggle: (checked) => picking.toggle(key, checked),
+                          retry: () => picking.retryOne(key),
+                        }
+                  }
+                />
+              );
+            })}
+          </ul>
+        )}
+        {listed <= shown ? null : (
+          <div style={rowStyle}>
+            <Button size="sm" variant="secondary" onClick={() => setShown((current) => current + ROWS_PER_STEP)}>
+              Show more
+            </Button>
+            <small style={mutedStyle}>
+              Showing {shown.toLocaleString()} of {listed.toLocaleString()}
+            </small>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -381,4 +461,4 @@ const endBannerStyle: CSSProperties = {
   gap: 12,
   padding: "12px 16px",
 };
-const summaryListStyle: CSSProperties = { columnGap: 24, display: "flex", flexWrap: "wrap", margin: 0, rowGap: 6 };
+const runBodyStyle: CSSProperties = { ...stackStyle, padding: "0 16px 16px" };

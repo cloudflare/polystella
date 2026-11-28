@@ -1,5 +1,4 @@
-import { Link } from "@emdash-cms/admin";
-import { Badge, Button, Checkbox, LayerCard, Tabs } from "@cloudflare/kumo";
+import { Badge, Button, LayerCard, Tabs } from "@cloudflare/kumo";
 import { CaretDownIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
@@ -15,15 +14,10 @@ import {
 import { errorMessage, localeLabel, plural, pluginRequest } from "../../../utils.js";
 import { mutedStyle, rowStyle, stackStyle } from "../../../styles.js";
 import { ErrorMessage } from "../../../components/ErrorMessage/ErrorMessage.js";
-import { jobSettingsSummary } from "../../../components/JobSettings/JobSettings.js";
-import { NewWindowIcon } from "../../../components/NewWindowLink/NewWindowLink.js";
-import { TextTooltip, UsageTooltip } from "../../../components/PageHeader/PageHeader.js";
-import { TranslationLinks } from "./BatchResults.js";
 import { batchJobDone, batchJobFinished, canRetryResult, type PublicUrlContext } from "./helpers.js";
-import { OutcomeBadge, OutcomeBar, OutcomeCounts, visuallyHiddenStyle } from "./Outcome.js";
+import { OutcomeCounts, visuallyHiddenStyle } from "./Outcome.js";
+import { EntryItem, JobMeta, JobProgress, jobHeaderStyle, listStyle, ResultItem, startedAt } from "./JobParts.js";
 import { RetryForm } from "./RetryForm.js";
-
-const MAX_LISTED_LOCALES = 3;
 
 type JobAction = "cancel" | "retry" | "delete";
 type PickedRow = { entryId: string; locale: string };
@@ -158,11 +152,9 @@ function JobRow({
   const done = batchJobDone(job);
   const finished = batchJobFinished(job);
   const title = jobTitle(job, label);
-  const localeNames = job.locales.map((locale) => localeLabel(locale)).join(", ");
   const written = job.counts.created + job.counts.updated;
   // A cancel drops queued translations without a result; a selected-entries retry queues them again.
   const notRun = job.status === "cancelled" && typeof job.entryCount === "number" ? Math.max(0, job.total - done) : 0;
-  const settingsSummary = jobSettingsSummary(job.settings);
   const settled = finished || job.status === "cancelled";
   const canRetry = settled && (job.counts.failed > 0 || notRun > 0 || written > 0 || job.listing);
   const picking: RowPicking | undefined = settled
@@ -184,7 +176,7 @@ function JobRow({
 
   return (
     <li style={last ? undefined : itemStyle}>
-      <div style={headerStyle}>
+      <div style={jobHeaderStyle}>
         <Button
           variant="ghost"
           shape="square"
@@ -200,55 +192,22 @@ function JobRow({
             <strong>{title}</strong>
             <StatusBadge job={job} done={done} />
           </div>
-          <small style={{ ...mutedStyle, ...rowStyle, columnGap: 6, rowGap: 2 }}>
-            {/* Each separator sits inside the item before it, so a wrapped line never starts with one. */}
-            {[
-              job.locales.length > MAX_LISTED_LOCALES ? (
-                <TextTooltip content={localeNames} label={`${plural(job.locales.length, "locale")}: ${localeNames}`}>
-                  {plural(job.locales.length, "locale")}
-                </TextTooltip>
-              ) : (
-                localeNames
-              ),
+          <JobMeta
+            locales={job.locales.map((locale) => localeLabel(locale))}
+            entries={
               job.entryCount === "all"
                 ? "Whole collection"
                 : typeof job.entryCount === "number"
                   ? plural(job.entryCount, "entry", "entries")
-                  : "Entries not recorded",
-              <TextTooltip
-                content={
-                  job.publish ? "Each translation is published as soon as it's saved." : "Translations are saved as drafts to review."
-                }
-              >
-                {job.publish ? "Publishing" : "Drafts"}
-              </TextTooltip>,
-              job.updateExisting ? (
-                <TextTooltip content="Existing translations are translated again. Ones edited while the job runs are skipped.">
-                  Updating existing
-                </TextTooltip>
-              ) : null,
-              job.retryOf === null ? null : retriedJob === undefined ? "Retry" : `Retry of ${startedAt(retriedJob.createdAt)}`,
-              settingsSummary === null ? null : (
-                <TextTooltip content={job.settings?.instructions ? `${settingsSummary}: ${job.settings.instructions}` : settingsSummary}>
-                  Run settings
-                </TextTooltip>
-              ),
-            ]
-              .filter((item) => item !== null)
-              .map((item, index, items) => (
-                <span key={index}>
-                  {item}
-                  {index < items.length - 1 ? <span aria-hidden="true"> ·</span> : null}
-                </span>
-              ))}
-          </small>
+                  : "Entries not recorded"
+            }
+            publish={job.publish}
+            updateExisting={job.updateExisting}
+            retry={job.retryOf === null ? null : retriedJob === undefined ? "Retry" : `Retry of ${startedAt(retriedJob.createdAt)}`}
+            settings={job.settings}
+          />
         </div>
-        <div style={{ display: "grid", gap: 4, justifyItems: "end" }}>
-          <OutcomeBar counts={job.counts} total={job.total} width={72} />
-          <small style={mutedStyle}>
-            <UsageTooltip usage={job.usage}>{`${done}/${job.total}${job.listing ? "+" : ""}`}</UsageTooltip>
-          </small>
-        </div>
+        <JobProgress counts={job.counts} done={done} total={job.total} usage={job.usage} more={job.listing} />
       </div>
       {open ? (
         <div id={bodyId} style={bodyStyle}>
@@ -498,50 +457,23 @@ function JobResults({
       ) : (
         <ul style={{ ...listStyle, gap: 10 }}>
           {results.map((row) => (
-            <li key={`${row.entryId}:${row.locale}`} style={{ display: "grid", gap: 2 }}>
-              <div style={{ ...rowStyle, gap: 8 }}>
-                {picking !== undefined && canRetryResult(row) ? (
-                  <Checkbox
-                    aria-label={`Select ${row.title}, ${localeLabel(row.locale)} to retry`}
-                    checked={picking.picked.has(pickKey(row))}
-                    onCheckedChange={(checked) => picking.toggle({ entryId: row.entryId, locale: row.locale }, checked)}
-                  />
-                ) : null}
-                <OutcomeBadge outcome={row.outcome} />
-                <span>{localeLabel(row.locale)}</span>
-                {job.entryCount === 1 ? null : <small style={mutedStyle}>{row.title}</small>}
-                {picking !== undefined && canRetryResult(row) ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Retry ${row.title}, ${localeLabel(row.locale)}`}
-                    onClick={() => picking.retryOne({ entryId: row.entryId, locale: row.locale })}
-                  >
-                    Retry
-                  </Button>
-                ) : null}
-              </div>
-              {row.message === null ? null : <small style={mutedStyle}>{row.message}</small>}
-              {row.translation === null ? (
-                <Link
-                  to="/content/$collection/$id"
-                  params={{ collection: job.collection, id: row.entryId }}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Edit source entry ${row.title}`}
-                >
-                  Edit source
-                  <NewWindowIcon />
-                </Link>
-              ) : (
-                <TranslationLinks
-                  collection={job.collection}
-                  translation={row.translation}
-                  urlContext={urlContext}
-                  label={`${row.title}, ${localeLabel(row.locale)}`}
-                />
-              )}
-            </li>
+            <ResultItem
+              key={`${row.entryId}:${row.locale}`}
+              row={row}
+              sourceId={row.entryId}
+              collection={job.collection}
+              urlContext={urlContext}
+              showTitle={job.entryCount !== 1}
+              pick={
+                picking === undefined || !canRetryResult(row)
+                  ? undefined
+                  : {
+                      checked: picking.picked.has(pickKey(row)),
+                      toggle: (checked) => picking.toggle({ entryId: row.entryId, locale: row.locale }, checked),
+                      retry: () => picking.retryOne({ entryId: row.entryId, locale: row.locale }),
+                    }
+              }
+            />
           ))}
         </ul>
       )}
@@ -614,25 +546,7 @@ function JobEntries({ job }: { job: BatchJobView }): ReactNode {
       ) : (
         <ul style={{ ...listStyle, gap: 4 }}>
           {entries.map((entry) => (
-            <li key={entry.id}>
-              {entry.deleted ? (
-                <span style={mutedStyle}>{entry.title} (deleted)</span>
-              ) : (
-                <span style={{ ...rowStyle, gap: 8 }}>
-                  <Link
-                    to="/content/$collection/$id"
-                    params={{ collection: job.collection, id: entry.id }}
-                    search={entry.locale === null ? {} : { locale: entry.locale }}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {entry.title}
-                    <NewWindowIcon />
-                  </Link>
-                  {entry.slug === null || entry.slug === entry.title ? null : <code style={mutedStyle}>{entry.slug}</code>}
-                </span>
-              )}
-            </li>
+            <EntryItem key={entry.id} collection={job.collection} entry={entry} />
           ))}
         </ul>
       )}
@@ -651,11 +565,6 @@ function jobTitle(job: BatchJobView, label: string): string {
   return `${label} · ${startedAt(job.createdAt)}`;
 }
 
-function startedAt(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
 function loadJobEntries(jobId: string, cursor: string | null): Promise<BatchJobEntriesResponse> {
   const query = new URLSearchParams({ jobId, ...(cursor === null ? {} : { cursor }) });
   return pluginRequest<BatchJobEntriesResponse>(`batch/entries?${query.toString()}`);
@@ -670,14 +579,6 @@ function canRemove(job: BatchJobView): boolean {
   return job.status === "cancelled" || batchJobFinished(job);
 }
 
-const listStyle: CSSProperties = { display: "grid", listStyle: "none", margin: 0, padding: 0 };
 const itemStyle: CSSProperties = { borderBottom: "1px solid var(--color-kumo-line, #ececef)" };
-const headerStyle: CSSProperties = {
-  alignItems: "center",
-  display: "grid",
-  gap: 10,
-  gridTemplateColumns: "auto minmax(0, 1fr) auto",
-  padding: 16,
-};
 // Lines up with the title: padding, the 28px caret button and the gap.
 const bodyStyle: CSSProperties = { ...stackStyle, padding: "0 16px 16px 54px" };
