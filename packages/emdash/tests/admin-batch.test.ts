@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // EmDash's Link needs its router; a plain anchor is enough for static markup.
 vi.mock("@emdash-cms/admin", async (importOriginal) => {
   const { createElement: element } = await import("react");
-  return { ...(await importOriginal<object>()), Link: ({ children }: { children?: ReactNode }) => element("a", null, children) };
+  return {
+    ...(await importOriginal<object>()),
+    Link: ({ children, className, target, rel, "aria-label": label }: Record<string, unknown> & { children?: ReactNode }) =>
+      element("a", { className, target, rel, "aria-label": label }, children),
+  };
 });
 
 import {
@@ -18,6 +22,7 @@ import {
 import { BatchRunPage } from "../src/admin/plugin-page/BatchRunPage.js";
 import { RetryForm } from "../src/admin/plugin-page/tabs/BatchTab/RetryForm.js";
 import { BatchJobs } from "../src/admin/plugin-page/tabs/BatchTab/BatchJobs.js";
+import { EntryItem, JobDetailTabs, ResultItem } from "../src/admin/plugin-page/tabs/BatchTab/JobParts.js";
 import {
   batchRunEndState,
   batchSizeError,
@@ -234,6 +239,67 @@ describe("batch result rows", () => {
 
     expect(render([retry, original])).toContain("Retry of ");
     expect(render([retry])).toContain("<span>Retry</span>");
+  });
+});
+
+describe("shared job parts", () => {
+  const render = (node: ReactNode) => renderToStaticMarkup(node as never);
+  const row = { title: "Hello", locale: "fr", outcome: "failed" as const, message: "Too long", translation: null };
+  const resultItem = (props: Partial<Parameters<typeof ResultItem>[0]> = {}) =>
+    render(createElement(ResultItem, { row, sourceId: "s1", collection: "posts", urlContext: undefined, showTitle: true, ...props }));
+
+  it("keeps result details and actions inside a closed disclosure", () => {
+    const html = resultItem();
+    expect(html).toMatch(/<details>(?!<details)/);
+    expect(html).not.toContain("<details open");
+    const [summary, body] = html.split("</summary>");
+    expect(summary).toContain("Hello");
+    expect(summary).not.toContain("Too long");
+    expect(body).toContain("Too long");
+    expect(body).toContain('aria-label="Edit source entry Hello"');
+    expect(body).toContain('target="_blank"');
+    expect(body).toContain('rel="noopener noreferrer"');
+    expect(body).toContain("Edit source");
+  });
+
+  it("offers selection and retry only when picking", () => {
+    expect(resultItem()).not.toContain("to retry");
+    expect(resultItem()).not.toContain("Retry ");
+    const html = resultItem({ pick: { checked: true, toggle: () => {}, retry: () => {} } });
+    expect(html).toContain("Select Hello, ");
+    expect(html).toContain("to retry");
+    expect(html).toMatch(/<button[^>]*aria-label="Retry Hello, [^"]*"/);
+  });
+
+  it("shows translation links instead of Edit source when a translation exists", () => {
+    const html = resultItem({
+      row: { ...row, outcome: "created", message: null, translation: { id: "t1", locale: "fr", slug: null, published: false } },
+    });
+    expect(html).not.toContain("Edit source");
+    expect(html).toContain('aria-label="Edit Hello, French (fr)"');
+  });
+
+  it("gives an entry an Edit action that names it, and none once it's deleted", () => {
+    const entry = { id: "e1", title: "Hello", slug: "hello", locale: "en" };
+    const live = render(createElement(EntryItem, { collection: "posts", entry }));
+    expect(live).toContain('aria-label="Edit source entry Hello"');
+    expect(live).toContain("<code>hello</code>");
+    const gone = render(createElement(EntryItem, { collection: "posts", entry: { ...entry, deleted: true } }));
+    expect(gone).toContain("(deleted)");
+    expect(gone).not.toContain("Edit");
+    expect(gone).not.toContain("<code>");
+  });
+
+  it("marks only the active detail tab as selected and renders only its content", () => {
+    const tabs = [
+      { value: "entries" as const, label: "Entries (2)" },
+      { value: "results" as const, label: "Results (1)" },
+    ];
+    const html = render(createElement(JobDetailTabs, { tabs, active: "results", onChange: () => {}, children: "RESULT BODY" }));
+    expect(html).toContain('aria-label="Batch job details"');
+    expect(html).toMatch(/role="tab"[^>]*aria-selected="true"[^>]*>Results \(1\)/);
+    expect(html).toMatch(/role="tab"[^>]*aria-selected="false"[^>]*>Entries \(2\)/);
+    expect(html.match(/RESULT BODY/g)).toHaveLength(1);
   });
 });
 

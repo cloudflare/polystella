@@ -1,4 +1,4 @@
-import { Badge, Button, LayerCard, Tabs } from "@cloudflare/kumo";
+import { Badge, Button, LayerCard } from "@cloudflare/kumo";
 import { CaretDownIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
@@ -16,7 +16,17 @@ import { mutedStyle, rowStyle, stackStyle } from "../../../styles.js";
 import { ErrorMessage } from "../../../components/ErrorMessage/ErrorMessage.js";
 import { batchJobDone, batchJobFinished, canRetryResult, type PublicUrlContext } from "./helpers.js";
 import { OutcomeCounts, visuallyHiddenStyle } from "./Outcome.js";
-import { EntryItem, JobMeta, JobProgress, jobHeaderStyle, listStyle, ResultItem, startedAt } from "./JobParts.js";
+import {
+  type DetailTab,
+  EntryItem,
+  JobDetailTabs,
+  JobMeta,
+  JobProgress,
+  jobHeaderStyle,
+  listStyle,
+  ResultItem,
+  startedAt,
+} from "./JobParts.js";
 import { RetryForm } from "./RetryForm.js";
 
 type JobAction = "cancel" | "retry" | "delete";
@@ -349,9 +359,6 @@ function StatusBadge({ job, done }: { job: BatchJobView; done: number }): ReactN
   );
 }
 
-type JobTab = "entries" | "results" | "failures";
-const TAB_NAMES: Record<JobTab, string> = { entries: "Entries", results: "Results", failures: "Failures" };
-
 function JobTabs({
   job,
   done,
@@ -363,32 +370,24 @@ function JobTabs({
   urlContext: PublicUrlContext | undefined;
   picking: RowPicking | undefined;
 }): ReactNode {
-  const tabs: Array<{ value: JobTab; label: string }> = [
+  const tabs: Array<{ value: DetailTab; label: string }> = [
     ...(typeof job.entryCount === "number" ? [{ value: "entries" as const, label: `Entries (${job.entryCount})` }] : []),
     ...(done === 0 ? [] : [{ value: "results" as const, label: `Results (${done})` }]),
     ...(job.counts.failed === 0 ? [] : [{ value: "failures" as const, label: `Failures (${job.counts.failed})` }]),
   ];
-  const [chosen, setChosen] = useState<JobTab | null>(null);
+  const [chosen, setChosen] = useState<DetailTab | null>(null);
   const active = tabs.find((tab) => tab.value === chosen)?.value ?? tabs[0]?.value;
   if (active === undefined) return null;
   return (
-    <div style={stackStyle}>
-      <Tabs
-        variant="underline"
-        tabs={tabs}
-        value={active}
-        onValueChange={(value) => {
-          if (value === "entries" || value === "results" || value === "failures") setChosen(value);
-        }}
-      />
-      <div role="tabpanel" aria-label={TAB_NAMES[active]}>
-        {active === "entries" ? <JobEntries job={job} /> : null}
-        {active === "results" ? <JobResults job={job} progress={done} urlContext={urlContext} picking={picking} /> : null}
-        {active === "failures" ? (
-          <JobResults job={job} progress={job.counts.failed} urlContext={urlContext} picking={picking} outcome="failed" />
-        ) : null}
-      </div>
-    </div>
+    <JobDetailTabs tabs={tabs} active={active} onChange={setChosen}>
+      {active === "entries" ? (
+        <JobEntries job={job} />
+      ) : active === "results" ? (
+        <JobResults job={job} progress={done} urlContext={urlContext} picking={picking} />
+      ) : (
+        <JobResults job={job} progress={job.counts.failed} urlContext={urlContext} picking={picking} outcome="failed" />
+      )}
+    </JobDetailTabs>
   );
 }
 
@@ -455,7 +454,7 @@ function JobResults({
       {results === null ? (
         <span style={mutedStyle}>Loading results...</span>
       ) : (
-        <ul style={{ ...listStyle, gap: 10 }}>
+        <ul style={listStyle}>
           {results.map((row) => (
             <ResultItem
               key={`${row.entryId}:${row.locale}`}
@@ -544,7 +543,7 @@ function JobEntries({ job }: { job: BatchJobView }): ReactNode {
       {entries === null ? (
         <span style={mutedStyle}>Loading entries...</span>
       ) : (
-        <ul style={{ ...listStyle, gap: 4 }}>
+        <ul style={listStyle}>
           {entries.map((entry) => (
             <EntryItem key={entry.id} collection={job.collection} entry={entry} />
           ))}
