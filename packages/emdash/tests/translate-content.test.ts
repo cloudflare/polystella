@@ -32,9 +32,22 @@ describe("samePageLinksNotice", () => {
       { _type: "faq", _key: "f", answer: "See [setup](#setup) and [docs](https://example.com/#x)." },
     ];
     expect(samePageLinksNotice({ title: "No links", body })).toBe(
-      "Review 2 same-page links (#…) by hand: if a link points at a heading, the translated heading may have a different anchor.",
+      "Review 2 same-page links (#getting-started, #setup) by hand: if a link points at a heading, the translated heading may have a different anchor.",
     );
     expect(samePageLinksNotice({ title: "Plain", body: [{ _type: "block", markDefs: [{ href: "/a" }] }] })).toBeNull();
+  });
+
+  it("counts a Markdown link and a link annotation to the same anchor separately but lists it once", () => {
+    const body = [
+      { _type: "block", markDefs: [{ _type: "link", _key: "l", href: "#a" }], children: [] },
+      { _type: "faq", answer: "See [a](#a)." },
+    ];
+    expect(samePageLinksNotice({ body })).toMatch(/^Review 2 same-page links \(#a\) by hand/);
+  });
+
+  it("lists each link once, five at most, and still counts every link", () => {
+    const links = ["#a", "#b", "#a", "#c", "#d", "#e", "#f", "#g"].map((href) => ({ href }));
+    expect(samePageLinksNotice(links)).toMatch(/^Review 8 same-page links \(#a, #b, #c, #d, #e and 2 more\) by hand/);
   });
 });
 

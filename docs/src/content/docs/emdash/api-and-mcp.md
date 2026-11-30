@@ -33,18 +33,19 @@ EmDash hides the tools again whenever their definitions change, so enable them
 again after upgrading PolyStella. Call `tools/list` for the exact schemas.
 Names are prefixed `polystella__`.
 
-| Tool                            | What it does                                                                                      |
-| ------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `batch_jobs`                    | The ten most recent batch jobs with status, counts and token cost.                                |
-| `batch_results`                 | One page of a job's per-entry results, optionally only one outcome.                               |
-| `batch_start`                   | Queue a job that **creates missing translations as drafts**. Nothing is published or overwritten. |
-| `batch_start_publish_or_update` | Like `batch_start`, plus `publish` and `updateExisting`. Marked destructive; see below.           |
-| `batch_cancel`                  | Cancel a running job. Saved translations stay.                                                    |
-| `batch_retry`                   | Start a new job for the failed or never-run rows of a job.                                        |
-| `catalog_status`                | A locale's UI strings against the source, with overrides and missing keys.                        |
-| `catalog_export`                | The deterministic catalog JSON to commit to the repository.                                       |
-| `collection_policy`             | Whether a collection is enabled, its fields and target locales.                                   |
-| `translate_text`                | Translate free text with the site's glossary. Saves nothing.                                      |
+| Tool                            | What it does                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `batch_jobs`                    | The ten most recent batch jobs with status, counts and token cost.                                                                    |
+| `batch_results`                 | One page of a job's per-entry results, optionally only one outcome.                                                                   |
+| `batch_check`                   | Before a job, check up to 50 source entries without calling the model: unknown ids, block types copied untranslated, same-page links. |
+| `batch_start`                   | Queue a job that **creates missing translations as drafts**. Nothing is published or overwritten.                                     |
+| `batch_start_publish_or_update` | Like `batch_start`, plus `publish` and `updateExisting`. Marked destructive; see below.                                               |
+| `batch_cancel`                  | Cancel a running job. Saved translations stay. A finished or cancelled job is refused.                                                |
+| `batch_retry`                   | Start a new job for the failed or never-run rows of a job.                                                                            |
+| `catalog_status`                | One page of a locale's UI strings, filtered to untranslated or overridden keys or one group, with counts.                             |
+| `catalog_export`                | The deterministic catalog JSON to commit to the repository.                                                                           |
+| `collection_policy`             | Whether a collection is enabled, its fields and target locales.                                                                       |
+| `translate_text`                | Translate free text with the site's glossary. Saves nothing.                                                                          |
 
 The agent cannot change settings, collection policy, models, providers or
 locales. Those stay with administrators and deployment configuration. Batch

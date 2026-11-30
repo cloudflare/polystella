@@ -1,5 +1,13 @@
 import { PluginRouteError, type PluginRoute, type RouteContext } from "emdash";
+import type { z } from "zod";
 
+import {
+  CATALOG_STATUS_FILTERS,
+  CATALOG_STATUS_PAGE_SIZE,
+  MAX_CATALOG_STATUS_PAGE_SIZE,
+  outputs,
+  type CatalogStatusFilter,
+} from "../../operations.js";
 import { readBatchJob } from "../batch.js";
 import type { PolystellaEmdashOptions } from "../options.js";
 import { effectiveModelChoice, enabledCollectionPolicy, storedTranslationSettings } from "../settings-storage.js";
@@ -60,6 +68,41 @@ export function createAgentRoutes(base: Record<string, PluginRoute>, options: Po
         return delegate("batch/retry", ctx, { jobId });
       },
     },
+    // The full catalog can be thousands of keys, too large for a tool result, so agents get filtered pages.
+    "agent/catalog-status": {
+      permission: "plugins:manage",
+      methods: ["POST"],
+      async handler(ctx) {
+        const input = readRecord(ctx.input, "request body");
+        const locale = readLocale(input.locale, "locale");
+        const only = input.only === undefined ? undefined : readCatalogFilter(input.only);
+        const group = input.group === undefined ? undefined : readString(input.group, "group");
+        const cursor = input.cursor === undefined ? undefined : readString(input.cursor, "cursor");
+        const limit = input.limit === undefined ? CATALOG_STATUS_PAGE_SIZE : readCatalogLimit(input.limit);
+        const view = outputs.catalog.parse(await delegate("catalog", ctx, { locale }));
+        const matches = (entry: CatalogEntry) =>
+          (group === undefined || entry.key.split(".", 1)[0] === group) &&
+          (only === undefined || (only === "untranslated" ? isUntranslated(entry) : entry.override !== null));
+        const matching = view.entries.filter(matches);
+        const after = cursor === undefined ? 0 : matching.findIndex((entry) => entry.key > cursor);
+        const start = after === -1 ? matching.length : after;
+        const entries = matching.slice(start, start + limit);
+        return {
+          defaultLocale: view.defaultLocale,
+          locale: view.locale,
+          messageSyntax: view.messageSyntax,
+          groups: view.groups,
+          counts: {
+            keys: view.entries.length,
+            untranslated: view.entries.filter(isUntranslated).length,
+            overridden: view.entries.filter((entry) => entry.override !== null).length,
+            matching: matching.length,
+          },
+          entries,
+          nextCursor: start + limit < matching.length ? (entries.at(-1)?.key ?? null) : null,
+        } satisfies z.output<typeof outputs.catalogStatus>;
+      },
+    },
     "agent/translate-text": {
       permission: "plugins:manage",
       methods: ["POST"],
@@ -81,6 +124,26 @@ export function createAgentRoutes(base: Record<string, PluginRoute>, options: Po
       },
     },
   };
+}
+
+type CatalogEntry = z.output<typeof outputs.catalog>["entries"][number];
+
+/** A key with source text but no deployed text and no override. An empty source marks an intentionally blank label. */
+function isUntranslated(entry: CatalogEntry): boolean {
+  return entry.source !== null && entry.source !== "" && (entry.deployed ?? "") === "" && entry.override === null;
+}
+
+function readCatalogFilter(value: unknown): CatalogStatusFilter {
+  const filter = CATALOG_STATUS_FILTERS.find((candidate) => candidate === value);
+  if (filter === undefined) throw PluginRouteError.badRequest(`only must be one of ${CATALOG_STATUS_FILTERS.join(", ")}`);
+  return filter;
+}
+
+function readCatalogLimit(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > MAX_CATALOG_STATUS_PAGE_SIZE) {
+    throw PluginRouteError.badRequest(`limit must be an integer from 1 to ${MAX_CATALOG_STATUS_PAGE_SIZE}`);
+  }
+  return value;
 }
 
 /** Only these keys reach `batch/start`, so an agent can't pass job settings such as a model. */
@@ -119,7 +182,9 @@ async function planConfirmation(userId: string | null, request: AgentBatchReques
 }
 
 function describePlan({ collection, locales, entryIds, publish, updateExisting }: AgentBatchRequest): string {
-  const scope = entryIds === undefined ? `every entry of "${collection}"` : `${entryIds.length} selected entries of "${collection}"`;
+  const count = entryIds === undefined ? 0 : new Set(entryIds).size;
+  const scope =
+    entryIds === undefined ? `every entry of "${collection}"` : `${count} selected ${count === 1 ? "entry" : "entries"} of "${collection}"`;
   return [
     `Translate ${scope} into ${[...new Set(locales)].join(", ")}.`,
     updateExisting ? "Existing translations are retranslated and their text replaced." : "Existing translations are skipped.",

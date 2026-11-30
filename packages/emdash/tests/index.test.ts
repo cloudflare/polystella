@@ -84,6 +84,7 @@ describe("polystellaEmdash", () => {
       "translation-sandbox",
       "batch/jobs",
       "batch/start",
+      "batch/check",
       "batch/cancel",
       "batch/retry",
       "batch/delete",
@@ -95,12 +96,14 @@ describe("polystellaEmdash", () => {
       "overrides",
       "agent/batch-start",
       "agent/batch-retry",
+      "agent/catalog-status",
       "agent/translate-text",
       "openapi",
     ]);
     expect(Object.keys(plugin.mcp?.tools ?? {})).toEqual([
       "batch_jobs",
       "batch_results",
+      "batch_check",
       "batch_start",
       "batch_start_publish_or_update",
       "batch_cancel",

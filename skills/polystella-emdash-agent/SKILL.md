@@ -60,13 +60,14 @@ Names are prefixed `polystella__`. Inputs are strict: unknown keys are rejected.
 | Tool                            | Input                                             | Use it to                                                  |
 | :------------------------------ | :------------------------------------------------ | :--------------------------------------------------------- |
 | `collection_policy`             | `collection`                                      | Check a collection is enabled; get its fields and locales. |
+| `batch_check`                   | `collection`, `entryIds[]` (50 at most)           | Before a job: bad ids, untranslated blocks, `#…` links.    |
 | `batch_start`                   | `collection`, `locales[]`, `entryIds[]?`          | Create **missing** translations as **drafts**.             |
 | `batch_start_publish_or_update` | same + `publish?`, `updateExisting?`, `confirm?`  | Publish and/or replace. Destructive; see below.            |
 | `batch_jobs`                    | —                                                 | The ten latest jobs: `status`, `counts`, `usage`.          |
 | `batch_results`                 | `jobId`, `outcome?`, `cursor?`                    | Per-entry rows of one job, paged by `nextCursor`.          |
-| `batch_cancel`                  | `jobId`                                           | Stop a running job. Saved translations stay.               |
+| `batch_cancel`                  | `jobId`                                           | Stop a running job. Saved translations stay. 409 if done.  |
 | `batch_retry`                   | `jobId`                                           | New job for the failed or never-run rows of a stopped job. |
-| `catalog_status`                | `locale?`                                         | UI strings: source, deployed, override, missing.           |
+| `catalog_status`                | `locale`, `only?`, `group?`, `limit?`, `cursor?`  | One page of UI strings, with untranslated/override counts. |
 | `catalog_export`                | `locale`                                          | The catalog JSON file to commit.                           |
 | `translate_text`                | `text`, `targetLocale`, `model?`, `instructions?` | Try a translation. Nothing is saved.                       |
 
@@ -81,17 +82,21 @@ that, tell them where to do it in the admin.
 1. `collection_policy {collection}`. If `enabled` is false, stop: an
    administrator must enable it under Collections. Use `targetLocales[].code`
    for the locales.
-2. Tell the user it spends model tokens, then `batch_start {collection, locales}`.
+2. Optional, when you have `entryIds`: `batch_check {collection, entryIds}`.
+   It calls no model. Report any `problem` (unknown id, not a source entry),
+   `unlistedBlockTypes` (copied untranslated) and `notice` (same-page links
+   to review after translating) before going on.
+3. Tell the user it spends model tokens, then `batch_start {collection, locales}`.
    Add `entryIds` to limit it to some entries. `entryIds × locales` may be at
    most 5,000.
-3. The reply is `{started: true, job}`. Keep `job.id`.
-4. Poll `batch_jobs` until that job's `status` is `finished` or `cancelled`.
+4. The reply is `{started: true, job}`. Keep `job.id`.
+5. Poll `batch_jobs` until that job's `status` is `finished` or `cancelled`.
    Wait at least 10 seconds between polls; big collections take minutes.
-5. Report `counts` (`created`, `updated`, `skipped`, `failed`) and
+6. Report `counts` (`created`, `updated`, `skipped`, `failed`) and
    `usage.estimatedCostUsd` when present. If `truncated` is true, the job
    stopped at 5,000 translations: run `batch_start` again, and the done ones
    are skipped.
-6. If `failed > 0`: `batch_results {jobId, outcome: "failed"}` for the
+7. If `failed > 0`: `batch_results {jobId, outcome: "failed"}` for the
    `message` of each row, then `batch_retry {jobId}` once the cause is fixed.
 
 Existing translations are **skipped**, not replaced. That's the safe default.
@@ -124,8 +129,10 @@ Rules:
 
 Catalogs live in Git; the site's overrides are edits waiting to be committed.
 
-1. `catalog_status {locale}` to see what differs: entries with `override`
-   set, or with `state: "missing"`.
+1. `catalog_status {locale, only: "overridden"}` to see what differs:
+   entries with `override` set, or with `state: "missing"`. Use
+   `only: "untranslated"` for keys with no translation yet. Follow
+   `nextCursor` while it isn't `null`; `counts` covers every page.
 2. `catalog_export {locale}` returns `{filePath, filename, json}`.
 3. Write `json` **byte for byte** to `filePath` in the repository. Don't
    reformat it; it's already deterministic.
@@ -151,12 +158,15 @@ EmDash's envelope: `{ "success": true, "data": … }` or
 | `batch/jobs`          | `batch_jobs`        |
 | `batch/results`       | `batch_results`     |
 | `batch/start`         | `batch_start*`      |
+| `batch/check`         | `batch_check`       |
 | `batch/cancel`        | `batch_cancel`      |
 | `batch/retry`         | `batch_retry`       |
-| `catalog`             | `catalog_status`    |
+| `catalog`             | `catalog_status`¹   |
 | `catalog/export`      | `catalog_export`    |
 | `policy`              | `collection_policy` |
 | `translation-sandbox` | `translate_text`    |
+
+¹ `catalog` returns every key at once; `catalog_status` filters and pages it.
 
 **REST is admin-equivalent.** `batch/start` takes `publish`, `updateExisting`
 and job `settings` directly, with no switch or confirmation. A script holding
@@ -196,8 +206,8 @@ MCP errors arrive as `isError: true` with text `[CODE] message`.
 | `INSUFFICIENT_PERMISSIONS`            | The token's user has too low a role                                       | Ask the user to use an Administrator's token. Don't retry.   |
 | `BAD_REQUEST` 400 `batchQueueBinding` | The site has no batch queue configured                                    | Batch jobs can't run here. Tell the user; don't retry.       |
 | `BAD_REQUEST` 400                     | Wrong locale, empty collection, over 5,000 translations, nothing to retry | Fix the arguments.                                           |
-| `CONFLICT` 409                        | The job is still running, or it changed while you acted                   | Wait or `batch_cancel` first, then retry.                    |
-| `NOT_FOUND` 404                       | Unknown `jobId`                                                           | Get ids from `batch_jobs`.                                   |
+| `CONFLICT` 409                        | The job is still running, already stopped, or it changed while you acted  | Read the message: wait, `batch_cancel` first, or do nothing. |
+| `NOT_FOUND` 404                       | Unknown `jobId`, collection or locale                                     | Get ids from `batch_jobs`, slugs from the user.              |
 | 401                                   | Bad or expired token                                                      | Ask the user for a new token.                                |
 | No `polystella__*` tools              | Tools not enabled, or re-enable needed after an upgrade                   | Ask an administrator to enable them (Setup step 2).          |
 

@@ -700,14 +700,8 @@ describe("EmDash plugin routes", () => {
       translateSeoWhenPublished: false,
       localeTags: {},
     });
-    await expect(route(routes, "policy").handler(context({ collection: "toString" }, "GET", kv, storage))).resolves.toEqual({
-      enabled: false,
-      sourceLocale: null,
-      targetLocales: [],
-      fields: [],
-      subFields: {},
-      translateSeoWhenPublished: false,
-      localeTags: {},
+    await expect(route(routes, "policy").handler(context({ collection: "toString" }, "GET", kv, storage))).rejects.toMatchObject({
+      status: 404,
     });
     await expect(
       route(routes, "settings/collections").handler(
@@ -1826,6 +1820,7 @@ describe("EmDash plugin routes", () => {
       "translation-sandbox": ["POST"],
       "batch/jobs": ["GET", "POST"],
       "batch/start": ["POST"],
+      "batch/check": ["POST"],
       "batch/cancel": ["POST"],
       "batch/retry": ["POST"],
       "batch/delete": ["POST"],
@@ -1837,6 +1832,7 @@ describe("EmDash plugin routes", () => {
       overrides: ["GET"],
       "agent/batch-start": ["POST"],
       "agent/batch-retry": ["POST"],
+      "agent/catalog-status": ["POST"],
       "agent/translate-text": ["POST"],
       openapi: ["GET"],
     });
@@ -2938,6 +2934,89 @@ describe("EmDash batch queue routes", () => {
       status: 400,
     });
     expect(modelCalls).toBe(0);
+  });
+
+  it("checks a batch's source entries with the job's fields, reporting unknown and non-source ids", async () => {
+    const { kv, call } = batchSetup();
+    await enablePosts(kv);
+    const link = { _type: "block", _key: "p", markDefs: [{ _type: "link", _key: "l", href: "#intro" }], children: [] };
+    const entries = (routeContext: RouteContext) => {
+      sourceEntry(routeContext);
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      const get = content.get;
+      content.get = async (collection, id) => {
+        if (id === "missing") return null;
+        const item = await get(collection, id);
+        if (item === null) return null;
+        if (id === "empty") return { ...item, data: { sku: "A-1" } };
+        return id === "fr" ? { ...item, locale: "fr-FR" } : { ...item, data: { ...item.data, body: [link] } };
+      };
+    };
+
+    const ids = ["a", "missing", "fr", "empty", "a"];
+    await expect(call("batch/check", { collection: "posts", entryIds: ids }, "POST", entries)).resolves.toEqual({
+      entries: [
+        { entryId: "a", problem: null, unlistedBlockTypes: [], notice: expect.stringMatching(/^Review 1 same-page link \(#intro\)/) },
+        { entryId: "missing", problem: "No entry with this id exists in the collection.", unlistedBlockTypes: [], notice: null },
+        { entryId: "fr", problem: "The entry is not in the source locale.", unlistedBlockTypes: [], notice: null },
+        { entryId: "empty", problem: "selected fields have no saved values", unlistedBlockTypes: [], notice: null },
+      ],
+    });
+    await expect(call("batch/check", { collection: "posts", entryIds: ["x".repeat(129)] })).rejects.toMatchObject({ status: 400 });
+    const tooMany = Array.from({ length: 51 }, (_, index) => `e${index}`);
+    await expect(call("batch/check", { collection: "posts", entryIds: tooMany })).rejects.toMatchObject({ status: 400 });
+    await expect(call("batch/check", { collection: "pages", entryIds: ["a"] })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("reports an entry the plan cannot read as a problem instead of failing the check", async () => {
+    const { kv, call } = batchSetup();
+    await enablePosts(kv);
+    const broken = (routeContext: RouteContext) => {
+      sourceEntry(routeContext);
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      const get = content.get;
+      content.get = async (collection, id) => {
+        const item = await get(collection, id);
+        return item === null ? null : { ...item, data: { ...item.data, body: 42 } };
+      };
+    };
+    await expect(call("batch/check", { collection: "posts", entryIds: ["a"] }, "POST", broken)).resolves.toEqual({
+      entries: [{ entryId: "a", problem: 'field "body" is not supported for translation', unlistedBlockTypes: [], notice: null }],
+    });
+  });
+
+  it("refuses to cancel a job that already finished or was cancelled", async () => {
+    const { kv, call } = batchSetup();
+    await enablePosts(kv);
+    const finished = (await call("batch/start", { collection: "posts", locales: ["fr-FR"], entryIds: ["a"] })) as BatchJobView;
+    await call("batch/record", { jobId: finished.id, entryId: "a", locale: "fr-FR", outcome: "created", message: null });
+    await expect(call("batch/cancel", { jobId: finished.id })).rejects.toMatchObject({ status: 409 });
+    const listed = (await call("batch/jobs", {}, "GET")) as BatchJobsResponse;
+    expect(listed.jobs.find(({ id }) => id === finished.id)?.status).toBe("finished");
+
+    const running = (await call("batch/start", { collection: "posts", locales: ["fr-FR"], entryIds: ["b"] })) as BatchJobView;
+    await expect(call("batch/cancel", { jobId: running.id })).resolves.toMatchObject({ status: "cancelled" });
+    await expect(call("batch/cancel", { jobId: running.id })).rejects.toMatchObject({ status: 409 });
+    await expect(call("batch/cancel", { jobId: "nope" })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("fails a row whose entry id doesn't exist with a message that says so", async () => {
+    const { kv, call, batch } = batchSetup();
+    await enablePosts(kv);
+    const job = (await call("batch/start", { collection: "posts", locales: ["fr-FR"], entryIds: ["made-up"] })) as BatchJobView;
+    await call("batch/translate", { jobId: job.id, entryId: "made-up", locale: "fr-FR" }, "POST", (routeContext) => {
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      content.getTranslations = async (collection, id) => {
+        throw new Error(`Content not found: ${collection}/${id}`);
+      };
+    });
+    const rows = await batch.results.query({ where: { jobId: job.id } });
+    expect(rows.items.map(({ data }) => data)).toEqual([
+      expect.objectContaining({ outcome: "failed", message: "No entry with this id exists in the collection." }),
+    ]);
   });
 
   it("checks from the source sibling of a target-locale entry, counts markdown links, and keeps translate-content's SEO rules", async () => {

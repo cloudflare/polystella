@@ -1,5 +1,6 @@
 import {
   POLYSTELLA_API_BASE,
+  type BatchCheckResponse,
   type BatchJobResultsResponse,
   type BatchJobsResponse,
   type BatchJobView,
@@ -8,7 +9,7 @@ import {
   type CollectionPolicyResponse,
   type TranslationSandboxResponse,
 } from "./contracts.js";
-import type { BatchResultsInput, BatchRetryInput, BatchStartInput, CatalogInput, SandboxInput } from "./operations.js";
+import type { BatchCheckInput, BatchResultsInput, BatchRetryInput, BatchStartInput, CatalogInput, SandboxInput } from "./operations.js";
 
 export interface PolystellaClientOptions {
   /** The site's origin, such as https://example.com. */
@@ -56,6 +57,7 @@ export function createPolystellaClient({ baseUrl, token, fetch: fetchImpl = fetc
     listBatchResults: (input: BatchResultsInput, options?: PolystellaCallOptions) =>
       call<BatchJobResultsResponse>("batch/results", input, options),
     startBatchJob: (input: BatchStartInput, options?: PolystellaCallOptions) => call<BatchJobView>("batch/start", input, options),
+    checkBatchEntries: (input: BatchCheckInput, options?: PolystellaCallOptions) => call<BatchCheckResponse>("batch/check", input, options),
     cancelBatchJob: (jobId: string, options?: PolystellaCallOptions) => call<BatchJobView>("batch/cancel", { jobId }, options),
     retryBatchJob: (input: BatchRetryInput, options?: PolystellaCallOptions) => call<BatchJobView>("batch/retry", input, options),
     getCatalog: (input: CatalogInput = {}, options?: PolystellaCallOptions) => call<CatalogViewResponse>("catalog", input, options),

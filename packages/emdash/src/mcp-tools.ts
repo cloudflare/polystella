@@ -37,6 +37,13 @@ export const MCP_TOOLS = {
     input: z.strictObject(inputs.batchResults.shape),
     output: outputs.batchResults,
   },
+  batch_check: {
+    description:
+      "Before a batch job, check up to 50 source entries without calling the model: ids the job would fail, custom block types it would copy untranslated, and same-page links (#…) to review by hand afterwards.",
+    route: "batch/check",
+    input: z.strictObject(inputs.batchCheck.shape),
+    output: outputs.batchCheck,
+  },
   batch_start: {
     description:
       "Queue a job that creates the missing translations of a collection as drafts, for the given locales. Existing translations are skipped and nothing is published. It spends model tokens; follow it with batch_jobs and batch_results.",
@@ -53,7 +60,7 @@ export const MCP_TOOLS = {
     destructive: true,
   },
   batch_cancel: {
-    description: "Cancel a running batch job. Translations it already saved stay.",
+    description: "Cancel a running batch job. Translations it already saved stay. A finished or cancelled job is refused with a conflict.",
     route: "batch/cancel",
     input: z.strictObject(inputs.batchJob.shape),
     output: outputs.batchJob,
@@ -65,10 +72,11 @@ export const MCP_TOOLS = {
     output: outputs.batchJob,
   },
   catalog_status: {
-    description: "Show a locale's UI-string catalog: source text, deployed text, any override, and which keys are missing.",
-    route: "catalog",
-    input: z.strictObject(inputs.catalog.shape),
-    output: outputs.catalog,
+    description:
+      "Show one page of a locale's UI-string catalog: source text, deployed text and any override per key, with counts of untranslated and overridden keys. Filter with only and group; follow nextCursor for more.",
+    route: "agent/catalog-status",
+    input: z.strictObject(inputs.catalogStatus.shape),
+    output: outputs.catalogStatus,
   },
   catalog_export: {
     description: "Export a locale's catalog, with enabled overrides applied, as the JSON file to commit to the repository.",
