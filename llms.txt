@@ -18,6 +18,7 @@ The package is dual-audience:
 - [ARCHITECTURE.md](ARCHITECTURE.md): system design, hard invariants, domain glossary, per-subsystem reference. Stable slug anchors; safe to cross-reference.
 - [skills/polystella-consumer/SKILL.md](skills/polystella-consumer/SKILL.md): for agents integrating PolyStella into a downstream Astro project — install, four-file setup, common pitfalls, debug flow.
 - [skills/polystella-contributor/SKILL.md](skills/polystella-contributor/SKILL.md): step-by-step recipes for contributor tasks — add an adapter, add a CLI subcommand, add a translation provider, change the cache contract, debug a regression.
+- [skills/polystella-emdash-agent/SKILL.md](skills/polystella-emdash-agent/SKILL.md): for agents driving PolyStella on a running EmDash site — MCP tools, the publish/replace confirmation, batch-job polling, catalog export, REST client and OpenAPI. Also shipped in `@cloudflare/polystella-emdash` at `dist/skills/`.
 
 ## User-facing docs
 
@@ -36,4 +37,4 @@ The package is dual-audience:
 
 ## Optional
 
-- [llms-full.txt](llms-full.txt): full concatenation of AGENTS.md, PACKAGE_ARCHITECTURE.md, ARCHITECTURE.md, and both skill files for retrieval-time loading by external agents.
+- [llms-full.txt](llms-full.txt): full concatenation of AGENTS.md, PACKAGE_ARCHITECTURE.md, ARCHITECTURE.md, and the skill files for retrieval-time loading by external agents.

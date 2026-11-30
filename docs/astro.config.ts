@@ -67,7 +67,15 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: "EmDash plugin",
-        items: ["emdash", "emdash/configuration", "emdash/admin-ui", "emdash/catalog-overrides", "emdash/astro-integration", "emdash/cli"],
+        items: [
+          "emdash",
+          "emdash/configuration",
+          "emdash/admin-ui",
+          "emdash/catalog-overrides",
+          "emdash/astro-integration",
+          "emdash/api-and-mcp",
+          "emdash/cli",
+        ],
       },
       { label: "Cookbook", autogenerate: { directory: "cookbook" } },
       {

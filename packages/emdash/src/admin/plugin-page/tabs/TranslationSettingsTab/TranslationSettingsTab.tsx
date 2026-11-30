@@ -185,6 +185,34 @@ export function TranslationSettingsTab(): ReactNode {
                   setSettings((current) => (current === null ? null : { ...current, translateSeoWhenPublished }))
                 }
               />
+              <Switch
+                aria-label="Let agents publish translations"
+                label={
+                  <InfoLabel
+                    label="Let agents publish translations"
+                    info="Applies to the MCP tools and API agents use to start batch translation jobs. Off: agents can't start a job that publishes. On: they can, and published translations go live without review."
+                  />
+                }
+                checked={settings.agentsMayPublish}
+                disabled={working}
+                onCheckedChange={(agentsMayPublish) =>
+                  setSettings((current) => (current === null ? null : { ...current, agentsMayPublish }))
+                }
+              />
+              <Switch
+                aria-label="Let agents update existing translations"
+                label={
+                  <InfoLabel
+                    label="Let agents update existing translations"
+                    info="Applies to the MCP tools and API agents use to start batch translation jobs. Off: agents can't start a job that retranslates. On: they can, and the new translation replaces the existing translation text."
+                  />
+                }
+                checked={settings.agentsMayUpdateExisting}
+                disabled={working}
+                onCheckedChange={(agentsMayUpdateExisting) =>
+                  setSettings((current) => (current === null ? null : { ...current, agentsMayUpdateExisting }))
+                }
+              />
             </div>
           </LayerCard>
           <LayerCard style={cardStyle}>
@@ -416,6 +444,8 @@ export async function saveTranslationSettings(settings: TranslationSettingsRespo
       maxTokens: settings.maxTokens,
       clearAiFlagOnEdit: settings.clearAiFlagOnEdit,
       translateSeoWhenPublished: settings.translateSeoWhenPublished,
+      agentsMayPublish: settings.agentsMayPublish,
+      agentsMayUpdateExisting: settings.agentsMayUpdateExisting,
       model: settings.model,
       reasoning: settings.reasoning,
       locales: Object.fromEntries(

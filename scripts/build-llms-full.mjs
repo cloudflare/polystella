@@ -3,7 +3,7 @@
  * Regenerate `llms-full.txt` from the canonical agent docs.
  *
  * `llms-full.txt` is a single-file concatenation of AGENTS.md,
- * PACKAGE_ARCHITECTURE.md, ARCHITECTURE.md, and the two SKILL.md files. External retrieval-
+ * PACKAGE_ARCHITECTURE.md, ARCHITECTURE.md, and the SKILL.md files. External retrieval-
  * based agents (per https://llmstxt.org/) can fetch this one file
  * to load the full agent context without crawling the repo.
  *
@@ -29,6 +29,7 @@ const SOURCES = [
   "ARCHITECTURE.md",
   "skills/polystella-consumer/SKILL.md",
   "skills/polystella-contributor/SKILL.md",
+  "skills/polystella-emdash-agent/SKILL.md",
 ];
 
 const HEADER = `# PolyStella — full agent context

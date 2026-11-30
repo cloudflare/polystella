@@ -38,6 +38,10 @@
       "types": "./dist/admin.d.ts",
       "default": "./dist/admin.js"
     },
+    "./api": {
+      "types": "./dist/api.d.ts",
+      "default": "./dist/api.js"
+    },
     "./astro": {
       "types": "./dist/astro.d.ts",
       "default": "./dist/astro.js"
@@ -53,6 +57,11 @@
       "types": "./dist/content.d.ts",
       "default": "./dist/content.js"
     },
+    "./openapi": {
+      "types": "./dist/openapi.d.ts",
+      "default": "./dist/openapi.js"
+    },
+    "./openapi.json": "./dist/openapi.json",
     "./queue": {
       "types": "./dist/queue.d.ts",
       "default": "./dist/queue.js"
@@ -69,17 +78,18 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\""
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\" && node scripts/write-openapi.mjs && node -e \"require('node:fs').cpSync('../../skills/polystella-emdash-agent', 'dist/skills/polystella-emdash-agent', { recursive: true })\""
   },
   "dependencies": {
     "@cloudflare/polystella-core": "workspace:^",
-    "@phosphor-icons/react": "^2.1.10"
+    "@phosphor-icons/react": "^2.1.10",
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "@cloudflare/kumo": "^2.6.0",
-    "@emdash-cms/admin": "^1.3.1",
+    "@emdash-cms/admin": "^1.6.0",
     "astro": "^7.0.10",
-    "emdash": "^1.3.1",
+    "emdash": "^1.6.0",
     "react": "^18.0.0 || ^19.0.0",
     "react-dom": "^18.0.0 || ^19.0.0"
   },

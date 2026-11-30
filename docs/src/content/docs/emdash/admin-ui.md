@@ -302,7 +302,7 @@ The private route rereads the source values through its `content:read`
 capability, so the browser never supplies the values being
 translated.
 
-On EmDash 1.6 and later, the panel puts the translation into the open
+The panel puts the translation into the open
 form without saving, and keeps your other unsaved changes. The panel
 asks you to review it before saving; EmDash's autosave may save it
 within seconds.
@@ -362,12 +362,6 @@ inspect the trace after the panel reloads.
 
 - The source values always come from the latest saved source-locale
   entry. Only the open entry's form takes patches.
-- Before EmDash 1.6, panels save the translation and reload, so
-  unsaved changes are lost.
-- Before EmDash 1.5, the PolyStella section shows on every collection.
-  On collections not enabled in plugin settings, the panel says so and
-  links Administrators to Settings, on the Collections tab. From 1.5 on, the section
-  is hidden there.
 
 ## See also
 

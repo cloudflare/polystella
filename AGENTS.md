@@ -5,7 +5,7 @@ additional locales at build time using AI, caches translations in
 Cloudflare R2, and injects locale-prefixed routes.
 
 This file is the entry point for coding agents working **on the
-PolyStella package itself**. Four companion docs:
+PolyStella package itself**. Five companion docs:
 
 - [`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md) — post-migration
   package ownership, dependency direction, key files, and boundary checks.
@@ -18,6 +18,9 @@ PolyStella package itself**. Four companion docs:
 - [`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md)
   — for agents working in a **downstream Astro project** that
   depends on this package.
+- [`skills/polystella-emdash-agent/SKILL.md`](./skills/polystella-emdash-agent/SKILL.md)
+  — for agents driving a **running EmDash site** through the MCP tools
+  or REST API. The EmDash build copies it into `dist/skills/`.
 
 All cross-references use stable slug anchors (`#cache-key`), not
 section numbers. Inserting new sections never breaks links.
@@ -59,6 +62,7 @@ Task → entry-point file(s) → key contract → deep-dive link.
 | Edit UI-string handling                                | `packages/core/src/catalog/{message,locale-tags,translate}.ts`, `packages/core/src/cli/{drift,sync,translate-ui}.ts` | Three drift modes; layout-aware writer; ICU message validation; `localeTags`                                          | [#ui-strings](./ARCHITECTURE.md#ui-strings), [#catalog-messages](./ARCHITECTURE.md#catalog-messages)                                                |
 | Edit catalog-only adoption                             | `packages/core/src/catalog/index.ts`, `packages/astro/src/catalog/*`                                                 | Pure imports; middleware binds only `t` + `lhref`                                                                     | [#ui-strings](./ARCHITECTURE.md#ui-strings); [consumer SKILL](./skills/polystella-consumer/SKILL.md#catalog-only-adoption)                          |
 | Modify the EmDash plugin                               | `packages/emdash/src/*`                                                                                              | Provider/locale/model bounds stay server-owned; collection policy is administrator-owned; Git catalogs stay canonical | [#package-boundaries](./ARCHITECTURE.md#package-boundaries)                                                                                         |
+| Modify the agent API (MCP tools, REST client, OpenAPI) | `packages/emdash/src/{operations,mcp-tools,api,openapi}.ts`; `packages/emdash/src/server/routes/agent.ts`            | Tools narrower than REST; publish/overwrite need admin switches + `confirm`                                           | [#agent-api](./ARCHITECTURE.md#agent-api)                                                                                                           |
 | Edit content-collection wiring                         | `packages/astro/src/content/*`                                                                                       | Sibling collections; custom-loader wrapper; bridge timing                                                             | [#runtime-bridge](./ARCHITECTURE.md#runtime-bridge)                                                                                                 |
 | Debug a translation that's wrong                       | Start: `pnpm translate --dry-run` to inspect planned R2 keys; `LOG_LEVEL=debug` for batch detail                     | —                                                                                                                     | Recipe in [contributor SKILL](./skills/polystella-contributor/SKILL.md#debug-translation)                                                           |
 | Tune cold-cache build performance                      | `r2.bulkListOnStart`, `concurrency`, `batchInputTokenBudget` knobs                                                   | —                                                                                                                     | [#bulk-prelist](./ARCHITECTURE.md#bulk-prelist), [#translation-batching](./ARCHITECTURE.md#translation-batching)                                    |

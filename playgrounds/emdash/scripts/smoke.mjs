@@ -80,6 +80,8 @@ function settingsBody(/** @type {any} */ current, /** @type {Record<string, unkn
     debugEnabled: current.debugEnabled,
     clearAiFlagOnEdit: current.clearAiFlagOnEdit,
     translateSeoWhenPublished: current.translateSeoWhenPublished,
+    agentsMayPublish: current.agentsMayPublish,
+    agentsMayUpdateExisting: current.agentsMayUpdateExisting,
     maxTokens: current.maxTokens,
     model: current.model,
     reasoning: current.reasoning,
