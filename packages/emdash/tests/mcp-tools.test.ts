@@ -1,0 +1,168 @@
+import { describe, expect, expectTypeOf, it } from "vitest";
+import { z } from "zod";
+
+import type {
+  BatchJobResultsResponse,
+  BatchJobsResponse,
+  BatchJobView,
+  CatalogExportResponse,
+  CatalogViewResponse,
+  CollectionPolicyResponse,
+} from "../src/contracts.js";
+import { MCP_TOOLS } from "../src/mcp-tools.js";
+import { outputs } from "../src/operations.js";
+import { createPluginRoutes } from "../src/server/routes/routes.js";
+import { dependencies, options } from "./route-fixtures.js";
+
+const tools = Object.entries(MCP_TOOLS);
+
+describe("MCP tools", () => {
+  const routes = createPluginRoutes(options(), dependencies());
+
+  it.each(tools)("%s calls a private route that accepts POST", (_name, tool) => {
+    const target = routes[tool.route];
+    expect(target).toBeDefined();
+    expect(target?.public).not.toBe(true);
+    expect(target?.permission).toEqual(expect.any(String));
+    expect(target?.methods).toContain("POST");
+  });
+
+  it("names every tool with characters MCP clients accept", () => {
+    for (const [name] of tools) expect(name).toMatch(/^[a-zA-Z0-9_-]+$/);
+  });
+
+  it("marks only the publish-or-update start as destructive", () => {
+    const destructive = tools.filter(([, tool]) => "destructive" in tool && tool.destructive === true).map(([name]) => name);
+    expect(destructive).toEqual(["batch_start_publish_or_update"]);
+  });
+
+  it.each(tools)("%s takes an object with no extra keys", (_name, tool) => {
+    expect(tool.input.def.type).toBe("object");
+    expect(z.toJSONSchema(tool.input)).toMatchObject({ type: "object", additionalProperties: false });
+  });
+
+  describe("narrowed inputs", () => {
+    const start = { collection: "posts", locales: ["fr-FR"] };
+
+    it("batch_start accepts the safe fields only", () => {
+      expect(MCP_TOOLS.batch_start.input.safeParse({ ...start, entryIds: ["a"] }).success).toBe(true);
+      for (const extra of [
+        { publish: true },
+        { updateExisting: false },
+        { settings: { model: "model-a" } },
+        { confirm: "x" },
+        { other: 1 },
+      ]) {
+        expect(MCP_TOOLS.batch_start.input.safeParse({ ...start, ...extra }).success).toBe(false);
+      }
+    });
+
+    it("batch_start_publish_or_update accepts publish, updateExisting and confirm but not settings", () => {
+      const input = MCP_TOOLS.batch_start_publish_or_update.input;
+      expect(input.safeParse({ ...start, publish: true, updateExisting: true, confirm: "abc" }).success).toBe(true);
+      expect(input.safeParse({ ...start, confirm: "" }).success).toBe(false);
+      expect(input.safeParse({ ...start, settings: {} }).success).toBe(false);
+    });
+
+    it("batch_retry takes a job id only", () => {
+      const input = MCP_TOOLS.batch_retry.input;
+      expect(input.safeParse({ jobId: "j" }).success).toBe(true);
+      for (const extra of [{ redo: true }, { rows: [{ entryId: "a", locale: "fr-FR" }] }, { settings: null }]) {
+        expect(input.safeParse({ jobId: "j", ...extra }).success).toBe(false);
+      }
+    });
+
+    it("translate_text may leave the model out", () => {
+      const input = MCP_TOOLS.translate_text.input;
+      expect(input.safeParse({ text: "Hello", targetLocale: "fr-FR" }).success).toBe(true);
+      expect(input.safeParse({ text: "Hello", targetLocale: "fr-FR", model: "" }).success).toBe(false);
+    });
+  });
+});
+
+describe("output schemas match the contracts", () => {
+  const usage = {
+    calls: 1,
+    inputTokens: 2,
+    cachedInputTokens: 0,
+    outputTokens: 3,
+    reasoningTokens: 0,
+    unreportedCalls: 0,
+    estimatedCostUsd: 0.01,
+  };
+  const job: BatchJobView = {
+    id: "job-1",
+    collection: "posts",
+    locales: ["fr-FR"],
+    total: 2,
+    settings: { model: "model-a", reasoning: null, maxTokens: 512, instructions: "Be brief." },
+    retryOf: null,
+    status: "running",
+    createdAt: "2026-09-03T00:00:00.000Z",
+    publish: false,
+    updateExisting: false,
+    listing: false,
+    truncated: false,
+    entryCount: "all",
+    counts: { created: 1, updated: 0, skipped: 0, failed: 1 },
+    usage,
+  };
+  const jobs: BatchJobsResponse = { queueEnabled: true, jobs: [job], localeTags: { "fr-fr": "fr-FR" } };
+  const results: BatchJobResultsResponse = {
+    results: [
+      {
+        entryId: "a",
+        title: "Hello",
+        locale: "fr-FR",
+        outcome: "created",
+        message: null,
+        translation: { id: "t", locale: "fr-FR", slug: null, published: false },
+        usage,
+      },
+      { entryId: "b", title: "Bye", locale: "fr-FR", outcome: "failed", message: "boom", translation: null },
+    ],
+    nextCursor: null,
+  };
+  const catalog: CatalogViewResponse = {
+    defaultLocale: "en-US",
+    locale: "fr-FR",
+    locales: [{ locale: "fr-FR", filePath: "src/i18n/fr-FR.json", runtimeEnabled: true }],
+    groups: [{ key: "nav", title: null }],
+    entries: [{ key: "greeting", source: "Hello", deployed: "Bonjour", override: null, state: "active" }],
+    messageSyntax: "icu",
+    localeTags: {},
+  };
+  const catalogExport: CatalogExportResponse = { filePath: "src/i18n/fr-FR.json", filename: "fr-FR.json", json: "{}" };
+  const policy: CollectionPolicyResponse = {
+    enabled: true,
+    sourceLocale: "en-US",
+    targetLocales: [{ locale: "fr-FR", code: "fr-FR" }],
+    fields: ["title"],
+    subFields: { faq: ["question"] },
+    translateSeoWhenPublished: false,
+    localeTags: {},
+  };
+
+  it("parse a typed fixture of each contract", () => {
+    expect(outputs.batchJob.parse(job)).toEqual(job);
+    expect(outputs.batchJobs.parse(jobs)).toEqual(jobs);
+    expect(outputs.batchResults.parse(results)).toEqual(results);
+    expect(outputs.catalog.parse(catalog)).toEqual(catalog);
+    expect(outputs.catalogExport.parse(catalogExport)).toEqual(catalogExport);
+    expect(outputs.policy.parse(policy)).toEqual(policy);
+  });
+
+  it("reject a value that breaks the contract", () => {
+    expect(outputs.batchJob.safeParse({ ...job, status: "paused" }).success).toBe(false);
+    expect(outputs.batchResults.safeParse({ ...results, nextCursor: undefined }).success).toBe(false);
+  });
+
+  it("accept every value of the contract types", () => {
+    expectTypeOf<BatchJobView>().toExtend<z.output<typeof outputs.batchJob>>();
+    expectTypeOf<BatchJobsResponse>().toExtend<z.output<typeof outputs.batchJobs>>();
+    expectTypeOf<BatchJobResultsResponse>().toExtend<z.output<typeof outputs.batchResults>>();
+    expectTypeOf<CatalogViewResponse>().toExtend<z.output<typeof outputs.catalog>>();
+    expectTypeOf<CatalogExportResponse>().toExtend<z.output<typeof outputs.catalogExport>>();
+    expectTypeOf<CollectionPolicyResponse>().toExtend<z.output<typeof outputs.policy>>();
+  });
+});

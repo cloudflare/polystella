@@ -4,6 +4,7 @@ import { definePlugin } from "emdash";
 import packageManifest from "../package.json" with { type: "json" };
 import { AI_TRANSLATION_PENDING_COLLECTION, AI_TRANSLATIONS_COLLECTION } from "./ai-translations.js";
 import { POLYSTELLA_PLUGIN_ID } from "./contracts.js";
+import { MCP_TOOLS } from "./mcp-tools.js";
 import { clearEditedAiTranslation, confirmPendingAiTranslation } from "./server/ai-translation-hooks.js";
 import { createPluginRoutes } from "./server/routes/routes.js";
 import { deserializeOptions, serializeOptions, validatePolystellaEmdashOptions, type PolystellaEmdashOptions } from "./server/options.js";
@@ -80,6 +81,7 @@ export function createPlugin(runtimeOptions: { serialized: string }): ResolvedPl
     capabilities: CAPABILITIES,
     storage: STORAGE,
     routes: createPluginRoutes(options),
+    mcp: { tools: MCP_TOOLS },
     admin: { entry: ADMIN_ENTRY, pages: ADMIN_PAGES },
     hooks: {
       "content:afterSave": async (event, ctx) => {

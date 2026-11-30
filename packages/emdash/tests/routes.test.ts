@@ -566,6 +566,61 @@ describe("EmDash plugin routes", () => {
     });
   });
 
+  describe("agent permission settings", () => {
+    const settings = () => route(createPluginRoutes(options(), dependencies()), "settings/translation");
+    const body = (extra: Record<string, unknown>) => ({
+      revision: null,
+      locales: { "fr-FR": { model: null, glossaryMode: "default", glossaryText: "" } },
+      instructions: { mode: "default", text: "" },
+      ...extra,
+    });
+
+    it("is off by default", async () => {
+      const kv = createKv();
+      await expect(settings().handler(context({}, "GET", kv, createStorage()))).resolves.toMatchObject({
+        agentsMayPublish: false,
+        agentsMayUpdateExisting: false,
+      });
+    });
+
+    it("saves both and returns them from GET", async () => {
+      const kv = createKv();
+      const storage = createStorage();
+      const saved = (await settings().handler(
+        context(body({ agentsMayPublish: true, agentsMayUpdateExisting: true }), "PUT", kv, storage),
+      )) as TranslationSettingsResponse;
+      expect(saved).toMatchObject({ agentsMayPublish: true, agentsMayUpdateExisting: true });
+      await expect(settings().handler(context({}, "GET", kv, storage))).resolves.toMatchObject({
+        agentsMayPublish: true,
+        agentsMayUpdateExisting: true,
+      });
+      const onlyPublish = (await settings().handler(
+        context(body({ revision: saved.revision, agentsMayPublish: true }), "PUT", kv, storage),
+      )) as TranslationSettingsResponse;
+      expect(onlyPublish).toMatchObject({ agentsMayPublish: true, agentsMayUpdateExisting: false });
+    });
+
+    it("rejects a value that isn't a boolean", async () => {
+      const kv = createKv();
+      for (const field of ["agentsMayPublish", "agentsMayUpdateExisting"]) {
+        for (const value of ["true", 1, null]) {
+          await expect(settings().handler(context(body({ [field]: value }), "PUT", kv, createStorage()))).rejects.toMatchObject({
+            status: 400,
+          });
+        }
+      }
+    });
+
+    it("reads a stored value that isn't true as false", async () => {
+      const kv = createKv();
+      await kv.set("settings:translation", { agentsMayPublish: "true", agentsMayUpdateExisting: 1 });
+      await expect(settings().handler(context({}, "GET", kv, createStorage()))).resolves.toMatchObject({
+        agentsMayPublish: false,
+        agentsMayUpdateExisting: false,
+      });
+    });
+  });
+
   it("shows edited AI fields and lets an editor keep or remove the flag", async () => {
     const routes = createPluginRoutes(options(), dependencies());
     const kv = createKv();
@@ -1754,21 +1809,21 @@ describe("EmDash plugin routes", () => {
     expect(Object.fromEntries(Object.entries(routes).map(([name, value]) => [name, value.methods]))).toEqual({
       "settings/collections": ["GET", "PUT"],
       "settings/translation": ["GET", "PUT"],
-      policy: ["GET"],
+      policy: ["GET", "POST"],
       "models/reasoning": ["GET"],
       "ai-translation": ["POST"],
       "ai-translation/pending": ["POST"],
       "ai-translation/status": ["GET"],
       "ai-translation/review": ["POST"],
       "translate-content": ["POST"],
-      catalog: ["GET"],
+      catalog: ["GET", "POST"],
       "catalog/generate": ["POST"],
       "catalog/overrides": ["PUT"],
       "catalog/clear-synced": ["POST"],
       "catalog/runtime": ["PUT"],
-      "catalog/export": ["GET"],
+      "catalog/export": ["GET", "POST"],
       "translation-sandbox": ["POST"],
-      "batch/jobs": ["GET"],
+      "batch/jobs": ["GET", "POST"],
       "batch/start": ["POST"],
       "batch/cancel": ["POST"],
       "batch/retry": ["POST"],
@@ -1776,9 +1831,13 @@ describe("EmDash plugin routes", () => {
       "batch/list": ["POST"],
       "batch/translate": ["POST"],
       "batch/record": ["POST"],
-      "batch/results": ["GET"],
+      "batch/results": ["GET", "POST"],
       "batch/entries": ["GET"],
       overrides: ["GET"],
+      "agent/batch-start": ["POST"],
+      "agent/batch-retry": ["POST"],
+      "agent/translate-text": ["POST"],
+      openapi: ["GET"],
     });
   });
 

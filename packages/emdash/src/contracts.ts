@@ -95,6 +95,10 @@ export interface TranslationSettingsResponse extends WithLocaleTags {
   clearAiFlagOnEdit: boolean;
   /** Off by default: SEO text is translated only on entries that aren't published. */
   translateSeoWhenPublished: boolean;
+  /** Off by default: MCP agents can't start batch jobs that publish translations immediately. */
+  agentsMayPublish: boolean;
+  /** Off by default: MCP agents can't start batch jobs that retranslate (overwrite) existing translations. */
+  agentsMayUpdateExisting: boolean;
   /** The administrator's default model for every language without its own; `null` uses `defaultModel`. */
   model: string | null;
   /** Thinking effort for `model`; `null` uses the model's default. */

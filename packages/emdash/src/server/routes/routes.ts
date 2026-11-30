@@ -18,6 +18,7 @@ import {
 import {
   getI18nConfig,
   invalidateObjectCache,
+  pluginResponse,
   PluginRouteError,
   type CollectionSchemaInfo,
   type LogAccess,
@@ -75,6 +76,7 @@ import {
   type TranslationSandboxResponse,
   type TranslationUsage,
 } from "../../contracts.js";
+import { createOpenApiDocument } from "../../openapi.js";
 import { invalidateRuntimeOverrides } from "../../runtime-cache.js";
 import {
   batchPartsId,
@@ -121,6 +123,7 @@ import {
   collectionSettings,
   defaultMaxTokens,
   effectiveModelChoice,
+  enabledCollectionPolicy,
   isMaxTokens,
   readCollectionPolicies,
   readRevision,
@@ -150,6 +153,7 @@ import {
 } from "./debug-collector.js";
 import { emitBatchResult, providerCallListener } from "../events.js";
 import { throwTranslationFailure, translationFailureMessage } from "./failures.js";
+import { createAgentRoutes } from "./agent.js";
 import { createTranslator, translatorParams, type PluginRouteDependencies } from "./provider.js";
 import {
   isRecord,
@@ -192,7 +196,7 @@ export function createPluginRoutes(
   const sourceContentLocale = () => contentLocale(options.catalogs.defaultLocale, dependencies);
   // Read per request: EmDash may set up its i18n config after the routes are created.
   const localeTags = () => adminLocaleTags(options, dependencies);
-  return {
+  const routes: Record<string, PluginRoute> = {
     "settings/collections": {
       permission: "plugins:manage",
       methods: ["GET", "PUT"],
@@ -223,7 +227,7 @@ export function createPluginRoutes(
     },
     policy: {
       permission: "content:edit_any",
-      methods: ["GET"],
+      methods: ["GET", "POST"],
       async handler(ctx) {
         const collection = readString(readRecord(ctx.input, "query").collection, "collection");
         const policies = await collectionPolicies(ctx.settings);
@@ -495,7 +499,7 @@ export function createPluginRoutes(
     },
     catalog: {
       permission: "plugins:manage",
-      methods: ["GET"],
+      methods: ["GET", "POST"],
       async handler(ctx) {
         const query = readRecord(ctx.input, "query");
         const locale = query.locale === undefined ? preferredCatalogLocale(options) : readString(query.locale, "locale");
@@ -674,7 +678,7 @@ export function createPluginRoutes(
     },
     "catalog/export": {
       permission: "plugins:manage",
-      methods: ["GET"],
+      methods: ["GET", "POST"],
       async handler(ctx) {
         const locale = configuredTargetLocale(options, readString(readRecord(ctx.input, "query").locale, "locale"));
         const catalog = options.catalogs.locales[locale];
@@ -767,7 +771,7 @@ export function createPluginRoutes(
     },
     "batch/jobs": {
       permission: "plugins:manage",
-      methods: ["GET"],
+      methods: ["GET", "POST"],
       async handler(ctx) {
         const { jobs, results } = batchStorage(ctx.storage);
         try {
@@ -1178,7 +1182,7 @@ export function createPluginRoutes(
     },
     "batch/results": {
       permission: "plugins:manage",
-      methods: ["GET"],
+      methods: ["GET", "POST"],
       async handler(ctx) {
         const query = readRecord(ctx.input, "query");
         const jobId = readString(query.jobId, "jobId");
@@ -1258,6 +1262,24 @@ export function createPluginRoutes(
         }
         const overrides = usableOverrides(options, locale, await listOverrides(overrideStorage(ctx.storage), locale));
         return { enabled: true, overrides: applyCatalogOverrides(locale, {}, overrides) } satisfies RuntimeOverridesResponse;
+      },
+    },
+  };
+  return {
+    ...routes,
+    ...createAgentRoutes(routes, options),
+    openapi: {
+      permission: "plugins:manage",
+      methods: ["GET"],
+      request: { body: "none" },
+      response: "raw",
+      async handler(ctx) {
+        const document = createOpenApiDocument({ serverUrl: new URL(ctx.request.url).origin });
+        return pluginResponse({
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: { kind: "text", value: JSON.stringify(document) },
+        });
       },
     },
   };
@@ -1508,13 +1530,6 @@ function batchFailureMessage(error: unknown, log: LogAccess): string {
   if (error instanceof PluginRouteError || error instanceof ContentTranslationInputError) return error.message;
   // Rethrows aborts, so the queue retries the message.
   return translationFailureMessage(error, log, "batch");
-}
-
-async function enabledCollectionPolicy(settings: SettingsAccess, collection: string): Promise<CollectionPolicy> {
-  const policies = await collectionPolicies(settings);
-  const policy = Object.hasOwn(policies, collection) ? policies[collection] : undefined;
-  if (policy === undefined) throw PluginRouteError.forbidden("PolyStella is not enabled for this collection");
-  return policy;
 }
 
 async function collectionSchema(ctx: RouteContext, collection: string): Promise<CollectionSchemaInfo> {

@@ -520,6 +520,8 @@ describe("emdash playground scripts that sign in with dev-bypass", () => {
       debugEnabled: false,
       clearAiFlagOnEdit: true,
       translateSeoWhenPublished: false,
+      agentsMayPublish: true,
+      agentsMayUpdateExisting: true,
       maxTokens: 7000,
       model: null,
       reasoning: null,

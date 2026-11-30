@@ -99,7 +99,7 @@ const packages = [
   {
     directory: path.join(repositoryRoot, "packages", "emdash"),
     name: "@cloudflare/polystella-emdash",
-    exports: [".", "./admin", "./astro", "./client", "./config", "./content", "./queue"],
+    exports: [".", "./admin", "./api", "./astro", "./client", "./config", "./content", "./openapi", "./openapi.json", "./queue"],
     internalDependencies: ["@cloudflare/polystella-core"],
     allowedTopLevel: ["CHANGELOG.md", "LICENSE", "README.md", "client.d.ts", "dist", "package.json", "src"],
     requiredFiles: [
@@ -115,6 +115,8 @@ const packages = [
       "dist/config.js",
       "dist/index.d.ts",
       "dist/index.js",
+      "dist/openapi.json",
+      "dist/skills/polystella-emdash-agent/SKILL.md",
       "src/admin.tsx",
       "src/astro.ts",
       "src/index.ts",
@@ -142,9 +144,11 @@ const lowerPackageEntries = [
   "@cloudflare/polystella-core/cli/translate-ui",
   "@cloudflare/polystella-emdash",
   "@cloudflare/polystella-emdash/admin",
+  "@cloudflare/polystella-emdash/api",
   "@cloudflare/polystella-emdash/astro",
   "@cloudflare/polystella-emdash/config",
   "@cloudflare/polystella-emdash/content",
+  "@cloudflare/polystella-emdash/openapi",
   "@cloudflare/polystella-emdash/queue",
 ];
 const nodeSafeAstroEntries = [
@@ -292,7 +296,7 @@ async function writeConsumer(consumerDirectory, packedPackages) {
           "@astrojs/node": "11.1.5",
           "@astrojs/react": "6.0.5",
           astro: "7.3.1",
-          emdash: "1.3.1",
+          emdash: "1.6.0",
           react: "^19.0.0",
           "react-dom": "^19.0.0",
         },
@@ -313,7 +317,9 @@ async function writeConsumer(consumerDirectory, packedPackages) {
         (specifier) =>
           `if (Object.keys(await import(${JSON.stringify(specifier)})).length === 0) throw new Error(${JSON.stringify(`${specifier} has no exports`)});`,
       )
-      .join("\n")}\n`,
+      .join(
+        "\n",
+      )}\nconst { default: openapi } = await import("@cloudflare/polystella-emdash/openapi.json", { with: { type: "json" } });\nif (openapi.openapi !== "3.1.0") throw new Error("@cloudflare/polystella-emdash/openapi.json is not an OpenAPI 3.1 document");\n`,
   );
   await writeFile(
     path.join(consumerDirectory, "astro.config.mjs"),

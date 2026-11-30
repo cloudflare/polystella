@@ -27,6 +27,7 @@
     "/cookbook/locale-picker",
     "/emdash",
     "/emdash/admin-ui",
+    "/emdash/api-and-mcp",
     "/emdash/astro-integration",
     "/emdash/catalog-overrides",
     "/emdash/cli",

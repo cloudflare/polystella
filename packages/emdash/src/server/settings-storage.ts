@@ -59,6 +59,13 @@ export async function collectionPolicies(settings: SettingsAccess): Promise<Reco
   return parseCollectionPolicies(await settings.get<unknown>(COLLECTION_POLICIES_KEY));
 }
 
+export async function enabledCollectionPolicy(settings: SettingsAccess, collection: string): Promise<CollectionPolicy> {
+  const policies = await collectionPolicies(settings);
+  const policy = Object.hasOwn(policies, collection) ? policies[collection] : undefined;
+  if (policy === undefined) throw PluginRouteError.forbidden("PolyStella is not enabled for this collection");
+  return policy;
+}
+
 function parseCollectionPolicies(stored: unknown): Record<string, CollectionPolicy> {
   if (!isRecord(stored)) return {};
   const policies: Record<string, CollectionPolicy> = {};
@@ -176,6 +183,8 @@ export async function translationSettingsView(
     defaultMaxTokens: defaultMaxTokens(options),
     clearAiFlagOnEdit: stored.clearAiFlagOnEdit,
     translateSeoWhenPublished: stored.translateSeoWhenPublished,
+    agentsMayPublish: stored.agentsMayPublish,
+    agentsMayUpdateExisting: stored.agentsMayUpdateExisting,
     model: stored.model,
     reasoning: stored.reasoning,
     defaultModel: codeFallbackModel(options, "default"),
@@ -216,6 +225,9 @@ export async function saveTranslationSettings(
   const clearAiFlagOnEdit = input.clearAiFlagOnEdit === undefined ? false : readBoolean(input.clearAiFlagOnEdit, "clearAiFlagOnEdit");
   const translateSeoWhenPublished =
     input.translateSeoWhenPublished === undefined ? false : readBoolean(input.translateSeoWhenPublished, "translateSeoWhenPublished");
+  const agentsMayPublish = input.agentsMayPublish === undefined ? false : readBoolean(input.agentsMayPublish, "agentsMayPublish");
+  const agentsMayUpdateExisting =
+    input.agentsMayUpdateExisting === undefined ? false : readBoolean(input.agentsMayUpdateExisting, "agentsMayUpdateExisting");
   const maxTokens = input.maxTokens === undefined || input.maxTokens === null ? null : input.maxTokens;
   if (maxTokens !== null && !isMaxTokens(maxTokens)) {
     throw PluginRouteError.badRequest(`maxTokens must be null or an integer from ${MIN_MAX_TOKENS} to ${MAX_MAX_TOKENS}`);
@@ -263,6 +275,8 @@ export async function saveTranslationSettings(
     maxTokens,
     clearAiFlagOnEdit,
     translateSeoWhenPublished,
+    agentsMayPublish,
+    agentsMayUpdateExisting,
     model: globalModel.model,
     reasoning: globalModel.reasoning,
     locales: Object.fromEntries(values.map(({ locale, ...localeSettings }) => [locale, localeSettings])),
@@ -318,6 +332,10 @@ export interface StoredTranslationSettings {
   clearAiFlagOnEdit: boolean;
   /** EmDash saves a patched SEO title or description at once, so on a published entry it goes live before review. */
   translateSeoWhenPublished: boolean;
+  /** MCP agents may start batch jobs that publish translations immediately. */
+  agentsMayPublish: boolean;
+  /** MCP agents may start batch jobs that retranslate (overwrite) existing translations. */
+  agentsMayUpdateExisting: boolean;
   /** The administrator's default model for every locale without its own; `null` uses the code fallback. */
   model: string | null;
   /** Thinking effort for `model`; always `null` without one. */
@@ -358,6 +376,8 @@ function parseTranslationSettings(options: PolystellaEmdashOptions, stored: unkn
     maxTokens: isMaxTokens(storedRoot.maxTokens) ? storedRoot.maxTokens : null,
     clearAiFlagOnEdit: storedRoot.clearAiFlagOnEdit === true,
     translateSeoWhenPublished: storedRoot.translateSeoWhenPublished === true,
+    agentsMayPublish: storedRoot.agentsMayPublish === true,
+    agentsMayUpdateExisting: storedRoot.agentsMayUpdateExisting === true,
     ...parseModelChoice(options, storedRoot),
     locales,
     instructions: {

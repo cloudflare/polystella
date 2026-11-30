@@ -263,7 +263,7 @@ describe("doc-claim invariants", () => {
 
   describe("skills", () => {
     it("each skill has a SKILL.md with frontmatter `name` matching its directory", () => {
-      for (const slug of ["polystella-contributor", "polystella-consumer"]) {
+      for (const slug of ["polystella-contributor", "polystella-consumer", "polystella-emdash-agent"]) {
         const text = readDoc(`skills/${slug}/SKILL.md`);
         const fmMatch = text.match(/^---\n([\s\S]+?)\n---/);
         expect(fmMatch, `skills/${slug}/SKILL.md is missing frontmatter`).not.toBeNull();
@@ -303,6 +303,7 @@ describe("doc-claim invariants", () => {
       expect(archIdx).toBeGreaterThan(packageArchIdx);
       expect(consumerIdx).toBeGreaterThan(archIdx);
       expect(contributorIdx).toBeGreaterThan(archIdx);
+      expect(text.indexOf("<!-- BEGIN skills/polystella-emdash-agent/SKILL.md -->")).toBeGreaterThan(contributorIdx);
     });
   });
 });

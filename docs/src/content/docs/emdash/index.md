@@ -24,7 +24,7 @@ pnpm add @cloudflare/polystella-emdash
 ```
 
 Peer dependencies you already have in an EmDash + Astro project:
-`emdash` and `@emdash-cms/admin` `^1.3.1` (tested with 1.6.0),
+`emdash` and `@emdash-cms/admin` `^1.6.0`,
 `@cloudflare/kumo` `^2.6.0`, `react`, and `astro` `^7.0.10`.
 
 ## Setup
@@ -142,14 +142,6 @@ Translation actions show named percentage stages. Content translation
 tracks its load, provider, and save requests; catalog and sandbox
 translation show their provider stage and a 100% completion state.
 The routes do not stream batch-level progress.
-
-## EmDash limitations
-
-- Before EmDash 1.6, the panel saves the translation and reloads, so
-  unsaved changes are lost. From 1.6 on, it fills the open form for
-  review instead.
-- Before EmDash 1.5, an empty PolyStella section shows on collections
-  disabled in plugin settings.
 
 ## See also
 

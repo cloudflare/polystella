@@ -38,6 +38,7 @@ section never invalidates an existing link.
 - [Translation batching](#translation-batching)
 - [Routing shims (standalone mode)](#routing-shims)
 - [UI-strings pipeline](#ui-strings)
+- [EmDash agent API](#agent-api)
 - [Mode boundary](#mode-boundary)
 - [Heartbeat](#heartbeat)
 - [AbortSignal threading](#abortsignal)
@@ -831,6 +832,43 @@ adding a single UI key would invalidate every translation in the
 file. A per-string cache (keyed by `sha256(source + glossary + model)`
 under a dedicated `i18n-ui/` prefix) is a worthwhile future addition
 if translation volume grows materially.
+
+---
+
+## EmDash agent API
+
+<a id="agent-api"></a>
+
+`packages/emdash/src/operations.ts` holds the Zod schemas for every
+programmatic operation. Three things are built from them: the MCP tools
+(`mcp-tools.ts`, registered through `definePlugin({ mcp })` so EmDash's own
+MCP server hosts them), the OpenAPI 3.1 document (`openapi.ts`, also served by
+the private `openapi` route and written to `dist/openapi.json` at build), and
+the input types of the REST client (`api.ts`).
+
+The MCP tools are deliberately narrower than REST, because a model chooses
+their arguments:
+
+- Tools run as `POST` only. EmDash rejects a tool whose route doesn't accept
+  `POST`, so the five read routes accept `GET` and `POST`.
+- Tools that start or retry work go through `server/routes/agent.ts`.
+  `publish` and `updateExisting` need two things there: the administrator
+  switches `agentsMayPublish` / `agentsMayUpdateExisting` (Translation
+  settings, off by default), and a `confirm` value that only the plan for the
+  same arguments and user returns. The REST routes stay admin-equivalent.
+- The `confirm` value guards against mistakes, not a hostile agent: the same
+  caller can ask for its own plan. The switches and the destructive tool flag
+  are the controls. Per-call human approval is not built.
+- Settings, collection policy, models, providers and locales are not
+  reachable from a tool.
+- EmDash enables a plugin's tools against a snapshot of their names,
+  descriptions, routes and schemas. Changing any of them hides the tools on
+  every site until an administrator enables them again; say so in the
+  changeset.
+
+Keep `mcp-tools.ts`, `REST_OPERATIONS` and the routes consistent: tests
+check that every tool and operation maps to a real route, and that read-only
+operations accept `GET`.
 
 ---
 
