@@ -72,6 +72,24 @@ describe("MCP tools", () => {
       }
     });
 
+    it("batch_check takes up to 50 entry ids", () => {
+      const input = MCP_TOOLS.batch_check.input;
+      const ids = (count: number) => Array.from({ length: count }, (_, index) => `e${index}`);
+      expect(input.safeParse({ collection: "posts", entryIds: ids(50) }).success).toBe(true);
+      expect(input.safeParse({ collection: "posts", entryIds: ids(51) }).success).toBe(false);
+      expect(input.safeParse({ collection: "posts", entryIds: [] }).success).toBe(false);
+      expect(input.safeParse({ collection: "posts", entryIds: ["a"], publish: true }).success).toBe(false);
+    });
+
+    it("catalog_status needs a locale and bounds its filters", () => {
+      const input = MCP_TOOLS.catalog_status.input;
+      expect(input.safeParse({ locale: "fr-FR", only: "untranslated", group: "nav", limit: 500, cursor: "nav.home" }).success).toBe(true);
+      expect(input.safeParse({}).success).toBe(false);
+      for (const extra of [{ only: "active" }, { limit: 0 }, { limit: 501 }, { limit: 1.5 }, { group: "" }, { cursor: "" }, { other: 1 }]) {
+        expect(input.safeParse({ locale: "fr-FR", ...extra }).success).toBe(false);
+      }
+    });
+
     it("translate_text may leave the model out", () => {
       const input = MCP_TOOLS.translate_text.input;
       expect(input.safeParse({ text: "Hello", targetLocale: "fr-FR" }).success).toBe(true);
@@ -132,6 +150,16 @@ describe("output schemas match the contracts", () => {
     messageSyntax: "icu",
     localeTags: {},
   };
+  const batchCheck = { entries: [{ entryId: "a", problem: null, unlistedBlockTypes: ["hero"], notice: "Review 1 same-page link (#a)." }] };
+  const catalogStatus = {
+    defaultLocale: catalog.defaultLocale,
+    locale: catalog.locale,
+    messageSyntax: catalog.messageSyntax,
+    groups: catalog.groups,
+    entries: catalog.entries,
+    counts: { keys: 1, untranslated: 0, overridden: 0, matching: 1 },
+    nextCursor: null,
+  };
   const catalogExport: CatalogExportResponse = { filePath: "src/i18n/fr-FR.json", filename: "fr-FR.json", json: "{}" };
   const policy: CollectionPolicyResponse = {
     enabled: true,
@@ -148,6 +176,8 @@ describe("output schemas match the contracts", () => {
     expect(outputs.batchJobs.parse(jobs)).toEqual(jobs);
     expect(outputs.batchResults.parse(results)).toEqual(results);
     expect(outputs.catalog.parse(catalog)).toEqual(catalog);
+    expect(outputs.batchCheck.parse(batchCheck)).toEqual(batchCheck);
+    expect(outputs.catalogStatus.parse(catalogStatus)).toEqual(catalogStatus);
     expect(outputs.catalogExport.parse(catalogExport)).toEqual(catalogExport);
     expect(outputs.policy.parse(policy)).toEqual(policy);
   });
@@ -155,6 +185,8 @@ describe("output schemas match the contracts", () => {
   it("reject a value that breaks the contract", () => {
     expect(outputs.batchJob.safeParse({ ...job, status: "paused" }).success).toBe(false);
     expect(outputs.batchResults.safeParse({ ...results, nextCursor: undefined }).success).toBe(false);
+    expect(outputs.catalogStatus.safeParse({ ...catalogStatus, counts: { keys: 1 } }).success).toBe(false);
+    expect(outputs.batchCheck.safeParse({ entries: [{ entryId: "a" }] }).success).toBe(false);
   });
 
   it("accept every value of the contract types", () => {

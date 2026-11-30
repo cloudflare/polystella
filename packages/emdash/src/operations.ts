@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  MAX_BATCH_CHECK_ENTRIES,
   MAX_BATCH_TRANSLATIONS,
   MAX_JOB_INSTRUCTION_CHARACTERS,
   MAX_MAX_TOKENS,
@@ -97,6 +98,32 @@ const catalogViewResponse = z.object({
   messageSyntax: z.enum(["polystella", "icu"]),
   localeTags,
 });
+export const CATALOG_STATUS_FILTERS = ["untranslated", "overridden"] as const;
+export type CatalogStatusFilter = (typeof CATALOG_STATUS_FILTERS)[number];
+export const CATALOG_STATUS_PAGE_SIZE = 100;
+export const MAX_CATALOG_STATUS_PAGE_SIZE = 500;
+
+const catalogStatusResponse = catalogViewResponse
+  .pick({ defaultLocale: true, locale: true, messageSyntax: true, groups: true, entries: true })
+  .extend({
+    counts: z.object({
+      keys: z.number(),
+      untranslated: z.number().describe("Keys with source text but no deployed text or override"),
+      overridden: z.number(),
+      matching: z.number().describe("Keys that match the filters, across every page"),
+    }),
+    nextCursor: z.string().nullable(),
+  });
+const batchCheckResponse = z.object({
+  entries: z.array(
+    z.object({
+      entryId: z.string(),
+      problem: z.string().nullable().describe("Why the job would fail this entry; null when it can be translated"),
+      unlistedBlockTypes: z.array(z.string()).describe("Custom block types the job would copy untranslated"),
+      notice: z.string().nullable().describe("Something to check by hand after translating, such as same-page links"),
+    }),
+  ),
+});
 const catalogExportResponse = z.object({ filePath: z.string(), filename: z.string(), json: z.string() });
 const collectionPolicyResponse = z.object({
   enabled: z.boolean(),
@@ -130,6 +157,10 @@ export const inputs = {
     updateExisting: z.boolean().optional().describe("Retranslate entries that already have a translation; default false (skipped)"),
     settings: jobSettingsInput.nullable().optional(),
   }),
+  batchCheck: z.object({
+    collection: collectionSlug,
+    entryIds: entryIds.max(MAX_BATCH_CHECK_ENTRIES).describe("Source entry ids to check"),
+  }),
   batchJob: z.object({ jobId }),
   batchRetry: z.object({
     jobId,
@@ -143,6 +174,19 @@ export const inputs = {
     settings: jobSettingsInput.nullable().optional(),
   }),
   catalog: z.object({ locale: catalogLocaleCode.optional().describe("Defaults to the first target locale") }),
+  catalogStatus: z.object({
+    locale: catalogLocaleCode,
+    only: z.enum(CATALOG_STATUS_FILTERS).optional().describe("Only keys with no translation yet, or only keys with an override"),
+    group: z.string().min(1).optional().describe("Only keys of this group, the key's first segment"),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_CATALOG_STATUS_PAGE_SIZE)
+      .optional()
+      .describe(`Keys per page; default ${CATALOG_STATUS_PAGE_SIZE}`),
+    cursor: z.string().min(1).optional().describe("nextCursor of the previous page"),
+  }),
   catalogExport: z.object({ locale: catalogLocaleCode }),
   policy: z.object({ collection: collectionSlug }),
   sandbox: z.object({
@@ -157,7 +201,9 @@ export const outputs = {
   batchJobs: batchJobsResponse,
   batchJob: batchJobView,
   batchResults: batchJobResultsResponse,
+  batchCheck: batchCheckResponse,
   catalog: catalogViewResponse,
+  catalogStatus: catalogStatusResponse,
   catalogExport: catalogExportResponse,
   policy: collectionPolicyResponse,
   sandbox: sandboxResponse,
@@ -199,6 +245,13 @@ export const REST_OPERATIONS = {
     role: "Administrator",
     input: inputs.batchStart,
     output: outputs.batchJob,
+  },
+  checkBatchEntries: {
+    route: "batch/check",
+    summary: "Report what a batch job would warn about for each source entry, without calling the model",
+    role: "Administrator",
+    input: inputs.batchCheck,
+    output: outputs.batchCheck,
   },
   cancelBatchJob: {
     route: "batch/cancel",
@@ -250,5 +303,6 @@ export const REST_OPERATIONS = {
 export type BatchStartInput = z.input<typeof inputs.batchStart>;
 export type BatchResultsInput = z.input<typeof inputs.batchResults>;
 export type BatchRetryInput = z.input<typeof inputs.batchRetry>;
+export type BatchCheckInput = z.input<typeof inputs.batchCheck>;
 export type CatalogInput = z.input<typeof inputs.catalog>;
 export type SandboxInput = z.input<typeof inputs.sandbox>;

@@ -49,11 +49,14 @@ import {
   MAX_CONTENT_FIELDS,
   isSeoField,
   MAX_SANDBOX_CHARACTERS,
+  MAX_BATCH_CHECK_ENTRIES,
   MAX_BATCH_TRANSLATIONS,
   MAX_JOB_INSTRUCTION_CHARACTERS,
   MAX_MAX_TOKENS,
   MIN_MAX_TOKENS,
   type AiTranslationStatus,
+  type BatchCheckEntry,
+  type BatchCheckResponse,
   type BatchJobOutcome,
   type BatchJobSettings,
   type BatchJobEntriesResponse,
@@ -233,6 +236,8 @@ export function createPluginRoutes(
         const collection = readString(readRecord(ctx.input, "query").collection, "collection");
         const policies = await collectionPolicies(ctx.settings);
         const policy = Object.hasOwn(policies, collection) ? policies[collection] : undefined;
+        // So a misspelled slug isn't mistaken for a collection that is switched off.
+        if (policy === undefined) await collectionSchema(ctx, collection);
         return {
           enabled: policy !== undefined,
           sourceLocale: policy !== undefined ? contentLocale(options.catalogs.defaultLocale, dependencies) : null,
@@ -818,14 +823,64 @@ export function createPluginRoutes(
         return batchJobView(results, jobId, job);
       },
     },
+    // What a batch job would warn about for each source entry, read without calling the model.
+    "batch/check": {
+      permission: "plugins:manage",
+      methods: ["POST"],
+      async handler(ctx) {
+        const input = readRecord(ctx.input, "request body");
+        const collection = readString(input.collection, "collection");
+        const entryIds = [...new Set(readStringArray(input.entryIds, "entryIds", false))];
+        if (entryIds.length > MAX_BATCH_CHECK_ENTRIES) {
+          throw PluginRouteError.badRequest(`entryIds cannot contain more than ${MAX_BATCH_CHECK_ENTRIES} values`);
+        }
+        if (entryIds.some((id) => id.length > MAX_ENTRY_ID_LENGTH)) {
+          throw PluginRouteError.badRequest(`entryIds cannot be longer than ${MAX_ENTRY_ID_LENGTH} characters`);
+        }
+        const policy = await enabledCollectionPolicy(ctx.settings, collection);
+        const schema = await collectionSchema(ctx, collection);
+        const fields = batchFields(schema, policy);
+        if (fields.length === 0) throw PluginRouteError.badRequest("No translatable fields are enabled for this collection.");
+        // A source entry's text is the same whichever target it is loaded for.
+        const targetLocale = preferredCatalogLocale(options);
+        const check = async (entryId: string): Promise<BatchCheckEntry> => {
+          const fine: BatchCheckEntry = { entryId, problem: null, unlistedBlockTypes: [], notice: null };
+          const item = await contentAccess(ctx).get(collection, entryId);
+          if (item === null) return { ...fine, problem: "No entry with this id exists in the collection." };
+          if (!sameContentLocale(item.locale, options.catalogs.defaultLocale, dependencies)) {
+            return { ...fine, problem: "The entry is not in the source locale." };
+          }
+          try {
+            const { values } = await loadTranslationSource(ctx, options, dependencies, collection, entryId, targetLocale, fields);
+            const plan = await planContentTranslation({
+              values,
+              repeaterSubFields: repeaterSubFields(schema, policy, fields),
+              blockFields: options.blockFields,
+              blocksFieldSlugs: blocksFieldSlugs(schema),
+            });
+            return { ...fine, unlistedBlockTypes: plan.unlistedBlockTypes, notice: samePageLinksNotice(values) };
+          } catch (error) {
+            // The job would fail just this row for these, so the other entries still get checked.
+            const refused = error instanceof PluginRouteError && error.status >= 400 && error.status < 500;
+            if (refused || error instanceof ContentTranslationInputError) return { ...fine, problem: error.message };
+            throw error;
+          }
+        };
+        return { entries: await Promise.all(entryIds.map(check)) } satisfies BatchCheckResponse;
+      },
+    },
     "batch/cancel": {
       permission: "plugins:manage",
       methods: ["POST"],
       async handler(ctx) {
         const jobId = readString(readRecord(ctx.input, "request body").jobId, "jobId");
         const { jobs, results } = batchStorage(ctx.storage);
-        const job = await updateBatchJobStatus(jobs, jobId, "cancelled");
-        return batchJobView(results, jobId, job);
+        const current = await readBatchJob(jobs, jobId);
+        if (current === null) throw PluginRouteError.notFound("batch job not found");
+        const view = await batchJobView(results, jobId, current);
+        if (view.status !== "running") throw alreadyStopped(view.status);
+        await updateBatchJobStatus(jobs, jobId, "cancelled");
+        return { ...view, status: "cancelled" } satisfies BatchJobView;
       },
     },
     "batch/retry": {
@@ -972,7 +1027,7 @@ export function createPluginRoutes(
           const collection = job.collection;
           const policy = await enabledCollectionPolicy(ctx.settings, collection);
           const schema = await collectionSchema(ctx, collection);
-          const fields = policy.fields.filter((slug) => isTranslatableField(schema, policy, slug)).slice(0, MAX_CONTENT_FIELDS);
+          const fields = batchFields(schema, policy);
           if (fields.length === 0) return await record("failed", "No translatable fields are enabled for this collection.");
           const part = message.part ?? 0;
           const stored = part > 0 ? parseStoredParts(await results.get(batchPartsId(message))) : null;
@@ -980,7 +1035,15 @@ export function createPluginRoutes(
           if (stored !== null && stored.part !== part) return { create: null } satisfies BatchTranslateResponse;
           earlierUsage = stored?.usage;
           const rev = part > 0 ? stored?.rev : message.rev;
-          const siblings = await ctx.content?.getTranslations?.(collection, message.entryId);
+          // EmDash's getTranslations throws a bare error for an unknown id, which would only surface as a diagnostic id.
+          const siblings = await ctx.content?.getTranslations?.(collection, message.entryId).catch(async (error: unknown) => {
+            if ((await ctx.content?.get(collection, message.entryId)) === null) return null;
+            throw error;
+          });
+          if (siblings === null) {
+            if (part > 0) await results.delete(batchPartsId(message));
+            return await record("failed", "No entry with this id exists in the collection.");
+          }
           const existing = siblings?.translations.find((sibling) => sameContentLocale(sibling.locale, message.locale, dependencies));
           const existingLink: BatchTranslationLink | null =
             existing === undefined
@@ -1441,10 +1504,16 @@ function tooManyBatchTranslations(): PluginRouteError {
   );
 }
 
+function alreadyStopped(status: BatchJobView["status"]): PluginRouteError {
+  return PluginRouteError.conflict(`The job is already ${status}, so there is nothing to cancel.`);
+}
+
 async function updateBatchJobStatus(jobs: StorageCollection, jobId: string, status: StoredBatchJob["status"]): Promise<StoredBatchJob> {
   const stored = await jobs.getVersioned(jobId);
   const job = stored === null ? null : parseStoredJob(stored.value);
   if (stored === null || job === null) throw PluginRouteError.notFound("batch job not found");
+  // Another request may have cancelled it since the caller read it.
+  if (job.status === status) throw alreadyStopped(status);
   const next: StoredBatchJob = { ...job, status };
   if (!(await jobs.compareAndSet(jobId, stored.revision, next)).applied) {
     throw PluginRouteError.conflict("The batch job changed. Reload and try again.");
@@ -1539,6 +1608,10 @@ function isTranslatableField(schema: CollectionSchemaInfo, policy: CollectionPol
   const field = schema.fields.find((candidate) => candidate.slug === slug);
   if (field === undefined || !field.translatable) return false;
   return field.type === "repeater" ? translatableSubFields(schema, policy, slug).length > 0 : TRANSLATABLE_FIELD_TYPES.has(field.type);
+}
+
+function batchFields(schema: CollectionSchemaInfo, policy: CollectionPolicy): string[] {
+  return policy.fields.filter((slug) => isTranslatableField(schema, policy, slug)).slice(0, MAX_CONTENT_FIELDS);
 }
 
 /** The policy's subfields for a repeater that the schema still has with a text or image type. */
@@ -1862,7 +1935,9 @@ function configuredLocale(options: PolystellaEmdashOptions, locale: string): str
 
 function configuredTargetLocale(options: PolystellaEmdashOptions, locale: string): string {
   const configured = configuredLocale(options, locale);
-  if (configured === options.catalogs.defaultLocale) throw PluginRouteError.badRequest("locale must be a translation target");
+  if (configured === options.catalogs.defaultLocale) {
+    throw PluginRouteError.badRequest(`"${locale}" is the source locale; locale must be a translation target`);
+  }
   return configured;
 }
 

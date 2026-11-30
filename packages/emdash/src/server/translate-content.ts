@@ -80,6 +80,7 @@ export const EMDASH_BLOCK_FIELDS: BlockFieldPaths = {
 // EmDash block types that hold no prose to translate, so copying them is expected.
 const EMDASH_UNTRANSLATED_BLOCK_TYPES = new Set(["break", "code", "file", "htmlBlock", "reference"]);
 const MAX_NOTICE_BLOCK_TYPES = 5;
+const MAX_NOTICE_LINKS = 5;
 
 /** Custom block types with no `blockFields` entry are copied from the source, so a translation can look incomplete. */
 export function unlistedBlocksNotice(plan: Pick<ContentPlan, "unlistedBlockTypes">): string | null {
@@ -98,19 +99,22 @@ export function unlistedBlocksNotice(plan: Pick<ContentPlan, "unlistedBlockTypes
  * heading can get a new id that copied `#…` links no longer match. PolyStella can't know the site's rule.
  */
 export function samePageLinksNotice(values: unknown): string | null {
-  let count = 0;
+  const hrefs: string[] = [];
   const visit = (value: unknown): void => {
-    if (typeof value === "string") count += value.match(/\]\(#[^)\s]+\)/g)?.length ?? 0;
+    if (typeof value === "string") for (const [, href = ""] of value.matchAll(/\]\((#[^)\s]+)\)/g)) hrefs.push(href);
     else if (Array.isArray(value)) value.forEach(visit);
     else if (isRecord(value)) {
-      if (typeof value.href === "string" && value.href.length > 1 && value.href.startsWith("#")) count += 1;
+      if (typeof value.href === "string" && value.href.length > 1 && value.href.startsWith("#")) hrefs.push(value.href);
       Object.values(value).forEach(visit);
     }
   };
   visit(values);
-  if (count === 0) return null;
-  const links = count === 1 ? "1 same-page link (#…)" : `${count} same-page links (#…)`;
-  return `Review ${links} by hand: if a link points at a heading, the translated heading may have a different anchor.`;
+  if (hrefs.length === 0) return null;
+  const unique = [...new Set(hrefs)];
+  const shown = unique.slice(0, MAX_NOTICE_LINKS).join(", ");
+  const more = unique.length > MAX_NOTICE_LINKS ? ` and ${unique.length - MAX_NOTICE_LINKS} more` : "";
+  const links = hrefs.length === 1 ? "1 same-page link" : `${hrefs.length} same-page links`;
+  return `Review ${links} (${shown}${more}) by hand: if a link points at a heading, the translated heading may have a different anchor.`;
 }
 
 export class ContentTranslationInputError extends Error {

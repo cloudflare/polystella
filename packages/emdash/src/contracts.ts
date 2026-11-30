@@ -203,6 +203,22 @@ export interface TranslateContentCheckResponse {
   notice: string | null;
 }
 
+/** Most source entries one `batch/check` call reads. */
+export const MAX_BATCH_CHECK_ENTRIES = 50;
+
+/** What a batch job would warn about for one source entry. */
+export interface BatchCheckEntry {
+  entryId: string;
+  /** Why the job would fail this entry, such as an unknown id; `null` when it can be translated. */
+  problem: string | null;
+  unlistedBlockTypes: string[];
+  notice: string | null;
+}
+
+export interface BatchCheckResponse {
+  entries: BatchCheckEntry[];
+}
+
 export type TranslateContentResponse =
   | {
       patch: Record<string, unknown>;

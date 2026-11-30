@@ -1,7 +1,10 @@
 import type { RouteContext } from "emdash";
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
+import { catalogOverrideId } from "../src/catalog.js";
 import type { BatchJobView, TranslationSandboxResponse } from "../src/contracts.js";
+import { outputs } from "../src/operations.js";
 import { createPluginRoutes } from "../src/server/routes/routes.js";
 import { context, createKv, createStorage, dependencies, options, route } from "./route-fixtures.js";
 
@@ -93,6 +96,8 @@ describe("agent/batch-start", () => {
     const updatePlan = await start({ ...safe, updateExisting: true });
     expect(updatePlan.summary).toContain("replaced");
     expect(updatePlan.summary).not.toContain("published");
+    expect(updatePlan.summary).toContain('2 selected entries of "posts"');
+    expect((await start({ ...safe, entryIds: ["a", "a"], publish: true })).summary).toContain('1 selected entry of "posts"');
     expect(await batch.jobs.count()).toBe(0);
     expect(sent).toEqual([]);
 
@@ -270,5 +275,66 @@ describe("agent/translate-text", () => {
     const viaAgent = (await call("agent/translate-text", { text: "Hello", targetLocale: "fr-FR" })) as TranslationSandboxResponse;
     expect(viaAgent).toMatchObject({ translation: "Bonjour" });
     expect(viaAgent).not.toHaveProperty("debug");
+  });
+});
+
+describe("agent/catalog-status", () => {
+  const configured = options();
+  configured.catalogs.locales["en-US"] = {
+    dictionary: { nav: { home: "Home", about: "About", blank: "" }, footer: { legal: "Legal" } },
+    filePath: "src/i18n/en-US.json",
+  };
+  configured.catalogs.locales["fr-FR"] = { dictionary: { nav: { home: "Accueil", blank: "" } }, filePath: "src/i18n/fr-FR.json" };
+  const routes = createPluginRoutes(configured, dependencies());
+  const overrides = createStorage();
+  const status = (input: unknown) => {
+    const routeContext = context(input, createKv(), { jobs: createStorage(), results: createStorage() });
+    routeContext.storage.catalog_overrides = overrides;
+    return route(routes, "agent/catalog-status").handler(routeContext) as Promise<z.output<typeof outputs.catalogStatus>>;
+  };
+  const keys = (page: { entries: Array<{ key: string }> }) => page.entries.map(({ key }) => key);
+
+  it("counts untranslated and overridden keys, filters them, and leaves out localeTags", async () => {
+    const override = { locale: "fr-FR", key: "nav.about", value: "À propos", updatedAt: "2026-09-03T00:00:00.000Z", updatedBy: "u" };
+    await overrides.put(catalogOverrideId("fr-FR", "nav.about"), override);
+
+    const all = await status({ locale: "fr-FR" });
+    expect(outputs.catalogStatus.parse(all)).toEqual(all);
+    expect(all).not.toHaveProperty("localeTags");
+    expect(all.counts).toEqual({ keys: 4, untranslated: 1, overridden: 1, matching: 4 });
+    expect(keys(all)).toEqual(["footer.legal", "nav.about", "nav.blank", "nav.home"]);
+    expect(all.nextCursor).toBeNull();
+    expect(keys(await status({ locale: "fr-FR", only: "untranslated" }))).toEqual(["footer.legal"]);
+    expect(keys(await status({ locale: "fr-FR", only: "overridden" }))).toEqual(["nav.about"]);
+  });
+
+  it("pages by key within a group", async () => {
+    const first = await status({ locale: "fr-FR", group: "nav", limit: 2 });
+    expect(keys(first)).toEqual(["nav.about", "nav.blank"]);
+    expect(first).toMatchObject({ nextCursor: "nav.blank", counts: { matching: 3 } });
+    const second = await status({ locale: "fr-FR", group: "nav", limit: 2, cursor: first.nextCursor });
+    expect(keys(second)).toEqual(["nav.home"]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it("returns an empty last page for a cursor past the end and resumes after an unknown cursor", async () => {
+    const past = await status({ locale: "fr-FR", cursor: "zzz" });
+    expect(past.entries).toEqual([]);
+    expect(past).toMatchObject({ nextCursor: null, counts: { keys: 4, matching: 4 } });
+    expect(keys(await status({ locale: "fr-FR", cursor: "nav.b", limit: 1 }))).toEqual(["nav.blank"]);
+    expect(keys(await status({ locale: "fr-FR", group: "missing" }))).toEqual([]);
+  });
+
+  it("needs a target locale and valid filters", async () => {
+    for (const input of [
+      {},
+      { locale: "en-US" },
+      { locale: "fr-FR", only: "missing" },
+      { locale: "fr-FR", limit: 0 },
+      { locale: "fr-FR", limit: 501 },
+    ]) {
+      await expect(status(input)).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(status({ locale: "it-IT" })).rejects.toMatchObject({ status: 404 });
   });
 });

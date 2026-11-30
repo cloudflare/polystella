@@ -59,6 +59,7 @@ describe("Polystella client", () => {
     await client.getCatalog({ locale: "fr-FR" });
     await client.exportCatalog("fr-FR");
     await client.cancelBatchJob("job-1");
+    await client.checkBatchEntries({ collection: "posts", entryIds: ["a"] });
     await client.getCollectionPolicy("posts");
     await client.translateText({ text: "Hi", targetLocale: "fr-FR", model: "model-a" });
     expect(calls.map(({ url, body }) => [url.slice(BASE.length + 1), body])).toEqual([
@@ -67,6 +68,7 @@ describe("Polystella client", () => {
       ["catalog", { locale: "fr-FR" }],
       ["catalog/export", { locale: "fr-FR" }],
       ["batch/cancel", { jobId: "job-1" }],
+      ["batch/check", { collection: "posts", entryIds: ["a"] }],
       ["policy", { collection: "posts" }],
       ["translation-sandbox", { text: "Hi", targetLocale: "fr-FR", model: "model-a" }],
     ]);
