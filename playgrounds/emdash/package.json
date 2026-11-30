@@ -24,7 +24,7 @@
     "@astrojs/check": "^0.9.10",
     "@astrojs/cloudflare": "14.3.1",
     "@astrojs/node": "11.1.5",
-    "@astrojs/react": "6.0.5",
+    "@astrojs/react": "7.1.9",
     "@cloudflare/kumo": "2.19.0",
     "@cloudflare/polystella-emdash": "workspace:*",
     "@emdash-cms/admin": "1.6.0",
