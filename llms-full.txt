@@ -2657,17 +2657,17 @@ For other languages, generate a client from the OpenAPI 3.1 document:
 
 MCP errors arrive as `isError: true` with text `[CODE] message`.
 
-| Code / status                         | Usually means                                                                 | Do                                                           |
-| :------------------------------------ | :---------------------------------------------------------------------------- | :----------------------------------------------------------- |
-| `FORBIDDEN` 403 | Collection not enabled or admin switch off (over REST also: role too low) | Read the message; tell the user what to change. Don't retry. |
-| `INSUFFICIENT_SCOPE` | The token lacks `mcp:tools:polystella` (MCP) or `admin` (REST) | Ask the user for a token with that scope. Don't retry. |
-| `INSUFFICIENT_PERMISSIONS` | The token's user has too low a role | Ask the user to use an Administrator's token. Don't retry. |
-| `BAD_REQUEST` 400 `batchQueueBinding` | The site has no batch queue configured | Batch jobs can't run here. Tell the user; don't retry. |
-| `BAD_REQUEST` 400 | Wrong locale, empty collection, over 5,000 translations, nothing to retry | Fix the arguments. |
-| `CONFLICT` 409                        | The job is still running, or it changed while you acted                       | Wait or `batch_cancel` first, then retry.                    |
-| `NOT_FOUND` 404                       | Unknown `jobId`                                                               | Get ids from `batch_jobs`.                                   |
-| 401 | Bad or expired token | Ask the user for a new token. |
-| No `polystella__*` tools | Tools not enabled, or re-enable needed after an upgrade | Ask an administrator to enable them (Setup step 2). |
+| Code / status                         | Usually means                                                             | Do                                                           |
+| :------------------------------------ | :------------------------------------------------------------------------ | :----------------------------------------------------------- |
+| `FORBIDDEN` 403                       | Collection not enabled or admin switch off (over REST also: role too low) | Read the message; tell the user what to change. Don't retry. |
+| `INSUFFICIENT_SCOPE`                  | The token lacks `mcp:tools:polystella` (MCP) or `admin` (REST)            | Ask the user for a token with that scope. Don't retry.       |
+| `INSUFFICIENT_PERMISSIONS`            | The token's user has too low a role                                       | Ask the user to use an Administrator's token. Don't retry.   |
+| `BAD_REQUEST` 400 `batchQueueBinding` | The site has no batch queue configured                                    | Batch jobs can't run here. Tell the user; don't retry.       |
+| `BAD_REQUEST` 400                     | Wrong locale, empty collection, over 5,000 translations, nothing to retry | Fix the arguments.                                           |
+| `CONFLICT` 409                        | The job is still running, or it changed while you acted                   | Wait or `batch_cancel` first, then retry.                    |
+| `NOT_FOUND` 404                       | Unknown `jobId`                                                           | Get ids from `batch_jobs`.                                   |
+| 401                                   | Bad or expired token                                                      | Ask the user for a new token.                                |
+| No `polystella__*` tools              | Tools not enabled, or re-enable needed after an upgrade                   | Ask an administrator to enable them (Setup step 2).          |
 
 ## Don'ts
 
