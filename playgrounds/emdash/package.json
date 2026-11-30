@@ -22,8 +22,8 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
-    "@astrojs/cloudflare": "14.3.1",
-    "@astrojs/node": "11.1.5",
+    "@astrojs/cloudflare": "14.4.9",
+    "@astrojs/node": "11.1.14",
     "@astrojs/react": "7.1.9",
     "@cloudflare/kumo": "2.19.0",
     "@cloudflare/polystella-emdash": "workspace:*",
@@ -35,6 +35,6 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^6.0.3",
-    "wrangler": "^4.156.1"
+    "wrangler": "^4.166.0"
   }
 }
