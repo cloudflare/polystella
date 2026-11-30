@@ -195,6 +195,14 @@ export interface TranslationDebugTrace {
   batches: TranslationDebugBatch[];
 }
 
+/** What a translation would warn about, read from the source entry without calling the model. */
+export interface TranslateContentCheckResponse {
+  /** Custom block types that would be copied untranslated; empty when none. */
+  unlistedBlockTypes: string[];
+  /** Something else an editor should check by hand, such as same-page links; `null` when none. */
+  notice: string | null;
+}
+
 export type TranslateContentResponse =
   | {
       patch: Record<string, unknown>;

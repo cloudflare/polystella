@@ -88,7 +88,10 @@ same route and saves as the content-editor panel. Choose:
   creates. When a run would do nothing, the run button is off and says
   why. With selected entries and **Update existing translations** off,
   the button is also off when every selected entry already has the
-  chosen locales.
+  chosen locales. Selected entries with custom block types that
+  `blockFields` doesn't list are checked before the run, without a
+  model call; a warning names those block types, and **Leave them out**
+  unticks those entries. Whole-collection runs aren't checked first.
 - **Target locales** — any of the configured non-default locales.
   None are ticked at first. **Select all** and **Clear all** change
   them together. With selected entries, **Select untranslated** ticks
@@ -284,6 +287,12 @@ all** and **Clear all**; one translation takes up to 25 fields. The
 button names what it does, for example **Translate 3 fields**, and its
 ⓘ says which entry it translates from. When a collection has no fields set up,
 the panel links Administrators to the Collections tab.
+
+Before any model call, the panel checks the source entry. If custom
+block types that `blockFields` doesn't list would be copied
+untranslated, it asks whether to translate anyway, so no tokens are
+spent on a translation you'd throw away. Same-page links alone never
+ask.
 
 After a translation, the panel lists any same-page links (`#…`) in the
 translated fields for review instead of reloading. EmDash gives headings

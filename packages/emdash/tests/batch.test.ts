@@ -15,7 +15,7 @@ vi.mock("@emdash-cms/admin", async (importOriginal) => ({ ...(await importOrigin
 
 const { parseStoredJob, parseStoredResult, readBatchMessage, readJobSettings, readTranslationUsage } =
   await import("../src/server/batch.js");
-const { translateIntoDraft } = await import("../src/admin/content-translation.js");
+const { confirmTranslationWarnings, translateIntoDraft } = await import("../src/admin/content-translation.js");
 const {
   batchRunUrl,
   clearBatchRun,
@@ -27,6 +27,7 @@ const {
   runBatchJob,
   runBatchJobs,
   saveBatchRun,
+  untranslatedBlockTypes,
   untranslatedLocales,
 } = await import("../src/admin/plugin-page/tabs/BatchTab/helpers.js");
 
@@ -145,6 +146,33 @@ describe("batch translation", () => {
       { locale: "es", code: "es-ES" },
     ];
     await expect(untranslatedLocales("posts", ["a", "b"], targets, 2)).resolves.toEqual(["de", "es"]);
+  });
+
+  it("lists each entry's untranslated custom block types, leaving out failed checks", async () => {
+    const checks: Record<string, Response> = {
+      a: Response.json({ data: { unlistedBlockTypes: ["hero"], notice: null } }),
+      b: Response.json({ data: { unlistedBlockTypes: [], notice: "Review 1 same-page link" } }),
+      c: Response.json({ error: { message: "selected fields have no saved values" } }, { status: 400 }),
+    };
+    admin.apiFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      const { entryId } = JSON.parse(String(init?.body)) as { entryId: string };
+      return checks[entryId];
+    });
+    const checked = await untranslatedBlockTypes("posts", ["a", "b", "c"], "fr", ["body"], 2);
+    expect(Object.fromEntries(checked)).toEqual({ a: ["hero"], b: [] });
+    expect(admin.apiFetch.mock.calls.every(([url]) => String(url).includes("translate-content/check"))).toBe(true);
+  });
+
+  it("asks before copying custom blocks untranslated, but not for same-page links alone", () => {
+    const confirm = vi.fn(() => false);
+    expect(confirmTranslationWarnings({ unlistedBlockTypes: [], notice: "Review 1 same-page link" }, confirm)).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    const types = ["a", "b", "c", "d", "e", "f", "g"];
+    expect(confirmTranslationWarnings({ unlistedBlockTypes: types, notice: "Review 1 same-page link" }, confirm)).toBe(false);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringMatching(/^Blocks of type "a", "b", "c", "d", "e" and 2 more .*\n\nTranslate anyway\?$/s),
+    );
+    expect(confirm).not.toHaveBeenCalledWith(expect.stringContaining("same-page"));
   });
 
   it("builds public URLs the way EmDash's admin does", () => {

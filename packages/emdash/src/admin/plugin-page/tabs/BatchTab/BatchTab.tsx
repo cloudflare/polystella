@@ -1,5 +1,5 @@
 import { fetchCollection, fetchCollections, Link } from "@emdash-cms/admin";
-import { Button, Input, LayerCard, Select, Switch, Table } from "@cloudflare/kumo";
+import { Banner, Button, Input, LayerCard, Select, Switch, Table } from "@cloudflare/kumo";
 import { XIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
@@ -22,6 +22,7 @@ import {
   jobSettingsError,
   jobSettingsPayload,
 } from "../../../components/JobSettings/JobSettings.js";
+import { blockTypeList } from "../../../content-translation.js";
 import { BatchJobs } from "./BatchJobs.js";
 import { CollectionSummary } from "./CollectionSummary.js";
 import { usePublicUrlContexts } from "./BatchResults.js";
@@ -29,6 +30,7 @@ import {
   batchRunUrl,
   batchSizeError,
   collectionRunCounts,
+  untranslatedBlockTypes,
   loadItems,
   saveBatchRun,
   selectedRunBlockReason,
@@ -94,6 +96,9 @@ export function BatchTab(): ReactNode {
   const [jobSettings, setJobSettings] = useState(EMPTY_JOB_SETTINGS);
   // The chosen locales some selected entry lacks; "checking" until known, `null` when not checked or the check failed.
   const [missingLocales, setMissingLocales] = useState<readonly string[] | "checking" | null>(null);
+  // Selected entries whose custom blocks would be copied untranslated, with those block types; `null` when not checked.
+  const [flaggedEntries, setFlaggedEntries] = useState<ReadonlyMap<string, string[]> | "checking" | null>(null);
+  const blockChecks = useRef<{ key: string; results: Map<string, string[]> }>({ key: "", results: new Map() });
   const [leftCardHeight, setLeftCardHeight] = useState<number | null>(null);
   const leftCardRef = useRef<HTMLDivElement>(null);
   const rightColumnRef = useRef<HTMLDivElement>(null);
@@ -139,6 +144,43 @@ export function BatchTab(): ReactNode {
       clearTimeout(timer);
     };
   }, [collection, loaded, scope, updateExisting, selected, locales]);
+
+  // The warnings come from the source entry, so any chosen locale gives the same answer.
+  const checkLocale = locales[0];
+  useEffect(() => {
+    if (loaded === null || loaded.fields.length === 0 || scope !== "selected" || selected.size === 0 || checkLocale === undefined) {
+      setFlaggedEntries(null);
+      return;
+    }
+    // Results are kept per collection and fields, so changing the selection checks only the new entries.
+    const cacheKey = JSON.stringify([collection, loaded.fields]);
+    if (blockChecks.current.key !== cacheKey) blockChecks.current = { key: cacheKey, results: new Map() };
+    const { results } = blockChecks.current;
+    const flagged = () =>
+      new Map(
+        [...selected.keys()].flatMap((id) => {
+          const types = results.get(id) ?? [];
+          return types.length === 0 ? [] : [[id, types] as const];
+        }),
+      );
+    const unchecked = [...selected.keys()].filter((id) => !results.has(id));
+    if (unchecked.length === 0) {
+      setFlaggedEntries(flagged());
+      return;
+    }
+    let active = true;
+    setFlaggedEntries("checking");
+    const timer = setTimeout(() => {
+      void untranslatedBlockTypes(collection, unchecked, checkLocale, loaded.fields, CONCURRENCY, () => !active).then((checked) => {
+        for (const [id, types] of checked) results.set(id, types);
+        if (active) setFlaggedEntries(flagged());
+      });
+    }, EXISTING_CHECK_DELAY_MS);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [collection, loaded, scope, selected, checkLocale]);
 
   useEffect(() => {
     let active = true;
@@ -310,9 +352,12 @@ export function BatchTab(): ReactNode {
 
   async function startServerJob(): Promise<void> {
     const entries = scope === "all" ? "every source entry" : `${selected.size} ${selected.size === 1 ? "entry" : "entries"}`;
+    const flaggedCount = scope === "selected" && flaggedEntries instanceof Map ? flaggedEntries.size : 0;
+    const flaggedNote =
+      flaggedCount === 0 ? "" : ` ${plural(flaggedCount, "entry", "entries")} will have custom blocks copied untranslated.`;
     if (
       !window.confirm(
-        `PolyStella will queue translations for ${entries} into ${plural(locales.length, "locale")} on the server. They are ${publish ? "published" : "saved as drafts"}, and existing translations are ${updateExisting ? "retranslated" : "skipped"}. Continue?`,
+        `PolyStella will queue translations for ${entries} into ${plural(locales.length, "locale")} on the server. They are ${publish ? "published" : "saved as drafts"}, and existing translations are ${updateExisting ? "retranslated" : "skipped"}.${flaggedNote} Continue?`,
       )
     ) {
       return;
@@ -383,6 +428,7 @@ export function BatchTab(): ReactNode {
     !running &&
     !checkingLocales &&
     missingLocales !== "checking" &&
+    flaggedEntries !== "checking" &&
     loaded !== null &&
     loaded.fields.length > 0 &&
     locales.length > 0 &&
@@ -406,6 +452,27 @@ export function BatchTab(): ReactNode {
       onChange={() => setJobsRefresh((current) => current + 1)}
     />
   );
+
+  const flaggedTypes = flaggedEntries instanceof Map ? [...new Set([...flaggedEntries.values()].flat())].sort() : [];
+  const flaggedWarning =
+    scope !== "selected" || !(flaggedEntries instanceof Map) || flaggedEntries.size === 0 ? null : (
+      <Banner
+        variant="alert"
+        size="sm"
+        title={`${plural(flaggedEntries.size, "selected entry", "selected entries")} would have blocks copied untranslated`}
+        description={`${flaggedTypes.length === 1 ? "Block type" : "Block types"} ${blockTypeList(flaggedTypes)} ${flaggedTypes.length === 1 ? "isn't" : "aren't"} in blockFields. If they hold text, add them to blockFields first, or leave these entries out.`}
+        action={
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={running}
+            onClick={() => setSelected((current) => new Map([...current].filter(([id]) => !flaggedEntries.has(id))))}
+          >
+            Leave them out
+          </Button>
+        }
+      />
+    );
 
   const runButton = (
     <div style={rowStyle}>
@@ -585,6 +652,7 @@ export function BatchTab(): ReactNode {
                 </div>
               </LayerCard>
             </div>
+            {flaggedWarning}
             {runButton}
             {jobs}
           </div>
