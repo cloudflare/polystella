@@ -4,6 +4,7 @@ import {
   addTranslationUsage,
   isSeoField,
   type BatchJobSettings,
+  type TranslateContentCheckResponse,
   type TranslateContentNextPart,
   type TranslateContentResponse,
   type TranslationDebugTrace,
@@ -206,6 +207,42 @@ async function recordPendingAiTranslation(
       warning: `The translation is in the form, but PolyStella could not mark it as AI-translated (${errorMessage(cause)}).`,
     };
   }
+}
+
+/** What translating `entryId` would warn about, read from the saved source without a model call. */
+export function checkTranslation(input: {
+  collection: string;
+  entryId: string;
+  locale: string;
+  fields: readonly string[];
+}): Promise<TranslateContentCheckResponse> {
+  const { collection, entryId, locale, fields } = input;
+  return pluginRequest<TranslateContentCheckResponse>("translate-content/check", {
+    method: "POST",
+    body: JSON.stringify({ collection, entryId, targetLocale: locale, fields }),
+  });
+}
+
+const MAX_LISTED_BLOCK_TYPES = 5;
+
+/** `"a", "b" and 2 more`: a short list for one-line warnings. */
+export function blockTypeList(types: readonly string[]): string {
+  const shown = types
+    .slice(0, MAX_LISTED_BLOCK_TYPES)
+    .map((type) => `"${type}"`)
+    .join(", ");
+  return types.length > MAX_LISTED_BLOCK_TYPES ? `${shown} and ${types.length - MAX_LISTED_BLOCK_TYPES} more` : shown;
+}
+
+/** Asks before a translation that would copy custom blocks untranslated; same-page links are reported after it instead. */
+export function confirmTranslationWarnings(
+  check: TranslateContentCheckResponse,
+  confirm: (message: string) => boolean = (message) => window.confirm(message),
+): boolean {
+  if (check.unlistedBlockTypes.length === 0) return true;
+  return confirm(
+    `Blocks of type ${blockTypeList(check.unlistedBlockTypes)} will be copied untranslated because blockFields has no entry for them. If they hold text, add them to blockFields first.\n\nTranslate anyway?`,
+  );
 }
 
 /** Long entries come back one part at a time; each request sends the earlier parts' translations back. */

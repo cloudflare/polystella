@@ -10,7 +10,7 @@ import {
   type CollectionPolicyResponse,
   type TranslationUsage,
 } from "../../../../contracts.js";
-import { createTranslatedEntry, translateExistingEntry } from "../../../content-translation.js";
+import { checkTranslation, createTranslatedEntry, translateExistingEntry } from "../../../content-translation.js";
 import { panelErrorMessage } from "../../../panels/ContentEditorPanel.js";
 import { plural, pluginRequest } from "../../../utils.js";
 
@@ -305,6 +305,29 @@ export async function untranslatedLocales(
     () => cancelled() || missing.size === targets.length,
   );
   return targets.map(({ locale }) => locale).filter((locale) => missing.has(locale));
+}
+
+/** Each checked entry's custom block types that would be copied untranslated, `[]` when none; failed checks are left out. */
+export async function untranslatedBlockTypes(
+  collection: string,
+  itemIds: readonly string[],
+  locale: string,
+  fields: readonly string[],
+  concurrency: number,
+  cancelled: () => boolean = () => false,
+): Promise<Map<string, string[]>> {
+  const checked = new Map<string, string[]>();
+  await runBatchJobs(
+    itemIds,
+    concurrency,
+    async (entryId) => {
+      // A failed check never blocks the run; translating that entry reports the same problem.
+      const check = await checkTranslation({ collection, entryId, locale, fields }).catch(() => null);
+      if (check !== null) checked.set(entryId, check.unlistedBlockTypes);
+    },
+    cancelled,
+  );
+  return checked;
 }
 
 export function entryTitle(entry: { id: string; slug: string | null; data: Record<string, unknown> }): string {

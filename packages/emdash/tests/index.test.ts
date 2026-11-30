@@ -74,6 +74,7 @@ describe("polystellaEmdash", () => {
       "ai-translation/status",
       "ai-translation/review",
       "translate-content",
+      "translate-content/check",
       "catalog",
       "catalog/generate",
       "catalog/overrides",

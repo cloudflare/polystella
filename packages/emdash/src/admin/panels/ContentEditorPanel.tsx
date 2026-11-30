@@ -21,7 +21,14 @@ import {
   type TranslationDebugTrace,
   type TranslationUsage,
 } from "../../contracts.js";
-import { createTranslatedEntry, translateExistingEntry, translateIntoDraft, type DraftTranslationResult } from "../content-translation.js";
+import {
+  checkTranslation,
+  confirmTranslationWarnings,
+  createTranslatedEntry,
+  translateExistingEntry,
+  translateIntoDraft,
+  type DraftTranslationResult,
+} from "../content-translation.js";
 import {
   errorMessage,
   formatErrorDetails,
@@ -181,6 +188,8 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     setWarning(null);
     setDebug(null);
     try {
+      const check = await checkTranslation({ collection, entryId: entry.id, locale: targetLocale, fields: selected });
+      if (!confirmTranslationWarnings(check)) return;
       const result = await translateExistingEntry({
         collection,
         entryId: entry.id,
@@ -228,6 +237,8 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     setApplied(null);
     setDebug(null);
     try {
+      const check = await checkTranslation({ collection, entryId: entry.id, locale: target, fields: fieldsToTranslate });
+      if (!confirmTranslationWarnings(check)) return;
       const result = await translateIntoDraft({
         collection,
         entryId: entry.id,
@@ -275,6 +286,14 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     let lastCreated: { id: string; locale: string } | null = null;
     let finished = false;
     try {
+      // The warnings come from the source entry, so one check covers every locale.
+      const check = await checkTranslation({ collection, entryId: entry.id, locale: createLocales[0] ?? "", fields: selected }).catch(
+        (cause: unknown) => {
+          setError(panelError(cause));
+          return null;
+        },
+      );
+      if (check === null || !confirmTranslationWarnings(check)) return;
       // One locale at a time keeps the progress readable and avoids provider rate limits.
       for (const [index, locale] of createLocales.entries()) {
         const name = localeLabel(locale);

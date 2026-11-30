@@ -72,6 +72,7 @@ import {
   type CollectionPolicy,
   type CollectionPolicyResponse,
   type RuntimeOverridesResponse,
+  type TranslateContentCheckResponse,
   type TranslateContentResponse,
   type TranslationSandboxResponse,
   type TranslationUsage,
@@ -371,49 +372,7 @@ export function createPluginRoutes(
         let debug: TranslationDebugCollector | undefined;
         try {
           const input = readRecord(ctx.input, "request body");
-          const collection = readString(input.collection, "collection");
-          const targetLocale = configuredTargetLocale(
-            options,
-            catalogLocale(options, readLocale(input.targetLocale, "targetLocale"), dependencies),
-          );
-          const entryId = readString(input.entryId, "entryId");
-          const selectedFields = [...new Set(readStringArray(input.fields, "fields", false))];
-          const policy = await enabledCollectionPolicy(ctx.settings, collection);
-          if (selectedFields.length > MAX_CONTENT_FIELDS) {
-            throw PluginRouteError.badRequest(`fields cannot contain more than ${MAX_CONTENT_FIELDS} values`);
-          }
-          const dataFields = selectedFields.filter((field) => !isSeoField(field));
-          if (dataFields.some((field) => !policy.fields.includes(field))) {
-            throw PluginRouteError.badRequest("fields must be enabled in PolyStella collection settings");
-          }
-          const schema = await collectionSchema(ctx, collection);
-          const untranslatableField = dataFields.find((slug) => !isTranslatableField(schema, policy, slug));
-          if (untranslatableField !== undefined) {
-            throw PluginRouteError.badRequest(`field "${untranslatableField}" is not a translatable text field in the collection schema`);
-          }
-          const seoSelected = dataFields.length < selectedFields.length;
-          if (seoSelected && !schema.hasSeo) throw PluginRouteError.badRequest("the collection has no SEO fields");
-          const { item, isSourceEntry, values } = await loadTranslationSource(
-            ctx,
-            options,
-            dependencies,
-            collection,
-            entryId,
-            targetLocale,
-            selectedFields,
-          );
-          // Only the open editor takes SEO text: a created draft gets `data` only.
-          if (seoSelected && isSourceEntry) throw PluginRouteError.badRequest("SEO fields are translated only on a target-locale entry");
-          // EmDash saves patched SEO text at once, so on a published or scheduled entry it would go live unreviewed.
-          if (
-            seoSelected &&
-            item.status !== "draft" &&
-            !(await storedTranslationSettings(options, ctx.settings)).translateSeoWhenPublished
-          ) {
-            throw PluginRouteError.badRequest(
-              "SEO fields of a published or scheduled entry can't be translated; an administrator can allow it in Translation settings",
-            );
-          }
+          const { targetLocale, values, plan } = await contentTranslationPlan(ctx, options, dependencies, input);
 
           // Model and token choices are an administrator's, as in Translation settings.
           if (input.settings !== undefined && input.settings !== null && (ctx.user?.role ?? 0) < ADMIN_ROLE) {
@@ -435,12 +394,6 @@ export function createPluginRoutes(
               labelSegment: (id) => contentSegmentLabel(id, Object.keys(values)),
             });
           }
-          const plan = await planContentTranslation({
-            values,
-            repeaterSubFields: repeaterSubFields(schema, policy, dataFields),
-            blockFields: options.blockFields,
-            blocksFieldSlugs: blocksFieldSlugs(schema),
-          });
           const part = input.part === undefined ? 0 : readPartIndex(input.part, plan.parts.length);
           const translations = part === 0 ? new Map<string, string>() : readEarlierParts(input, plan);
           const onValidationIssue =
@@ -494,6 +447,23 @@ export function createPluginRoutes(
             return { patch: null, batchCount: trace.batchCount, error: message, debug: trace } satisfies TranslateContentResponse;
           }
           throwTranslationFailure(error, ctx.log, "content", translationStarted);
+        }
+      },
+    },
+    // What `translate-content` would warn about, read from the source alone, so an editor can stop before any model call.
+    "translate-content/check": {
+      permission: "content:edit_any",
+      methods: ["POST"],
+      async handler(ctx) {
+        try {
+          const { values, plan } = await contentTranslationPlan(ctx, options, dependencies, readRecord(ctx.input, "request body"));
+          return {
+            unlistedBlockTypes: plan.unlistedBlockTypes,
+            notice: samePageLinksNotice(values),
+          } satisfies TranslateContentCheckResponse;
+        } catch (error) {
+          if (error instanceof ContentTranslationInputError) throw PluginRouteError.badRequest(error.message);
+          throwTranslationFailure(error, ctx.log, "content check", false);
         }
       },
     },
@@ -1589,6 +1559,61 @@ function repeaterSubFields(schema: CollectionSchemaInfo, policy: CollectionPolic
       return subFields.length === 0 ? [] : [[slug, subFields]];
     }),
   );
+}
+
+/** Checks a `translate-content` request and plans the entry's text; shared with its warning check. */
+async function contentTranslationPlan(
+  ctx: RouteContext,
+  options: PolystellaEmdashOptions,
+  dependencies: PluginRouteDependencies,
+  input: Record<string, unknown>,
+): Promise<{ targetLocale: string; values: Record<string, unknown>; plan: ContentPlan }> {
+  const collection = readString(input.collection, "collection");
+  const targetLocale = configuredTargetLocale(
+    options,
+    catalogLocale(options, readLocale(input.targetLocale, "targetLocale"), dependencies),
+  );
+  const entryId = readString(input.entryId, "entryId");
+  const selectedFields = [...new Set(readStringArray(input.fields, "fields", false))];
+  const policy = await enabledCollectionPolicy(ctx.settings, collection);
+  if (selectedFields.length > MAX_CONTENT_FIELDS) {
+    throw PluginRouteError.badRequest(`fields cannot contain more than ${MAX_CONTENT_FIELDS} values`);
+  }
+  const dataFields = selectedFields.filter((field) => !isSeoField(field));
+  if (dataFields.some((field) => !policy.fields.includes(field))) {
+    throw PluginRouteError.badRequest("fields must be enabled in PolyStella collection settings");
+  }
+  const schema = await collectionSchema(ctx, collection);
+  const untranslatableField = dataFields.find((slug) => !isTranslatableField(schema, policy, slug));
+  if (untranslatableField !== undefined) {
+    throw PluginRouteError.badRequest(`field "${untranslatableField}" is not a translatable text field in the collection schema`);
+  }
+  const seoSelected = dataFields.length < selectedFields.length;
+  if (seoSelected && !schema.hasSeo) throw PluginRouteError.badRequest("the collection has no SEO fields");
+  const { item, isSourceEntry, values } = await loadTranslationSource(
+    ctx,
+    options,
+    dependencies,
+    collection,
+    entryId,
+    targetLocale,
+    selectedFields,
+  );
+  // Only the open editor takes SEO text: a created draft gets `data` only.
+  if (seoSelected && isSourceEntry) throw PluginRouteError.badRequest("SEO fields are translated only on a target-locale entry");
+  // EmDash saves patched SEO text at once, so on a published or scheduled entry it would go live unreviewed.
+  if (seoSelected && item.status !== "draft" && !(await storedTranslationSettings(options, ctx.settings)).translateSeoWhenPublished) {
+    throw PluginRouteError.badRequest(
+      "SEO fields of a published or scheduled entry can't be translated; an administrator can allow it in Translation settings",
+    );
+  }
+  const plan = await planContentTranslation({
+    values,
+    repeaterSubFields: repeaterSubFields(schema, policy, dataFields),
+    blockFields: options.blockFields,
+    blocksFieldSlugs: blocksFieldSlugs(schema),
+  });
+  return { targetLocale, values, plan };
 }
 
 async function loadTranslationSource(

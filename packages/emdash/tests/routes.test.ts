@@ -1816,6 +1816,7 @@ describe("EmDash plugin routes", () => {
       "ai-translation/status": ["GET"],
       "ai-translation/review": ["POST"],
       "translate-content": ["POST"],
+      "translate-content/check": ["POST"],
       catalog: ["GET", "POST"],
       "catalog/generate": ["POST"],
       "catalog/overrides": ["PUT"],
@@ -2900,6 +2901,96 @@ describe("EmDash batch queue routes", () => {
       withBody([block("hero", "x")]),
     );
     expect(queued).toMatchObject({ notice: expect.stringContaining('Blocks of type "hero"') });
+  });
+
+  it("checks what a translation would warn about without calling the model", async () => {
+    let modelCalls = 0;
+    const { kv, call } = batchSetup({
+      AI: {
+        run: async () => {
+          modelCalls += 1;
+          return { response: "" };
+        },
+      },
+    });
+    await enablePosts(kv);
+    const withBody = (body: unknown[]) => (routeContext: RouteContext) => {
+      sourceEntry(routeContext);
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      const get = content.get;
+      content.get = async (collection, id) => {
+        const item = await get(collection, id);
+        return item === null ? null : { ...item, data: { ...item.data, body } };
+      };
+    };
+    const input = { collection: "posts", entryId: "entry-src", targetLocale: "fr-FR", fields: ["title", "body"] };
+    const link = { _type: "block", _key: "p", markDefs: [{ _type: "link", _key: "l", href: "#intro" }], children: [] };
+
+    await expect(
+      call("translate-content/check", input, "POST", withBody([{ _type: "hero", _key: "h", text: "x" }, link])),
+    ).resolves.toEqual({ unlistedBlockTypes: ["hero"], notice: expect.stringMatching(/^Review 1 same-page link/) });
+    await expect(call("translate-content/check", input, "POST", withBody([{ _type: "code", _key: "c", code: "x" }]))).resolves.toEqual({
+      unlistedBlockTypes: [],
+      notice: null,
+    });
+    await expect(call("translate-content/check", { ...input, fields: ["sku"] }, "POST", withBody([]))).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(modelCalls).toBe(0);
+  });
+
+  it("checks from the source sibling of a target-locale entry, counts markdown links, and keeps translate-content's SEO rules", async () => {
+    const { kv, call } = batchSetup();
+    await enablePosts(kv);
+    expect(route(createPluginRoutes(options(), dependencies()), "translate-content/check").permission).toBe("content:edit_any");
+    const fromSibling =
+      (entryLocale: string, withSeo = false) =>
+      (routeContext: RouteContext) => {
+        sourceEntry(routeContext);
+        const { content, schema } = routeContext;
+        if (content === undefined || schema === undefined) throw new Error("missing access");
+        const stamp = { slug: "hello", status: "draft" as const, updatedAt: "2026-09-03T00:00:00.000Z" };
+        content.getTranslations = async () => ({
+          translationGroup: "group-1",
+          translations: [
+            { id: "entry-fr", locale: "fr-FR", ...stamp },
+            { id: "entry-src", locale: "en-US", ...stamp },
+          ],
+        });
+        const get = content.get;
+        content.get = async (collection, id) => {
+          const item = await get(collection, id);
+          if (item === null) return null;
+          const seo = { title: "Hello SEO", description: null, image: null, canonical: null, noIndex: false };
+          if (id !== "entry-fr")
+            return { ...item, data: { ...item.data, title: "See [intro](#intro)", body: [{ _type: "hero", _key: "h" }] }, seo };
+          return { ...item, locale: entryLocale, status: "draft", data: { title: "Local only", body: [] }, seo };
+        };
+        if (withSeo) {
+          const getCollection = schema.getCollection;
+          schema.getCollection = async (slug) => {
+            const found = await getCollection(slug);
+            return found === null ? null : { ...found, hasSeo: true };
+          };
+        }
+      };
+    const input = { collection: "posts", targetLocale: "fr-FR", fields: ["title", "body"] };
+
+    await expect(call("translate-content/check", { ...input, entryId: "entry-fr" }, "POST", fromSibling("fr-FR"))).resolves.toEqual({
+      unlistedBlockTypes: ["hero"],
+      notice: expect.stringMatching(/^Review 1 same-page link/),
+    });
+    const seoInput = { ...input, fields: ["seo.title"] };
+    await expect(
+      call("translate-content/check", { ...seoInput, entryId: "entry-src" }, "POST", fromSibling("fr-FR", true)),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      call("translate-content/check", { ...seoInput, entryId: "entry-fr" }, "POST", fromSibling("fr-FR", true)),
+    ).resolves.toEqual({ unlistedBlockTypes: [], notice: null });
+    await expect(call("translate-content/check", { ...input, entryId: "entry-fr" }, "POST", fromSibling("de-DE"))).rejects.toMatchObject({
+      status: 400,
+    });
   });
 
   it("translates an entry too long for one request a part at a time", async () => {
