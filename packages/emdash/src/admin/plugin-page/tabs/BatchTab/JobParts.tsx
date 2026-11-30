@@ -1,14 +1,15 @@
 import { Link } from "@emdash-cms/admin";
 import { Button, Checkbox } from "@cloudflare/kumo";
+import { Tabs } from "@cloudflare/kumo/primitives/tabs";
 import type { CSSProperties, ReactNode } from "react";
 
 import type { BatchJobOutcome, BatchJobSettings, BatchTranslationLink, TranslationUsage } from "../../../../contracts.js";
 import { jobSettingsSummary } from "../../../components/JobSettings/JobSettings.js";
 import { NewWindowIcon } from "../../../components/NewWindowLink/NewWindowLink.js";
 import { TextTooltip, UsageTooltip } from "../../../components/PageHeader/PageHeader.js";
-import { mutedStyle, rowStyle } from "../../../styles.js";
+import { mutedStyle, rowStyle, stackStyle } from "../../../styles.js";
 import { localeLabel, plural } from "../../../utils.js";
-import { TranslationLinks } from "./BatchResults.js";
+import { jobLinkClass, TranslationLinks } from "./BatchResults.js";
 import type { PublicUrlContext } from "./helpers.js";
 import { OutcomeBadge, OutcomeBar } from "./Outcome.js";
 
@@ -125,35 +126,50 @@ export function ResultItem({
 }): ReactNode {
   const label = `${row.title}, ${localeLabel(row.locale)}`;
   return (
-    <li style={{ display: "grid", gap: 2 }}>
-      <div style={{ ...rowStyle, gap: 8 }}>
-        {pick === undefined ? null : (
-          <Checkbox aria-label={`Select ${label} to retry`} checked={pick.checked} onCheckedChange={(checked) => pick.toggle(checked)} />
-        )}
-        <OutcomeBadge outcome={row.outcome} />
-        <span>{localeLabel(row.locale)}</span>
-        {showTitle ? <small style={mutedStyle}>{row.title}</small> : null}
-        {pick === undefined ? null : (
-          <Button size="sm" variant="ghost" aria-label={`Retry ${label}`} onClick={pick.retry}>
-            Retry
-          </Button>
-        )}
-      </div>
-      {row.message === null ? null : <small style={mutedStyle}>{row.message}</small>}
-      {row.translation === null ? (
-        <Link
-          to="/content/$collection/$id"
-          params={{ collection, id: sourceId }}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`Edit source entry ${row.title}`}
-        >
-          Edit source
-          <NewWindowIcon />
-        </Link>
-      ) : (
-        <TranslationLinks collection={collection} translation={row.translation} urlContext={urlContext} label={label} />
+    <li
+      style={{
+        ...detailRowStyle,
+        display: "grid",
+        gridTemplateColumns: pick === undefined ? "minmax(0, 1fr)" : "auto minmax(0, 1fr)",
+        gap: 8,
+      }}
+    >
+      {pick === undefined ? null : (
+        <Checkbox aria-label={`Select ${label} to retry`} checked={pick.checked} onCheckedChange={(checked) => pick.toggle(checked)} />
       )}
+      <details>
+        <summary style={{ cursor: "pointer", paddingBlock: 4, overflowWrap: "anywhere" }}>
+          <strong>{localeLabel(row.locale)}</strong> <OutcomeBadge outcome={row.outcome} />
+          {showTitle ? <small style={{ ...mutedStyle, display: "block", marginTop: 4 }}>{row.title}</small> : null}
+        </summary>
+        <div style={resultBodyStyle}>
+          {row.message === null ? null : <small style={mutedStyle}>{row.message}</small>}
+          {row.translation === null ? (
+            <div style={rowStyle}>
+              <Link
+                className={jobLinkClass}
+                to="/content/$collection/$id"
+                params={{ collection, id: sourceId }}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Edit source entry ${row.title}`}
+              >
+                Edit source
+                <NewWindowIcon />
+              </Link>
+            </div>
+          ) : (
+            <TranslationLinks collection={collection} translation={row.translation} urlContext={urlContext} label={label} />
+          )}
+          {pick === undefined ? null : (
+            <div>
+              <Button size="sm" variant="ghost" aria-label={`Retry ${label}`} onClick={pick.retry}>
+                Retry
+              </Button>
+            </div>
+          )}
+        </div>
+      </details>
     </li>
   );
 }
@@ -167,23 +183,29 @@ export function EntryItem({
   entry: { id: string; title: string; slug: string | null; locale: string | null; deleted?: boolean | undefined };
 }): ReactNode {
   return (
-    <li>
-      {entry.deleted === true ? (
-        <span style={mutedStyle}>{entry.title} (deleted)</span>
-      ) : (
-        <span style={{ ...rowStyle, gap: 8 }}>
-          <Link
-            to="/content/$collection/$id"
-            params={{ collection, id: entry.id }}
-            search={entry.locale === null ? {} : { locale: entry.locale }}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {entry.title}
-            <NewWindowIcon />
-          </Link>
-          {entry.slug === null || entry.slug === entry.title ? null : <code style={mutedStyle}>{entry.slug}</code>}
-        </span>
+    <li style={{ ...detailRowStyle, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+        {entry.title}
+        {entry.deleted === true ? <small style={mutedStyle}> (deleted)</small> : null}
+        {entry.slug === null || entry.slug === entry.title || entry.deleted === true ? null : (
+          <small style={{ ...mutedStyle, display: "block" }}>
+            <code>{entry.slug}</code>
+          </small>
+        )}
+      </span>
+      {entry.deleted === true ? null : (
+        <Link
+          className={jobLinkClass}
+          to="/content/$collection/$id"
+          params={{ collection, id: entry.id }}
+          search={entry.locale === null ? {} : { locale: entry.locale }}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Edit source entry ${entry.title}`}
+        >
+          Edit
+          <NewWindowIcon />
+        </Link>
       )}
     </li>
   );
@@ -193,6 +215,71 @@ export function startedAt(value: string | number): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
+
+export type DetailTab = "entries" | "results" | "failures";
+
+export function JobDetailTabs({
+  tabs,
+  active,
+  onChange,
+  children,
+}: {
+  tabs: readonly { value: DetailTab; label: string }[];
+  active: DetailTab;
+  onChange(value: DetailTab): void;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <Tabs.Root
+      value={active}
+      style={{ ...stackStyle, minWidth: 0 }}
+      onValueChange={(value) => {
+        if (value === "entries" || value === "results" || value === "failures") onChange(value);
+      }}
+    >
+      <Tabs.List aria-label="Batch job details" style={{ ...rowStyle, rowGap: 0, borderBottom: detailRowStyle.borderBottom }}>
+        {tabs.map(({ value, label }) => (
+          <Tabs.Tab
+            key={value}
+            value={value}
+            style={{
+              background: "transparent",
+              borderInline: 0,
+              borderTop: 0,
+              cursor: "pointer",
+              fontFamily: "inherit",
+              fontSize: "inherit",
+              marginBottom: -1,
+              outlineOffset: -3,
+              padding: "8px 6px",
+              borderBottom: `2px solid ${value === active ? "var(--color-kumo-brand, #0069ff)" : "transparent"}`,
+              color: value === active ? "inherit" : "var(--text-color-kumo-subtle, #626a72)",
+              fontWeight: value === active ? 600 : undefined,
+            }}
+          >
+            {label}
+          </Tabs.Tab>
+        ))}
+      </Tabs.List>
+      {tabs.map(({ value }) => (
+        <Tabs.Panel key={value} value={value}>
+          {value === active ? children : null}
+        </Tabs.Panel>
+      ))}
+    </Tabs.Root>
+  );
+}
+
+const detailRowStyle: CSSProperties = { borderBottom: "1px solid var(--color-kumo-line, #ececef)", padding: "8px 4px" };
+const resultBodyStyle: CSSProperties = {
+  ...stackStyle,
+  gap: 8,
+  padding: "8px 10px",
+  marginTop: 4,
+  background: "var(--color-kumo-tint, rgba(127, 127, 127, .08))",
+  borderRadius: 6,
+  overflowWrap: "anywhere",
+};
 
 export const listStyle: CSSProperties = { display: "grid", listStyle: "none", margin: 0, padding: 0 };
 export const jobHeaderStyle: CSSProperties = {

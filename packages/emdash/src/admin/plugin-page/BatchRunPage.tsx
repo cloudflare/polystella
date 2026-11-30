@@ -1,4 +1,4 @@
-import { Badge, Banner, Button, LayerCard, Tabs } from "@cloudflare/kumo";
+import { Badge, Banner, Button, LayerCard } from "@cloudflare/kumo";
 import { CheckCircleIcon, StopCircleIcon, WarningCircleIcon, XCircleIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
@@ -8,7 +8,17 @@ import { mutedStyle, pageStyle, rowStyle, sectionStyle, stackStyle } from "../st
 import { addTranslationUsage, type BatchJobSettings, type TranslationUsage } from "../../contracts.js";
 import { ErrorMessage } from "../components/ErrorMessage/ErrorMessage.js";
 import { usePublicUrlContexts } from "./tabs/BatchTab/BatchResults.js";
-import { EntryItem, JobMeta, JobProgress, jobHeaderStyle, listStyle, ResultItem, startedAt } from "./tabs/BatchTab/JobParts.js";
+import {
+  type DetailTab,
+  EntryItem,
+  JobDetailTabs,
+  JobMeta,
+  JobProgress,
+  jobHeaderStyle,
+  listStyle,
+  ResultItem,
+  startedAt,
+} from "./tabs/BatchTab/JobParts.js";
 import { OutcomeCounts, visuallyHiddenStyle } from "./tabs/BatchTab/Outcome.js";
 import { RetryForm } from "./tabs/BatchTab/RetryForm.js";
 import {
@@ -363,10 +373,6 @@ function runStatus(
 }
 
 const ROWS_PER_STEP = 100;
-type RunTab = "entries" | "results" | "failures";
-const RUN_TAB_NAMES: Record<RunTab, string> = { entries: "Entries", results: "Results", failures: "Failures" };
-
-/** The run's entries and results, as tabs like a server job's; `picking` is set once the run stops. */
 function RunTabs({
   collection,
   items,
@@ -381,12 +387,12 @@ function RunTabs({
   picking: { picked: ReadonlySet<string>; toggle(key: string, checked: boolean): void; retryOne(key: string): void } | undefined;
 }): ReactNode {
   const failed = results.filter((result) => result.outcome === "failed");
-  const tabs: Array<{ value: RunTab; label: string }> = [
+  const tabs: Array<{ value: DetailTab; label: string }> = [
     ...(items === null ? [] : [{ value: "entries" as const, label: `Entries (${items.length})` }]),
     ...(results.length === 0 ? [] : [{ value: "results" as const, label: `Results (${results.length})` }]),
     ...(failed.length === 0 ? [] : [{ value: "failures" as const, label: `Failures (${failed.length})` }]),
   ];
-  const [chosen, setChosen] = useState<RunTab | null>(null);
+  const [chosen, setChosen] = useState<DetailTab | null>(null);
   const [shown, setShown] = useState(ROWS_PER_STEP);
   // Once results arrive they're what the run is about, so they open by default.
   const active = tabs.find((tab) => tab.value === chosen)?.value ?? (results.length > 0 ? "results" : tabs[0]?.value);
@@ -394,26 +400,23 @@ function RunTabs({
   const rows = active === "failures" ? failed : results;
   const listed = active === "entries" ? (items?.length ?? 0) : rows.length;
   return (
-    <div style={stackStyle}>
-      <Tabs
-        variant="underline"
-        tabs={tabs}
-        value={active}
-        onValueChange={(value) => {
-          if (value !== "entries" && value !== "results" && value !== "failures") return;
-          setChosen(value);
-          setShown(ROWS_PER_STEP);
-        }}
-      />
-      <div role="tabpanel" aria-label={RUN_TAB_NAMES[active]} style={stackStyle}>
+    <JobDetailTabs
+      tabs={tabs}
+      active={active}
+      onChange={(value) => {
+        setChosen(value);
+        setShown(ROWS_PER_STEP);
+      }}
+    >
+      <div style={stackStyle}>
         {active === "entries" ? (
-          <ul style={{ ...listStyle, gap: 4 }}>
+          <ul style={listStyle}>
             {(items ?? []).slice(0, shown).map((item) => (
               <EntryItem key={item.id} collection={collection} entry={{ ...item, locale: null }} />
             ))}
           </ul>
         ) : (
-          <ul style={{ ...listStyle, gap: 10 }}>
+          <ul style={listStyle}>
             {rows.slice(0, shown).map((result) => {
               const key = batchJobKey(result);
               return (
@@ -449,7 +452,7 @@ function RunTabs({
           </div>
         )}
       </div>
-    </div>
+    </JobDetailTabs>
   );
 }
 

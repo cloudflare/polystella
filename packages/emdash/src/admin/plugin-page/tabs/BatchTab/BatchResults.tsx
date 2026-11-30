@@ -1,5 +1,5 @@
 import { fetchManifest, getPreviewUrl, Link } from "@emdash-cms/admin";
-import { Button } from "@cloudflare/kumo";
+import { Button, buttonVariants } from "@cloudflare/kumo";
 import { useEffect, useState, type ReactNode } from "react";
 
 import type { BatchTranslationLink } from "../../../../contracts.js";
@@ -30,6 +30,8 @@ export function usePublicUrlContexts(): Record<string, PublicUrlContext> {
   return contexts;
 }
 
+export const jobLinkClass = buttonVariants({ size: "sm", variant: "secondary" });
+
 // Links open in a new tab so following one never stops a run in this tab.
 export function TranslationLinks({
   collection,
@@ -47,6 +49,7 @@ export function TranslationLinks({
   return (
     <div style={rowStyle}>
       <Link
+        className={jobLinkClass}
         to="/content/$collection/$id"
         params={{ collection, id: translation.id }}
         search={{ locale: translation.locale }}
@@ -58,7 +61,7 @@ export function TranslationLinks({
         <NewWindowIcon />
       </Link>
       {liveUrl === null ? null : (
-        <a href={liveUrl} target="_blank" rel="noopener noreferrer" aria-label={`View live: ${label}`}>
+        <a className={jobLinkClass} href={liveUrl} target="_blank" rel="noopener noreferrer" aria-label={`View live: ${label}`}>
           View live
           <NewWindowIcon />
         </a>
