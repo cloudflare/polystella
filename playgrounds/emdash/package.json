@@ -25,16 +25,16 @@
     "@astrojs/cloudflare": "14.4.9",
     "@astrojs/node": "11.1.14",
     "@astrojs/react": "7.1.9",
-    "@cloudflare/kumo": "2.19.0",
+    "@cloudflare/kumo": "2.19.1",
     "@cloudflare/polystella-emdash": "workspace:*",
     "@emdash-cms/admin": "1.6.0",
     "@emdash-cms/cloudflare": "1.6.0",
-    "@types/node": "^26.1.0",
+    "@types/node": "^26.6.11",
     "astro": "^7.4.7",
     "emdash": "1.6.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^6.0.3",
-    "wrangler": "^4.166.0"
+    "wrangler": "^4.169.0"
   }
 }
