@@ -288,6 +288,23 @@ button names what it does, for example **Translate 3 fields**, and its
 ⓘ says which entry it translates from. When a collection has no fields set up,
 the panel links Administrators to the Collections tab.
 
+A selected `blocks` field with two or more blocks shows how many are
+picked, for example **Layout 3/5**. Its caret lists the source blocks
+by type and opening text, and **new** marks a block this translation
+doesn't have yet. Only the picked blocks' text is sent to the model; a
+picked block with no text, such as an image, is copied as it is. The
+button reads **Translate 3 of 5 blocks**. When the whole field is too
+long for one translation, the panel asks you to pick fewer blocks. Each one replaces the block with the same `_key` in
+this entry, and a new one goes after the block before it. Every other
+block stays as it is, including blocks added only to this translation.
+Blocks are matched by `_key`, which a translation made outside
+PolyStella (migrated or rebuilt by hand) often doesn't share with the
+source. Picked blocks it lacks would then sit next to the existing text,
+so the panel asks first; delete any duplicate text before saving.
+With every block picked, the whole field is replaced, as before.
+Unticking the last block turns the field off. The caret appears only on
+target-locale entries, because a new draft has no blocks to keep.
+
 Before any model call, the panel checks the source entry. If custom
 block types that `blockFields` doesn't list would be copied
 untranslated, it asks whether to translate anyway, so no tokens are

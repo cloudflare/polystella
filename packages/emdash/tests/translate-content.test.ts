@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import { contentSegmentLabel } from "../src/server/routes/debug-collector.js";
 import {
+  contentBlocks,
+  ContentTranslationInputError,
   EMDASH_BLOCK_FIELDS,
   planContentTranslation,
   samePageLinksNotice,
@@ -554,6 +556,91 @@ describe("EmDash block type defaults", () => {
     // Bumping EmDash? Compare EMDASH_BLOCK_FIELDS with EmDash's src/content/converters and src/components, then update this.
     expect(manifest.devDependencies.emdash, "EMDASH_BLOCK_FIELDS was last checked against EmDash 1.6.0").toBe("1.6.0");
     expect(Object.keys(EMDASH_BLOCK_FIELDS)).not.toContain("code");
+  });
+});
+
+describe("picked blocks", () => {
+  const paragraph = (key: string, text: string) => ({
+    _type: "block",
+    _key: key,
+    style: "normal",
+    markDefs: [],
+    children: [{ _type: "span", _key: `${key}s`, text, marks: [] }],
+  });
+  const prompts: string[] = [];
+  const echo: Translator = {
+    modelId: "echo",
+    translate: async (_system, user) => {
+      prompts.push(user);
+      return [...user.matchAll(/^@@([^@\n]+?)@@\s*$/gm)].map((match) => `@@${match[1]}@@\nFR`).join("\n\n");
+    },
+  };
+  const base = { translator: echo, glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "fr" };
+  const body = [paragraph("a", "First"), paragraph("b", "Second"), paragraph("c", "Third")];
+  const layout = [
+    { _type: "hero", _version: 1, _key: "h1", heading: "One" },
+    { _type: "hero", _version: 1, _key: "h2", heading: "Two" },
+  ];
+
+  it("translates only the picked blocks of a Portable Text field and of a `blocks` field", async () => {
+    prompts.length = 0;
+    const { patch } = await translateContentFields({
+      ...base,
+      values: { title: "Hi", body, layout },
+      blocksFieldSlugs: ["layout"],
+      blockFields: { hero: ["heading"] },
+      blockKeys: { body: ["b"], layout: ["h2"] },
+    });
+    expect(patch.body).toEqual([body[0], paragraph("b", "FR"), body[2]]);
+    expect(patch.layout).toEqual([layout[0], { ...layout[1], heading: "FR" }]);
+    expect(patch.title).toBe("FR");
+    const prompt = prompts.join("\n");
+    expect(prompt).toContain("Second");
+    expect(prompt).toContain("Two");
+    for (const unpicked of ["First", "Third", "One"]) expect(prompt).not.toContain(unpicked);
+  });
+
+  it("rejects an unknown key, and blocks picked on a string, repeater or missing field", async () => {
+    const plan = (blockKeys: Record<string, string[]>) =>
+      planContentTranslation({
+        values: { title: "Hi", body, faq: [{ question: "Q" }] },
+        repeaterSubFields: { faq: ["question"] },
+        blockKeys,
+      });
+    await expect(plan({ body: ["a", "gone"] })).rejects.toThrow(ContentTranslationInputError);
+    await expect(plan({ body: ["gone"] })).rejects.toThrow('block "gone" is no longer in field "body"');
+    await expect(plan({ title: ["a"] })).rejects.toThrow('field "title" has no blocks to pick');
+    await expect(plan({ other: ["a"] })).rejects.toThrow('field "other" has no blocks to pick');
+    await expect(plan({ faq: ["a"] })).rejects.toThrow('field "faq" has no blocks to pick');
+    expect((await plan({ body: ["a"] })).segments.map(({ text }) => text)).toEqual(["Hi", "First", "Q"]);
+  });
+
+  describe("contentBlocks", () => {
+    const long = "x".repeat(100);
+    const values = {
+      title: "Hi",
+      body: [paragraph("a", "First"), paragraph("b", long), { _type: "code", _key: "k", code: "x" }, paragraph("n", "New")],
+      faq: [{ question: "Q" }],
+    };
+    const options = { values, repeaterSubFields: { faq: ["question"] } };
+
+    it("lists each block-list field's blocks with a truncated preview, and skips strings and repeaters", () => {
+      const { body, ...rest } = contentBlocks(options, null);
+      expect(rest).toEqual({});
+      expect(body).toEqual([
+        { key: "a", type: "block", preview: "First", isNew: false },
+        { key: "b", type: "block", preview: `${"x".repeat(79)}…`, isNew: false },
+        { key: "k", type: "code", preview: "", isNew: false },
+        { key: "n", type: "block", preview: "New", isNew: false },
+      ]);
+      expect(body?.[1]?.preview).toHaveLength(80);
+    });
+
+    it("marks the blocks the target lacks as new", () => {
+      const isNew = (target: Record<string, unknown>) => contentBlocks(options, target).body?.map((block) => block.isNew);
+      expect(isNew({ body: [paragraph("a", "Premier"), paragraph("z", "Seul")] })).toEqual([false, true, true, true]);
+      expect(isNew({})).toEqual([true, true, true, true]);
+    });
   });
 });
 

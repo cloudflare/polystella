@@ -8,7 +8,13 @@ import { UsageTooltip } from "../src/admin/components/PageHeader/PageHeader.js";
 import { TranslationProgress } from "../src/admin/components/TranslationProgress/TranslationProgress.js";
 import { usageTooltipText } from "../src/admin/utils.js";
 import { TranslationDebugView } from "../src/admin/components/TranslationDebugView/TranslationDebugView.js";
-import { addTranslationUsage, type TranslationDebugAttempt, type TranslationDebugTrace, type TranslationUsage } from "../src/contracts.js";
+import {
+  addTranslationUsage,
+  mergePickedBlocks,
+  type TranslationDebugAttempt,
+  type TranslationDebugTrace,
+  type TranslationUsage,
+} from "../src/contracts.js";
 
 const attempt = (overrides: Partial<TranslationDebugAttempt>): TranslationDebugAttempt => ({
   attempt: 1,
@@ -192,5 +198,30 @@ describe("token usage tooltips", () => {
       }),
     );
     expect(html).toMatch(/<button[^>]*>input 10 tokens · output 5 tokens<\/button>/);
+  });
+});
+
+describe("mergePickedBlocks", () => {
+  const block = (_key: string, text = _key) => ({ _key, text });
+  const keys = (blocks: unknown[]) => blocks.map((item) => (item as { _key: string })._key);
+
+  it("replaces a picked block in place and keeps every other target block", () => {
+    const target = [block("a", "old a"), block("b", "old b"), block("only-here")];
+    const merged = mergePickedBlocks(target, [block("a", "new a"), block("b", "new b")], ["a"]);
+    expect(merged).toEqual([block("a", "new a"), block("b", "old b"), block("only-here")]);
+    expect(target[0]).toEqual(block("a", "old a"));
+  });
+
+  it("inserts a picked block the target lacks after the nearest earlier block, or at the start", () => {
+    const target = [block("b"), block("x"), block("d")];
+    expect(keys(mergePickedBlocks(target, [block("a"), block("b"), block("c"), block("d")], ["a"]))).toEqual(["a", "b", "x", "d"]);
+    expect(keys(mergePickedBlocks(target, [block("a"), block("b"), block("c"), block("d")], ["c"]))).toEqual(["b", "c", "x", "d"]);
+    expect(keys(mergePickedBlocks(target, [block("b"), block("c"), block("e")], ["c", "e"]))).toEqual(["b", "c", "e", "x", "d"]);
+  });
+
+  it("ignores unpicked translated blocks the target lacks, and treats a non-array target as empty", () => {
+    expect(keys(mergePickedBlocks([block("a")], [block("a"), block("b")], []))).toEqual(["a"]);
+    expect(keys(mergePickedBlocks(undefined, [block("a"), block("b"), block("c")], ["b", "c"]))).toEqual(["b", "c"]);
+    expect(mergePickedBlocks("text", [block("a")], ["a"])).toEqual([block("a")]);
   });
 });

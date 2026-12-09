@@ -8,7 +8,7 @@ import {
 import { splitMarkdownText, type SplitMarkdownText } from "@cloudflare/polystella-core/adapters";
 import { validateTokenPreservation } from "@cloudflare/polystella-core/catalog/translate";
 
-import { MAX_CONTENT_FIELDS } from "../contracts.js";
+import { MAX_CONTENT_FIELDS, type ContentBlockSummary } from "../contracts.js";
 import type { BlockFieldPath } from "./options.js";
 
 // One request translates one part; larger entries take several requests.
@@ -124,6 +124,14 @@ export class ContentTranslationInputError extends Error {
   }
 }
 
+/** The selected text is over one entry's segment or character limit. */
+export class ContentTooLargeError extends ContentTranslationInputError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ContentTooLargeError";
+  }
+}
+
 export interface ContentPlanOptions {
   values: Record<string, unknown>;
   blockFields?: BlockFieldPaths | undefined;
@@ -131,7 +139,11 @@ export interface ContentPlanOptions {
   blocksFieldSlugs?: readonly string[] | undefined;
   /** Repeater field slug → subfields to translate: text values, or an image's alt and caption. Other subfields stay as they are. */
   repeaterSubFields?: Readonly<Record<string, readonly string[]>> | undefined;
+  /** Block-list field slug → `_key`s of its top-level blocks to translate. The field's other blocks are left as they are. */
+  blockKeys?: Readonly<Record<string, readonly string[]>> | undefined;
 }
+
+const MAX_BLOCK_PREVIEW_CHARACTERS = 80;
 
 /** Image values keep their media metadata; only these text properties are translated. */
 const IMAGE_TEXT_PROPERTIES = ["alt", "caption"] as const;
@@ -195,6 +207,13 @@ export async function planContentTranslation(options: ContentPlanOptions): Promi
   if (fields.length > MAX_CONTENT_FIELDS) {
     throw new ContentTranslationInputError(`cannot translate more than ${MAX_CONTENT_FIELDS} fields at once`);
   }
+  const blockKeys = options.blockKeys ?? {};
+  for (const field of Object.keys(blockKeys)) {
+    const value = Object.hasOwn(options.values, field) ? options.values[field] : undefined;
+    if (!Array.isArray(value) || Object.hasOwn(options.repeaterSubFields ?? {}, field)) {
+      throw new ContentTranslationInputError(`field "${field}" has no blocks to pick`);
+    }
+  }
 
   for (const [fieldIndex, [field, value]] of fields.entries()) {
     const collector: Collector = {
@@ -216,10 +235,9 @@ export async function planContentTranslation(options: ContentPlanOptions): Promi
       collectRepeaterField(value, `field:${fieldIndex}`, field, subFields, collector);
     } else if (typeof value === "string") {
       addSegment(`field:${fieldIndex}`, value, field, [field], collector);
-    } else if (Array.isArray(value) && options.blocksFieldSlugs?.includes(field) === true) {
-      collectBlocksField(value, `field:${fieldIndex}`, field, options.blockFields ?? {}, collector);
     } else if (Array.isArray(value)) {
-      collectBlocks(value, `field:${fieldIndex}`, field, [field], collector);
+      const picked = Object.hasOwn(blockKeys, field) ? pickedBlocks(value, field, blockKeys[field] ?? []) : undefined;
+      collectBlockList(value, `field:${fieldIndex}`, field, options, collector, picked);
     } else {
       throw new ContentTranslationInputError(`field "${field}" is not supported for translation`);
     }
@@ -227,11 +245,11 @@ export async function planContentTranslation(options: ContentPlanOptions): Promi
   }
 
   if (segments.length > MAX_SEGMENTS) {
-    throw new ContentTranslationInputError(`cannot translate more than ${MAX_SEGMENTS} text segments in one entry`);
+    throw new ContentTooLargeError(`cannot translate more than ${MAX_SEGMENTS} text segments in one entry`);
   }
   const characters = segments.reduce((total, segment) => total + segment.text.length, 0);
   if (characters > MAX_TOTAL_CHARACTERS) {
-    throw new ContentTranslationInputError(`cannot translate more than ${MAX_TOTAL_CHARACTERS} characters in one entry`);
+    throw new ContentTooLargeError(`cannot translate more than ${MAX_TOTAL_CHARACTERS} characters in one entry`);
   }
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -351,12 +369,92 @@ function splitIntoParts(groups: readonly Segment[][]): Segment[][][] {
   return parts;
 }
 
-function collectBlocks(blocks: readonly unknown[], idPrefix: string, field: string, path: PathPart[], collector: Collector): void {
+/** Each block-list field's top-level blocks, whichever `blockKeys` picks. `target` is the target entry's data, or `null` on a source entry. */
+export function contentBlocks(options: ContentPlanOptions, target: Record<string, unknown> | null): Record<string, ContentBlockSummary[]> {
+  const blockFields = { ...EMDASH_BLOCK_FIELDS, ...options.blockFields };
+  return Object.fromEntries(
+    Object.entries(options.values).flatMap(([field, value]) => {
+      if (!Array.isArray(value) || Object.hasOwn(options.repeaterSubFields ?? {}, field)) return [];
+      const targetBlocks = target !== null && Object.hasOwn(target, field) ? target[field] : undefined;
+      const targetKeys = new Set(
+        Array.isArray(targetBlocks) ? targetBlocks.flatMap((block) => (isPortableTextNode(block) ? [block._key] : [])) : [],
+      );
+      const summaries = value.filter(isPortableTextNode).map((block): ContentBlockSummary => {
+        const collector: Collector = {
+          segments: [],
+          group: [],
+          locations: new Map(),
+          spanLists: [],
+          markdownTexts: [],
+          blockFields,
+          unlistedBlockTypes: new Set(),
+        };
+        collectBlockList([block], "block", field, options, collector);
+        // Spans are trimmed segments, so a link or bold span would otherwise leave a space before the punctuation after it.
+        const text = collector.segments
+          .map((segment) => segment.text)
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .replace(/ ([,.;:!?)\]])/g, "$1");
+        const preview = text.length > MAX_BLOCK_PREVIEW_CHARACTERS ? `${text.slice(0, MAX_BLOCK_PREVIEW_CHARACTERS - 1)}…` : text;
+        return { key: block._key, type: block._type, preview, isNew: target !== null && !targetKeys.has(block._key) };
+      });
+      return [[field, summaries]];
+    }),
+  );
+}
+
+/** `values` with each picked field cut down to its picked blocks, for warnings about just those. */
+export function pickedValues(
+  values: Record<string, unknown>,
+  blockKeys: Readonly<Record<string, readonly string[]>> | undefined,
+): Record<string, unknown> {
+  if (blockKeys === undefined) return values;
+  return Object.fromEntries(
+    Object.entries(values).map(([field, value]) => {
+      const keys = Object.hasOwn(blockKeys, field) ? blockKeys[field] : undefined;
+      if (keys === undefined || !Array.isArray(value)) return [field, value];
+      return [field, value.filter((block) => isPortableTextNode(block) && keys.includes(block._key))];
+    }),
+  );
+}
+
+function collectBlockList(
+  blocks: readonly unknown[],
+  idPrefix: string,
+  field: string,
+  options: ContentPlanOptions,
+  collector: Collector,
+  picked?: ReadonlySet<string> | undefined,
+): void {
+  if (options.blocksFieldSlugs?.includes(field) === true)
+    collectBlocksField(blocks, idPrefix, field, options.blockFields ?? {}, collector, picked);
+  else collectBlocks(blocks, idPrefix, field, [field], collector, picked);
+}
+
+function pickedBlocks(blocks: readonly unknown[], field: string, keys: readonly string[]): Set<string> {
+  const present = new Set(blocks.flatMap((block) => (isPortableTextNode(block) ? [block._key] : [])));
+  const missing = keys.find((key) => !present.has(key));
+  if (missing !== undefined) {
+    throw new ContentTranslationInputError(`block "${missing}" is no longer in field "${field}"; reload and pick the blocks again`);
+  }
+  return new Set(keys);
+}
+
+function collectBlocks(
+  blocks: readonly unknown[],
+  idPrefix: string,
+  field: string,
+  path: PathPart[],
+  collector: Collector,
+  picked?: ReadonlySet<string> | undefined,
+): void {
   for (const [blockIndex, block] of blocks.entries()) {
     const blockPath = [...path, blockIndex];
     if (!isPortableTextNode(block)) {
       throw inputError(`Portable Text field "${field}" contains an invalid block`, blockPath);
     }
+    if (picked !== undefined && !picked.has(block._key)) continue;
     const blockId = `${idPrefix}:block:${blockIndex}`;
     if (block._type === "block") {
       if (!Array.isArray(block.children)) {
@@ -377,9 +475,11 @@ function collectBlocksField(
   field: string,
   blockFields: BlockFieldPaths,
   collector: Collector,
+  picked?: ReadonlySet<string> | undefined,
 ): void {
   for (const [blockIndex, block] of blocks.entries()) {
     if (!isPortableTextNode(block)) throw inputError(`blocks field "${field}" contains an invalid block`, [field, blockIndex]);
+    if (picked !== undefined && !picked.has(block._key)) continue;
     collectCustomBlock(block, blockFields, `${idPrefix}:block:${blockIndex}`, field, [field, blockIndex], collector);
   }
 }

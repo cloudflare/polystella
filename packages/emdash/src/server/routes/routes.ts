@@ -74,6 +74,7 @@ import {
   type CatalogViewResponse,
   type CollectionPolicy,
   type CollectionPolicyResponse,
+  mergePickedBlocks,
   type RuntimeOverridesResponse,
   type TranslateContentCheckResponse,
   type TranslateContentResponse,
@@ -142,12 +143,16 @@ import {
 } from "../settings-storage.js";
 import {
   applyContentTranslations,
+  contentBlocks,
+  pickedValues,
+  ContentTooLargeError,
   ContentTranslationInputError,
   planContentTranslation,
   samePageLinksNotice,
   translateContentPart,
   unlistedBlocksNotice,
   type ContentPlan,
+  type ContentPlanOptions,
 } from "../translate-content.js";
 import {
   catalogSegmentLabel,
@@ -377,7 +382,13 @@ export function createPluginRoutes(
         let debug: TranslationDebugCollector | undefined;
         try {
           const input = readRecord(ctx.input, "request body");
-          const { targetLocale, values, plan } = await contentTranslationPlan(ctx, options, dependencies, input);
+          const { targetLocale, values, blockKeys, target, planOptions } = await contentTranslationRequest(
+            ctx,
+            options,
+            dependencies,
+            input,
+          );
+          const plan = await planContentTranslation(planOptions);
 
           // Model and token choices are an administrator's, as in Translation settings.
           if (input.settings !== undefined && input.settings !== null && (ctx.user?.role ?? 0) < ADMIN_ROLE) {
@@ -405,21 +416,25 @@ export function createPluginRoutes(
             debug === undefined ? undefined : (segmentIds: string[], message: string) => debug?.markValidationIssue(message, segmentIds);
           translationStarted = true;
           const usage: TranslationUsage = emptyTokenUsage();
-          const result = await translateContentPart(plan, part, {
-            translator: settings.translator,
-            glossary: settings.glossary,
-            matchInflections: settings.matchInflections,
-            sourceLocale: localeTag(options, options.catalogs.defaultLocale),
-            targetLocale: localeTag(options, targetLocale),
-            ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),
-            onBatchAttempt: providerCallListener(
-              ctx.log,
-              { surface: "content", locale: targetLocale, price: settings.price, usage },
-              debug?.record,
-            ),
-            ...(debug === undefined ? {} : { onValidationIssue }),
-            signal: ctx.request.signal,
-          });
+          // Picked blocks with no text, such as images, are copied without a model call.
+          const copyOnly = plan.parts.length === 0 && blockKeys !== undefined;
+          const result = copyOnly
+            ? { translations: new Map<string, string>(), batchCount: 0 }
+            : await translateContentPart(plan, part, {
+                translator: settings.translator,
+                glossary: settings.glossary,
+                matchInflections: settings.matchInflections,
+                sourceLocale: localeTag(options, options.catalogs.defaultLocale),
+                targetLocale: localeTag(options, targetLocale),
+                ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),
+                onBatchAttempt: providerCallListener(
+                  ctx.log,
+                  { surface: "content", locale: targetLocale, price: settings.price, usage },
+                  debug?.record,
+                ),
+                ...(debug === undefined ? {} : { onValidationIssue }),
+                signal: ctx.request.signal,
+              });
           for (const [id, text] of result.translations) translations.set(id, text);
           const next =
             part + 1 < plan.parts.length
@@ -435,10 +450,19 @@ export function createPluginRoutes(
           if (patch === null && next !== null)
             return { patch, batchCount: result.batchCount, next, usage, ...trace } satisfies TranslateContentResponse;
           if (patch === null) throw new Error("[polystella-emdash] no patch for the last part");
-          const notice = contentNotice(plan, patch, { blocksSeparately: true });
+          const notice = contentNotice(plan, pickedValues(patch, blockKeys), { blocksSeparately: true });
+          // Source order, so the browser can merge the picked blocks into an unsaved form as well.
+          const translatedBlocks: Record<string, unknown[]> = {};
+          for (const [field, keys] of Object.entries(blockKeys ?? {})) {
+            const translated = patch[field];
+            if (!Array.isArray(translated)) continue;
+            translatedBlocks[field] = translated;
+            patch[field] = mergePickedBlocks(target?.[field], translated, keys);
+          }
           return {
             patch,
             batchCount: result.batchCount,
+            ...(blockKeys === undefined ? {} : { translatedBlocks }),
             ...(notice === null ? {} : { notice }),
             ...(plan.unlistedBlockTypes.length === 0 ? {} : { unlistedBlockTypes: plan.unlistedBlockTypes }),
             usage,
@@ -461,10 +485,26 @@ export function createPluginRoutes(
       methods: ["POST"],
       async handler(ctx) {
         try {
-          const { values, plan } = await contentTranslationPlan(ctx, options, dependencies, readRecord(ctx.input, "request body"));
+          const { values, target, planOptions, blockKeys } = await contentTranslationRequest(
+            ctx,
+            options,
+            dependencies,
+            readRecord(ctx.input, "request body"),
+          );
+          const blocks = contentBlocks(planOptions, target);
+          const blockList = Object.keys(blocks).length === 0 ? {} : { blocks };
+          let plan: ContentPlan;
+          try {
+            plan = await planContentTranslation(planOptions);
+          } catch (error) {
+            // The block list still lets an editor pick a part that fits.
+            if (!(error instanceof ContentTooLargeError)) throw error;
+            return { unlistedBlockTypes: [], notice: null, ...blockList, tooLarge: error.message } satisfies TranslateContentCheckResponse;
+          }
           return {
             unlistedBlockTypes: plan.unlistedBlockTypes,
-            notice: samePageLinksNotice(values),
+            notice: samePageLinksNotice(pickedValues(values, blockKeys)),
+            ...blockList,
           } satisfies TranslateContentCheckResponse;
         } catch (error) {
           if (error instanceof ContentTranslationInputError) throw PluginRouteError.badRequest(error.message);
@@ -1634,13 +1674,20 @@ function repeaterSubFields(schema: CollectionSchemaInfo, policy: CollectionPolic
   );
 }
 
-/** Checks a `translate-content` request and plans the entry's text; shared with its warning check. */
-async function contentTranslationPlan(
+/** Checks a `translate-content` request and loads what to plan; shared with its warning check. */
+async function contentTranslationRequest(
   ctx: RouteContext,
   options: PolystellaEmdashOptions,
   dependencies: PluginRouteDependencies,
   input: Record<string, unknown>,
-): Promise<{ targetLocale: string; values: Record<string, unknown>; plan: ContentPlan }> {
+): Promise<{
+  targetLocale: string;
+  values: Record<string, unknown>;
+  blockKeys: Record<string, string[]> | undefined;
+  /** The target entry's data with its draft merged over it; `null` on a source entry. */
+  target: Record<string, unknown> | null;
+  planOptions: ContentPlanOptions;
+}> {
   const collection = readString(input.collection, "collection");
   const targetLocale = configuredTargetLocale(
     options,
@@ -1674,19 +1721,43 @@ async function contentTranslationPlan(
   );
   // Only the open editor takes SEO text: a created draft gets `data` only.
   if (seoSelected && isSourceEntry) throw PluginRouteError.badRequest("SEO fields are translated only on a target-locale entry");
+  const blockKeys = readBlockKeys(input.blocks, dataFields);
+  // Unpicked blocks keep the target's own version, which a source entry doesn't have.
+  if (blockKeys !== undefined && isSourceEntry) throw PluginRouteError.badRequest("blocks are picked only on a target-locale entry");
   // EmDash saves patched SEO text at once, so on a published or scheduled entry it would go live unreviewed.
   if (seoSelected && item.status !== "draft" && !(await storedTranslationSettings(options, ctx.settings)).translateSeoWhenPublished) {
     throw PluginRouteError.badRequest(
       "SEO fields of a published or scheduled entry can't be translated; an administrator can allow it in Translation settings",
     );
   }
-  const plan = await planContentTranslation({
+  const planOptions = {
     values,
     repeaterSubFields: repeaterSubFields(schema, policy, dataFields),
     blockFields: options.blockFields,
     blocksFieldSlugs: blocksFieldSlugs(schema),
-  });
-  return { targetLocale, values, plan };
+  };
+  // Unpicked blocks keep the draft's version, which may differ from the live one.
+  const targetData = isSourceEntry ? null : await savedEntryData(contentAccess(ctx), collection, item);
+  if (blockKeys !== undefined && targetData === null) {
+    throw PluginRouteError.conflict("PolyStella couldn't read this entry's draft, so it didn't translate the picked blocks. Try again.");
+  }
+  return {
+    targetLocale,
+    values,
+    blockKeys,
+    target: isSourceEntry ? null : (targetData ?? item.data),
+    planOptions: { ...planOptions, blockKeys },
+  };
+}
+
+function readBlockKeys(value: unknown, fields: readonly string[]): Record<string, string[]> | undefined {
+  if (value === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(readRecord(value, "blocks")).map(([field, keys]) => {
+      if (!fields.includes(field)) throw PluginRouteError.badRequest("blocks can only pick blocks of selected fields");
+      return [field, [...new Set(readStringArray(keys, `blocks.${field}`, false))]];
+    }),
+  );
 }
 
 async function loadTranslationSource(

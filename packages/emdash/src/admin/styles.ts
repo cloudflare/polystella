@@ -16,3 +16,17 @@ export const mutedStyle: CSSProperties = { opacity: 0.7 };
 export const codeStyle: CSSProperties = { margin: 0, overflowX: "auto", whiteSpace: "pre-wrap" };
 // The classes Kumo's Switch uses for its checked track, so a selected chip matches a switched-on Switch in both modes.
 export const SWITCH_ON_CLASS = "bg-blue-500 text-white dark:bg-blue-600";
+// The caret half of a split field chip. Stretches to the chip's height beside it, so the caret stays centred whatever the chip's size.
+export const caretChipStyle: CSSProperties = {
+  alignItems: "center",
+  border: "1px solid transparent",
+  borderEndEndRadius: 999,
+  borderEndStartRadius: 0,
+  borderInlineStart: "1px solid rgb(255 255 255 / 0.35)",
+  borderStartEndRadius: 999,
+  borderStartStartRadius: 0,
+  cursor: "pointer",
+  display: "inline-flex",
+  gap: 4,
+  paddingInline: "7px 9px",
+};

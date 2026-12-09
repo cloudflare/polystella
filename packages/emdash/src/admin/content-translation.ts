@@ -3,6 +3,7 @@ import { createContent, fetchContent, updateContent, type ContentEditorDraft, ty
 import {
   addTranslationUsage,
   isSeoField,
+  mergePickedBlocks,
   type BatchJobSettings,
   type TranslateContentCheckResponse,
   type TranslateContentNextPart,
@@ -44,6 +45,8 @@ export interface TranslateExistingEntryInput extends ContentTranslationHooks {
   entryId: string;
   locale: string;
   fields: readonly string[];
+  /** Field slug → `_key`s of the only blocks to translate; the field's other blocks stay as they are. */
+  blocks?: PickedBlocks | undefined;
   /** The revision the caller already checked; read here when absent. */
   rev?: string | undefined;
 }
@@ -96,6 +99,11 @@ export async function translateIntoDraft(input: TranslateIntoDraftInput): Promis
   const result = await requestTranslation(input, entryId, locale);
   if (result.patch === null) return { status: "failed", error: result.error, debug: result.debug };
   const patch = result.patch;
+  // The server merged into the saved entry; the open form may have unsaved edits to the other blocks.
+  for (const [field, keys] of Object.entries(input.blocks ?? {})) {
+    const translated = result.translatedBlocks?.[field];
+    if (translated !== undefined) patch[field] = mergePickedBlocks(before.fields[field], translated, keys);
+  }
   // EmDash refuses the whole patch when an SEO value exceeds its limit; other limits are checked on save.
   const tooLong = Object.keys(patch).filter((field) => {
     const maxLength = before.fieldDefinitions.find((definition) => definition.slug === field)?.validation?.maxLength;
@@ -215,12 +223,19 @@ export function checkTranslation(input: {
   entryId: string;
   locale: string;
   fields: readonly string[];
+  blocks?: PickedBlocks | undefined;
 }): Promise<TranslateContentCheckResponse> {
-  const { collection, entryId, locale, fields } = input;
+  const { collection, entryId, locale, fields, blocks } = input;
   return pluginRequest<TranslateContentCheckResponse>("translate-content/check", {
     method: "POST",
-    body: JSON.stringify({ collection, entryId, targetLocale: locale, fields }),
+    body: JSON.stringify({ collection, entryId, targetLocale: locale, fields, ...pickedBlocksBody(blocks) }),
   });
+}
+
+export type PickedBlocks = Readonly<Record<string, readonly string[]>>;
+
+function pickedBlocksBody(blocks: PickedBlocks | undefined): { blocks?: PickedBlocks } {
+  return blocks === undefined || Object.keys(blocks).length === 0 ? {} : { blocks };
 }
 
 const MAX_LISTED_BLOCK_TYPES = 5;
@@ -239,6 +254,8 @@ export function confirmTranslationWarnings(
   check: TranslateContentCheckResponse,
   confirm: (message: string) => boolean = (message) => window.confirm(message),
 ): boolean {
+  if (check.tooLarge !== undefined)
+    throw new Error(`This is too long to translate at once (${check.tooLarge}). Pick fewer fields, or on a translation, fewer blocks.`);
   if (check.unlistedBlockTypes.length === 0) return true;
   return confirm(
     `Blocks of type ${blockTypeList(check.unlistedBlockTypes)} will be copied untranslated because blockFields has no entry for them. If they hold text, add them to blockFields first.\n\nTranslate anyway?`,
@@ -247,13 +264,20 @@ export function confirmTranslationWarnings(
 
 /** Long entries come back one part at a time; each request sends the earlier parts' translations back. */
 async function requestTranslation(
-  input: ContentTranslationHooks & { collection: string; fields: readonly string[] },
+  input: ContentTranslationHooks & { collection: string; fields: readonly string[]; blocks?: PickedBlocks | undefined },
   entryId: string,
   targetLocale: string,
 ): Promise<Exclude<TranslateContentResponse, { next: TranslateContentNextPart }>> {
   input.onTranslating?.();
   const settings = input.settings ?? null;
-  const body = { collection: input.collection, entryId, targetLocale, fields: input.fields, ...(settings === null ? {} : { settings }) };
+  const body = {
+    collection: input.collection,
+    entryId,
+    targetLocale,
+    fields: input.fields,
+    ...pickedBlocksBody(input.blocks),
+    ...(settings === null ? {} : { settings }),
+  };
   let result = await pluginRequest<TranslateContentResponse>("translate-content", { method: "POST", body: JSON.stringify(body) });
   let usage = "usage" in result ? result.usage : undefined;
   while ("next" in result) {
