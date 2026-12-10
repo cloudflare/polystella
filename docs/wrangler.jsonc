@@ -24,6 +24,12 @@
      */
     "not_found_handling": "404-page",
   },
+  /**
+   * `wrangler preview` refuses to run without this block, and Workers Builds
+   * runs it for pull-request branches. Empty is enough: assets and
+   * compatibility settings stay at the top level.
+   */
+  "previews": {},
   "observability": {
     /**
      * Enables the built-in Workers Logs UI. Free for low-volume
