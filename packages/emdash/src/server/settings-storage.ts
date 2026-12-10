@@ -332,7 +332,7 @@ export interface StoredTranslationSettings {
   clearAiFlagOnEdit: boolean;
   /** EmDash saves a patched SEO title or description at once, so on a published entry it goes live before review. */
   translateSeoWhenPublished: boolean;
-  /** MCP agents may start batch jobs that publish translations immediately. */
+  /** MCP agents may publish translations and translate SEO text. */
   agentsMayPublish: boolean;
   /** MCP agents may start batch jobs that retranslate (overwrite) existing translations. */
   agentsMayUpdateExisting: boolean;

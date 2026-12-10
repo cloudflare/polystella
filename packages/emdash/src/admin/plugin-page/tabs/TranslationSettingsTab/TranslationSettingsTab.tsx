@@ -186,11 +186,11 @@ export function TranslationSettingsTab(): ReactNode {
                 }
               />
               <Switch
-                aria-label="Let agents publish translations"
+                aria-label="Let agents publish translations and translate SEO text"
                 label={
                   <InfoLabel
-                    label="Let agents publish translations"
-                    info="Applies to the MCP tools and API agents use to start batch translation jobs. Off: agents can't start a job that publishes. On: they can, and published translations go live without review."
+                    label="Let agents publish translations and translate SEO text"
+                    info="Applies to the MCP tools. Off: agents can't publish translations and can't translate SEO text. On: they can publish, and they can translate SEO text into drafts. EmDash applies SEO text as soon as it is saved, so agents are still refused on published and scheduled entries."
                   />
                 }
                 checked={settings.agentsMayPublish}
