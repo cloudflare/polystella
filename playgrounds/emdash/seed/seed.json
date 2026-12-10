@@ -14,6 +14,7 @@
     {
       "slug": "hero",
       "label": "Hero",
+      "icon": "flag-banner",
       "category": "Layout",
       "currentVersion": 1,
       "versions": [
@@ -48,6 +49,7 @@
     {
       "slug": "note",
       "label": "Note",
+      "icon": "note",
       "category": "Content",
       "currentVersion": 1,
       "versions": [
@@ -71,6 +73,7 @@
     {
       "slug": "cards",
       "label": "Cards",
+      "icon": "squares-four",
       "category": "Layout",
       "currentVersion": 1,
       "versions": [
