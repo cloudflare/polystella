@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { contentSegmentLabel } from "../src/server/routes/debug-collector.js";
 import {
   contentBlocks,
+  misalignedBlockFields,
   ContentTranslationInputError,
   EMDASH_BLOCK_FIELDS,
   planContentTranslation,
@@ -613,6 +614,17 @@ describe("picked blocks", () => {
     await expect(plan({ other: ["a"] })).rejects.toThrow('field "other" has no blocks to pick');
     await expect(plan({ faq: ["a"] })).rejects.toThrow('field "faq" has no blocks to pick');
     expect((await plan({ body: ["a"] })).segments.map(({ text }) => text)).toEqual(["Hi", "First", "Q"]);
+  });
+
+  it("finds fields where a shared key holds a different kind of block", () => {
+    const heading = { ...paragraph("b", "Heading"), style: "h2" };
+    const values = { body: [paragraph("a", "A"), heading, { _type: "image", _key: "i" }], title: "Hi" };
+    expect(misalignedBlockFields(values, { body: [paragraph("a", "Un"), paragraph("z", "Seul")] })).toEqual([]);
+    expect(misalignedBlockFields(values, { body: [paragraph("b", "Paragraphe")] })).toEqual(["body"]);
+    expect(misalignedBlockFields(values, { body: [paragraph("i", "Texte")] })).toEqual(["body"]);
+    const { style: _style, ...unstyled } = paragraph("a", "Sans style");
+    expect(misalignedBlockFields(values, { body: [unstyled] })).toEqual([]);
+    expect(misalignedBlockFields(values, { title: "Salut" })).toEqual([]);
   });
 
   describe("contentBlocks", () => {

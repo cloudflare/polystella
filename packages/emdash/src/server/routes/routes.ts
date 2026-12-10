@@ -144,6 +144,7 @@ import {
 import {
   applyContentTranslations,
   contentBlocks,
+  misalignedBlockFields,
   pickedValues,
   ContentTooLargeError,
   ContentTranslationInputError,
@@ -492,7 +493,11 @@ export function createPluginRoutes(
             readRecord(ctx.input, "request body"),
           );
           const blocks = contentBlocks(planOptions, target);
-          const blockList = Object.keys(blocks).length === 0 ? {} : { blocks };
+          const misaligned = target === null ? [] : misalignedBlockFields(values, target);
+          const blockList = {
+            ...(Object.keys(blocks).length === 0 ? {} : { blocks }),
+            ...(misaligned.length === 0 ? {} : { misalignedBlockFields: misaligned }),
+          };
           let plan: ContentPlan;
           try {
             plan = await planContentTranslation(planOptions);
@@ -1740,6 +1745,15 @@ async function contentTranslationRequest(
   const targetData = isSourceEntry ? null : await savedEntryData(contentAccess(ctx), collection, item);
   if (blockKeys !== undefined && targetData === null) {
     throw PluginRouteError.conflict("PolyStella couldn't read this entry's draft, so it didn't translate the picked blocks. Try again.");
+  }
+  const misalignedField =
+    blockKeys === undefined || targetData === null
+      ? undefined
+      : misalignedBlockFields(values, targetData).find((field) => Object.hasOwn(blockKeys, field));
+  if (misalignedField !== undefined) {
+    throw PluginRouteError.badRequest(
+      `the blocks of "${misalignedField}" don't line up with the source's, so picked blocks could replace the wrong text; translate the whole field`,
+    );
   }
   return {
     targetLocale,

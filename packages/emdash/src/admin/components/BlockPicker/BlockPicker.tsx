@@ -18,12 +18,15 @@ export function BlockPicker({
   fieldLabel,
   blocks,
   picked,
+  misaligned,
   disabled,
   onChange,
 }: {
   fieldLabel: string;
   blocks: readonly ContentBlockSummary[];
   picked: readonly string[];
+  /** The translation's blocks don't match the source's by key, so the popover explains why nothing can be picked. */
+  misaligned: boolean;
   disabled: boolean;
   onChange(keys: string[]): void;
 }): ReactNode {
@@ -33,23 +36,53 @@ export function BlockPicker({
   const { grouped, sections } = blockSections(blocks);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const setPicked = (keys: readonly string[], checked: boolean) => onChange(setPickedKeys(all, picked, keys, checked));
+  // Kumo's checkbox label can't shrink, so each row lays out its own label and long names end in "…".
+  const pickRow = (row: {
+    id: string;
+    checked: boolean;
+    indeterminate?: boolean;
+    onToggle(): void;
+    label: ReactNode;
+    trailing?: ReactNode;
+    indent?: boolean;
+  }) => (
+    <div style={{ ...rowStyle, flexWrap: "nowrap", gap: 8, ...(row.indent === true ? { paddingInlineStart: 24 } : {}) }}>
+      <Checkbox
+        checked={row.checked}
+        indeterminate={row.indeterminate === true}
+        disabled={disabled}
+        aria-labelledby={row.id}
+        onCheckedChange={row.onToggle}
+      />
+      <span
+        id={row.id}
+        style={{ ...labelStyle, cursor: disabled ? "not-allowed" : "pointer" }}
+        onClick={disabled ? undefined : row.onToggle}
+      >
+        {row.label}
+      </span>
+      {row.trailing}
+    </div>
+  );
   const blockRow = (block: ContentBlockSummary, indent: boolean) => {
     const { label, icon: BlockIcon } = blockDisplay(block, blockTypes);
+    const checked = picked.includes(block.key);
     return (
-      <div key={block.key} style={indent ? { paddingInlineStart: 24 } : undefined}>
-        <Checkbox
-          checked={picked.includes(block.key)}
-          disabled={disabled}
-          onCheckedChange={(checked) => setPicked([block.key], checked)}
-          label={
-            <span style={labelStyle}>
+      <div key={block.key}>
+        {pickRow({
+          id: `${titleId}-block-${block.key}`,
+          checked,
+          indent,
+          onToggle: () => setPicked([block.key], !checked),
+          label: (
+            <>
               <BlockIcon size={16} aria-hidden="true" style={{ flex: "none" }} />
               <span style={nameStyle}>{label}</span>
               {block.preview === "" && block.type !== "block" ? <span style={metaStyle}>(no text)</span> : null}
               {block.isNew ? <span style={metaStyle}>· new</span> : null}
-            </span>
-          }
-        />
+            </>
+          ),
+        })}
       </div>
     );
   };
@@ -61,37 +94,36 @@ export function BlockPicker({
     const name = section.heading === null ? "Intro" : section.heading || "Untitled heading";
     const isOpen = open.has(sectionKey);
     return (
-      <div key={sectionKey} style={{ display: "grid", gap: 6 }}>
-        <div style={{ ...rowStyle, flexWrap: "nowrap", gap: 4, justifyContent: "space-between" }}>
-          <Checkbox
-            checked={count === keys.length}
-            indeterminate={count > 0 && count < keys.length}
-            disabled={disabled}
-            onCheckedChange={() => setPicked(keys, count < keys.length)}
-            label={
-              <span style={labelStyle}>
-                {section.level === null ? null : <span style={levelStyle}>{section.level}</span>}
-                <span style={nameStyle}>{name}</span>
-                <span style={metaStyle}>{plural(keys.length, "block")}</span>
-                {section.blocks.some((block) => block.isNew) ? <span style={metaStyle}>· new</span> : null}
-              </span>
-            }
-          />
-          {keys.length > 1 ? (
-            <Button
-              variant="ghost"
-              shape="square"
-              size="sm"
-              icon={isOpen ? CaretDownIcon : <CaretRightIcon className="rtl:-scale-x-100" />}
-              aria-label={`${isOpen ? "Hide" : "Show"} blocks in ${name}`}
-              aria-expanded={isOpen}
-              aria-controls={isOpen ? blocksId : undefined}
-              onClick={() => setOpen((current) => toggled(current, sectionKey))}
-            />
-          ) : null}
-        </div>
+      <div key={sectionKey} style={listStyle}>
+        {pickRow({
+          id: `${titleId}-section-${sectionKey}`,
+          checked: count === keys.length,
+          indeterminate: count > 0 && count < keys.length,
+          onToggle: () => setPicked(keys, count < keys.length),
+          label: (
+            <>
+              {section.level === null ? null : <span style={levelStyle}>{section.level}</span>}
+              <span style={nameStyle}>{name}</span>
+              <span style={metaStyle}>{plural(keys.length, "block")}</span>
+              {section.blocks.some((block) => block.isNew) ? <span style={metaStyle}>· new</span> : null}
+            </>
+          ),
+          trailing:
+            keys.length > 1 ? (
+              <Button
+                variant="ghost"
+                shape="square"
+                size="sm"
+                icon={isOpen ? CaretDownIcon : <CaretRightIcon className="rtl:-scale-x-100" />}
+                aria-label={`${isOpen ? "Hide" : "Show"} blocks in ${name}`}
+                aria-expanded={isOpen}
+                aria-controls={isOpen ? blocksId : undefined}
+                onClick={() => setOpen((current) => toggled(current, sectionKey))}
+              />
+            ) : null,
+        })}
         {isOpen ? (
-          <div id={blocksId} role="group" aria-label={name} style={{ display: "grid", gap: 6 }}>
+          <div id={blocksId} role="group" aria-label={name} style={listStyle}>
             {section.blocks.map((block) => blockRow(block, true))}
           </div>
         ) : null}
@@ -111,28 +143,38 @@ export function BlockPicker({
       <Popover.Portal>
         <Popover.Positioner align="start">
           <Popover.Popup aria-labelledby={titleId} style={{ width: 340, maxWidth: "calc(100vw - 24px)" }}>
-            <div style={{ display: "grid", gap: 10 }}>
-              <div style={{ ...rowStyle, gap: 8, justifyContent: "space-between" }}>
-                <strong id={titleId}>
-                  {fieldLabel} {grouped ? "sections" : "blocks"}
-                </strong>
-                <span style={{ display: "inline-flex", gap: 4 }}>
-                  <Button size="sm" variant="ghost" disabled={disabled || picked.length === all.length} onClick={() => onChange(all)}>
-                    All
-                  </Button>
-                  <Button size="sm" variant="ghost" disabled={disabled || picked.length === 0} onClick={() => onChange([])}>
-                    None
-                  </Button>
-                </span>
+            {misaligned ? (
+              <div style={{ display: "grid", gap: 6 }}>
+                <strong id={titleId}>{fieldLabel} blocks</strong>
+                <p style={{ margin: 0 }}>
+                  This translation's blocks don't line up with the source's: a heading in one is a paragraph or another block in the other.
+                  Picking blocks could replace the wrong text, so PolyStella translates the whole field.
+                </p>
               </div>
-              <div
-                role="group"
-                aria-labelledby={titleId}
-                style={{ display: "grid", gap: 6, maxHeight: 360, overflowY: "auto", padding: "2px 12px 2px 2px" }}
-              >
-                {grouped ? sections.map(sectionRows) : blocks.map((block) => blockRow(block, false))}
+            ) : (
+              <div style={{ display: "grid", gap: 10 }}>
+                <div style={{ ...rowStyle, gap: 8, justifyContent: "space-between" }}>
+                  <strong id={titleId}>
+                    {fieldLabel} {grouped ? "sections" : "blocks"}
+                  </strong>
+                  <span style={{ display: "inline-flex", gap: 4 }}>
+                    <Button size="sm" variant="ghost" disabled={disabled || picked.length === all.length} onClick={() => onChange(all)}>
+                      All
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={disabled || picked.length === 0} onClick={() => onChange([])}>
+                      None
+                    </Button>
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-labelledby={titleId}
+                  style={{ ...listStyle, maxHeight: 360, overflowX: "hidden", overflowY: "auto", padding: "2px 12px 2px 2px" }}
+                >
+                  {grouped ? sections.map(sectionRows) : blocks.map((block) => blockRow(block, false))}
+                </div>
               </div>
-            </div>
+            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -140,8 +182,10 @@ export function BlockPicker({
   );
 }
 
-const labelStyle: CSSProperties = { alignItems: "center", display: "inline-flex", gap: 6, minWidth: 0 };
-const nameStyle: CSSProperties = { maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+// A `minmax(0, 1fr)` column lets rows shrink below their text, so long names truncate instead of scrolling sideways.
+const listStyle: CSSProperties = { display: "grid", gap: 6, gridTemplateColumns: "minmax(0, 1fr)" };
+const labelStyle: CSSProperties = { alignItems: "center", display: "flex", flex: "1 1 auto", gap: 6, minWidth: 0 };
+const nameStyle: CSSProperties = { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 const metaStyle: CSSProperties = { ...mutedStyle, flex: "none", fontSize: "0.85em" };
 const levelStyle: CSSProperties = { ...metaStyle, border: "1px solid currentColor", borderRadius: 4, padding: "0 4px" };
 

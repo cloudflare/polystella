@@ -405,6 +405,28 @@ export function contentBlocks(options: ContentPlanOptions, target: Record<string
   );
 }
 
+/**
+ * Block-list fields where a `_key` both sides share holds a different kind of block, such as a heading in one and a
+ * paragraph in the other. Imported translations often number their keys by position, so the same key can mean another block.
+ */
+export function misalignedBlockFields(values: Record<string, unknown>, target: Record<string, unknown>): string[] {
+  return Object.entries(values).flatMap(([field, value]) => {
+    const targetBlocks = Object.hasOwn(target, field) ? target[field] : undefined;
+    if (!Array.isArray(value) || !Array.isArray(targetBlocks)) return [];
+    const targetKinds = new Map(targetBlocks.filter(isPortableTextNode).map((block) => [block._key, blockKind(block)]));
+    const misaligned = value.filter(isPortableTextNode).some((block) => {
+      const kind = targetKinds.get(block._key);
+      return kind !== undefined && kind !== blockKind(block);
+    });
+    return misaligned ? [field] : [];
+  });
+}
+
+function blockKind(block: Record<string, unknown> & { _type: string }): string {
+  if (block._type !== "block") return block._type;
+  return `block:${typeof block.style === "string" ? block.style : "normal"}`;
+}
+
 /** `values` with each picked field cut down to its picked blocks, for warnings about just those. */
 export function pickedValues(
   values: Record<string, unknown>,

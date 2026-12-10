@@ -305,7 +305,11 @@ block stays as it is, including blocks added only to this translation.
 Blocks are matched by `_key`, which a translation made outside
 PolyStella (migrated or rebuilt by hand) often doesn't share with the
 source. Picked blocks it lacks would then sit next to the existing text,
-so the panel asks first; delete any duplicate text before saving.
+so the panel asks first; delete any duplicate text before saving. When
+a key the two share holds a different kind of block, such as a heading
+in the source and a paragraph in the translation, the keys can't be
+trusted at all: the caret explains this, and the field is translated
+whole.
 With every block picked, the whole field is replaced, as before.
 Unticking the last block turns the field off. The caret appears only on
 target-locale entries, because a new draft has no blocks to keep.

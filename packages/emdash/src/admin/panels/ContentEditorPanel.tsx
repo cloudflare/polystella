@@ -98,6 +98,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   const [schema, setSchema] = useState<CollectionSchema | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [blockLists, setBlockLists] = useState<Record<string, ContentBlockSummary[]>>({});
+  const [misalignedFields, setMisalignedFields] = useState<string[]>([]);
   /** Field slug → its picked block keys; a field without an entry translates every block. */
   const [pickedBlocks, setPickedBlocks] = useState<Record<string, string[]>>({});
   const [error, setError] = useState<PanelError | null>(null);
@@ -165,7 +166,9 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
         // Without the list, the chip just has no caret and translates the whole field.
         checkTranslation({ collection, entryId: entry.id, locale: targetLocale, fields: blockFields }).then(
           (check) => {
-            if (active) setBlockLists(check.blocks ?? {});
+            if (!active) return;
+            setBlockLists(check.blocks ?? {});
+            setMisalignedFields(check.misalignedBlockFields ?? []);
           },
           (cause: unknown) => console.error("[polystella-emdash] could not list the entry's blocks", cause),
         );
@@ -506,10 +509,11 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     );
   }
   // A field with one block has nothing to pick between.
-  const pickableBlocks = (field: string) => {
+  const listedBlocks = (field: string) => {
     const blocks = isSourceEntry ? [] : (blockLists[field] ?? []);
     return blocks.length > 1 ? blocks : [];
   };
+  const pickableBlocks = (field: string) => (misalignedFields.includes(field) ? [] : listedBlocks(field));
   const pickBlocks = (field: string, keys: string[]) => {
     if (keys.length === 0) setSelected((current) => current.filter((slug) => slug !== field));
     setPickedBlocks((current) => {
@@ -587,12 +591,13 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
             clearFinishedProgress();
           }}
           trailing={(option, pressed) => {
-            const blocks = pickableBlocks(option.slug);
+            const blocks = listedBlocks(option.slug);
             return pressed && blocks.length > 0 ? (
               <BlockPicker
                 fieldLabel={eligibleFields.find((field) => field.slug === option.slug)?.label ?? option.slug}
-                blocks={blockLists[option.slug] ?? []}
+                blocks={blocks}
                 picked={pickedBlocks[option.slug] ?? blocks.map(({ key }) => key)}
+                misaligned={misalignedFields.includes(option.slug)}
                 disabled={translating}
                 onChange={(keys) => pickBlocks(option.slug, keys)}
               />

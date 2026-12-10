@@ -3154,6 +3154,17 @@ describe("EmDash batch queue routes", () => {
     });
     expect(prompts).toHaveLength(callCount);
 
+    // A shared key on a different kind of block means the keys can't be trusted, so only the whole field translates.
+    targetBody[0] = { ...paragraph("a", "Cible A"), style: "h2" };
+    await expect(call("translate-content/check", input, "POST", withTarget)).resolves.toMatchObject({ misalignedBlockFields: ["body"] });
+    await expect(call("translate-content", { ...input, blocks: { body: ["b"] } }, "POST", withTarget)).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(prompts).toHaveLength(callCount);
+    await expect(call("translate-content", input, "POST", withTarget)).resolves.toMatchObject({ patch: { body: expect.any(Array) } });
+    targetBody[0] = paragraph("a", "Cible A");
+    await expect(call("translate-content/check", input, "POST", withTarget)).resolves.not.toHaveProperty("misalignedBlockFields");
+
     // A published entry's unsaved draft is what the merge keeps, not its live blocks.
     const draftBody = [paragraph("a", "Brouillon A")];
     const withDraft = (getRevision: boolean) => (routeContext: RouteContext) => {

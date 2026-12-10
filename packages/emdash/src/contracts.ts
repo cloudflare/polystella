@@ -205,6 +205,8 @@ export interface TranslateContentCheckResponse {
   blocks?: Record<string, ContentBlockSummary[]> | undefined;
   /** Why the selected text is too long for one translation; the other warnings are then empty. Picking fewer blocks can fit it. */
   tooLarge?: string | undefined;
+  /** Fields whose blocks don't line up with the source's by `_key`, so `blocks` can't pick from them. */
+  misalignedBlockFields?: string[] | undefined;
 }
 
 /** One top-level block of a Portable Text or `blocks` field. */
