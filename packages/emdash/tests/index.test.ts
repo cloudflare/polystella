@@ -94,10 +94,12 @@ describe("polystellaEmdash", () => {
       "batch/results",
       "batch/entries",
       "overrides",
+      "translate-entry",
       "agent/batch-start",
       "agent/batch-retry",
       "agent/catalog-status",
       "agent/translate-text",
+      "agent/translate-entry",
       "openapi",
     ]);
     expect(Object.keys(plugin.mcp?.tools ?? {})).toEqual([
@@ -112,6 +114,7 @@ describe("polystellaEmdash", () => {
       "catalog_export",
       "collection_policy",
       "translate_text",
+      "translate_entry",
     ]);
     expect(plugin.admin.entry).toBe(descriptor.adminEntry);
     expect(plugin.admin.pages).toEqual(descriptor.adminPages);

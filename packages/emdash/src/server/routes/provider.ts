@@ -13,12 +13,83 @@ import { isRecord } from "./validators.js";
 export const MAX_TOKENS = 8192;
 const REQUEST_TIMEOUT_MS = 200_000;
 
+/** Minimal EmDash runtime surface for revision-guarded single-entry saves. */
+export interface ContentWriteRuntime {
+  handleContentGet(
+    collection: string,
+    id: string,
+    locale?: string,
+  ): Promise<
+    | {
+        success: true;
+        data?: {
+          item?: { id: string; slug: string | null; status: string; locale: string | null; data: Record<string, unknown> };
+          _rev?: string | undefined;
+        };
+      }
+    | { success: false; error?: { code: string; message: string } | undefined }
+  >;
+  handleContentCreate(
+    collection: string,
+    body: {
+      data: Record<string, unknown>;
+      /** SEO panel values, only for collections with SEO enabled. */
+      seo?: Record<string, unknown>;
+      slug: string | null;
+      locale: string;
+      translationOf: string;
+      authorId?: string;
+    },
+  ): Promise<
+    | {
+        success: true;
+        data?: {
+          item: { id: string; slug: string | null; status: string; locale: string | null; data?: Record<string, unknown> };
+          _rev?: string | undefined;
+        };
+      }
+    | { success: false; error: { code: string; message: string } }
+  >;
+  handleContentUpdate(
+    collection: string,
+    id: string,
+    body: {
+      data: Record<string, unknown>;
+      /** SEO panel values, applied immediately even on a published entry. */
+      seo?: Record<string, unknown>;
+      _rev: string;
+      locale: string;
+      actor?: { id: string; role: number };
+    },
+  ): Promise<
+    | {
+        success: true;
+        data?: {
+          item?: { id: string; slug: string | null; status: string; locale: string | null; data?: Record<string, unknown> };
+          _rev?: string | undefined;
+        };
+        saved?: { rev?: string | undefined } | undefined;
+      }
+    | { success: false; error: { code: string; message: string } }
+  >;
+  /** Publishes a saved entry, passing the save's `_rev` and `actor` so EmDash checks revisions and room holds. */
+  handleContentPublish(
+    collection: string,
+    id: string,
+    options?: { _rev?: string; actor?: { id: string; role: number } },
+  ): Promise<{ success: true } | { success: false; error?: { code: string; message: string } | undefined }>;
+}
+
 export interface PluginRouteDependencies {
   getEnv(): Promise<Record<string, unknown> | undefined>;
   now(): Date;
   fetchImpl?: typeof fetch | undefined;
   /** Astro locale code → content locale path. Defaults to EmDash's i18n config. */
   localeAliases?: (() => Record<string, string>) | undefined;
+  /** Runs a callback with EmDash's runtime for revision-guarded writes. Defaults to lazy-importing `emdash/middleware`. */
+  withContentRuntime?: (<T>(run: (runtime: ContentWriteRuntime) => Promise<T>) => Promise<T>) | undefined;
+  /** Total deadline in ms for one synchronous `translate-entry` call; defaults to `SYNC_TRANSLATE_TIMEOUT_MS`. */
+  syncTranslateTimeoutMs?: number | undefined;
 }
 
 export function createTranslator(

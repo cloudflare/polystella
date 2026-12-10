@@ -33,19 +33,20 @@ EmDash hides the tools again whenever their definitions change, so enable them
 again after upgrading PolyStella. Call `tools/list` for the exact schemas.
 Names are prefixed `polystella__`.
 
-| Tool                            | What it does                                                                                                                          |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `batch_jobs`                    | The ten most recent batch jobs with status, counts and token cost.                                                                    |
-| `batch_results`                 | One page of a job's per-entry results, optionally only one outcome.                                                                   |
-| `batch_check`                   | Before a job, check up to 50 source entries without calling the model: unknown ids, block types copied untranslated, same-page links. |
-| `batch_start`                   | Queue a job that **creates missing translations as drafts**. Nothing is published or overwritten.                                     |
-| `batch_start_publish_or_update` | Like `batch_start`, plus `publish` and `updateExisting`. Marked destructive; see below.                                               |
-| `batch_cancel`                  | Cancel a running job. Saved translations stay. A finished or cancelled job is refused.                                                |
-| `batch_retry`                   | Start a new job for the failed or never-run rows of a job.                                                                            |
-| `catalog_status`                | One page of a locale's UI strings, filtered to untranslated or overridden keys or one group, with counts.                             |
-| `catalog_export`                | The deterministic catalog JSON to commit to the repository.                                                                           |
-| `collection_policy`             | Whether a collection is enabled, its fields and target locales.                                                                       |
-| `translate_text`                | Translate free text with the site's glossary. Saves nothing.                                                                          |
+| Tool                            | What it does                                                                                                                                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `batch_jobs`                    | The ten most recent batch jobs with status, counts and token cost.                                                                                                                                                                         |
+| `batch_results`                 | One page of a job's per-entry results, optionally only one outcome.                                                                                                                                                                        |
+| `batch_check`                   | Before a job, check up to 50 source entries without calling the model: unknown ids, block types copied untranslated, same-page links.                                                                                                      |
+| `batch_start`                   | Queue a job that **creates missing translations as drafts**. Nothing is published or overwritten.                                                                                                                                          |
+| `batch_start_publish_or_update` | Like `batch_start`, plus `publish` and `updateExisting`. Marked destructive; see below.                                                                                                                                                    |
+| `batch_cancel`                  | Cancel a running job. Saved translations stay. A finished or cancelled job is refused.                                                                                                                                                     |
+| `batch_retry`                   | Start a new job for the failed or never-run rows of a job.                                                                                                                                                                                 |
+| `catalog_status`                | One page of a locale's UI strings, filtered to untranslated or overridden keys or one group, with counts.                                                                                                                                  |
+| `catalog_export`                | The deterministic catalog JSON to commit to the repository.                                                                                                                                                                                |
+| `collection_policy`             | Whether a collection is enabled, its fields and target locales.                                                                                                                                                                            |
+| `translate_text`                | Translate free text with the site's glossary. Saves nothing.                                                                                                                                                                               |
+| `translate_entry`               | Check, create, or update one entry's translation: whole fields, picked blocks or Portable Text sections, `seo.title`/`seo.description`, and `publish`. Marked destructive; `publish` and `updateDraft` need their switch and confirmation. |
 
 The agent cannot change settings, collection policy, models, providers or
 locales. Those stay with administrators and deployment configuration. Batch
@@ -58,8 +59,9 @@ deployment allows.
 replaces existing translation text, so agents need two things:
 
 1. **An administrator's switch.** Translation settings has **Let agents
-   publish translations** and **Let agents update existing translations**,
-   both off by default. With a switch off, the call is refused.
+   publish translations and translate SEO text** and **Let agents update
+   existing translations**, both off by default. With a switch off, the call is
+   refused.
 2. **A confirmation.** The first call returns `started: false`, a plain
    description of what would happen, and a `confirm` value. Repeat the same
    call with that value to start the job. A different argument, or a
@@ -72,6 +74,12 @@ prompt on the destructive tool.
 `batch_retry` follows the same switches: it refuses a job that publishes or
 updates existing translations unless the matching switch is on. It has no
 confirmation step, because it repeats a job someone already started.
+
+`translate_entry` uses the same two controls. Its `publish: true` and its
+`action: "updateDraft"` each need their switch and a `confirm` round-trip, and
+`seo.title` / `seo.description` need the publish switch too. SEO text is refused
+on published and scheduled entries because EmDash applies it as soon as it is
+saved.
 
 ## REST
 

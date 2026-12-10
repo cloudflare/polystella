@@ -45,8 +45,9 @@ the **Administrator** role for everything except `collection_policy`
    ```
 
 4. **Optional:** in PolyStella's **Translation settings**, turn on _Let agents
-   publish translations_ and/or _Let agents update existing translations_.
-   Both are off by default. Without them you can only create drafts.
+   publish translations and translate SEO text_ and/or _Let agents update
+   existing translations_. Both are off by default. Without them you can only
+   create drafts.
 
 If `tools/list` shows no `polystella__*` tools, step 2 hasn't been done, or
 PolyStella was upgraded since: EmDash hides plugin tools whose definitions
@@ -57,19 +58,20 @@ enable them yourself.
 
 Names are prefixed `polystella__`. Inputs are strict: unknown keys are rejected.
 
-| Tool                            | Input                                             | Use it to                                                  |
-| :------------------------------ | :------------------------------------------------ | :--------------------------------------------------------- |
-| `collection_policy`             | `collection`                                      | Check a collection is enabled; get its fields and locales. |
-| `batch_check`                   | `collection`, `entryIds[]` (50 at most)           | Before a job: bad ids, untranslated blocks, `#…` links.    |
-| `batch_start`                   | `collection`, `locales[]`, `entryIds[]?`          | Create **missing** translations as **drafts**.             |
-| `batch_start_publish_or_update` | same + `publish?`, `updateExisting?`, `confirm?`  | Publish and/or replace. Destructive; see below.            |
-| `batch_jobs`                    | —                                                 | The ten latest jobs: `status`, `counts`, `usage`.          |
-| `batch_results`                 | `jobId`, `outcome?`, `cursor?`                    | Per-entry rows of one job, paged by `nextCursor`.          |
-| `batch_cancel`                  | `jobId`                                           | Stop a running job. Saved translations stay. 409 if done.  |
-| `batch_retry`                   | `jobId`                                           | New job for the failed or never-run rows of a stopped job. |
-| `catalog_status`                | `locale`, `only?`, `group?`, `limit?`, `cursor?`  | One page of UI strings, with untranslated/override counts. |
-| `catalog_export`                | `locale`                                          | The catalog JSON file to commit.                           |
-| `translate_text`                | `text`, `targetLocale`, `model?`, `instructions?` | Try a translation. Nothing is saved.                       |
+| Tool                            | Input                                                                                                   | Use it to                                                                                          |
+| :------------------------------ | :------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------- |
+| `collection_policy`             | `collection`                                                                                            | Check a collection is enabled; get its fields and locales.                                         |
+| `batch_check`                   | `collection`, `entryIds[]` (50 at most)                                                                 | Before a job: bad ids, untranslated blocks, `#…` links.                                            |
+| `batch_start`                   | `collection`, `locales[]`, `entryIds[]?`                                                                | Create **missing** translations as **drafts**.                                                     |
+| `batch_start_publish_or_update` | same + `publish?`, `updateExisting?`, `confirm?`                                                        | Publish and/or replace. Destructive; see below.                                                    |
+| `batch_jobs`                    | —                                                                                                       | The ten latest jobs: `status`, `counts`, `usage`.                                                  |
+| `batch_results`                 | `jobId`, `outcome?`, `cursor?`                                                                          | Per-entry rows of one job, paged by `nextCursor`.                                                  |
+| `batch_cancel`                  | `jobId`                                                                                                 | Stop a running job. Saved translations stay. 409 if done.                                          |
+| `batch_retry`                   | `jobId`                                                                                                 | New job for the failed or never-run rows of a stopped job.                                         |
+| `catalog_status`                | `locale`, `only?`, `group?`, `limit?`, `cursor?`                                                        | One page of UI strings, with untranslated/override counts.                                         |
+| `catalog_export`                | `locale`                                                                                                | The catalog JSON file to commit.                                                                   |
+| `translate_text`                | `text`, `targetLocale`, `model?`, `instructions?`                                                       | Try a translation. Nothing is saved.                                                               |
+| `translate_entry`               | `collection`, `sourceEntryId`, `targetLocale`, `fields[]`, `blocks?`, `action?`, `publish?`, `confirm?` | Check, create, or update one translation (whole fields, picked blocks, SEO, publish). Destructive. |
 
 Locales are catalog codes such as `fr-FR`, never the source locale. You cannot
 change settings, collection policy, providers or locales. If the user wants
@@ -145,6 +147,38 @@ and configured model. Use it to test wording or a glossary term before a batch.
 It still spends tokens. Text is capped at 30,000 characters. Check
 `translation`: if it is `null`, report `error`.
 
+### Translate one entry
+
+Use `translate_entry` for a single source entry without queuing a batch job.
+
+1. Run `translate_entry` with `action: "check"` first (no model call, nothing
+   saved). It returns `target` (`exists`, `id`, `status`), `fits`, `partCount`,
+   any `blocks` summaries (`key`, `type`, `style`, `preview`, `isNew`) for
+   Portable Text and `blocks` fields, `unlistedBlockTypes`, `notice`, and
+   `unmatchedBlockKeys`.
+2. To create a missing draft: call `translate_entry` with `action: "createDraft"`
+   (the default) and policy-enabled `fields` (no `blocks`). Unselected fields are
+   copied untranslated from the source. If a translation already exists, it fails
+   with `409`.
+3. To update an existing **draft**: pass `action: "updateDraft"` and optionally
+   `blocks: { field: [_key, …] }` to update only picked top-level blocks (or a
+   heading section of a Portable Text field, using `style` from `check`) in place
+   (unpicked and target-only blocks stay as they are; keys missing from the target
+   draft are refused to avoid duplicating text). Published/scheduled entries are
+   refused. Like `batch_start_publish_or_update`, `updateDraft` requires the
+   _Let agents update existing translations_ switch and a `confirm` round-trip
+   (the first call returns `outcome: "confirmation_required"`, `summary`, and
+   `confirm` bound to the current source text and target revision).
+4. **SEO:** add `seo.title` and/or `seo.description` to `fields`. It needs the
+   _Let agents publish translations and translate SEO text_ switch. EmDash applies
+   SEO text as soon as it is saved, so this tool still refuses published and
+   scheduled entries. SEO is written to the SEO panel, not to `data`.
+5. **Publish:** `publish: true` makes the saved translation live. It needs the
+   same switch and a `confirm` round-trip; if publishing fails, the draft stays
+   and the reply carries a warning.
+6. If `fits` is false (over 4 synchronous parts), pick fewer fields or blocks, or
+   use `batch_start` for whole-entry translation.
+
 ## REST, client and OpenAPI
 
 Every operation is `POST /_emdash/api/plugins/polystella/<route>` with a JSON
@@ -165,6 +199,7 @@ EmDash's envelope: `{ "success": true, "data": … }` or
 | `catalog/export`      | `catalog_export`    |
 | `policy`              | `collection_policy` |
 | `translation-sandbox` | `translate_text`    |
+| `translate-entry`     | `translate_entry`   |
 
 ¹ `catalog` returns every key at once; `catalog_status` filters and pages it.
 

@@ -3,6 +3,10 @@ import type { Glossary, TokenUsage } from "@cloudflare/polystella-core";
 export const POLYSTELLA_PLUGIN_ID = "polystella";
 export const POLYSTELLA_API_BASE = "/_emdash/api/plugins/polystella";
 export const MAX_CONTENT_FIELDS = 25;
+export const MAX_PICKED_BLOCKS = 500;
+export const MAX_CHECK_BLOCKS = 200;
+export const MAX_SYNC_TRANSLATE_PARTS = 4;
+export const SYNC_TRANSLATE_TIMEOUT_MS = 120_000;
 export const MAX_CATALOG_KEYS = 100;
 export const MAX_COLLECTION_POLICY_FIELDS = 100;
 export const MAX_SANDBOX_CHARACTERS = 30_000;
@@ -95,7 +99,7 @@ export interface TranslationSettingsResponse extends WithLocaleTags {
   clearAiFlagOnEdit: boolean;
   /** Off by default: SEO text is translated only on entries that aren't published. */
   translateSeoWhenPublished: boolean;
-  /** Off by default: MCP agents can't start batch jobs that publish translations immediately. */
+  /** Off by default: MCP agents can't publish translations or translate SEO text. */
   agentsMayPublish: boolean;
   /** Off by default: MCP agents can't start batch jobs that retranslate (overwrite) existing translations. */
   agentsMayUpdateExisting: boolean;
@@ -201,6 +205,50 @@ export interface TranslateContentCheckResponse {
   unlistedBlockTypes: string[];
   /** Something else an editor should check by hand, such as same-page links; `null` when none. */
   notice: string | null;
+  /** Each selected Portable Text or `blocks` field's top-level source blocks, which `translate-content`'s `blocks` can pick from. */
+  blocks?: Record<string, ContentBlockSummary[]> | undefined;
+  /** Why the selected text is too long for one translation; the other warnings are then empty. Picking fewer blocks can fit it. */
+  tooLarge?: string | undefined;
+  /** Fields whose blocks don't line up with the source's by `_key`, so `blocks` can't pick from them. */
+  misalignedBlockFields?: string[] | undefined;
+}
+
+/** One top-level block of a Portable Text or `blocks` field. */
+export interface ContentBlockSummary {
+  key: string;
+  type: string;
+  /** A Portable Text block's style, such as `h2` or `normal`. */
+  style?: string | undefined;
+  /** The start of its translatable text; `""` when it has none. */
+  preview: string;
+  /** The target entry has no block with this key yet. Always false on a source entry. */
+  isNew: boolean;
+}
+
+/**
+ * `target` with the picked blocks of `translated` swapped in by `_key`. A picked block the target lacks goes
+ * after the nearest block before it in `translated`. Every other target block stays, in its place.
+ */
+export function mergePickedBlocks(target: unknown, translated: readonly unknown[], picked: readonly string[]): unknown[] {
+  const keyOf = (block: unknown): unknown => (typeof block === "object" && block !== null && "_key" in block ? block._key : undefined);
+  const merged: unknown[] = Array.isArray(target) ? [...(target as readonly unknown[])] : [];
+  let anchor = -1;
+  for (const block of translated) {
+    const key = keyOf(block);
+    const at = key === undefined ? -1 : merged.findIndex((candidate) => keyOf(candidate) === key);
+    if (typeof key === "string" && picked.includes(key)) {
+      if (at === -1) {
+        anchor += 1;
+        merged.splice(anchor, 0, block);
+      } else {
+        merged[at] = block;
+        anchor = at;
+      }
+    } else if (at !== -1) {
+      anchor = at;
+    }
+  }
+  return merged;
 }
 
 /** Most source entries one `batch/check` call reads. */
@@ -227,6 +275,8 @@ export type TranslateContentResponse =
       notice?: string | undefined;
       /** Custom block types copied untranslated because `blockFields` doesn't list them; never empty. */
       unlistedBlockTypes?: string[] | undefined;
+      /** With `blocks`: each picked field's source blocks, the picked ones translated, before `patch` merged them into the saved entry. */
+      translatedBlocks?: Record<string, unknown[]> | undefined;
       debug?: TranslationDebugTrace | undefined;
       /** This request's model calls only; a long entry's parts each report their own. */
       usage?: TranslationUsage | undefined;
@@ -394,4 +444,40 @@ export interface BatchJobsResponse extends WithLocaleTags {
   /** False when the deployment has no `batchQueueBinding`; the admin then translates in the browser only. */
   queueEnabled: boolean;
   jobs: BatchJobView[];
+}
+
+export const TRANSLATE_ENTRY_ACTIONS = ["check", "createDraft", "updateDraft"] as const;
+export type TranslateEntryAction = (typeof TRANSLATE_ENTRY_ACTIONS)[number];
+
+export interface TranslateEntryTarget {
+  exists: boolean;
+  id: string | null;
+  /** Resolved EmDash content locale (may differ from the catalog code via `localeAliases`). */
+  locale: string;
+  status: string | null;
+}
+
+export interface TranslateEntryResponse {
+  outcome: "checked" | "created" | "updated";
+  target?: TranslateEntryTarget | undefined;
+  fits?: boolean | undefined;
+  partCount?: number | undefined;
+  tooLarge?: string | undefined;
+  blocks?: Record<string, ContentBlockSummary[]> | undefined;
+  /** Picked block `_key`s absent from the existing target draft. */
+  unmatchedBlockKeys?: Record<string, string[]> | undefined;
+  /** Fields whose blocks don't line up with the source's by `_key`, so `blocks` can't pick from them. */
+  misalignedBlockFields?: string[] | undefined;
+  translation?: BatchTranslationLink | undefined;
+  fieldsWritten?: string[] | undefined;
+  unlistedBlockTypes?: string[] | undefined;
+  notice?: string | null | undefined;
+  warnings?: string[] | undefined;
+  usage?: TranslationUsage | undefined;
+}
+
+export interface AgentTranslateEntryResponse extends Omit<TranslateEntryResponse, "outcome"> {
+  outcome: "checked" | "confirmation_required" | "created" | "updated";
+  summary?: string | undefined;
+  confirm?: string | undefined;
 }

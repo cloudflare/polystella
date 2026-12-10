@@ -288,6 +288,32 @@ button names what it does, for example **Translate 3 fields**, and its
 ⓘ says which entry it translates from. When a collection has no fields set up,
 the panel links Administrators to the Collections tab.
 
+A selected `blocks` or Portable Text field with two or more blocks shows
+how many are picked, for example **Layout 3/5 blocks**. Its caret lists the
+source blocks by their block type's name and icon, and **new** marks a
+block this translation doesn't have yet. A Portable Text field with
+headings is listed in sections instead: it splits at the highest
+heading level the text uses, or one level lower when only one heading
+has that level, and the text before the first heading is **Intro**.
+Tick a whole section, or open it to tick single blocks. Only the picked
+blocks' text is sent to the model; a picked block with no text, such as
+an image, is copied as it is. The button reads **Translate 3 of 5
+blocks**, or **Translate 3 of 5 sections**. When the whole field is too
+long for one translation, the panel asks you to pick fewer blocks. Each one replaces the block with the same `_key` in
+this entry, and a new one goes after the block before it. Every other
+block stays as it is, including blocks added only to this translation.
+Blocks are matched by `_key`, which a translation made outside
+PolyStella (migrated or rebuilt by hand) often doesn't share with the
+source. Picked blocks it lacks would then sit next to the existing text,
+so the panel asks first; delete any duplicate text before saving. When
+a key the two share holds a different kind of block, such as a heading
+in the source and a paragraph in the translation, the keys can't be
+trusted at all: the caret explains this, and the field is translated
+whole.
+With every block picked, the whole field is replaced, as before.
+Unticking the last block turns the field off. The caret appears only on
+target-locale entries, because a new draft has no blocks to keep.
+
 Before any model call, the panel checks the source entry. If custom
 block types that `blockFields` doesn't list would be copied
 untranslated, it asks whether to translate anyway, so no tokens are
