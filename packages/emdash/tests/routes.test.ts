@@ -1831,10 +1831,12 @@ describe("EmDash plugin routes", () => {
       "batch/results": ["GET", "POST"],
       "batch/entries": ["GET"],
       overrides: ["GET"],
+      "translate-entry": ["POST"],
       "agent/batch-start": ["POST"],
       "agent/batch-retry": ["POST"],
       "agent/catalog-status": ["POST"],
       "agent/translate-text": ["POST"],
+      "agent/translate-entry": ["POST"],
       openapi: ["GET"],
     });
   });

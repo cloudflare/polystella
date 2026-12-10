@@ -2,12 +2,14 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 
 import type {
+  AgentTranslateEntryResponse,
   BatchJobResultsResponse,
   BatchJobsResponse,
   BatchJobView,
   CatalogExportResponse,
   CatalogViewResponse,
   CollectionPolicyResponse,
+  TranslateEntryResponse,
 } from "../src/contracts.js";
 import { MCP_TOOLS } from "../src/mcp-tools.js";
 import { outputs } from "../src/operations.js";
@@ -31,9 +33,9 @@ describe("MCP tools", () => {
     for (const [name] of tools) expect(name).toMatch(/^[a-zA-Z0-9_-]+$/);
   });
 
-  it("marks only the publish-or-update start as destructive", () => {
+  it("marks only the destructive mutation tools as destructive", () => {
     const destructive = tools.filter(([, tool]) => "destructive" in tool && tool.destructive === true).map(([name]) => name);
-    expect(destructive).toEqual(["batch_start_publish_or_update"]);
+    expect(destructive).toEqual(["batch_start_publish_or_update", "translate_entry"]);
   });
 
   it.each(tools)("%s takes an object with no extra keys", (_name, tool) => {
@@ -94,6 +96,28 @@ describe("MCP tools", () => {
       const input = MCP_TOOLS.translate_text.input;
       expect(input.safeParse({ text: "Hello", targetLocale: "fr-FR" }).success).toBe(true);
       expect(input.safeParse({ text: "Hello", targetLocale: "fr-FR", model: "" }).success).toBe(false);
+    });
+
+    it("translate_entry accepts check, createDraft, updateDraft with blocks, publish and confirm, and rejects settings", () => {
+      const input = MCP_TOOLS.translate_entry.input;
+      const base = { collection: "posts", sourceEntryId: "src-1", targetLocale: "fr-FR", fields: ["title", "body"] };
+      expect(input.safeParse(base).success).toBe(true);
+      expect(input.safeParse({ ...base, action: "updateDraft", blocks: { body: ["b1", "b2"] }, confirm: "0123456789abcdef" }).success).toBe(
+        true,
+      );
+      expect(input.safeParse({ ...base, action: "check" }).success).toBe(true);
+      expect(input.safeParse({ ...base, publish: true }).success).toBe(true);
+      for (const extra of [
+        { action: "publish" },
+        { settings: { model: "model-a" } },
+        { model: "model-a" },
+        { fields: [] },
+        { blocks: { body: [] } },
+        { confirm: "" },
+        { extra: 1 },
+      ]) {
+        expect(input.safeParse({ ...base, ...extra }).success).toBe(false);
+      }
     });
   });
 });
@@ -170,6 +194,35 @@ describe("output schemas match the contracts", () => {
     translateSeoWhenPublished: false,
     localeTags: {},
   };
+  const translateEntry: TranslateEntryResponse = {
+    outcome: "updated",
+    translation: { id: "t-1", locale: "fr", slug: "hello", published: false },
+    fieldsWritten: ["title", "body"],
+    unlistedBlockTypes: [],
+    notice: null,
+    warnings: [],
+    usage,
+  };
+  const translateEntryCheck: TranslateEntryResponse = {
+    outcome: "checked",
+    target: { exists: true, id: "t-1", locale: "fr", status: "draft" },
+    fits: true,
+    partCount: 1,
+    blocks: {
+      body: [
+        { key: "h1", type: "block", style: "h2", preview: "Overview", isNew: false },
+        { key: "img-1", type: "image", preview: "", isNew: false },
+      ],
+    },
+    unlistedBlockTypes: [],
+    notice: null,
+    warnings: [],
+  };
+  const agentConfirm: AgentTranslateEntryResponse = {
+    outcome: "confirmation_required",
+    summary: 'Update existing fr-FR draft "t-1".',
+    confirm: "0123456789abcdef0123456789abcdef",
+  };
 
   it("parse a typed fixture of each contract", () => {
     expect(outputs.batchJob.parse(job)).toEqual(job);
@@ -180,6 +233,9 @@ describe("output schemas match the contracts", () => {
     expect(outputs.catalogStatus.parse(catalogStatus)).toEqual(catalogStatus);
     expect(outputs.catalogExport.parse(catalogExport)).toEqual(catalogExport);
     expect(outputs.policy.parse(policy)).toEqual(policy);
+    expect(outputs.translateEntry.parse(translateEntry)).toEqual(translateEntry);
+    expect(outputs.translateEntry.parse(translateEntryCheck)).toEqual(translateEntryCheck);
+    expect(MCP_TOOLS.translate_entry.output.parse(agentConfirm)).toEqual(agentConfirm);
   });
 
   it("reject a value that breaks the contract", () => {
@@ -187,6 +243,7 @@ describe("output schemas match the contracts", () => {
     expect(outputs.batchResults.safeParse({ ...results, nextCursor: undefined }).success).toBe(false);
     expect(outputs.catalogStatus.safeParse({ ...catalogStatus, counts: { keys: 1 } }).success).toBe(false);
     expect(outputs.batchCheck.safeParse({ entries: [{ entryId: "a" }] }).success).toBe(false);
+    expect(outputs.translateEntry.safeParse({ outcome: "confirmation_required" }).success).toBe(false);
   });
 
   it("accept every value of the contract types", () => {
@@ -196,5 +253,7 @@ describe("output schemas match the contracts", () => {
     expectTypeOf<CatalogViewResponse>().toExtend<z.output<typeof outputs.catalog>>();
     expectTypeOf<CatalogExportResponse>().toExtend<z.output<typeof outputs.catalogExport>>();
     expectTypeOf<CollectionPolicyResponse>().toExtend<z.output<typeof outputs.policy>>();
+    expectTypeOf<TranslateEntryResponse>().toExtend<z.output<typeof outputs.translateEntry>>();
+    expectTypeOf<AgentTranslateEntryResponse>().toExtend<z.output<typeof MCP_TOOLS.translate_entry.output>>();
   });
 });

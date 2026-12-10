@@ -851,11 +851,22 @@ their arguments:
 
 - Tools run as `POST` only. EmDash rejects a tool whose route doesn't accept
   `POST`, so the five read routes accept `GET` and `POST`.
-- Tools that start or retry work go through `server/routes/agent.ts`.
-  `publish` and `updateExisting` need two things there: the administrator
-  switches `agentsMayPublish` / `agentsMayUpdateExisting` (Translation
-  settings, off by default), and a `confirm` value that only the plan for the
-  same arguments and user returns. The REST routes stay admin-equivalent.
+- Tools that start, retry, or save single-entry work go through
+  `server/routes/agent.ts`. `publish` and `updateExisting` (and single-entry
+  `updateDraft`) need two things there: the administrator switches
+  `agentsMayPublish` / `agentsMayUpdateExisting` (Translation settings, off by
+  default), and a `confirm` value that only the plan for the same arguments
+  and user returns. The REST routes stay admin-equivalent.
+- Single-entry translation (`translate-entry` over REST, `agent/translate-entry`
+  for MCP `polystella__translate_entry`) runs synchronously across up to 4 parts
+  (`MAX_SYNC_TRANSLATE_PARTS`) under a 120 s deadline (`SYNC_TRANSLATE_TIMEOUT_MS`),
+  saves through EmDash's revision-guarded runtime (`handleContentCreate` /
+  `handleContentUpdate` with `_rev`) and publishes with `handleContentPublish`
+  when asked. It refuses picked block `_key`s absent from the target draft so
+  migrated translations do not accumulate duplicate text. SEO text goes to the
+  SEO panel (`seo`, not `data`) and is refused on published or scheduled targets
+  because EmDash applies it immediately; MCP `publish` and SEO both need
+  `agentsMayPublish`, and every publish or update needs a `confirm`.
 - The `confirm` value guards against mistakes, not a hostile agent: the same
   caller can ask for its own plan. The switches and the destructive tool flag
   are the controls. Per-call human approval is not built.
