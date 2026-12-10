@@ -18,6 +18,7 @@ import {
   MAX_CONTENT_FIELDS,
   type BatchJobSettings,
   type CollectionPolicyResponse,
+  type ContentBlockSummary,
   type TranslationDebugTrace,
   type TranslationUsage,
 } from "../../contracts.js";
@@ -28,6 +29,7 @@ import {
   translateExistingEntry,
   translateIntoDraft,
   type DraftTranslationResult,
+  type PickedBlocks,
 } from "../content-translation.js";
 import {
   errorMessage,
@@ -51,6 +53,8 @@ import { InfoTooltip, UsageTooltip } from "../components/PageHeader/PageHeader.j
 import { stepProgress, TranslationProgress } from "../components/TranslationProgress/TranslationProgress.js";
 import { AiFlagStatus } from "./AiFlagStatus.js";
 import { FieldChips } from "../components/FieldChips/FieldChips.js";
+import { BlockPicker } from "../components/BlockPicker/BlockPicker.js";
+import { pickCount } from "../block-sections.js";
 
 const ADMIN_ROLE = 50;
 const SAVE_STEPS = ["Loading entry", "Translating", "Saving"];
@@ -93,6 +97,10 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   const [policy, setPolicy] = useState<CollectionPolicyResponse | null>(null);
   const [schema, setSchema] = useState<CollectionSchema | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [blockLists, setBlockLists] = useState<Record<string, ContentBlockSummary[]>>({});
+  const [misalignedFields, setMisalignedFields] = useState<string[]>([]);
+  /** Field slug → its picked block keys; a field without an entry translates every block. */
+  const [pickedBlocks, setPickedBlocks] = useState<Record<string, string[]>>({});
   const [error, setError] = useState<PanelError | null>(null);
   const [warning, setWarning] = useState<PanelWarning | null>(null);
   /** After a draft translation: "" or a note on fields left out. */
@@ -124,6 +132,8 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     setPolicy(null);
     setSchema(null);
     setSelected([]);
+    setBlockLists({});
+    setPickedBlocks({});
     setError(null);
     setHidden(false);
     Promise.all([
@@ -148,6 +158,20 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
             ...(translatesSource || isLive ? [] : seoFields.map((field) => field.slug)),
           ].slice(0, MAX_CONTENT_FIELDS),
         );
+        const blockFields = nextSchema.fields
+          .filter((field) => (field.type === "blocks" || field.type === "portableText") && isPolicyField(field, nextPolicy))
+          .map((field) => field.slug)
+          .slice(0, MAX_CONTENT_FIELDS);
+        if (translatesSource || blockFields.length === 0 || targetLocale === undefined || targetLocale === null) return;
+        // Without the list, the chip just has no caret and translates the whole field.
+        checkTranslation({ collection, entryId: entry.id, locale: targetLocale, fields: blockFields }).then(
+          (check) => {
+            if (!active) return;
+            setBlockLists(check.blocks ?? {});
+            setMisalignedFields(check.misalignedBlockFields ?? []);
+          },
+          (cause: unknown) => console.error("[polystella-emdash] could not list the entry's blocks", cause),
+        );
       })
       .catch((cause: unknown) => {
         if (active) setError(panelError(cause));
@@ -161,6 +185,13 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   const eligibleFields = policy === null || schema === null ? [] : schema.fields.filter((field) => isPolicyField(field, policy));
   const seoAllowed = !isLive || policy?.translateSeoWhenPublished === true;
   const fieldsToTranslate = selected.filter((field) => !isSeoField(field) || seoAllowed);
+  // Only a partial pick is sent: with every block picked the whole field is translated, as without a picker.
+  const blocksToTranslate: PickedBlocks = Object.fromEntries(
+    fieldsToTranslate.flatMap((field) => {
+      const picks = pickedBlocks[field];
+      return picks !== undefined && picks.length < (blockLists[field]?.length ?? 0) ? [[field, picks]] : [];
+    }),
+  );
   const isAdmin = currentUser.data !== undefined && currentUser.data.role >= ADMIN_ROLE;
   // The server takes run settings from administrators only, as in Translation settings.
   const settings = isAdmin ? jobSettingsPayload(runSettings) : null;
@@ -170,6 +201,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
       setError(panelError(new Error("The target locale is unavailable.")));
       return;
     }
+    if (!confirmAddedBlocks(blocksToTranslate, blockLists)) return;
     if (editorDraft !== undefined) {
       await translateDraft(editorDraft, targetLocale);
       return;
@@ -188,13 +220,20 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     setWarning(null);
     setDebug(null);
     try {
-      const check = await checkTranslation({ collection, entryId: entry.id, locale: targetLocale, fields: selected });
+      const check = await checkTranslation({
+        collection,
+        entryId: entry.id,
+        locale: targetLocale,
+        fields: selected,
+        blocks: blocksToTranslate,
+      });
       if (!confirmTranslationWarnings(check)) return;
       const result = await translateExistingEntry({
         collection,
         entryId: entry.id,
         locale: targetLocale,
         fields: selected,
+        blocks: blocksToTranslate,
         settings,
         onTranslating: () => setTranslationProgress(stepProgress(SAVE_STEPS, 1, "Translating selected fields", { fraction: 0 })),
         onPart: (part, partCount) => setTranslationProgress(partProgress(SAVE_STEPS, part, partCount, "Translating selected fields")),
@@ -237,13 +276,20 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     setApplied(null);
     setDebug(null);
     try {
-      const check = await checkTranslation({ collection, entryId: entry.id, locale: target, fields: fieldsToTranslate });
+      const check = await checkTranslation({
+        collection,
+        entryId: entry.id,
+        locale: target,
+        fields: fieldsToTranslate,
+        blocks: blocksToTranslate,
+      });
       if (!confirmTranslationWarnings(check)) return;
       const result = await translateIntoDraft({
         collection,
         entryId: entry.id,
         locale: target,
         fields: fieldsToTranslate,
+        blocks: blocksToTranslate,
         editorDraft: draft,
         settings,
         onTranslating: () => setTranslationProgress(stepProgress(DRAFT_STEPS, 1, "Translating selected fields", { fraction: 0 })),
@@ -293,7 +339,13 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
           return null;
         },
       );
-      if (check === null || !confirmTranslationWarnings(check)) return;
+      if (check === null) return;
+      try {
+        if (!confirmTranslationWarnings(check)) return;
+      } catch (cause) {
+        setError(panelError(cause));
+        return;
+      }
       // One locale at a time keeps the progress readable and avoids provider rate limits.
       for (const [index, locale] of createLocales.entries()) {
         const name = localeLabel(locale);
@@ -456,8 +508,27 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
       </div>
     );
   }
+  // A field with one block has nothing to pick between.
+  const listedBlocks = (field: string) => {
+    const blocks = isSourceEntry ? [] : (blockLists[field] ?? []);
+    return blocks.length > 1 ? blocks : [];
+  };
+  const pickableBlocks = (field: string) => (misalignedFields.includes(field) ? [] : listedBlocks(field));
+  const pickBlocks = (field: string, keys: string[]) => {
+    if (keys.length === 0) setSelected((current) => current.filter((slug) => slug !== field));
+    setPickedBlocks((current) => {
+      const { [field]: _dropped, ...rest } = current;
+      return keys.length === 0 ? rest : { ...rest, [field]: keys };
+    });
+    clearFinishedProgress();
+  };
   const fieldOptions = [
-    ...eligibleFields.map((field) => ({ slug: field.slug, label: field.label, disabled: false })),
+    ...eligibleFields.map((field) => {
+      const blocks = pickableBlocks(field.slug);
+      const { picked, total, unit } = pickCount(blocks, pickedBlocks[field.slug] ?? blocks.map(({ key }) => key));
+      const label = total > 0 && fieldsToTranslate.includes(field.slug) ? `${field.label} ${picked}/${plural(total, unit)}` : field.label;
+      return { slug: field.slug, label, disabled: false };
+    }),
     ...(isSourceEntry ? [] : seoFields.map((field) => ({ slug: field.slug, label: field.label, disabled: !seoAllowed }))),
   ];
 
@@ -516,7 +587,21 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
           }
           onChange={(fields) => {
             setSelected(fields);
+            setPickedBlocks((current) => Object.fromEntries(Object.entries(current).filter(([field]) => fields.includes(field))));
             clearFinishedProgress();
+          }}
+          trailing={(option, pressed) => {
+            const blocks = listedBlocks(option.slug);
+            return pressed && blocks.length > 0 ? (
+              <BlockPicker
+                fieldLabel={eligibleFields.find((field) => field.slug === option.slug)?.label ?? option.slug}
+                blocks={blocks}
+                picked={pickedBlocks[option.slug] ?? blocks.map(({ key }) => key)}
+                misaligned={misalignedFields.includes(option.slug)}
+                disabled={translating}
+                onChange={(keys) => pickBlocks(option.slug, keys)}
+              />
+            ) : null;
           }}
         />
       )}
@@ -571,7 +656,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
                 ? "Select fields to translate"
                 : applied !== null
                   ? "Translate again"
-                  : `Translate ${plural(fieldsToTranslate.length, "field")}`}
+                  : translateButtonLabel(fieldsToTranslate, blocksToTranslate, blockLists)}
         </Button>
         {isSourceEntry ? null : (
           <InfoTooltip
@@ -696,6 +781,31 @@ function draftFailureMessage(result: Exclude<DraftTranslationResult, { status: "
     case "EDITOR_DRAFT_INVALID":
       return "EmDash couldn't put the translation into the form, so nothing changed.";
   }
+}
+
+/** Picked blocks this translation lacks are added, not swapped; a translation made outside PolyStella may lack most of them. */
+function confirmAddedBlocks(blocks: PickedBlocks, blockLists: Record<string, ContentBlockSummary[]>): boolean {
+  const added = Object.entries(blocks).reduce(
+    (count, [field, keys]) => count + (blockLists[field] ?? []).filter((block) => block.isNew && keys.includes(block.key)).length,
+    0,
+  );
+  if (added === 0) return true;
+  return window.confirm(
+    `${plural(added, "picked block")} ${added === 1 ? "isn't" : "aren't"} in this translation yet, so ${added === 1 ? "it's" : "they're"} added rather than replacing existing text. If this translation wasn't made by PolyStella, its blocks may not line up with the source, and you may need to delete duplicate text afterwards.\n\nTranslate anyway?`,
+  );
+}
+
+/** "Translate 2 fields", or "Translate 3 of 5 sections" when the only field has some of its blocks picked. */
+function translateButtonLabel(
+  fields: readonly string[],
+  blocks: PickedBlocks,
+  blockLists: Readonly<Record<string, ContentBlockSummary[]>>,
+): string {
+  const only = fields.length === 1 ? fields[0] : undefined;
+  const picked = only !== undefined && Object.hasOwn(blocks, only) ? blocks[only] : undefined;
+  if (only === undefined || picked === undefined) return `Translate ${plural(fields.length, "field")}`;
+  const count = pickCount(blockLists[only] ?? [], picked);
+  return `Translate ${count.picked} of ${plural(count.total, count.unit)}`;
 }
 
 function createButtonLabel(locales: readonly string[]): string {

@@ -201,6 +201,50 @@ export interface TranslateContentCheckResponse {
   unlistedBlockTypes: string[];
   /** Something else an editor should check by hand, such as same-page links; `null` when none. */
   notice: string | null;
+  /** Each selected Portable Text or `blocks` field's top-level source blocks, which `translate-content`'s `blocks` can pick from. */
+  blocks?: Record<string, ContentBlockSummary[]> | undefined;
+  /** Why the selected text is too long for one translation; the other warnings are then empty. Picking fewer blocks can fit it. */
+  tooLarge?: string | undefined;
+  /** Fields whose blocks don't line up with the source's by `_key`, so `blocks` can't pick from them. */
+  misalignedBlockFields?: string[] | undefined;
+}
+
+/** One top-level block of a Portable Text or `blocks` field. */
+export interface ContentBlockSummary {
+  key: string;
+  type: string;
+  /** A Portable Text block's style, such as `h2` or `normal`. */
+  style?: string | undefined;
+  /** The start of its translatable text; `""` when it has none. */
+  preview: string;
+  /** The target entry has no block with this key yet. Always false on a source entry. */
+  isNew: boolean;
+}
+
+/**
+ * `target` with the picked blocks of `translated` swapped in by `_key`. A picked block the target lacks goes
+ * after the nearest block before it in `translated`. Every other target block stays, in its place.
+ */
+export function mergePickedBlocks(target: unknown, translated: readonly unknown[], picked: readonly string[]): unknown[] {
+  const keyOf = (block: unknown): unknown => (typeof block === "object" && block !== null && "_key" in block ? block._key : undefined);
+  const merged: unknown[] = Array.isArray(target) ? [...(target as readonly unknown[])] : [];
+  let anchor = -1;
+  for (const block of translated) {
+    const key = keyOf(block);
+    const at = key === undefined ? -1 : merged.findIndex((candidate) => keyOf(candidate) === key);
+    if (typeof key === "string" && picked.includes(key)) {
+      if (at === -1) {
+        anchor += 1;
+        merged.splice(anchor, 0, block);
+      } else {
+        merged[at] = block;
+        anchor = at;
+      }
+    } else if (at !== -1) {
+      anchor = at;
+    }
+  }
+  return merged;
 }
 
 /** Most source entries one `batch/check` call reads. */
@@ -227,6 +271,8 @@ export type TranslateContentResponse =
       notice?: string | undefined;
       /** Custom block types copied untranslated because `blockFields` doesn't list them; never empty. */
       unlistedBlockTypes?: string[] | undefined;
+      /** With `blocks`: each picked field's source blocks, the picked ones translated, before `patch` merged them into the saved entry. */
+      translatedBlocks?: Record<string, unknown[]> | undefined;
       debug?: TranslationDebugTrace | undefined;
       /** This request's model calls only; a long entry's parts each report their own. */
       usage?: TranslationUsage | undefined;

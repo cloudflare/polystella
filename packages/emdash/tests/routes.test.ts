@@ -15,6 +15,7 @@ import {
   type CatalogViewResponse,
   type CollectionSettingsResponse,
   type RuntimeOverridesResponse,
+  type TranslateContentCheckResponse,
   type TranslateContentResponse,
   type TranslationSandboxResponse,
   type TranslationSettingsResponse,
@@ -2925,10 +2926,20 @@ describe("EmDash batch queue routes", () => {
 
     await expect(
       call("translate-content/check", input, "POST", withBody([{ _type: "hero", _key: "h", text: "x" }, link])),
-    ).resolves.toEqual({ unlistedBlockTypes: ["hero"], notice: expect.stringMatching(/^Review 1 same-page link/) });
+    ).resolves.toEqual({
+      unlistedBlockTypes: ["hero"],
+      notice: expect.stringMatching(/^Review 1 same-page link/),
+      blocks: {
+        body: [
+          { key: "h", type: "hero", preview: "", isNew: false },
+          { key: "p", type: "block", preview: "", isNew: false },
+        ],
+      },
+    });
     await expect(call("translate-content/check", input, "POST", withBody([{ _type: "code", _key: "c", code: "x" }]))).resolves.toEqual({
       unlistedBlockTypes: [],
       notice: null,
+      blocks: { body: [{ key: "c", type: "code", preview: "", isNew: false }] },
     });
     await expect(call("translate-content/check", { ...input, fields: ["sku"] }, "POST", withBody([]))).rejects.toMatchObject({
       status: 400,
@@ -3059,6 +3070,7 @@ describe("EmDash batch queue routes", () => {
     await expect(call("translate-content/check", { ...input, entryId: "entry-fr" }, "POST", fromSibling("fr-FR"))).resolves.toEqual({
       unlistedBlockTypes: ["hero"],
       notice: expect.stringMatching(/^Review 1 same-page link/),
+      blocks: { body: [{ key: "h", type: "hero", preview: "", isNew: true }] },
     });
     const seoInput = { ...input, fields: ["seo.title"] };
     await expect(
@@ -3069,6 +3081,188 @@ describe("EmDash batch queue routes", () => {
     ).resolves.toEqual({ unlistedBlockTypes: [], notice: null });
     await expect(call("translate-content/check", { ...input, entryId: "entry-fr" }, "POST", fromSibling("de-DE"))).rejects.toMatchObject({
       status: 400,
+    });
+  });
+
+  it("translates only the picked blocks of a target-locale entry and merges them into its saved field", async () => {
+    const prompts: string[] = [];
+    const echo = {
+      run: async (_model: string, input: { messages: Array<{ content: string }> }) => {
+        const prompt = input.messages.at(-1)?.content ?? "";
+        prompts.push(prompt);
+        return { response: [...prompt.matchAll(/^@@([^@\n]+?)@@\s*$/gm)].map(([, id]) => `@@${id}@@\nFR`).join("\n\n") };
+      },
+    };
+    const { kv, call } = batchSetup({ AI: echo });
+    await enablePosts(kv);
+    const paragraph = (key: string, text: string) => ({
+      _type: "block",
+      _key: key,
+      style: "normal",
+      markDefs: [],
+      children: [{ _type: "span", _key: `${key}s`, text, marks: [] }],
+    });
+    const sourceBody: Array<Record<string, unknown>> = [paragraph("a", "Source A"), paragraph("b", "Source B"), paragraph("c", "Source C")];
+    const targetBody = [paragraph("a", "Cible A"), paragraph("z", "Only in French")];
+    const withTarget = (routeContext: RouteContext) => {
+      sourceEntry(routeContext);
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      const stamp = { slug: "hello", status: "draft" as const, updatedAt: "2026-09-03T00:00:00.000Z" };
+      content.getTranslations = async () => ({
+        translationGroup: "group-1",
+        translations: [
+          { id: "entry-fr", locale: "fr-FR", ...stamp },
+          { id: "entry-src", locale: "en-US", ...stamp },
+        ],
+      });
+      const get = content.get;
+      content.get = async (collection, id) => {
+        const item = await get(collection, id);
+        if (item === null) return null;
+        return id === "entry-fr"
+          ? { ...item, locale: "fr-FR", status: "draft", data: { title: "Titre", body: targetBody } }
+          : { ...item, data: { ...item.data, body: sourceBody } };
+      };
+    };
+    const input = { collection: "posts", entryId: "entry-fr", targetLocale: "fr-FR", fields: ["body"] };
+
+    const result = (await call("translate-content", { ...input, blocks: { body: ["b"] } }, "POST", withTarget)) as TranslateContentResponse;
+    if (!("patch" in result) || result.patch === null) throw new Error("expected a patch");
+    expect(result.patch.body).toEqual([paragraph("a", "Cible A"), paragraph("b", "FR"), paragraph("z", "Only in French")]);
+    expect("translatedBlocks" in result && result.translatedBlocks?.body).toEqual([
+      paragraph("a", "Source A"),
+      paragraph("b", "FR"),
+      paragraph("c", "Source C"),
+    ]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Source B");
+    for (const unpicked of ["Source A", "Source C", "Cible A", "Only in French"]) expect(prompts[0]).not.toContain(unpicked);
+
+    await expect(call("translate-content/check", { ...input, blocks: { body: ["b"] } }, "POST", withTarget)).resolves.toMatchObject({
+      blocks: {
+        body: [
+          { key: "a", preview: "Source A", isNew: false },
+          { key: "b", preview: "Source B", isNew: true },
+          { key: "c", preview: "Source C", isNew: true },
+        ],
+      },
+    });
+    const callCount = prompts.length;
+    await expect(call("translate-content", { ...input, blocks: { body: ["gone"] } }, "POST", withTarget)).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(prompts).toHaveLength(callCount);
+
+    // A shared key on a different kind of block means the keys can't be trusted, so only the whole field translates.
+    targetBody[0] = { ...paragraph("a", "Cible A"), style: "h2" };
+    await expect(call("translate-content/check", input, "POST", withTarget)).resolves.toMatchObject({ misalignedBlockFields: ["body"] });
+    await expect(call("translate-content", { ...input, blocks: { body: ["b"] } }, "POST", withTarget)).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(prompts).toHaveLength(callCount);
+    await expect(call("translate-content", input, "POST", withTarget)).resolves.toMatchObject({ patch: { body: expect.any(Array) } });
+    targetBody[0] = paragraph("a", "Cible A");
+    await expect(call("translate-content/check", input, "POST", withTarget)).resolves.not.toHaveProperty("misalignedBlockFields");
+
+    // A published entry's unsaved draft is what the merge keeps, not its live blocks.
+    const draftBody = [paragraph("a", "Brouillon A")];
+    const withDraft = (getRevision: boolean) => (routeContext: RouteContext) => {
+      withTarget(routeContext);
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      const get = content.get;
+      content.get = async (collection, id) => {
+        const item = await get(collection, id);
+        return item === null || id !== "entry-fr" ? item : { ...item, status: "published", draftRevisionId: "rev-1" };
+      };
+      if (getRevision) {
+        content.getRevision = async () => ({
+          id: "rev-1",
+          collection: "posts",
+          entryId: "entry-fr",
+          data: { body: draftBody },
+          createdAt: "2026-09-03T00:00:00.000Z",
+        });
+      } else {
+        delete content.getRevision;
+      }
+    };
+    const drafted = (await call(
+      "translate-content",
+      { ...input, blocks: { body: ["b"] } },
+      "POST",
+      withDraft(true),
+    )) as TranslateContentResponse;
+    if (!("patch" in drafted) || drafted.patch === null) throw new Error("expected a patch");
+    expect(drafted.patch.body).toEqual([paragraph("a", "Brouillon A"), paragraph("b", "FR")]);
+    await expect(call("translate-content", { ...input, blocks: { body: ["b"] } }, "POST", withDraft(false))).rejects.toMatchObject({
+      status: 409,
+    });
+
+    // A picked block with no text, such as an image, is copied without a model call.
+    const image = { _type: "image", _key: "i", asset: { _ref: "img-1" } };
+    sourceBody.splice(1, 0, image);
+    const before = prompts.length;
+    const copied = (await call("translate-content", { ...input, blocks: { body: ["i"] } }, "POST", withTarget)) as TranslateContentResponse;
+    if (!("patch" in copied) || copied.patch === null) throw new Error("expected a patch");
+    expect(copied.patch.body).toEqual([paragraph("a", "Cible A"), image, paragraph("z", "Only in French")]);
+    expect(prompts).toHaveLength(before);
+
+    // Over the entry limits, the check still lists the blocks, so an editor can pick a part that fits.
+    const long = "x".repeat(19_000);
+    sourceBody.splice(0, sourceBody.length, ...Array.from({ length: 30 }, (_, index) => paragraph(`p${index}`, long)));
+    const tooLarge = (await call("translate-content/check", input, "POST", withTarget)) as TranslateContentCheckResponse;
+    expect(tooLarge.tooLarge).toMatch(/cannot translate more than 500000 characters/);
+    expect(tooLarge.blocks?.body).toHaveLength(30);
+    await expect(
+      call("translate-content/check", { ...input, blocks: { body: ["p0", "p1"] } }, "POST", withTarget),
+    ).resolves.not.toHaveProperty("tooLarge");
+  });
+
+  it("refuses picked blocks on a source entry, for an unselected field, or with no keys", async () => {
+    const { kv, call } = batchSetup();
+    await enablePosts(kv);
+    const input = { collection: "posts", entryId: "entry-src", targetLocale: "fr-FR", fields: ["title", "body"] };
+    const withBody = (routeContext: RouteContext) => {
+      sourceEntry(routeContext);
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      const get = content.get;
+      content.get = async (collection, id) => {
+        const item = await get(collection, id);
+        return item === null ? null : { ...item, data: { ...item.data, body: [{ _type: "code", _key: "k", code: "x" }] } };
+      };
+    };
+    for (const [name, blocks] of [
+      ["translate-content", { body: ["k"] }],
+      ["translate-content/check", { body: ["k"] }],
+    ] as const) {
+      await expect(call(name, { ...input, blocks }, "POST", withBody)).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining("target-locale"),
+      });
+    }
+    const targetInput = { ...input, entryId: "entry-1" };
+    const asTarget = (routeContext: RouteContext) => {
+      withBody(routeContext);
+      const content = routeContext.content;
+      if (content === undefined) throw new Error("missing content access");
+      const get = content.get;
+      content.get = async (collection, id) => {
+        const item = await get(collection, id);
+        return item === null ? null : { ...item, locale: "fr-FR" };
+      };
+    };
+    await expect(
+      call("translate-content", { ...targetInput, fields: ["title"], blocks: { body: ["k"] } }, "POST", asTarget),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("selected fields"),
+    });
+    await expect(call("translate-content", { ...targetInput, blocks: { body: [] } }, "POST", asTarget)).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("blocks.body"),
     });
   });
 

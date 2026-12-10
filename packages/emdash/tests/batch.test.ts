@@ -169,6 +169,9 @@ describe("batch translation", () => {
     expect(confirm).not.toHaveBeenCalled();
     const types = ["a", "b", "c", "d", "e", "f", "g"];
     expect(confirmTranslationWarnings({ unlistedBlockTypes: types, notice: "Review 1 same-page link" }, confirm)).toBe(false);
+    expect(() => confirmTranslationWarnings({ unlistedBlockTypes: [], notice: null, tooLarge: "too long" }, confirm)).toThrow(
+      /Pick fewer fields/,
+    );
     expect(confirm).toHaveBeenCalledWith(
       expect.stringMatching(/^Blocks of type "a", "b", "c", "d", "e" and 2 more .*\n\nTranslate anyway\?$/s),
     );
@@ -434,9 +437,14 @@ describe("translating into the open editor", () => {
   const pendingRequests = () => requests().filter(({ url }) => url.includes("ai-translation/pending"));
 
   // `added` mimics the server: the fields this request newly put on the pending record.
-  function respond(patch: Record<string, unknown> = translated, pendingStatus = 200, added?: string[]) {
+  function respond(
+    patch: Record<string, unknown> = translated,
+    pendingStatus = 200,
+    added?: string[],
+    extra: Record<string, unknown> = {},
+  ) {
     admin.apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (String(url).includes("translate-content")) return Response.json({ data: { patch } });
+      if (String(url).includes("translate-content")) return Response.json({ data: { patch, ...extra } });
       if (pendingStatus !== 200) return Response.json({ error: { message: "storage down" } }, { status: pendingStatus });
       const body = JSON.parse(String(init?.body ?? "{}")) as { fields: string[]; cancel?: boolean };
       return Response.json({ data: { recorded: true, added: body.cancel === true ? [] : (added ?? body.fields) } });
@@ -519,6 +527,30 @@ describe("translating into the open editor", () => {
     const { draft, patch } = editorDraft({ later: { ...before, other: "b" } });
     await expect(translateIntoDraft({ ...input, editorDraft: draft })).resolves.toMatchObject({ status: "applied" });
     expect(patch).toHaveBeenCalledOnce();
+  });
+
+  it("sends picked blocks only when there are any, and merges the patch into the open draft's field", async () => {
+    const block = (_key: string, text: string) => ({ _key, text });
+    // The saved entry has only z; the open form also has an unsaved a, which comes before b in the source.
+    const open = [block("a", "typed in the editor"), block("z", "only here")];
+    const patch = vi.fn((_operations: unknown, _options: unknown) => ({ ok: true }));
+    const get = vi.fn(() => ({ revision: "rev-1", readOnly: false, fields: { body: open }, fieldDefinitions: [] }));
+    const draft = { get, patch } as unknown as Parameters<typeof translateIntoDraft>[0]["editorDraft"];
+    const translatedBlocks = { body: [block("a", "source a"), block("b", "new b"), block("c", "source c")] };
+    respond({ body: [block("b", "new b"), block("z", "saved z")] }, 200, undefined, { translatedBlocks });
+    const bodyInput = { ...input, fields: ["body"] };
+
+    await translateIntoDraft({ ...bodyInput, blocks: { body: ["b"] }, editorDraft: draft });
+    expect(requests().find(({ url }) => url.includes("translate-content"))?.body).toMatchObject({ blocks: { body: ["b"] } });
+    expect(patch.mock.calls[0]?.[0]).toEqual([
+      { op: "set", field: "body", value: [block("a", "typed in the editor"), block("b", "new b"), block("z", "only here")] },
+    ]);
+
+    admin.apiFetch.mockClear();
+    respond({ body: [block("n", "whole")] });
+    await translateIntoDraft({ ...bodyInput, blocks: {}, editorDraft: draft });
+    expect(requests().find(({ url }) => url.includes("translate-content"))?.body).not.toHaveProperty("blocks");
+    expect(patch.mock.calls[1]?.[0]).toEqual([{ op: "set", field: "body", value: [block("n", "whole")] }]);
   });
 
   it("cancels the pending record when the host refuses the patch", async () => {

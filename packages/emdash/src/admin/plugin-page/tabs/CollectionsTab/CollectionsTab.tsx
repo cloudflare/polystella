@@ -15,7 +15,7 @@ import {
   translatableSubFields,
 } from "../../../utils.js";
 import type { CollectionSchema, SchemaField } from "../../../types.js";
-import { mutedStyle, rowStyle, sectionStyle, stackStyle, SWITCH_ON_CLASS } from "../../../styles.js";
+import { caretChipStyle, mutedStyle, rowStyle, sectionStyle, stackStyle, SWITCH_ON_CLASS } from "../../../styles.js";
 import { runBatchJobs } from "../BatchTab/helpers.js";
 import { ErrorMessage } from "../../../components/ErrorMessage/ErrorMessage.js";
 import { NewWindowLink, visuallyHidden } from "../../../components/NewWindowLink/NewWindowLink.js";
@@ -502,20 +502,6 @@ const editorStyle: CSSProperties = {
 };
 
 const fieldsLabelStyle: CSSProperties = { fontSize: 13, fontWeight: 600 };
-// Stretches to the chip's height beside it, so the caret stays centred whatever the chip's size.
-const caretChipStyle: CSSProperties = {
-  alignItems: "center",
-  border: "1px solid transparent",
-  borderEndEndRadius: 999,
-  borderEndStartRadius: 0,
-  borderInlineStart: "1px solid rgb(255 255 255 / 0.35)",
-  borderStartEndRadius: 999,
-  borderStartStartRadius: 0,
-  cursor: "pointer",
-  display: "inline-flex",
-  gap: 4,
-  paddingInline: "7px 9px",
-};
 const warningDotStyle: CSSProperties = {
   background: "var(--color-kumo-warning, #d97706)",
   borderRadius: "50%",
