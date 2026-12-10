@@ -397,7 +397,8 @@ export function contentBlocks(options: ContentPlanOptions, target: Record<string
           .replace(/\s+/g, " ")
           .replace(/ ([,.;:!?)\]])/g, "$1");
         const preview = text.length > MAX_BLOCK_PREVIEW_CHARACTERS ? `${text.slice(0, MAX_BLOCK_PREVIEW_CHARACTERS - 1)}…` : text;
-        return { key: block._key, type: block._type, preview, isNew: target !== null && !targetKeys.has(block._key) };
+        const style = block._type === "block" && typeof block.style === "string" ? { style: block.style } : {};
+        return { key: block._key, type: block._type, ...style, preview, isNew: target !== null && !targetKeys.has(block._key) };
       });
       return [[field, summaries]];
     }),

@@ -54,6 +54,7 @@ import { stepProgress, TranslationProgress } from "../components/TranslationProg
 import { AiFlagStatus } from "./AiFlagStatus.js";
 import { FieldChips } from "../components/FieldChips/FieldChips.js";
 import { BlockPicker } from "../components/BlockPicker/BlockPicker.js";
+import { pickCount } from "../block-sections.js";
 
 const ADMIN_ROLE = 50;
 const SAVE_STEPS = ["Loading entry", "Translating", "Saving"];
@@ -157,7 +158,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
           ].slice(0, MAX_CONTENT_FIELDS),
         );
         const blockFields = nextSchema.fields
-          .filter((field) => field.type === "blocks" && isPolicyField(field, nextPolicy))
+          .filter((field) => (field.type === "blocks" || field.type === "portableText") && isPolicyField(field, nextPolicy))
           .map((field) => field.slug)
           .slice(0, MAX_CONTENT_FIELDS);
         if (translatesSource || blockFields.length === 0 || targetLocale === undefined || targetLocale === null) return;
@@ -519,9 +520,9 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   };
   const fieldOptions = [
     ...eligibleFields.map((field) => {
-      const total = pickableBlocks(field.slug).length;
-      const count = pickedBlocks[field.slug]?.length ?? total;
-      const label = total > 0 && fieldsToTranslate.includes(field.slug) ? `${field.label} ${count}/${total}` : field.label;
+      const blocks = pickableBlocks(field.slug);
+      const { picked, total, unit } = pickCount(blocks, pickedBlocks[field.slug] ?? blocks.map(({ key }) => key));
+      const label = total > 0 && fieldsToTranslate.includes(field.slug) ? `${field.label} ${picked}/${plural(total, unit)}` : field.label;
       return { slug: field.slug, label, disabled: false };
     }),
     ...(isSourceEntry ? [] : seoFields.map((field) => ({ slug: field.slug, label: field.label, disabled: !seoAllowed }))),
@@ -650,7 +651,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
                 ? "Select fields to translate"
                 : applied !== null
                   ? "Translate again"
-                  : translateButtonLabel(fieldsToTranslate, blocksToTranslate, (field) => blockLists[field]?.length ?? 0)}
+                  : translateButtonLabel(fieldsToTranslate, blocksToTranslate, blockLists)}
         </Button>
         {isSourceEntry ? null : (
           <InfoTooltip
@@ -789,12 +790,17 @@ function confirmAddedBlocks(blocks: PickedBlocks, blockLists: Record<string, Con
   );
 }
 
-/** "Translate 2 fields", or "Translate 3 of 5 blocks" when the only field has some of its blocks picked. */
-function translateButtonLabel(fields: readonly string[], blocks: PickedBlocks, blockCount: (field: string) => number): string {
+/** "Translate 2 fields", or "Translate 3 of 5 sections" when the only field has some of its blocks picked. */
+function translateButtonLabel(
+  fields: readonly string[],
+  blocks: PickedBlocks,
+  blockLists: Readonly<Record<string, ContentBlockSummary[]>>,
+): string {
   const only = fields.length === 1 ? fields[0] : undefined;
   const picked = only !== undefined && Object.hasOwn(blocks, only) ? blocks[only] : undefined;
   if (only === undefined || picked === undefined) return `Translate ${plural(fields.length, "field")}`;
-  return `Translate ${picked.length} of ${plural(blockCount(only), "block")}`;
+  const count = pickCount(blockLists[only] ?? [], picked);
+  return `Translate ${count.picked} of ${plural(count.total, count.unit)}`;
 }
 
 function createButtonLabel(locales: readonly string[]): string {

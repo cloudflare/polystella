@@ -288,12 +288,17 @@ button names what it does, for example **Translate 3 fields**, and its
 ⓘ says which entry it translates from. When a collection has no fields set up,
 the panel links Administrators to the Collections tab.
 
-A selected `blocks` field with two or more blocks shows how many are
-picked, for example **Layout 3/5**. Its caret lists the source blocks
-by type and opening text, and **new** marks a block this translation
-doesn't have yet. Only the picked blocks' text is sent to the model; a
-picked block with no text, such as an image, is copied as it is. The
-button reads **Translate 3 of 5 blocks**. When the whole field is too
+A selected `blocks` or Portable Text field with two or more blocks shows
+how many are picked, for example **Layout 3/5 blocks**. Its caret lists the
+source blocks by their block type's name and icon, and **new** marks a
+block this translation doesn't have yet. A Portable Text field with
+headings is listed in sections instead: it splits at the highest
+heading level the text uses, or one level lower when only one heading
+has that level, and the text before the first heading is **Intro**.
+Tick a whole section, or open it to tick single blocks. Only the picked
+blocks' text is sent to the model; a picked block with no text, such as
+an image, is copied as it is. The button reads **Translate 3 of 5
+blocks**, or **Translate 3 of 5 sections**. When the whole field is too
 long for one translation, the panel asks you to pick fewer blocks. Each one replaces the block with the same `_key` in
 this entry, and a new one goes after the block before it. Every other
 block stays as it is, including blocks added only to this translation.

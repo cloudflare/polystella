@@ -628,12 +628,26 @@ describe("picked blocks", () => {
       const { body, ...rest } = contentBlocks(options, null);
       expect(rest).toEqual({});
       expect(body).toEqual([
-        { key: "a", type: "block", preview: "First", isNew: false },
-        { key: "b", type: "block", preview: `${"x".repeat(79)}…`, isNew: false },
+        { key: "a", type: "block", style: "normal", preview: "First", isNew: false },
+        { key: "b", type: "block", style: "normal", preview: `${"x".repeat(79)}…`, isNew: false },
         { key: "k", type: "code", preview: "", isNew: false },
-        { key: "n", type: "block", preview: "New", isNew: false },
+        { key: "n", type: "block", style: "normal", preview: "New", isNew: false },
       ]);
       expect(body?.[1]?.preview).toHaveLength(80);
+    });
+
+    it("adds style to text blocks only", () => {
+      const body = contentBlocks(
+        {
+          values: {
+            body: [{ _type: "callout", _key: "c", style: "h2", text: "T" }, { ...paragraph("n", "N"), style: 3 }, paragraph("h", "H")],
+          },
+          repeaterSubFields: {},
+        },
+        null,
+      ).body;
+      expect(body?.map((block) => block.style)).toEqual([undefined, undefined, "normal"]);
+      expect(body?.[0]).not.toHaveProperty("style");
     });
 
     it("marks the blocks the target lacks as new", () => {

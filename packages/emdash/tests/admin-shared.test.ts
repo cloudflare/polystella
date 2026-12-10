@@ -7,6 +7,7 @@ import { LocalePicker } from "../src/admin/components/LocalePicker/LocalePicker.
 import { UsageTooltip } from "../src/admin/components/PageHeader/PageHeader.js";
 import { TranslationProgress } from "../src/admin/components/TranslationProgress/TranslationProgress.js";
 import { usageTooltipText } from "../src/admin/utils.js";
+import { blockSections, pickCount, setPickedKeys } from "../src/admin/block-sections.js";
 import { TranslationDebugView } from "../src/admin/components/TranslationDebugView/TranslationDebugView.js";
 import {
   addTranslationUsage,
@@ -223,5 +224,81 @@ describe("mergePickedBlocks", () => {
     expect(keys(mergePickedBlocks([block("a")], [block("a"), block("b")], []))).toEqual(["a"]);
     expect(keys(mergePickedBlocks(undefined, [block("a"), block("b"), block("c")], ["b", "c"]))).toEqual(["b", "c"]);
     expect(mergePickedBlocks("text", [block("a")], ["a"])).toEqual([block("a")]);
+  });
+});
+
+describe("blockSections", () => {
+  const text = (key: string, style: string, preview = key) => ({ key, type: "block", style, preview, isNew: false });
+  const shape = (blocks: Parameters<typeof blockSections>[0]) => {
+    const { grouped, sections } = blockSections(blocks);
+    return { grouped, sections: sections.map((section) => [section.level, section.heading, section.blocks.map(({ key }) => key)]) };
+  };
+
+  it("splits at the highest heading level, with the text before it as an intro", () => {
+    expect(shape([text("p0", "normal"), text("a", "h3"), text("p1", "normal"), text("b", "h2"), text("c", "h3"), text("d", "h2")])).toEqual(
+      {
+        grouped: true,
+        sections: [
+          [null, null, ["p0", "a", "p1"]],
+          ["H2", "b", ["b", "c"]],
+          ["H2", "d", ["d"]],
+        ],
+      },
+    );
+  });
+
+  it("steps down a level when only one heading has the highest level", () => {
+    expect(shape([text("top", "h2"), text("p", "normal"), text("a", "h3"), text("b", "h3")]).sections).toEqual([
+      ["H2", "top", ["top", "p"]],
+      ["H3", "a", ["a"]],
+      ["H3", "b", ["b"]],
+    ]);
+    expect(shape([text("p0", "normal"), text("top", "h2"), text("p1", "normal")]).sections).toEqual([
+      [null, null, ["p0"]],
+      ["H2", "top", ["top", "p1"]],
+    ]);
+  });
+
+  it("steps down from a single h1, keeping deeper headings and non-text blocks inside their section", () => {
+    const hero = { key: "hero", type: "hero", preview: "", isNew: false };
+    expect(shape([text("t", "h1"), text("a", "h2"), text("x", "h3"), hero, text("b", "h2"), text("y", "h4")]).sections).toEqual([
+      ["H1", "t", ["t"]],
+      ["H2", "a", ["a", "x", "hero"]],
+      ["H2", "b", ["b", "y"]],
+    ]);
+  });
+
+  it("keeps an empty heading's text as an empty string", () => {
+    expect(shape([text("a", "h2", ""), text("p", "normal"), text("b", "h2", "B")]).sections).toEqual([
+      ["H2", "", ["a", "p"]],
+      ["H2", "B", ["b"]],
+    ]);
+  });
+
+  it("lists each block on its own without headings, or when grouping leaves one section", () => {
+    const flat = {
+      grouped: false,
+      sections: [
+        [null, null, ["a"]],
+        [null, null, ["b"]],
+      ],
+    };
+    expect(shape([text("a", "normal"), { key: "b", type: "hero", preview: "", isNew: false }])).toEqual(flat);
+    expect(shape([text("a", "h2"), text("b", "normal")])).toEqual(flat);
+  });
+
+  it("ticks or unticks a whole section, keeping the field's block order", () => {
+    const all = ["a", "p", "b", "c"];
+    expect(setPickedKeys(all, ["c", "a"], ["b", "c"], true)).toEqual(["a", "b", "c"]);
+    expect(setPickedKeys(all, all, ["a", "p"], false)).toEqual(["b", "c"]);
+    expect(setPickedKeys(all, ["p"], ["a", "p"], true)).toEqual(["a", "p"]);
+  });
+
+  it("counts whole sections, or blocks once a section is only partly picked", () => {
+    const blocks = [text("a", "h2"), text("p", "normal"), text("b", "h2"), text("c", "h2")];
+    expect(pickCount(blocks, ["a", "p", "c"])).toEqual({ picked: 2, total: 3, unit: "section" });
+    expect(pickCount(blocks, ["p", "c"])).toEqual({ picked: 2, total: 4, unit: "block" });
+    expect(pickCount(blocks, [])).toEqual({ picked: 0, total: 3, unit: "section" });
+    expect(pickCount([text("a", "normal"), text("b", "normal")], ["a"])).toEqual({ picked: 1, total: 2, unit: "block" });
   });
 });

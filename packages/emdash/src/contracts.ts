@@ -211,6 +211,8 @@ export interface TranslateContentCheckResponse {
 export interface ContentBlockSummary {
   key: string;
   type: string;
+  /** A Portable Text block's style, such as `h2` or `normal`. */
+  style?: string | undefined;
   /** The start of its translatable text; `""` when it has none. */
   preview: string;
   /** The target entry has no block with this key yet. Always false on a source entry. */
