@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { MAX_CONTENT_FIELDS } from "../src/contracts.js";
+import { BlockPicker } from "../src/admin/components/BlockPicker/BlockPicker.js";
 import { FieldChips, selectAllFields, type FieldOption } from "../src/admin/components/FieldChips/FieldChips.js";
 import { PanelWarningBanner } from "../src/admin/panels/ContentEditorPanel.js";
 import { SWITCH_ON_CLASS } from "../src/admin/styles.js";
@@ -48,6 +49,29 @@ describe("FieldChips", () => {
     expect(render(["title", "seo_title"])).toMatch(selectAllDisabled);
     expect(render(["title"], 1)).toMatch(selectAllDisabled);
     expect(render(["title"])).not.toMatch(selectAllDisabled);
+  });
+});
+
+describe("BlockPicker with no blocks picked", () => {
+  const blocks = [
+    { key: "a", type: "block", style: "normal", preview: "A", isNew: false },
+    { key: "b", type: "block", style: "normal", preview: "B", isNew: false },
+  ];
+  const picker = (picked: string[]) =>
+    createElement(BlockPicker, { fieldLabel: "Body", blocks, picked, misaligned: false, disabled: false, onChange: () => {} });
+
+  it("renders an enabled picker trigger beside the zero-count field chip", () => {
+    const html = renderToStaticMarkup(
+      createElement(FieldChips, {
+        options: [{ slug: "body", label: "Body 0/2 blocks", disabled: false }],
+        selected: ["body"],
+        disabled: false,
+        onChange: () => {},
+        trailing: (_option, pressed) => (pressed ? picker([]) : null),
+      }),
+    );
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Body 0\/2 blocks</);
+    expect(html).toMatch(/<button(?![^>]*disabled)[^>]*aria-label="Body blocks"/);
   });
 });
 
