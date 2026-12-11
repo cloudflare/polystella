@@ -3692,12 +3692,21 @@ describe("EmDash batch queue routes", () => {
         {
           entryId: "entry-src",
           title: "Hello",
+          sourceSlug: "hello",
           locale: "fr-FR",
           outcome: "skipped",
           message: "A translation already exists.",
           translation: { id: "entry-fr", locale: "fr-FR", slug: "hello", published: false },
         },
-        { entryId: "other", title: "Hello", locale: "fr-FR", outcome: "created", message: "Published.", translation: created },
+        {
+          entryId: "other",
+          title: "Hello",
+          sourceSlug: "hello",
+          locale: "fr-FR",
+          outcome: "created",
+          message: "Published.",
+          translation: created,
+        },
       ],
       nextCursor: null,
     });
@@ -3708,6 +3717,37 @@ describe("EmDash batch queue routes", () => {
     )) as BatchJobResultsResponse;
     expect(onlyCreated.results.map(({ entryId }) => entryId)).toEqual(["other"]);
     await expect(call("batch/results", { jobId: job.id, outcome: "bogus" }, "GET")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("returns a null sourceSlug for a deleted or slugless source entry", async () => {
+    const { kv, call } = batchSetup();
+    await enablePosts(kv);
+    const job = (await call("batch/start", {
+      collection: "posts",
+      locales: ["fr-FR"],
+      entryIds: ["gone", "bare", "kept"],
+    })) as BatchJobView;
+    for (const entryId of ["gone", "bare", "kept"]) {
+      await call("batch/record", { jobId: job.id, entryId, locale: "fr-FR", outcome: "failed", message: "x" });
+    }
+
+    const listed = (await call("batch/results", { jobId: job.id }, "GET", (routeContext) => {
+      sourceEntry(routeContext);
+      const content = routeContext.content;
+      const get = content?.get;
+      if (content === undefined || get === undefined) throw new Error("missing content access");
+      content.get = async (collection, id) => {
+        if (id === "gone") return null;
+        const item = await get(collection, id);
+        return id === "bare" && item !== null ? { ...item, slug: null, data: {} } : item;
+      };
+    })) as BatchJobResultsResponse;
+
+    const byId = new Map(listed.results.map((row) => [row.entryId, row]));
+    expect(byId.get("gone")).toMatchObject({ title: "gone", sourceSlug: null });
+    expect(byId.get("bare")).toMatchObject({ title: "bare", sourceSlug: null });
+    expect(byId.get("kept")).toMatchObject({ title: "Hello", sourceSlug: "hello" });
+    for (const row of listed.results) expect(row).toHaveProperty("sourceSlug");
   });
 
   it("filters batch results by outcome and pages the filtered rows with the cursor", async () => {

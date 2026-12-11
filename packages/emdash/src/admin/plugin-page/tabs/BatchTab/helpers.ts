@@ -242,6 +242,21 @@ export function isWrittenResult(result: Pick<BatchResult, "outcome" | "translati
   return (result.outcome === "created" || result.outcome === "updated") && result.translation !== null;
 }
 
+export function groupResultsByEntry<T extends { entryId: string; title: string; sourceSlug: string | null }>(
+  results: readonly T[],
+): Array<{ entryId: string; title: string; sourceSlug: string | null; rows: T[] }> {
+  const groups = new Map<string, { entryId: string; title: string; sourceSlug: string | null; rows: T[] }>();
+  for (const row of results) {
+    const group = groups.get(row.entryId);
+    if (group === undefined) {
+      groups.set(row.entryId, { entryId: row.entryId, title: row.title, sourceSlug: row.sourceSlug, rows: [row] });
+    } else {
+      group.rows.push(row);
+    }
+  }
+  return [...groups.values()];
+}
+
 /** A row that can be picked for a retry: failed ones run again, written ones are redone. */
 export function canRetryResult(result: Pick<BatchResult, "outcome" | "translation">): boolean {
   return result.outcome === "failed" || isWrittenResult(result);

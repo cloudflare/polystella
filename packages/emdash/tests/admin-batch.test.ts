@@ -22,19 +22,20 @@ import {
 import { BatchRunPage } from "../src/admin/plugin-page/BatchRunPage.js";
 import { RetryForm } from "../src/admin/plugin-page/tabs/BatchTab/RetryForm.js";
 import { BatchJobs } from "../src/admin/plugin-page/tabs/BatchTab/BatchJobs.js";
-import { EntryItem, JobDetailTabs, ResultItem } from "../src/admin/plugin-page/tabs/BatchTab/JobParts.js";
+import { EntryItem, JobDetailTabs, ResultGroup, ResultItem } from "../src/admin/plugin-page/tabs/BatchTab/JobParts.js";
 import {
   batchRunEndState,
   batchSizeError,
   collectionRunCounts,
   countOutcomes,
+  groupResultsByEntry,
   jobsLeft,
   planBatchJobs,
   planRetry,
   selectedRunBlockReason,
   type BatchResult,
 } from "../src/admin/plugin-page/tabs/BatchTab/helpers.js";
-import { MAX_BATCH_TRANSLATIONS, type BatchJobSettings, type BatchJobView } from "../src/contracts.js";
+import { MAX_BATCH_TRANSLATIONS, type BatchJobResultView, type BatchJobSettings, type BatchJobView } from "../src/contracts.js";
 
 describe("continuing a stopped browser run", () => {
   it("leaves exactly the planned jobs without a result, in plan order", () => {
@@ -169,6 +170,43 @@ describe("batch size limit", () => {
   });
 });
 
+describe("grouping result rows by entry", () => {
+  const row = (entryId: string, locale: string, title = "Same", sourceSlug: string | null = entryId): BatchJobResultView => ({
+    entryId,
+    title,
+    sourceSlug,
+    locale,
+    outcome: "created",
+    message: null,
+    translation: null,
+  });
+
+  it("keeps entries with the same title apart and groups by id", () => {
+    const groups = groupResultsByEntry([row("a", "fr"), row("b", "fr"), row("a", "de")]);
+
+    expect(groups.map(({ entryId, rows }) => [entryId, rows.map(({ locale }) => locale)])).toEqual([
+      ["a", ["fr", "de"]],
+      ["b", ["fr"]],
+    ]);
+  });
+
+  it("keeps first-seen order and merges a later page into its entry", () => {
+    const firstPage = [row("b", "fr"), row("a", "fr")];
+    const nextPage = [row("b", "de"), row("c", "fr")];
+    const groups = groupResultsByEntry([...firstPage, ...nextPage]);
+
+    expect(groups.map(({ entryId }) => entryId)).toEqual(["b", "a", "c"]);
+    expect(groups[0]?.rows.map(({ locale }) => locale)).toEqual(["fr", "de"]);
+  });
+
+  it("carries the source slug, null when the entry is gone, and handles no rows", () => {
+    const groups = groupResultsByEntry([row("a", "fr", "A", "a-slug"), row("gone", "fr", "gone", null)]);
+
+    expect(groups.map(({ sourceSlug }) => sourceSlug)).toEqual(["a-slug", null]);
+    expect(groupResultsByEntry([])).toEqual([]);
+  });
+});
+
 describe("batch result rows", () => {
   it("keeps the failed count on a cancelled job's badge", () => {
     const job: BatchJobView = {
@@ -246,14 +284,15 @@ describe("shared job parts", () => {
   const render = (node: ReactNode) => renderToStaticMarkup(node as never);
   const row = { title: "Hello", locale: "fr", outcome: "failed" as const, message: "Too long", translation: null };
   const resultItem = (props: Partial<Parameters<typeof ResultItem>[0]> = {}) =>
-    render(createElement(ResultItem, { row, sourceId: "s1", collection: "posts", urlContext: undefined, showTitle: true, ...props }));
+    render(createElement(ResultItem, { row, sourceId: "s1", collection: "posts", urlContext: undefined, ...props }));
 
   it("keeps result details and actions inside a closed disclosure", () => {
     const html = resultItem();
     expect(html).toMatch(/<details>(?!<details)/);
     expect(html).not.toContain("<details open");
     const [summary, body] = html.split("</summary>");
-    expect(summary).toContain("Hello");
+    expect(summary).toContain("French (fr)");
+    expect(summary).not.toContain("Hello");
     expect(summary).not.toContain("Too long");
     expect(body).toContain("Too long");
     expect(body).toContain('aria-label="Edit source entry Hello"');
@@ -288,6 +327,47 @@ describe("shared job parts", () => {
     expect(gone).toContain("(deleted)");
     expect(gone).not.toContain("Edit");
     expect(gone).not.toContain("<code>");
+  });
+
+  it("wraps a result group's rows in a details element with title, count and a distinct slug", () => {
+    const group = (props: Partial<Parameters<typeof ResultGroup>[0]> = {}) =>
+      render(
+        createElement(ResultGroup, {
+          title: "Hello",
+          sourceSlug: "hello-slug",
+          countLabel: "2 locales",
+          open: false,
+          children: resultItem(),
+          ...props,
+        }),
+      );
+    const closed = group();
+    expect(closed).toMatch(/^<li[^>]*><details>/);
+    expect(closed).not.toMatch(/<details open/);
+    const [summary, body] = closed.split("</summary>");
+    expect(summary).toContain("<strong>Hello</strong>");
+    expect(summary).toContain("2 locales");
+    expect(summary).toContain("<code>hello-slug</code>");
+    expect(body).toContain("<ul");
+    expect(body).toContain("Too long");
+
+    expect(group({ open: true })).toMatch(/<details open/);
+    expect(group({ sourceSlug: null })).not.toContain("<code>");
+    expect(group({ sourceSlug: "Hello" })).not.toContain("<code>");
+  });
+
+  it("keeps extra fields on grouped browser-run rows", () => {
+    const mapped = {
+      entryId: "a",
+      title: "A",
+      sourceSlug: null,
+      locale: "fr",
+      outcome: "created" as const,
+      message: null,
+      translation: null,
+    };
+    const [group] = groupResultsByEntry([{ ...mapped, key: "a:fr" }]);
+    expect(group?.rows[0]).toEqual({ ...mapped, key: "a:fr" });
   });
 
   it("marks only the active detail tab as selected and renders only its content", () => {

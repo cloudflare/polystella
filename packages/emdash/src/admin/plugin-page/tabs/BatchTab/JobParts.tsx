@@ -107,13 +107,44 @@ export interface ResultItemRow {
   translation: BatchTranslationLink | null;
 }
 
+/** Collapsible group for one source entry's locale results. */
+export function ResultGroup({
+  title,
+  sourceSlug,
+  countLabel,
+  open,
+  children,
+}: {
+  title: string;
+  sourceSlug: string | null;
+  countLabel: string;
+  open: boolean;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <li style={entryGroupStyle}>
+      <details open={open}>
+        <summary style={entrySummaryStyle}>
+          <strong>{title}</strong> <small style={mutedStyle}>· {countLabel}</small>
+          {sourceSlug === null || sourceSlug === title ? null : (
+            // Aligns under the title past the disclosure triangle.
+            <small style={{ ...mutedStyle, display: "block", marginInlineStart: 16 }}>
+              <code>{sourceSlug}</code>
+            </small>
+          )}
+        </summary>
+        <ul style={{ ...listStyle, paddingInline: 10 }}>{children}</ul>
+      </details>
+    </li>
+  );
+}
+
 /** One result: outcome, locale, and links; `pick` adds a checkbox and a Retry button. */
 export function ResultItem({
   row,
   sourceId,
   collection,
   urlContext,
-  showTitle,
   pick,
 }: {
   row: ResultItemRow;
@@ -121,7 +152,6 @@ export function ResultItem({
   sourceId: string;
   collection: string;
   urlContext: PublicUrlContext | undefined;
-  showTitle: boolean;
   pick?: { checked: boolean; toggle(checked: boolean): void; retry(): void } | undefined;
 }): ReactNode {
   const label = `${row.title}, ${localeLabel(row.locale)}`;
@@ -140,7 +170,6 @@ export function ResultItem({
       <details>
         <summary style={{ cursor: "pointer", paddingBlock: 4, overflowWrap: "anywhere" }}>
           <strong>{localeLabel(row.locale)}</strong> <OutcomeBadge outcome={row.outcome} />
-          {showTitle ? <small style={{ ...mutedStyle, display: "block", marginTop: 4 }}>{row.title}</small> : null}
         </summary>
         <div style={resultBodyStyle}>
           {row.message === null ? null : <small style={mutedStyle}>{row.message}</small>}
@@ -270,6 +299,18 @@ export function JobDetailTabs({
   );
 }
 
+const entryGroupStyle: CSSProperties = {
+  border: "1px solid var(--color-kumo-line, #ececef)",
+  borderRadius: 6,
+  marginBottom: 8,
+};
+const entrySummaryStyle: CSSProperties = {
+  background: "var(--color-kumo-tint, #f7f7f8)",
+  borderRadius: 5,
+  cursor: "pointer",
+  overflowWrap: "anywhere",
+  padding: "8px 10px",
+};
 const detailRowStyle: CSSProperties = { borderBottom: "1px solid var(--color-kumo-line, #ececef)", padding: "8px 4px" };
 const resultBodyStyle: CSSProperties = {
   ...stackStyle,
