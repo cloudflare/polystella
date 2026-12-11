@@ -155,13 +155,14 @@ describe("output schemas match the contracts", () => {
       {
         entryId: "a",
         title: "Hello",
+        sourceSlug: "hello",
         locale: "fr-FR",
         outcome: "created",
         message: null,
         translation: { id: "t", locale: "fr-FR", slug: null, published: false },
         usage,
       },
-      { entryId: "b", title: "Bye", locale: "fr-FR", outcome: "failed", message: "boom", translation: null },
+      { entryId: "b", title: "Bye", sourceSlug: null, locale: "fr-FR", outcome: "failed", message: "boom", translation: null },
     ],
     nextCursor: null,
   };
@@ -241,6 +242,9 @@ describe("output schemas match the contracts", () => {
   it("reject a value that breaks the contract", () => {
     expect(outputs.batchJob.safeParse({ ...job, status: "paused" }).success).toBe(false);
     expect(outputs.batchResults.safeParse({ ...results, nextCursor: undefined }).success).toBe(false);
+    const [first] = results.results;
+    const withoutSlug = { ...first, sourceSlug: undefined };
+    expect(outputs.batchResults.safeParse({ ...results, results: [withoutSlug] }).success).toBe(false);
     expect(outputs.catalogStatus.safeParse({ ...catalogStatus, counts: { keys: 1 } }).success).toBe(false);
     expect(outputs.batchCheck.safeParse({ entries: [{ entryId: "a" }] }).success).toBe(false);
     expect(outputs.translateEntry.safeParse({ outcome: "confirmation_required" }).success).toBe(false);

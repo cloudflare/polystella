@@ -76,6 +76,7 @@ const batchJobResultsResponse = z.object({
     z.object({
       entryId: z.string(),
       title: z.string(),
+      sourceSlug: z.string().nullable(),
       locale: z.string(),
       outcome: batchOutcome,
       message: z.string().nullable(),

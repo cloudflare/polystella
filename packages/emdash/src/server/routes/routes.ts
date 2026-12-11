@@ -1300,15 +1300,19 @@ export function createPluginRoutes(
           rows.map(({ entryId }) => entryId),
         );
         return {
-          results: rows.map((row) => ({
-            entryId: row.entryId,
-            title: titles.get(row.entryId)?.title ?? row.entryId,
-            locale: row.locale,
-            outcome: row.outcome,
-            message: row.message,
-            translation: row.translation,
-            ...withUsage(row.usage),
-          })),
+          results: rows.map((row) => {
+            const source = titles.get(row.entryId);
+            return {
+              entryId: row.entryId,
+              title: source?.title ?? row.entryId,
+              sourceSlug: source?.slug ?? null,
+              locale: row.locale,
+              outcome: row.outcome,
+              message: row.message,
+              translation: row.translation,
+              ...withUsage(row.usage),
+            };
+          }),
           nextCursor: page.hasMore && page.cursor !== undefined ? page.cursor : null,
         } satisfies BatchJobResultsResponse;
       },

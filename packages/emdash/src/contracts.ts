@@ -422,6 +422,8 @@ export interface BatchJobResultView {
   entryId: string;
   /** Source entry title, slug, or id, in that order. */
   title: string;
+  /** The source entry's slug, not the translated entry's slug. */
+  sourceSlug: string | null;
   locale: string;
   outcome: BatchJobOutcome;
   message: string | null;
