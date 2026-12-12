@@ -218,8 +218,7 @@ preferredTranslations:
   Edge: { translation: Edge, matchCase: true }
 ```
 
-In glossary files and `inline` config, `matchCase: false` is the same as
-the plain string. EmDash `glossaryDefaults` built in code must use
-`matchCase: true` or a plain string. Adding `when` or
+`matchCase` is optional: an object without it, or with `matchCase: false`,
+is the same as the plain string. Adding `when` or
 `matchCase` changes the glossary hash; glossaries without them keep the
 hash they had before these fields existed.

@@ -9,9 +9,17 @@ export interface StyleRule {
   when?: StyleRuleCondition | undefined;
 }
 
-/** A plain string matches any capitalisation; `matchCase` only matches the exact one. */
-export type DoNotTranslateEntry = string | { term: string; matchCase: true };
-export type PreferredTranslation = string | { translation: string; matchCase: true };
+/** Optional switches on a term's object form. Each defaults to false, and an object with none on means the same as the plain string. */
+export interface GlossaryEntryFlags {
+  /** Match only the exact capitalisation. */
+  matchCase?: boolean | undefined;
+}
+
+/** Every key of `GlossaryEntryFlags`, for validators and hashing; add new flags here too. */
+export const GLOSSARY_ENTRY_FLAGS = ["matchCase"] as const satisfies ReadonlyArray<keyof GlossaryEntryFlags>;
+
+export type DoNotTranslateEntry = string | ({ term: string } & GlossaryEntryFlags);
+export type PreferredTranslation = string | ({ translation: string } & GlossaryEntryFlags);
 
 /** Locale-specific terminology and style constraints supplied to the model. */
 export interface Glossary {
@@ -28,6 +36,11 @@ export function doNotTranslateTerm(entry: DoNotTranslateEntry): string {
 
 export function preferredTranslationText(value: PreferredTranslation): string {
   return typeof value === "string" ? value : value.translation;
+}
+
+/** Whether a term's flag is on; plain strings have every flag off. */
+export function entryFlag(entry: DoNotTranslateEntry | PreferredTranslation, flag: keyof GlossaryEntryFlags): boolean {
+  return typeof entry !== "string" && entry[flag] === true;
 }
 
 export const EMPTY_GLOSSARY: Glossary = {
@@ -72,11 +85,9 @@ export function selectGlossaryForText(
     matchCase
       ? termAppears(spaced, collapseWhitespace(term), matchInflections)
       : termAppears(lowered, collapseWhitespace(term).toLowerCase(), matchInflections);
-  const doNotTranslate = glossary.doNotTranslate.filter((entry) =>
-    typeof entry === "string" ? appears(entry) : appears(entry.term, entry.matchCase),
-  );
+  const doNotTranslate = glossary.doNotTranslate.filter((entry) => appears(doNotTranslateTerm(entry), entryFlag(entry, "matchCase")));
   const preferred = Object.entries(glossary.preferredTranslations).filter(([source, target]) =>
-    appears(source, typeof target !== "string" && target.matchCase),
+    appears(source, entryFlag(target, "matchCase")),
   );
   // shortcut: patterns are trusted config and run without a time limit; sandbox them if glossaries ever come from untrusted users.
   const styleRules = glossary.styleRules.filter(

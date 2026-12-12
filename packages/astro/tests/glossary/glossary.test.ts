@@ -451,6 +451,16 @@ describe("hashGlossary", () => {
     expect(withWhen({ pattern: "\\d" })).not.toBe(withWhen({ pattern: "\\w" }));
   });
 
+  it("hashes object entries without matchCase, or with matchCase false, like the plain string", () => {
+    expect(
+      hashGlossary({
+        ...sample,
+        doNotTranslate: [{ term: "Cloudflare" }, { term: "R2", matchCase: false }, "Workers"],
+        preferredTranslations: { blog: { translation: "blog" }, edge: { translation: "borda", matchCase: false } },
+      }),
+    ).toBe(hashGlossary(sample));
+  });
+
   it("differs when a term gains matchCase", () => {
     expect(hashGlossary({ ...sample, doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }, "Workers"] })).not.toBe(
       hashGlossary(sample),

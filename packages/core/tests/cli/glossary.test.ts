@@ -25,8 +25,14 @@ describe("validateGlossary match case and rule conditions", () => {
           { term: "R2", matchCase: false },
           "Workers",
           { term: "D1", matchCase: true },
+          { term: "KV" },
+          "KV",
         ],
-        preferredTranslations: { Edge: { translation: "Bord", matchCase: true }, cache: { translation: "Cache", matchCase: false } },
+        preferredTranslations: {
+          Edge: { translation: "Bord", matchCase: true },
+          cache: { translation: "Cache", matchCase: false },
+          blog: { translation: "Blog" },
+        },
         styleRules: [
           { category: "numbers", instruction: "Comma decimal.", when: { pattern: "\\d" } },
           { category: "tiers", instruction: "Keep names.", when: { terms: ["Free", "Pro"] } },
@@ -34,9 +40,12 @@ describe("validateGlossary match case and rule conditions", () => {
       },
       "test",
     );
-    expect(glossary.doNotTranslate).toEqual([{ term: "API", matchCase: true }, { term: "D1", matchCase: true }, "R2", "Workers"]);
-    expect(validateGlossary({ doNotTranslate: [{ term: "API", matchCase: true }, "API"] }, "test").doNotTranslate).toEqual(["API"]);
-    expect(glossary.preferredTranslations).toEqual({ Edge: { translation: "Bord", matchCase: true }, cache: "Cache" });
+    expect(glossary.doNotTranslate).toEqual([{ term: "API", matchCase: true }, { term: "D1", matchCase: true }, "KV", "R2", "Workers"]);
+    expect(validateGlossary({ doNotTranslate: [{ term: "API", matchCase: true }, "API"] }, "test").doNotTranslate).toEqual([
+      "API",
+      { term: "API", matchCase: true },
+    ]);
+    expect(glossary.preferredTranslations).toEqual({ Edge: { translation: "Bord", matchCase: true }, cache: "Cache", blog: "Blog" });
     expect(glossary.styleRules.map((rule) => rule.when)).toEqual([{ pattern: "\\d" }, { terms: ["Free", "Pro"] }]);
   });
 
@@ -51,7 +60,7 @@ describe("validateGlossary match case and rule conditions", () => {
   });
 
   it.each([
-    [{ doNotTranslate: [{ term: "API" }] }, /doNotTranslate\.0\.matchCase: Expected boolean/],
+    [{ doNotTranslate: [{ term: "API", matchCase: "yes" }] }, /doNotTranslate\.0\.matchCase: Expected boolean/],
     [{ doNotTranslate: [{ term: "API", matchCase: true, note: "x" }] }, /doNotTranslate\.0\.note: Unrecognized key/],
     [{ preferredTranslations: { Edge: { matchCase: true } } }, /preferredTranslations\.Edge\.translation: Expected non-empty string/],
   ])("rejects an invalid match-case entry: %j", (raw, error) => {

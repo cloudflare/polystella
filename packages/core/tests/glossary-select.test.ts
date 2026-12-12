@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  doNotTranslateTerm,
   EMPTY_GLOSSARY,
   PromptTooLargeError,
   selectGlossaryForText,
@@ -83,15 +84,15 @@ describe("selectGlossaryForText", () => {
   it("matches matchCase terms only with their exact capitalisation", () => {
     const cased: Glossary = {
       ...EMPTY_GLOSSARY,
-      doNotTranslate: [{ term: "API", matchCase: true }, "Workers"],
-      preferredTranslations: { Edge: { translation: "Edge", matchCase: true }, cache: "Cache (FR)" },
+      doNotTranslate: [{ term: "API", matchCase: true }, "Workers", { term: "R2" }, { term: "D1", matchCase: false }],
+      preferredTranslations: { Edge: { translation: "Edge", matchCase: true }, cache: "Cache (FR)", blog: { translation: "Blog" } },
     };
     const sent = (text: string) => {
       const selected = selectGlossaryForText(cased, text).glossary;
-      return [...selected.doNotTranslate, ...Object.keys(selected.preferredTranslations)];
+      return [...selected.doNotTranslate.map(doNotTranslateTerm), ...Object.keys(selected.preferredTranslations)];
     };
-    expect(sent("the api, the edge, workers and CACHE")).toEqual(["Workers", "cache"]);
-    expect(sent("The API on the Edge")).toEqual([{ term: "API", matchCase: true }, "Edge"]);
+    expect(sent("the api, the edge, workers, r2, d1, BLOG and CACHE")).toEqual(["Workers", "R2", "D1", "cache", "blog"]);
+    expect(sent("The API on the Edge")).toEqual(["API", "Edge"]);
   });
 });
 
@@ -126,13 +127,14 @@ describe("translateSegments glossary and prompt ceiling", () => {
       glossary: {
         ...EMPTY_GLOSSARY,
         doNotTranslate: [{ term: "API", matchCase: true }],
-        preferredTranslations: { Edge: { translation: "Bord", matchCase: true } },
+        preferredTranslations: { Edge: { translation: "Bord", matchCase: true }, cache: { translation: "Cache (FR)", matchCase: false } },
       },
       translator: echo(systems),
-      segments: [{ id: "a", text: "The API at the Edge" }],
+      segments: [{ id: "a", text: "The API at the Edge, with a cache" }],
     });
     expect(systems[0]).toContain("- API\n");
     expect(systems[0]).toContain("- Edge -> Bord (match case)");
+    expect(systems[0]).toContain("- cache -> Cache (FR)\n");
   });
 
   it("splits a batch whose whole prompt is over maxPromptTokens, and fails when one segment is", async () => {

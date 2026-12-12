@@ -10,8 +10,11 @@ import { parse as parseYaml } from "yaml";
 import {
   doNotTranslateTerm,
   EMPTY_GLOSSARY,
+  GLOSSARY_ENTRY_FLAGS,
+  preferredTranslationText,
   type DoNotTranslateEntry,
   type Glossary,
+  type GlossaryEntryFlags,
   type PreferredTranslation,
   type StyleRule,
   type StyleRuleCondition,
@@ -351,12 +354,11 @@ function validateR2Endpoint(value: string): string {
 export function hashGlossary(glossary: Glossary): string {
   const canonical = JSON.stringify({
     version: glossary.version,
-    // Plain strings stay strings so glossaries without match-case entries keep their hash.
-    doNotTranslate: glossary.doNotTranslate.map((entry) => (typeof entry === "string" ? entry : { term: entry.term, matchCase: true })),
+    doNotTranslate: glossary.doNotTranslate.map((entry) => canonicalTermEntry("term", doNotTranslateTerm(entry), entryFlags(entry))),
     preferredTranslations: Object.fromEntries(
       Object.entries(sortedRecord(glossary.preferredTranslations)).map(([source, target]) => [
         source,
-        typeof target === "string" ? target : { translation: target.translation, matchCase: true },
+        canonicalTermEntry("translation", preferredTranslationText(target), entryFlags(target)),
       ]),
     ),
     styleRules: glossary.styleRules.map(canonicaliseStyleRule),
@@ -455,21 +457,19 @@ function parseDoNotTranslate(value: unknown, issues: string[]): DoNotTranslateEn
   }
   const entries = new Map<string, DoNotTranslateEntry>();
   for (let index = 0; index < value.length; index++) {
-    const matchCase = parseMatchCaseEntry(value[index], "term", `doNotTranslate.${index}`, issues);
-    if (matchCase === undefined) continue;
-    const entry: DoNotTranslateEntry = matchCase.matchCase ? { term: matchCase.text, matchCase: true } : matchCase.text;
+    const parsed = parseTermEntry(value[index], "term", `doNotTranslate.${index}`, issues);
+    if (parsed === undefined) continue;
+    const entry = canonicalTermEntry("term", parsed.text, parsed.flags);
     entries.set(JSON.stringify(entry), entry);
   }
-  // A plain term already matches every capitalisation, so a match-case copy of it adds nothing.
-  for (const [key, entry] of entries) {
-    if (typeof entry !== "string" && entries.has(JSON.stringify(entry.term))) entries.delete(key);
-  }
-  // Same order as the plain string sort this replaced, so string-only lists keep their hash.
-  return [...entries.values()].sort((a, b) => {
-    const [termA, termB] = [doNotTranslateTerm(a), doNotTranslateTerm(b)];
-    if (termA !== termB) return termA < termB ? -1 : 1;
-    return Number(typeof a !== "string") - Number(typeof b !== "string");
-  });
+  // Same order as the plain string sort this replaced, so string-only lists keep their hash; ties put the plain string first.
+  return [...entries.entries()]
+    .sort(([keyA, a], [keyB, b]) => {
+      const [termA, termB] = [doNotTranslateTerm(a), doNotTranslateTerm(b)];
+      if (termA !== termB) return termA < termB ? -1 : 1;
+      return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
+    })
+    .map(([, entry]) => entry);
 }
 
 function parsePreferredTranslations(value: unknown, issues: string[]): Record<string, PreferredTranslation> {
@@ -481,36 +481,63 @@ function parsePreferredTranslations(value: unknown, issues: string[]): Record<st
   }
   const translations: Record<string, PreferredTranslation> = {};
   for (const [source, raw] of Object.entries(record)) {
-    const matchCase = parseMatchCaseEntry(raw, "translation", `preferredTranslations.${source}`, issues);
-    if (matchCase === undefined) continue;
-    translations[source] = matchCase.matchCase ? { translation: matchCase.text, matchCase: true } : matchCase.text;
+    const parsed = parseTermEntry(raw, "translation", `preferredTranslations.${source}`, issues);
+    if (parsed !== undefined) translations[source] = canonicalTermEntry("translation", parsed.text, parsed.flags);
   }
   return translations;
 }
 
-/** Reads a non-empty string, or `{ [textKey]: string, matchCase: boolean }`. `matchCase: false` reads as the plain string. */
-function parseMatchCaseEntry(
+/** Reads a non-empty string, or an object with the text under `textKey` plus optional boolean `GLOSSARY_ENTRY_FLAGS`. */
+function parseTermEntry(
   value: unknown,
   textKey: "term" | "translation",
   path: string,
   issues: string[],
-): { text: string; matchCase: boolean } | undefined {
+): { text: string; flags: GlossaryEntryFlags } | undefined {
   if (typeof value === "string") {
     const text = nonEmptyString(value, path, issues);
-    return text === undefined ? undefined : { text, matchCase: false };
+    return text === undefined ? undefined : { text, flags: {} };
   }
   const record = asRecord(value);
   if (record === undefined) {
-    issues.push(`  • ${path}: Expected non-empty string or { ${textKey}, matchCase } object`);
+    issues.push(`  • ${path}: Expected non-empty string or object with ${textKey}`);
     return undefined;
   }
-  rejectUnrecognizedKeys(record, [textKey, "matchCase"], path, issues);
+  rejectUnrecognizedKeys(record, [textKey, ...GLOSSARY_ENTRY_FLAGS], path, issues);
   const text = nonEmptyString(record[textKey], `${path}.${textKey}`, issues);
-  if (typeof record.matchCase !== "boolean") {
-    issues.push(`  • ${path}.matchCase: Expected boolean`);
-    return undefined;
+  const flags: GlossaryEntryFlags = {};
+  let flagsValid = true;
+  for (const flag of GLOSSARY_ENTRY_FLAGS) {
+    const flagValue = record[flag];
+    if (flagValue === undefined) continue;
+    if (typeof flagValue === "boolean") flags[flag] = flagValue;
+    else {
+      issues.push(`  • ${path}.${flag}: Expected boolean`);
+      flagsValid = false;
+    }
   }
-  return text === undefined ? undefined : { text, matchCase: record.matchCase };
+  return text === undefined || !flagsValid ? undefined : { text, flags };
+}
+
+/**
+ * The one canonical form of a term entry, used by both loading and hashing: the plain string when no flag is on,
+ * otherwise the text plus only the flags that are on, in `GLOSSARY_ENTRY_FLAGS` order. Keeps old hashes stable.
+ */
+function canonicalTermEntry(textKey: "term", text: string, flags: GlossaryEntryFlags): DoNotTranslateEntry;
+function canonicalTermEntry(textKey: "translation", text: string, flags: GlossaryEntryFlags): PreferredTranslation;
+function canonicalTermEntry(
+  textKey: "term" | "translation",
+  text: string,
+  flags: GlossaryEntryFlags,
+): DoNotTranslateEntry | PreferredTranslation {
+  const on: GlossaryEntryFlags = {};
+  for (const flag of GLOSSARY_ENTRY_FLAGS) if (flags[flag] === true) on[flag] = true;
+  if (Object.keys(on).length === 0) return text;
+  return textKey === "term" ? { term: text, ...on } : { translation: text, ...on };
+}
+
+function entryFlags(entry: DoNotTranslateEntry | PreferredTranslation): GlossaryEntryFlags {
+  return typeof entry === "string" ? {} : entry;
 }
 
 function rejectUnrecognizedKeys(record: Record<string, unknown>, allowed: readonly string[], path: string, issues: string[]): void {

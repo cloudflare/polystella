@@ -200,8 +200,8 @@ describe("polystellaEmdash", () => {
 
     it("accepts when conditions and matchCase entries, and keeps them through serialization", () => {
       const glossaryDefaults = withGlossary({
-        doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }],
-        preferredTranslations: { edge: "bord", Pro: { translation: "Pro", matchCase: true } },
+        doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }, { term: "D1", matchCase: false }, { term: "KV" }],
+        preferredTranslations: { edge: "bord", Pro: { translation: "Pro", matchCase: true }, cache: { translation: "cache" } },
         styleRules: [
           { category: "a", instruction: "A.", when: { terms: ["Pro", "Free"] } },
           { category: "b", instruction: "B.", when: { pattern: "\\d+" } },
@@ -221,14 +221,13 @@ describe("polystellaEmdash", () => {
       ["neither terms nor pattern", withRule({}), "exactly one of terms or pattern"],
       ["empty terms", withRule({ terms: [] }), "terms must be a non-empty string array"],
       ["an unknown condition key", withRule({ terms: ["a"], flags: "i" }), "flags"],
-      ["matchCase false on a term", withGlossary({ doNotTranslate: [{ term: "R2", matchCase: false }] }), "matchCase must be true"],
-      ["matchCase missing on a term", withGlossary({ doNotTranslate: [{ term: "R2" }] }), "matchCase must be true"],
+      ["matchCase as a string", withGlossary({ doNotTranslate: [{ term: "R2", matchCase: "true" }] }), "matchCase must be a boolean"],
       [
-        "matchCase false on a translation",
-        withGlossary({ preferredTranslations: { edge: { translation: "bord", matchCase: false } } }),
-        "matchCase must be true",
+        "matchCase as a string on a translation",
+        withGlossary({ preferredTranslations: { edge: { translation: "bord", matchCase: 1 } } }),
+        "matchCase must be a boolean",
       ],
-      ["matchCase as a string", withGlossary({ doNotTranslate: [{ term: "R2", matchCase: "true" }] }), "matchCase must be true"],
+      ["an unknown term key", withGlossary({ doNotTranslate: [{ term: "R2", note: "x" }] }), "note"],
     ])("rejects %s", (_name, options, message) => {
       expect(() => validatePolystellaEmdashOptions(options)).toThrow(message);
     });

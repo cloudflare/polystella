@@ -1,4 +1,5 @@
 import {
+  GLOSSARY_ENTRY_FLAGS,
   modelPriceProblem,
   resolveModelId,
   type Glossary,
@@ -516,10 +517,10 @@ function validateGlossary(value: unknown, label: string): Record<string, unknown
   const glossary = readRecord(value, label);
   readStringValue(glossary.version, `${label}.version`);
   if (!Array.isArray(glossary.doNotTranslate)) fail(`${label}.doNotTranslate must be an array`);
-  for (const [index, entry] of glossary.doNotTranslate.entries()) readMatchCaseEntry(entry, "term", `${label}.doNotTranslate[${index}]`);
+  for (const [index, entry] of glossary.doNotTranslate.entries()) readTermEntry(entry, "term", `${label}.doNotTranslate[${index}]`);
   const preferred = readRecord(glossary.preferredTranslations, `${label}.preferredTranslations`);
   for (const [term, translation] of Object.entries(preferred)) {
-    readMatchCaseEntry(translation, "translation", `${label}.preferredTranslations.${term}`);
+    readTermEntry(translation, "translation", `${label}.preferredTranslations.${term}`);
   }
   const rules = glossary.styleRules;
   if (!Array.isArray(rules)) fail(`${label}.styleRules must be an array`);
@@ -534,15 +535,17 @@ function validateGlossary(value: unknown, label: string): Record<string, unknown
   return glossary;
 }
 
-function readMatchCaseEntry(value: unknown, textKey: "term" | "translation", label: string): void {
+function readTermEntry(value: unknown, textKey: "term" | "translation", label: string): void {
   if (typeof value === "string") {
     readString(value, label);
     return;
   }
   const entry = readRecord(value, label);
-  rejectUnknownKeys(entry, [textKey, "matchCase"], label);
+  rejectUnknownKeys(entry, [textKey, ...GLOSSARY_ENTRY_FLAGS], label);
   readString(entry[textKey], `${label}.${textKey}`);
-  if (entry.matchCase !== true) fail(`${label}.matchCase must be true; use a plain string to match any capitalisation`);
+  for (const flag of GLOSSARY_ENTRY_FLAGS) {
+    if (entry[flag] !== undefined && typeof entry[flag] !== "boolean") fail(`${label}.${flag} must be a boolean`);
+  }
 }
 
 function readStyleRuleCondition(value: unknown, label: string): void {
