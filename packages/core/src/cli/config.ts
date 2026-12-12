@@ -44,8 +44,8 @@ export interface AnthropicProviderConfig {
 export type CatalogProviderConfig = WorkersAiProviderConfig | AnthropicProviderConfig;
 export interface GlossaryInput {
   version?: string | undefined;
-  doNotTranslate?: string[] | undefined;
-  preferredTranslations?: Record<string, string> | undefined;
+  doNotTranslate?: Array<string | { term: string; matchCase: boolean }> | undefined;
+  preferredTranslations?: Record<string, string | { translation: string; matchCase: boolean }> | undefined;
   notes?: string | undefined;
 }
 export interface HttpGlossaryConfig {

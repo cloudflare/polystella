@@ -194,8 +194,10 @@ const glossaryInlineSchema = z
       z.string(),
       z.object({
         version: z.string().optional(),
-        doNotTranslate: z.array(z.string()).optional(),
-        preferredTranslations: z.record(z.string(), z.string()).optional(),
+        doNotTranslate: z.array(z.union([z.string(), z.object({ term: z.string(), matchCase: z.boolean() }).strict()])).optional(),
+        preferredTranslations: z
+          .record(z.string(), z.union([z.string(), z.object({ translation: z.string(), matchCase: z.boolean() }).strict()]))
+          .optional(),
         notes: z.string().optional(),
       }),
     ),

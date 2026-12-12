@@ -1,17 +1,33 @@
+/** Sends a style rule only when the batch text mentions one of `terms`, or `pattern` (a JS regex) matches it. */
+export type StyleRuleCondition = { terms: string[] } | { pattern: string };
+
 /** Categorized prose instruction applied throughout a translation. */
 export interface StyleRule {
   category: string;
   instruction: string;
   example?: string;
+  when?: StyleRuleCondition | undefined;
 }
+
+/** A plain string matches any capitalisation; `matchCase` only matches the exact one. */
+export type DoNotTranslateEntry = string | { term: string; matchCase: true };
+export type PreferredTranslation = string | { translation: string; matchCase: true };
 
 /** Locale-specific terminology and style constraints supplied to the model. */
 export interface Glossary {
   version: string;
-  doNotTranslate: string[];
-  preferredTranslations: Record<string, string>;
+  doNotTranslate: DoNotTranslateEntry[];
+  preferredTranslations: Record<string, PreferredTranslation>;
   styleRules: StyleRule[];
   notes: string;
+}
+
+export function doNotTranslateTerm(entry: DoNotTranslateEntry): string {
+  return typeof entry === "string" ? entry : entry.term;
+}
+
+export function preferredTranslationText(value: PreferredTranslation): string {
+  return typeof value === "string" ? value : value.translation;
 }
 
 export const EMPTY_GLOSSARY: Glossary = {
@@ -33,38 +49,56 @@ export interface GlossaryStats {
   sentTerms: number;
   /** Characters of the terms (and their translations) sent. */
   sentCharacters: number;
+  totalRules: number;
+  sentRules: number;
 }
 
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
 
 /**
  * Keeps only the `doNotTranslate` terms and `preferredTranslations` whose source term appears in `text`,
- * case-insensitively and starting at a word boundary. Style rules and notes aren't term-bound, so they always stay.
+ * starting at a word boundary and case-insensitively unless the entry sets `matchCase`. Style rules stay
+ * unless their `when` condition misses; notes always stay.
  */
 export function selectGlossaryForText(
   glossary: Glossary,
   text: string,
   options: GlossaryMatchOptions = {},
 ): { glossary: Glossary; stats: GlossaryStats } {
-  const haystack = normalizeForMatching(text);
-  const appears = (term: string): boolean => termAppears(haystack, normalizeForMatching(term), options.matchInflections === true);
-  const doNotTranslate = glossary.doNotTranslate.filter(appears);
-  const preferred = Object.entries(glossary.preferredTranslations).filter(([source]) => appears(source));
+  const spaced = collapseWhitespace(text);
+  const lowered = spaced.toLowerCase();
+  const matchInflections = options.matchInflections === true;
+  const appears = (term: string, matchCase = false): boolean =>
+    matchCase
+      ? termAppears(spaced, collapseWhitespace(term), matchInflections)
+      : termAppears(lowered, collapseWhitespace(term).toLowerCase(), matchInflections);
+  const doNotTranslate = glossary.doNotTranslate.filter((entry) =>
+    typeof entry === "string" ? appears(entry) : appears(entry.term, entry.matchCase),
+  );
+  const preferred = Object.entries(glossary.preferredTranslations).filter(([source, target]) =>
+    appears(source, typeof target !== "string" && target.matchCase),
+  );
+  // shortcut: patterns are trusted config and run without a time limit; sandbox them if glossaries ever come from untrusted users.
+  const styleRules = glossary.styleRules.filter(
+    ({ when }) => when === undefined || ("terms" in when ? when.terms.some((term) => appears(term)) : new RegExp(when.pattern).test(text)),
+  );
   const sentCharacters =
-    doNotTranslate.reduce((total, term) => total + term.length, 0) +
-    preferred.reduce((total, [source, target]) => total + source.length + target.length, 0);
+    doNotTranslate.reduce((total, entry) => total + doNotTranslateTerm(entry).length, 0) +
+    preferred.reduce((total, [source, target]) => total + source.length + preferredTranslationText(target).length, 0);
   return {
-    glossary: { ...glossary, doNotTranslate, preferredTranslations: Object.fromEntries(preferred) },
+    glossary: { ...glossary, doNotTranslate, preferredTranslations: Object.fromEntries(preferred), styleRules },
     stats: {
       totalTerms: glossary.doNotTranslate.length + Object.keys(glossary.preferredTranslations).length,
       sentTerms: doNotTranslate.length + preferred.length,
       sentCharacters,
+      totalRules: glossary.styleRules.length,
+      sentRules: styleRules.length,
     },
   };
 }
 
-function normalizeForMatching(text: string): string {
-  return text.replace(/\s+/g, " ").toLowerCase();
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ");
 }
 
 // shortcut: CJK and Thai have no spaces, so a term next to another word still counts as bounded only by non-letters; add script-aware boundaries if a non-English source needs them.

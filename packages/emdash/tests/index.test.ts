@@ -189,6 +189,51 @@ describe("polystellaEmdash", () => {
     expect(() => validatePolystellaEmdashOptions(options)).toThrow("[polystella-emdash]");
   });
 
+  describe("glossary rule conditions and matchCase", () => {
+    const withGlossary = (glossary: Record<string, unknown>) => ({
+      ...validOptions(),
+      glossaryDefaults: {
+        "ja-JP": { version: "1", doNotTranslate: [], preferredTranslations: {}, styleRules: [], notes: "", ...glossary },
+      },
+    });
+    const withRule = (when: unknown) => withGlossary({ styleRules: [{ category: "tone", instruction: "Formal.", when }] });
+
+    it("accepts when conditions and matchCase entries, and keeps them through serialization", () => {
+      const glossaryDefaults = withGlossary({
+        doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }],
+        preferredTranslations: { edge: "bord", Pro: { translation: "Pro", matchCase: true } },
+        styleRules: [
+          { category: "a", instruction: "A.", when: { terms: ["Pro", "Free"] } },
+          { category: "b", instruction: "B.", when: { pattern: "\\d+" } },
+        ],
+      }).glossaryDefaults;
+      const options = { ...validOptions(), glossaryDefaults } as PolystellaEmdashOptions;
+      expect(() => validatePolystellaEmdashOptions(options)).not.toThrow();
+      const runtimeOptions = polystellaEmdash(options).options;
+      if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
+      expect(deserializeOptions(runtimeOptions).glossaryDefaults?.["ja-JP"]).toMatchObject(glossaryDefaults["ja-JP"] ?? {});
+    });
+
+    it.each([
+      ["an invalid pattern", withRule({ pattern: "(" }), "is not a valid regular expression"],
+      ["an empty pattern", withRule({ pattern: "" }), "pattern must be a non-empty string"],
+      ["both terms and pattern", withRule({ terms: ["a"], pattern: "a" }), "exactly one of terms or pattern"],
+      ["neither terms nor pattern", withRule({}), "exactly one of terms or pattern"],
+      ["empty terms", withRule({ terms: [] }), "terms must be a non-empty string array"],
+      ["an unknown condition key", withRule({ terms: ["a"], flags: "i" }), "flags"],
+      ["matchCase false on a term", withGlossary({ doNotTranslate: [{ term: "R2", matchCase: false }] }), "matchCase must be true"],
+      ["matchCase missing on a term", withGlossary({ doNotTranslate: [{ term: "R2" }] }), "matchCase must be true"],
+      [
+        "matchCase false on a translation",
+        withGlossary({ preferredTranslations: { edge: { translation: "bord", matchCase: false } } }),
+        "matchCase must be true",
+      ],
+      ["matchCase as a string", withGlossary({ doNotTranslate: [{ term: "R2", matchCase: "true" }] }), "matchCase must be true"],
+    ])("rejects %s", (_name, options, message) => {
+      expect(() => validatePolystellaEmdashOptions(options)).toThrow(message);
+    });
+  });
+
   it("validates model params and timeouts, and keeps them and glossaryMatchInflections through serialization", () => {
     const base = validOptions();
     const params = { "model-a": { enable_thinking: false } };

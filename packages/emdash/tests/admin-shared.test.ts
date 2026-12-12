@@ -190,6 +190,18 @@ describe("token usage tooltips", () => {
     expect(progress).toMatch(/<button[^>]*>2 drafts created<\/button>/);
   });
 
+  it("shows how many style rules a batch sent, unless the glossary has none", () => {
+    const render = (glossaryRules: { sent: number; total: number }) =>
+      renderToStaticMarkup(
+        createElement(TranslationDebugView, {
+          trace: { ...trace, batches: [{ ...trace.batches[0]!, glossaryRules }] },
+          onDismiss: () => {},
+        }),
+      );
+    expect(render({ sent: 1, total: 3 })).toContain("1 of 3 style rules sent");
+    expect(render({ sent: 0, total: 0 })).not.toContain("style rules sent");
+  });
+
   it("gives a debug attempt's token counts a cost tooltip", () => {
     const priced = attempt({ providerResponse: { inputTokens: 10, outputTokens: 5 }, estimatedCostUsd: 0.000_02 });
     const html = renderToStaticMarkup(

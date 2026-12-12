@@ -302,7 +302,10 @@ function GlossaryOverview({ glossary }: { glossary: Glossary }): ReactNode {
                 <span role="img" aria-label="translates to" style={mutedStyle}>
                   →
                 </span>
-                <span>{translation}</span>
+                <span>
+                  {typeof translation === "string" ? translation : translation.translation}
+                  {typeof translation === "string" ? null : <span style={mutedStyle}> · match case</span>}
+                </span>
               </div>
             ))}
           </div>
@@ -315,6 +318,13 @@ function GlossaryOverview({ glossary }: { glossary: Glossary }): ReactNode {
               <li key={index}>
                 <strong>{rule.category}:</strong> {rule.instruction}
                 {rule.example === undefined ? null : <span style={mutedStyle}> Example: {rule.example}</span>}
+                {rule.when === undefined ? null : (
+                  <span style={mutedStyle}>
+                    {" "}
+                    Only when{" "}
+                    {"terms" in rule.when ? `the text mentions ${rule.when.terms.join(", ")}` : `the text matches /${rule.when.pattern}/`}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -356,11 +366,11 @@ function OverviewCard({
   );
 }
 
-function DoNotTranslateCard({ terms }: { terms: readonly string[] }): ReactNode {
+function DoNotTranslateCard({ terms }: { terms: Glossary["doNotTranslate"] }): ReactNode {
   const [filter, setFilter] = useState("");
   const [showAll, setShowAll] = useState(false);
   const needle = filter.trim().toLowerCase();
-  const matches = needle.length === 0 ? terms : terms.filter((term) => term.toLowerCase().includes(needle));
+  const matches = needle.length === 0 ? terms : terms.filter((entry) => termText(entry).toLowerCase().includes(needle));
   const shown = showAll ? matches : matches.slice(0, TERM_PREVIEW_COUNT);
   return (
     <OverviewCard
@@ -380,9 +390,10 @@ function DoNotTranslateCard({ terms }: { terms: readonly string[] }): ReactNode 
         <small style={mutedStyle}>No terms match.</small>
       ) : (
         <div style={chipsStyle}>
-          {shown.map((term, index) => (
+          {shown.map((entry, index) => (
             <Badge key={index} variant="outline">
-              {term}
+              {termText(entry)}
+              {typeof entry === "string" ? null : <span style={mutedStyle}> · match case</span>}
             </Badge>
           ))}
           {shown.length < matches.length ? (
@@ -394,6 +405,10 @@ function DoNotTranslateCard({ terms }: { terms: readonly string[] }): ReactNode 
       )}
     </OverviewCard>
   );
+}
+
+function termText(entry: Glossary["doNotTranslate"][number]): string {
+  return typeof entry === "string" ? entry : entry.term;
 }
 
 /** The mode and custom text this page edits: the instructions, or `locale`'s glossary. */

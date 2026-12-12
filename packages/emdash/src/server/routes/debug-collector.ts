@@ -47,6 +47,7 @@ export function createTranslationDebugCollector(options: TranslationDebugCollect
           sourceCharacters: event.sourceCharacters,
           estimatedInputTokens: event.estimatedInputTokens,
           glossaryTerms: { sent: event.glossary.sentTerms, total: event.glossary.totalTerms },
+          glossaryRules: { sent: event.glossary.sentRules, total: event.glossary.totalRules },
           attempts: [],
         };
         batches.push(batch);

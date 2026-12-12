@@ -7,7 +7,15 @@ import { fileURLToPath } from "node:url";
 import { S3mini } from "s3mini";
 import { parse as parseYaml } from "yaml";
 
-import { EMPTY_GLOSSARY, type Glossary, type StyleRule } from "../index.js";
+import {
+  doNotTranslateTerm,
+  EMPTY_GLOSSARY,
+  type DoNotTranslateEntry,
+  type Glossary,
+  type PreferredTranslation,
+  type StyleRule,
+  type StyleRuleCondition,
+} from "../index.js";
 
 import type { CatalogGlossaryConfig } from "./config.js";
 
@@ -343,8 +351,14 @@ function validateR2Endpoint(value: string): string {
 export function hashGlossary(glossary: Glossary): string {
   const canonical = JSON.stringify({
     version: glossary.version,
-    doNotTranslate: glossary.doNotTranslate,
-    preferredTranslations: sortedRecord(glossary.preferredTranslations),
+    // Plain strings stay strings so glossaries without match-case entries keep their hash.
+    doNotTranslate: glossary.doNotTranslate.map((entry) => (typeof entry === "string" ? entry : { term: entry.term, matchCase: true })),
+    preferredTranslations: Object.fromEntries(
+      Object.entries(sortedRecord(glossary.preferredTranslations)).map(([source, target]) => [
+        source,
+        typeof target === "string" ? target : { translation: target.translation, matchCase: true },
+      ]),
+    ),
     styleRules: glossary.styleRules.map(canonicaliseStyleRule),
     notes: glossary.notes,
   });
@@ -368,14 +382,14 @@ export function validateGlossary(raw: unknown, context: string): Glossary {
 
   const version = optionalString(value.version, "version", issues);
   const notes = optionalString(value.notes, "notes", issues);
-  const doNotTranslate = stringArray(value.doNotTranslate, "doNotTranslate", issues);
-  const preferredTranslations = stringRecord(value.preferredTranslations, "preferredTranslations", issues);
+  const doNotTranslate = parseDoNotTranslate(value.doNotTranslate, issues);
+  const preferredTranslations = parsePreferredTranslations(value.preferredTranslations, issues);
   const styleRules = parseStyleRules(value.styleRules, issues);
 
   if (issues.length > 0) throw new Error(`[polystella] invalid glossary at ${context}:\n${issues.join("\n")}`);
   return {
     version: version ?? "",
-    doNotTranslate: Array.from(new Set(doNotTranslate)).sort(),
+    doNotTranslate,
     preferredTranslations,
     styleRules,
     notes: notes ?? "",
@@ -395,19 +409,114 @@ function parseStyleRules(value: unknown, issues: string[]): StyleRule[] {
       issues.push(`  • styleRules.${index}: Expected object`);
       continue;
     }
-    for (const key of Object.keys(rule)) {
-      if (key !== "category" && key !== "instruction" && key !== "example") {
-        issues.push(`  • styleRules.${index}.${key}: Unrecognized key`);
-      }
-    }
+    rejectUnrecognizedKeys(rule, ["category", "instruction", "example", "when"], `styleRules.${index}`, issues);
     const category = nonEmptyString(rule.category, `styleRules.${index}.category`, issues);
     const instruction = nonEmptyString(rule.instruction, `styleRules.${index}.instruction`, issues);
     const example = optionalNonEmptyString(rule.example, `styleRules.${index}.example`, issues);
+    const when = rule.when === undefined ? undefined : parseStyleRuleCondition(rule.when, `styleRules.${index}.when`, issues);
     if (category !== undefined && instruction !== undefined) {
-      rules.push({ category, instruction, ...(example === undefined ? {} : { example }) });
+      rules.push({ category, instruction, ...(example === undefined ? {} : { example }), ...(when === undefined ? {} : { when }) });
     }
   }
   return rules;
+}
+
+function parseStyleRuleCondition(value: unknown, path: string, issues: string[]): StyleRuleCondition | undefined {
+  const condition = asRecord(value);
+  if (condition === undefined || (condition.terms === undefined) === (condition.pattern === undefined)) {
+    issues.push(`  • ${path}: Expected an object with either terms or pattern`);
+    return undefined;
+  }
+  rejectUnrecognizedKeys(condition, ["terms", "pattern"], path, issues);
+  if (condition.terms !== undefined) {
+    const terms = stringArray(condition.terms, `${path}.terms`, issues);
+    if (terms.length === 0) {
+      if (Array.isArray(condition.terms) && condition.terms.length === 0) issues.push(`  • ${path}.terms: Expected at least one term`);
+      return undefined;
+    }
+    return { terms };
+  }
+  const pattern = nonEmptyString(condition.pattern, `${path}.pattern`, issues);
+  if (pattern === undefined) return undefined;
+  try {
+    new RegExp(pattern);
+  } catch (error) {
+    issues.push(`  • ${path}.pattern: ${errorMessage(error)}`);
+    return undefined;
+  }
+  return { pattern };
+}
+
+function parseDoNotTranslate(value: unknown, issues: string[]): DoNotTranslateEntry[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    issues.push("  • doNotTranslate: Expected array");
+    return [];
+  }
+  const entries = new Map<string, DoNotTranslateEntry>();
+  for (let index = 0; index < value.length; index++) {
+    const matchCase = parseMatchCaseEntry(value[index], "term", `doNotTranslate.${index}`, issues);
+    if (matchCase === undefined) continue;
+    const entry: DoNotTranslateEntry = matchCase.matchCase ? { term: matchCase.text, matchCase: true } : matchCase.text;
+    entries.set(JSON.stringify(entry), entry);
+  }
+  // A plain term already matches every capitalisation, so a match-case copy of it adds nothing.
+  for (const [key, entry] of entries) {
+    if (typeof entry !== "string" && entries.has(JSON.stringify(entry.term))) entries.delete(key);
+  }
+  // Same order as the plain string sort this replaced, so string-only lists keep their hash.
+  return [...entries.values()].sort((a, b) => {
+    const [termA, termB] = [doNotTranslateTerm(a), doNotTranslateTerm(b)];
+    if (termA !== termB) return termA < termB ? -1 : 1;
+    return Number(typeof a !== "string") - Number(typeof b !== "string");
+  });
+}
+
+function parsePreferredTranslations(value: unknown, issues: string[]): Record<string, PreferredTranslation> {
+  if (value === undefined) return {};
+  const record = asRecord(value);
+  if (record === undefined) {
+    issues.push("  • preferredTranslations: Expected object");
+    return {};
+  }
+  const translations: Record<string, PreferredTranslation> = {};
+  for (const [source, raw] of Object.entries(record)) {
+    const matchCase = parseMatchCaseEntry(raw, "translation", `preferredTranslations.${source}`, issues);
+    if (matchCase === undefined) continue;
+    translations[source] = matchCase.matchCase ? { translation: matchCase.text, matchCase: true } : matchCase.text;
+  }
+  return translations;
+}
+
+/** Reads a non-empty string, or `{ [textKey]: string, matchCase: boolean }`. `matchCase: false` reads as the plain string. */
+function parseMatchCaseEntry(
+  value: unknown,
+  textKey: "term" | "translation",
+  path: string,
+  issues: string[],
+): { text: string; matchCase: boolean } | undefined {
+  if (typeof value === "string") {
+    const text = nonEmptyString(value, path, issues);
+    return text === undefined ? undefined : { text, matchCase: false };
+  }
+  const record = asRecord(value);
+  if (record === undefined) {
+    issues.push(`  • ${path}: Expected non-empty string or { ${textKey}, matchCase } object`);
+    return undefined;
+  }
+  rejectUnrecognizedKeys(record, [textKey, "matchCase"], path, issues);
+  const text = nonEmptyString(record[textKey], `${path}.${textKey}`, issues);
+  if (typeof record.matchCase !== "boolean") {
+    issues.push(`  • ${path}.matchCase: Expected boolean`);
+    return undefined;
+  }
+  return text === undefined ? undefined : { text, matchCase: record.matchCase };
+}
+
+function rejectUnrecognizedKeys(record: Record<string, unknown>, allowed: readonly string[], path: string, issues: string[]): void {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) issues.push(`  • ${path}.${key}: Unrecognized key`);
+  }
 }
 
 function optionalString(value: unknown, path: string, issues: string[]): string | undefined {
@@ -446,30 +555,17 @@ function stringArray(value: unknown, path: string, issues: string[]): string[] {
   return strings;
 }
 
-function stringRecord(value: unknown, path: string, issues: string[]): Record<string, string> {
-  if (value === undefined) return {};
-  const record = asRecord(value);
-  if (record === undefined) {
-    issues.push(`  • ${path}: Expected object`);
-    return {};
-  }
-  const strings: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(record)) {
-    const item = nonEmptyString(entry, `${path}.${key}`, issues);
-    if (item !== undefined) strings[key] = item;
-  }
-  return strings;
-}
-
-function canonicaliseStyleRule(rule: StyleRule): { category: string; instruction: string; example?: string } {
+function canonicaliseStyleRule(rule: StyleRule): StyleRule {
+  const { when } = rule;
   return {
     category: rule.category,
     instruction: rule.instruction,
     ...(rule.example === undefined ? {} : { example: rule.example }),
+    ...(when === undefined ? {} : { when: "terms" in when ? { terms: when.terms } : { pattern: when.pattern } }),
   };
 }
 
-function sortedRecord(record: Record<string, string>): Record<string, string> {
+function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)));
 }
 

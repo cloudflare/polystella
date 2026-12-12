@@ -1,4 +1,4 @@
-import type { Glossary } from "./glossary.js";
+import { doNotTranslateTerm, preferredTranslationText, type Glossary } from "./glossary.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 
 const MARKER = "@@";
@@ -53,8 +53,8 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (glossary.doNotTranslate.length > 0) {
     systemLines.push("");
     systemLines.push("TERMS THAT MUST NOT BE TRANSLATED (preserve verbatim, including capitalisation):");
-    for (const term of glossary.doNotTranslate) {
-      systemLines.push(`- ${term}`);
+    for (const entry of glossary.doNotTranslate) {
+      systemLines.push(`- ${doNotTranslateTerm(entry)}`);
     }
   }
 
@@ -63,7 +63,8 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     systemLines.push("");
     systemLines.push("PREFERRED TRANSLATIONS (use these renderings, case-insensitive, when the source term appears):");
     for (const [source, target] of preferred) {
-      systemLines.push(`- ${source} -> ${target}`);
+      // The heading says case-insensitive, so flag the entries that aren't.
+      systemLines.push(`- ${source} -> ${preferredTranslationText(target)}${typeof target === "string" ? "" : " (match case)"}`);
     }
   }
 
