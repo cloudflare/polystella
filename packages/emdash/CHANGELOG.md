@@ -1,5 +1,37 @@
 # @cloudflare/polystella-emdash
 
+## 0.9.0
+
+### Minor Changes
+
+- [#127](https://github.com/cloudflare/polystella/pull/127) [`de7a9f7`](https://github.com/cloudflare/polystella/commit/de7a9f76e093b69bbadad35ddf4fe151fa1fce08) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Add a `glossary.bundle: { url, headers }` source that fetches one JSON document with every locale's glossary in a single HTTPS request, such as a Constellation release bundle authenticated with Cloudflare Access service-token headers. Each locale under `locales` is validated and hashed like a YAML glossary file, so a change to one locale re-translates only that locale. The optional `site` and `release` fields appear in one log line, and a configured locale missing from the bundle logs a warning and translates without a glossary. It works in Astro builds, `translate-ui`, and EmDash's `loadGlossaryDefaults`. Core now exports `GlossaryBundle`, `parseGlossaryBundle`, and `validateGlossary` from its portable root, so bundle producers can share the schema without Node.js.
+
+- [#128](https://github.com/cloudflare/polystella/pull/128) [`0c2248a`](https://github.com/cloudflare/polystella/commit/0c2248abd66583b824a7308e07992bd13e22fe33) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Glossary terms can now match their plurals, so "data centers" picks up the `data center` preferred translation.
+
+  - On an English source locale, `preferredTranslations` also match the term's plural: `s` or `es` added, or a final `y` swapped for `ies`, on terms ending in a letter. `doNotTranslate` terms stay exact. This changes which terms a batch's prompt carries for English sources; existing cache entries stay valid.
+  - Both object forms accept `plurals: true | false` to override the default per entry (on for preferred translations, off for `doNotTranslate`), for example `{ term: "Tunnel", plurals: true }` or `Pro: { translation: "Pro", plurals: false }`. A value equal to its list's default keeps the glossary hash.
+  - `glossary.pluralRules` (Astro and the catalog CLI) and `glossaryPluralRules` (EmDash) set plural rules by source language as `[ending, replacement]` pairs, for example `{ es: [["", "s"], ["", "es"], ["z", "ces"]] }`. A language listed replaces its built-in rule; `en: []` turns English plurals off. Other languages match exactly.
+  - The prompt now tells the model to inflect preferred renderings to fit the sentence.
+  - `matchInflections` / `glossaryMatchInflections` are unchanged and now documented as loose matching for inflected non-English sources.
+  - Core exports `DEFAULT_GLOSSARY_PLURAL_RULES`, `GLOSSARY_ENTRY_FLAG_DEFAULTS`, `GlossaryPluralRules` and `glossaryPluralRulesProblem`; `entryFlag` takes an optional fallback, and `GlossaryMatchOptions` gains `sourceLocale` and `pluralRules`, and `TranslateBatchOptions` gains `pluralRules`.
+
+- [#126](https://github.com/cloudflare/polystella/pull/126) [`f751876`](https://github.com/cloudflare/polystella/commit/f751876c18a51a6df9abaa8438ee0ff0470c8738) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Glossaries can now send style rules only when a batch needs them, and match terms by exact case.
+
+  - Style rules accept `when: { terms: [...] }` (case-insensitive whole words, the same matcher as glossary terms) or `when: { pattern: "<regex>" }` (a JS regex tested against the batch text). Invalid patterns fail when the glossary loads. Rules without `when` are always sent, as before.
+  - `doNotTranslate` entries accept `{ term, matchCase: true }` and `preferredTranslations` values accept `{ translation, matchCase: true }` to match only the exact capitalisation. `matchCase` is optional; an object without it, or with `matchCase: false`, is the same as the plain string.
+  - `GlossaryStats` adds `totalRules` and `sentRules`; the EmDash debug view shows how many style rules each batch sent, and the code-defined glossary page shows match-case entries and rule conditions.
+  - `Glossary["doNotTranslate"]` and `Glossary["preferredTranslations"]` now allow object entries. Use `doNotTranslateTerm` and `preferredTranslationText` to read their text, and `entryFlag(entry, "matchCase")` to read a flag.
+  - Glossaries that use none of these fields keep their exact hash, so existing translation caches stay valid.
+
+### Patch Changes
+
+- [#123](https://github.com/cloudflare/polystella/pull/123) [`6ee84cb`](https://github.com/cloudflare/polystella/commit/6ee84cb7def93857bb96e04f43edba0c0764cc4e) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Group server job and browser batch run results and failures into collapsible sections by source entry, showing each entry's title and source slug above its locale results. The server results API and `batch_results` MCP tool now include the source entry's nullable `sourceSlug` on each row.
+
+- [#125](https://github.com/cloudflare/polystella/pull/125) [`d16cd71`](https://github.com/cloudflare/polystella/commit/d16cd71586d5f90bb2b9e9d1d20e433da7a4baea) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Keep the block picker open when choosing **None** or unticking the last block. Remember the empty selection when the picker is reopened and skip that field when translating.
+
+- Updated dependencies [[`de7a9f7`](https://github.com/cloudflare/polystella/commit/de7a9f76e093b69bbadad35ddf4fe151fa1fce08), [`0c2248a`](https://github.com/cloudflare/polystella/commit/0c2248abd66583b824a7308e07992bd13e22fe33), [`f751876`](https://github.com/cloudflare/polystella/commit/f751876c18a51a6df9abaa8438ee0ff0470c8738)]:
+  - @cloudflare/polystella-core@0.10.0
+
 ## 0.8.0
 
 ### Minor Changes
