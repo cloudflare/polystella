@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "{{name}}",
+  "main": "src/worker.ts",
+  "compatibility_date": "{{date}}",
+  "workers_dev": true,
+  // Preview URLs aren't covered by the workers.dev Access app.
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "node_modules/@cloudflare/polystella-constellation/dist/ui",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/glossaries/*"],
+  },
+  // Create these with `npx wrangler d1 create {{name}}` and `npx wrangler r2 bucket create {{name}}-snapshots`.
+  "d1_databases": [{ "binding": "DB", "database_name": "{{name}}", "database_id": "<id from wrangler d1 create>" }],
+  "r2_buckets": [{ "binding": "SNAPSHOTS", "bucket_name": "{{name}}-snapshots" }],
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "<your-team>.cloudflareaccess.com",
+    "ACCESS_AUD": "<Application Audience (AUD) tag of the Access application>",
+    "ADMINS": "you@example.com",
+  },
+}

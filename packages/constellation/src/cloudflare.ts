@@ -1,0 +1,124 @@
+import type { Identity, SnapshotStore } from "./server/ports.js";
+import type { SqlDatabase, SqlRow } from "./server/sql.js";
+
+// Structural types, so the package doesn't depend on @cloudflare/workers-types.
+interface D1Statement {
+  bind(...values: unknown[]): D1Statement;
+  all(): Promise<{ results: unknown[] }>;
+}
+interface D1Like {
+  prepare(sql: string): D1Statement;
+  batch(statements: D1Statement[]): Promise<unknown>;
+}
+interface R2Like {
+  put(key: string, value: string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  get(key: string): Promise<{ text(): Promise<string> } | null>;
+}
+
+/** A D1 binding. D1 runs a batch as one transaction. */
+export const d1 = (db: D1Like): SqlDatabase => ({
+  async all(sql, params = []) {
+    return (
+      await db
+        .prepare(sql)
+        .bind(...params)
+        .all()
+    ).results as SqlRow[];
+  },
+  async batch(statements) {
+    if (statements.length > 0) await db.batch(statements.map((s) => db.prepare(s.sql).bind(...(s.params ?? []))));
+  },
+});
+
+/** An R2 bucket binding. */
+export const r2 = (bucket: R2Like): SnapshotStore => ({
+  async put(key, body) {
+    await bucket.put(key, body, { httpMetadata: { contentType: "application/json" } });
+  },
+  async get(key) {
+    return (await bucket.get(key))?.text() ?? null;
+  },
+});
+
+export interface AccessOptions {
+  /** Your Zero Trust team domain, e.g. "example.cloudflareaccess.com". */
+  teamDomain: string;
+  /** The Access application's AUD tag. */
+  audience: string;
+}
+
+function base64UrlBytes(s: string): Uint8Array<ArrayBuffer> | null {
+  try {
+    return Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+function decodePart(part: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(new TextDecoder().decode(base64UrlBytes(part) ?? new Uint8Array()));
+    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const KEY_REFRESH_MS = 60_000;
+
+/** Verifies the Cloudflare Access JWT on each request with Web Crypto. */
+export function access(options: AccessOptions): Identity {
+  const issuer = `https://${options.teamDomain}`;
+  let keys: Promise<Map<string, CryptoKey>> | undefined;
+  let fetchedAt = 0;
+
+  async function loadKeys(): Promise<Map<string, CryptoKey>> {
+    fetchedAt = Date.now();
+    const response = await fetch(`${issuer}/cdn-cgi/access/certs`);
+    if (!response.ok) throw new Error(`Couldn't load Access signing keys: HTTP ${response.status}`);
+    const body = (await response.json()) as { keys?: (JsonWebKey & { kid?: string })[] };
+    // Skip keys Web Crypto can't import (other algorithms), so one odd key doesn't lock everyone out.
+    const entries = await Promise.allSettled(
+      (body.keys ?? []).map(async (jwk) => {
+        const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+        return [jwk.kid ?? "", key] as const;
+      }),
+    );
+    return new Map(entries.flatMap((e) => (e.status === "fulfilled" ? [e.value] : [])));
+  }
+
+  async function keyFor(kid: string): Promise<CryptoKey | undefined> {
+    const current = (keys ??= loadKeys().catch((error: unknown) => {
+      keys = undefined;
+      throw error;
+    }));
+    const key = (await current).get(kid);
+    // Access rotates keys; refetch for an unknown kid, but at most once a minute.
+    if (key || Date.now() - fetchedAt < KEY_REFRESH_MS) return key;
+    // If the refetch fails, keep the keys we had; the next unknown kid retries after the throttle.
+    keys = loadKeys().catch(() => current);
+    return (await keys).get(kid);
+  }
+
+  return async (request) => {
+    const [header, payload, signature] = request.headers.get("cf-access-jwt-assertion")?.split(".") ?? [];
+    if (!header || !payload || !signature) return null;
+    const head = decodePart(header);
+    if (head?.alg !== "RS256" || typeof head.kid !== "string") return null;
+    const key = await keyFor(head.kid);
+    const signatureBytes = base64UrlBytes(signature);
+    if (!key || !signatureBytes) return null;
+    const data = new TextEncoder().encode(`${header}.${payload}`);
+    if (!(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signatureBytes, data))) return null;
+    const claims = decodePart(payload);
+    const audiences = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
+    const now = Date.now();
+    const valid =
+      claims?.iss === issuer &&
+      audiences.includes(options.audience) &&
+      typeof claims.exp === "number" &&
+      claims.exp * 1000 > now &&
+      (claims.nbf === undefined || (typeof claims.nbf === "number" && claims.nbf * 1000 <= now));
+    return valid && typeof claims.email === "string" ? { email: claims.email } : null;
+  };
+}

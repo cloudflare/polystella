@@ -56,6 +56,7 @@ async function main() {
         tokens: ["name"],
         title: "Ola",
         translation: "Ola",
+        constellation: 401,
       });
       console.log("Wrangler no-compat runtime passed.");
     } finally {
