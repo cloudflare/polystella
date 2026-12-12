@@ -44,9 +44,10 @@ export default defineConfig({
 });
 ```
 
-`loadGlossaryDefaults` also accepts PolyStella's `http` and `r2`
-glossary source forms. Remote sources load one `{locale}` YAML object
-per configured locale and do not require `projectRoot`.
+`loadGlossaryDefaults` also accepts PolyStella's `http`, `r2` and
+`bundle` glossary source forms. `http` and `r2` load one `{locale}` YAML
+object per configured locale; `bundle` loads every locale from one JSON
+request. Remote sources do not require `projectRoot`.
 
 Each translation request carries only the glossary terms its text uses, plus
 the style rules and notes, so code-defined glossaries can be large (up to
