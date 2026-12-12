@@ -14,7 +14,7 @@ import {
 import { errorMessage, localeLabel, plural, pluginRequest } from "../../../utils.js";
 import { mutedStyle, rowStyle, stackStyle } from "../../../styles.js";
 import { ErrorMessage } from "../../../components/ErrorMessage/ErrorMessage.js";
-import { batchJobDone, batchJobFinished, canRetryResult, type PublicUrlContext } from "./helpers.js";
+import { batchJobDone, batchJobFinished, canRetryResult, groupResultsByEntry, type PublicUrlContext } from "./helpers.js";
 import { OutcomeCounts, visuallyHiddenStyle } from "./Outcome.js";
 import {
   type DetailTab,
@@ -24,6 +24,7 @@ import {
   JobProgress,
   jobHeaderStyle,
   listStyle,
+  ResultGroup,
   ResultItem,
   startedAt,
 } from "./JobParts.js";
@@ -413,6 +414,7 @@ function JobResults({
   // Once Load more is used, progress stops reloading the first page, so the loaded pages stay; Refresh starts over.
   const [paged, setPaged] = useState(false);
   const [refreshes, setRefreshes] = useState(0);
+  const [firstOpenId, setFirstOpenId] = useState<string | null>(null);
 
   useEffect(() => {
     if (paged) return;
@@ -421,6 +423,7 @@ function JobResults({
       .then((page) => {
         if (!active) return;
         setResults(page.results);
+        setFirstOpenId((current) => current ?? page.results[0]?.entryId ?? null);
         setNextCursor(page.nextCursor);
         setError(null);
       })
@@ -455,24 +458,33 @@ function JobResults({
         <span style={mutedStyle}>Loading results...</span>
       ) : (
         <ul style={listStyle}>
-          {results.map((row) => (
-            <ResultItem
-              key={`${row.entryId}:${row.locale}`}
-              row={row}
-              sourceId={row.entryId}
-              collection={job.collection}
-              urlContext={urlContext}
-              showTitle={job.entryCount !== 1}
-              pick={
-                picking === undefined || !canRetryResult(row)
-                  ? undefined
-                  : {
-                      checked: picking.picked.has(pickKey(row)),
-                      toggle: (checked) => picking.toggle({ entryId: row.entryId, locale: row.locale }, checked),
-                      retry: () => picking.retryOne({ entryId: row.entryId, locale: row.locale }),
-                    }
-              }
-            />
+          {groupResultsByEntry(results).map(({ entryId, title, sourceSlug, rows }) => (
+            <ResultGroup
+              key={entryId}
+              title={title}
+              sourceSlug={sourceSlug}
+              countLabel={`${plural(rows.length, outcome === "failed" ? "failure" : "result")}${nextCursor === null ? "" : " loaded"}`}
+              open={entryId === firstOpenId}
+            >
+              {rows.map((row) => (
+                <ResultItem
+                  key={row.locale}
+                  row={row}
+                  sourceId={entryId}
+                  collection={job.collection}
+                  urlContext={urlContext}
+                  pick={
+                    picking === undefined || !canRetryResult(row)
+                      ? undefined
+                      : {
+                          checked: picking.picked.has(pickKey(row)),
+                          toggle: (checked) => picking.toggle({ entryId, locale: row.locale }, checked),
+                          retry: () => picking.retryOne({ entryId, locale: row.locale }),
+                        }
+                  }
+                />
+              ))}
+            </ResultGroup>
           ))}
         </ul>
       )}

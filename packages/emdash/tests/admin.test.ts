@@ -167,6 +167,27 @@ describe("EmDash admin entry", () => {
     expect(isTranslationDebugTrace({ operation: "content", batches: [{}] })).toBe(false);
   });
 
+  it("accepts a debug batch with glossaryRules, and rejects a malformed one", () => {
+    const withRules = (glossaryRules: unknown) => ({
+      ...debugTrace(),
+      batches: [
+        {
+          batch: 1,
+          segmentCount: 1,
+          segmentIds: ["a"],
+          segmentLabels: ["a"],
+          sourceCharacters: 1,
+          estimatedInputTokens: 1,
+          glossaryRules,
+          attempts: [],
+        },
+      ],
+    });
+    expect(isTranslationDebugTrace(withRules({ sent: 1, total: 2 }))).toBe(true);
+    expect(isTranslationDebugTrace(withRules(undefined))).toBe(true);
+    expect(isTranslationDebugTrace(withRules({ sent: "1", total: 2 }))).toBe(false);
+  });
+
   it("restores a debug trace once for the same administrator", () => {
     const stored = new Map<string, string>();
     vi.stubGlobal("sessionStorage", {

@@ -1,7 +1,7 @@
 export * from "./batch.js";
 export * from "./cost.js";
 export * from "./glossary.js";
-export * from "./glossary-schema.js";
+export { parseGlossaryBundle, validateGlossary, type GlossaryBundle } from "./glossary-schema.js";
 export type { InlineMarkup } from "./inline-markup.js";
 export * from "./logger.js";
 export * from "./prompt.js";

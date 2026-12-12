@@ -19,6 +19,26 @@ describe("parseGlossaryBundle", () => {
     expect(Object.keys(result).sort()).toEqual(["locales", "release", "site"]);
   });
 
+  it("passes style-rule conditions and matchCase entries through the per-locale parser", () => {
+    const de = parse({
+      site: "blog",
+      release: 12,
+      locales: {
+        "de-DE": {
+          version: "3",
+          doNotTranslate: ["Workers", { term: "API", matchCase: true }],
+          preferredTranslations: { "data center": "Rechenzentrum" },
+          styleRules: [
+            { category: "Numbers & currency", instruction: "Use a comma as the decimal separator.", when: { pattern: "\\d" } },
+            { category: "Plan tier names", instruction: "Keep tier names in English.", when: { terms: ["Free", "Pro"] } },
+          ],
+        },
+      },
+    }).locales["de-DE"];
+    expect(de?.doNotTranslate).toEqual([{ term: "API", matchCase: true }, "Workers"]);
+    expect(de?.styleRules.map((rule) => rule.when)).toEqual([{ pattern: "\\d" }, { terms: ["Free", "Pro"] }]);
+  });
+
   it.each([null, [], "text", 1])("rejects a non-object root (%j)", (raw) => {
     expect(() => parse(raw)).toThrow(/<root>: Expected object/);
   });

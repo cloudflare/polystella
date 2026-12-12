@@ -3,10 +3,13 @@ import { z } from "zod";
 import {
   MAX_BATCH_CHECK_ENTRIES,
   MAX_BATCH_TRANSLATIONS,
+  MAX_CONTENT_FIELDS,
   MAX_JOB_INSTRUCTION_CHARACTERS,
   MAX_MAX_TOKENS,
+  MAX_PICKED_BLOCKS,
   MAX_SANDBOX_CHARACTERS,
   MIN_MAX_TOKENS,
+  TRANSLATE_ENTRY_ACTIONS,
 } from "./contracts.js";
 
 const MAX_LOCALE_LENGTH = 64;
@@ -26,6 +29,7 @@ export const entryIds = z
   .max(MAX_BATCH_TRANSLATIONS)
   .describe("Source entry ids to translate; leave out to translate the whole collection");
 export const batchOutcome = z.enum(["created", "updated", "skipped", "failed"]);
+export const translateEntryAction = z.enum(TRANSLATE_ENTRY_ACTIONS);
 
 const jobSettingsInput = z
   .object({
@@ -72,6 +76,7 @@ const batchJobResultsResponse = z.object({
     z.object({
       entryId: z.string(),
       title: z.string(),
+      sourceSlug: z.string().nullable(),
       locale: z.string(),
       outcome: batchOutcome,
       message: z.string().nullable(),
@@ -140,6 +145,35 @@ const sandboxResponse = z.object({
   usage: usage.optional(),
   debug: z.unknown().optional(),
 });
+const contentBlockSummary = z.object({
+  key: z.string(),
+  type: z.string(),
+  style: z.string().optional().describe('Portable Text block style such as "h2" or "normal"'),
+  preview: z.string(),
+  isNew: z.boolean(),
+});
+const translateEntryTarget = z.object({
+  exists: z.boolean(),
+  id: z.string().nullable(),
+  locale: z.string(),
+  status: z.string().nullable(),
+});
+const translateEntryResponse = z.object({
+  outcome: z.enum(["checked", "created", "updated"]),
+  target: translateEntryTarget.optional(),
+  fits: z.boolean().optional(),
+  partCount: z.number().int().nonnegative().optional(),
+  tooLarge: z.string().optional(),
+  blocks: z.record(z.string(), z.array(contentBlockSummary)).optional(),
+  unmatchedBlockKeys: z.record(z.string(), z.array(z.string())).optional(),
+  misalignedBlockFields: z.array(z.string()).optional(),
+  translation: z.object({ id: z.string(), locale: z.string(), slug: z.string().nullable(), published: z.boolean() }).optional(),
+  fieldsWritten: z.array(z.string()).optional(),
+  unlistedBlockTypes: z.array(z.string()).optional(),
+  notice: z.string().nullable().optional(),
+  warnings: z.array(z.string()).optional(),
+  usage: usage.optional(),
+});
 
 /** What every operation can be called with, over REST and (narrowed) over MCP. */
 export const inputs = {
@@ -195,6 +229,29 @@ export const inputs = {
     model: z.string().min(1).describe("A model the deployment allows"),
     instructions: z.string().max(MAX_JOB_INSTRUCTION_CHARACTERS).optional(),
   }),
+  translateEntry: z.object({
+    collection: collectionSlug,
+    sourceEntryId: z.string().min(1).max(MAX_ENTRY_ID_LENGTH).describe("Source-locale entry id to translate"),
+    targetLocale: catalogLocaleCode,
+    fields: z
+      .array(z.string().min(1).max(MAX_COLLECTION_LENGTH))
+      .min(1)
+      .max(MAX_CONTENT_FIELDS)
+      .describe('Policy-enabled fields to translate, plus optional "seo.title" / "seo.description"'),
+    blocks: z
+      .record(
+        z.string().min(1).max(MAX_COLLECTION_LENGTH),
+        z.array(z.string().min(1).max(MAX_ENTRY_ID_LENGTH)).min(1).max(MAX_PICKED_BLOCKS),
+      )
+      .optional()
+      .describe(
+        "For check or updateDraft: Portable Text or blocks field slug to top-level block _keys to translate; unpicked blocks stay as they are",
+      ),
+    action: translateEntryAction
+      .optional()
+      .describe('What to do: "check" (dry-run, no model call), "createDraft" (default), or "updateDraft"'),
+    publish: z.boolean().optional().describe("Publish the saved translation as soon as it is written; default false (draft)"),
+  }),
 };
 
 export const outputs = {
@@ -207,6 +264,7 @@ export const outputs = {
   catalogExport: catalogExportResponse,
   policy: collectionPolicyResponse,
   sandbox: sandboxResponse,
+  translateEntry: translateEntryResponse,
 };
 
 export interface RestOperation {
@@ -298,6 +356,13 @@ export const REST_OPERATIONS = {
     input: inputs.sandbox,
     output: outputs.sandbox,
   },
+  translateEntry: {
+    route: "translate-entry",
+    summary: "Check, create, update, or publish one entry's translation, optionally for picked blocks or SEO",
+    role: "Administrator",
+    input: inputs.translateEntry,
+    output: outputs.translateEntry,
+  },
 } satisfies Record<string, RestOperation>;
 
 export type BatchStartInput = z.input<typeof inputs.batchStart>;
@@ -306,3 +371,4 @@ export type BatchRetryInput = z.input<typeof inputs.batchRetry>;
 export type BatchCheckInput = z.input<typeof inputs.batchCheck>;
 export type CatalogInput = z.input<typeof inputs.catalog>;
 export type SandboxInput = z.input<typeof inputs.sandbox>;
+export type TranslateEntryInput = z.input<typeof inputs.translateEntry>;

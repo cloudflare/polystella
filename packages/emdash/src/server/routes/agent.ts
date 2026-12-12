@@ -1,6 +1,7 @@
 import { PluginRouteError, type PluginRoute, type RouteContext } from "emdash";
 import type { z } from "zod";
 
+import { isSeoField, type AgentTranslateEntryResponse } from "../../contracts.js";
 import {
   CATALOG_STATUS_FILTERS,
   CATALOG_STATUS_PAGE_SIZE,
@@ -11,6 +12,15 @@ import {
 import { readBatchJob } from "../batch.js";
 import type { PolystellaEmdashOptions } from "../options.js";
 import { effectiveModelChoice, enabledCollectionPolicy, storedTranslationSettings } from "../settings-storage.js";
+import type { PluginRouteDependencies } from "./provider.js";
+import {
+  describeTranslateEntryPlan,
+  executeTranslateEntry,
+  parseTranslateEntryRequest,
+  prepareTranslateEntry,
+  translateEntryConfirmation,
+  type TranslateEntryHelpers,
+} from "./translate-entry.js";
 import { readBoolean, readLocale, readRecord, readString, readStringArray } from "./validators.js";
 
 interface AgentBatchRequest {
@@ -25,7 +35,12 @@ interface AgentBatchRequest {
  * The routes behind the MCP tools that start or retry work. A model picks their arguments, so publishing and
  * overwriting need an administrator's switch plus a confirmation; the REST routes they call stay unchanged.
  */
-export function createAgentRoutes(base: Record<string, PluginRoute>, options: PolystellaEmdashOptions): Record<string, PluginRoute> {
+export function createAgentRoutes(
+  base: Record<string, PluginRoute>,
+  options: PolystellaEmdashOptions,
+  dependencies: PluginRouteDependencies,
+  translateEntryHelpers: TranslateEntryHelpers,
+): Record<string, PluginRoute> {
   const delegate = (name: string, ctx: RouteContext, input: object) => {
     const route = base[name];
     if (route === undefined) throw PluginRouteError.internal(`route ${name} is unavailable`);
@@ -121,6 +136,37 @@ export function createAgentRoutes(base: Record<string, PluginRoute>, options: Po
         if (typeof response !== "object" || response === null || !("debug" in response)) return response;
         const { debug: _debug, ...withoutDebug } = response;
         return withoutDebug;
+      },
+    },
+    "agent/translate-entry": {
+      permission: "plugins:manage",
+      methods: ["POST"],
+      async handler(ctx) {
+        const input = readRecord(ctx.input, "request body");
+        const request = parseTranslateEntryRequest(input);
+        const stored = await storedTranslationSettings(options, ctx.settings);
+        const hasSeo = request.action !== "check" && request.fields.some(isSeoField);
+        // Checked before reading or planning so a disabled collection or a refused switch fails on the first call.
+        if (request.action === "updateDraft" || request.publish || hasSeo) {
+          await enabledCollectionPolicy(ctx.settings, request.collection);
+        }
+        if (request.action === "updateDraft" && !stored.agentsMayUpdateExisting) {
+          throw agentsNotAllowed("update existing translations");
+        }
+        if (request.publish && !stored.agentsMayPublish) throw agentsNotAllowed("publish translations");
+        if (hasSeo && !stored.agentsMayPublish) throw agentsNotAllowed("translate SEO text");
+        const prepared = await prepareTranslateEntry(ctx, options, dependencies, translateEntryHelpers, request);
+        if (request.action === "updateDraft" || request.publish) {
+          const confirm = await translateEntryConfirmation(ctx.user?.id ?? null, prepared);
+          if (input.confirm !== confirm) {
+            return {
+              outcome: "confirmation_required",
+              summary: describeTranslateEntryPlan(prepared),
+              confirm,
+            } satisfies AgentTranslateEntryResponse;
+          }
+        }
+        return executeTranslateEntry(ctx, options, dependencies, translateEntryHelpers, prepared);
       },
     },
   };

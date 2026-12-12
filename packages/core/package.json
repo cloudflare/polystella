@@ -1,6 +1,6 @@
 {
   "name": "@cloudflare/polystella-core",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "type": "module",
   "sideEffects": false,
   "description": "Platform-neutral translation primitives, portable format adapters, AI provider transports, and shared catalog CLI commands for PolyStella.",
@@ -108,22 +108,22 @@
   "dependencies": {
     "@formatjs/icu-messageformat-parser": "^3.5.23",
     "@types/mdast": "^4.0.4",
-    "intl-messageformat": "^12.2.0",
-    "p-retry": "^8.0.0",
+    "intl-messageformat": "^12.2.1",
+    "p-retry": "^9.0.0",
     "picomatch": "^4.0.7",
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
     "remark-mdx": "^3.1.1",
     "remark-parse": "^11.0.0",
-    "s3mini": "^0.9.4",
+    "s3mini": "^1.0.3",
     "smol-toml": "^1.9.1",
     "unified": "^11.0.5",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/picomatch": "^4.0.0",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }

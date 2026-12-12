@@ -184,7 +184,9 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
 
   const eligibleFields = policy === null || schema === null ? [] : schema.fields.filter((field) => isPolicyField(field, policy));
   const seoAllowed = !isLive || policy?.translateSeoWhenPublished === true;
-  const fieldsToTranslate = selected.filter((field) => !isSeoField(field) || seoAllowed);
+  const selectedFields = selected.filter((field) => !isSeoField(field) || seoAllowed);
+  // Keep the picker open for a selected field even when it has no blocks to translate.
+  const fieldsToTranslate = selectedFields.filter((field) => pickedBlocks[field]?.length !== 0);
   // Only a partial pick is sent: with every block picked the whole field is translated, as without a picker.
   const blocksToTranslate: PickedBlocks = Object.fromEntries(
     fieldsToTranslate.flatMap((field) => {
@@ -197,6 +199,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   const settings = isAdmin ? jobSettingsPayload(runSettings) : null;
 
   async function translate(): Promise<void> {
+    if (fieldsToTranslate.length === 0) return;
     if (targetLocale === undefined || targetLocale === null || targetLocale.length === 0) {
       setError(panelError(new Error("The target locale is unavailable.")));
       return;
@@ -224,7 +227,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
         collection,
         entryId: entry.id,
         locale: targetLocale,
-        fields: selected,
+        fields: fieldsToTranslate,
         blocks: blocksToTranslate,
       });
       if (!confirmTranslationWarnings(check)) return;
@@ -232,7 +235,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
         collection,
         entryId: entry.id,
         locale: targetLocale,
-        fields: selected,
+        fields: fieldsToTranslate,
         blocks: blocksToTranslate,
         settings,
         onTranslating: () => setTranslationProgress(stepProgress(SAVE_STEPS, 1, "Translating selected fields", { fraction: 0 })),
@@ -319,7 +322,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   }
 
   async function createTranslations(): Promise<void> {
-    if (createLocales.length === 0) return;
+    if (createLocales.length === 0 || fieldsToTranslate.length === 0) return;
     setTranslating(true);
     setError(null);
     setWarning(null);
@@ -333,12 +336,15 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
     let finished = false;
     try {
       // The warnings come from the source entry, so one check covers every locale.
-      const check = await checkTranslation({ collection, entryId: entry.id, locale: createLocales[0] ?? "", fields: selected }).catch(
-        (cause: unknown) => {
-          setError(panelError(cause));
-          return null;
-        },
-      );
+      const check = await checkTranslation({
+        collection,
+        entryId: entry.id,
+        locale: createLocales[0] ?? "",
+        fields: fieldsToTranslate,
+      }).catch((cause: unknown) => {
+        setError(panelError(cause));
+        return null;
+      });
       if (check === null) return;
       try {
         if (!confirmTranslationWarnings(check)) return;
@@ -364,7 +370,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
             sourceEntryId: entry.id,
             sourceLocale: entry.locale ?? undefined,
             locale,
-            fields: selected,
+            fields: fieldsToTranslate,
             settings,
             onTranslating: () => step(stepProgress(CREATE_STEPS, 1, `Translating selected fields into ${name}`, { fraction: 0 })),
             onPart: (part, partCount) => step(partProgress(CREATE_STEPS, part, partCount, `Translating selected fields into ${name}`)),
@@ -515,18 +521,14 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
   };
   const pickableBlocks = (field: string) => (misalignedFields.includes(field) ? [] : listedBlocks(field));
   const pickBlocks = (field: string, keys: string[]) => {
-    if (keys.length === 0) setSelected((current) => current.filter((slug) => slug !== field));
-    setPickedBlocks((current) => {
-      const { [field]: _dropped, ...rest } = current;
-      return keys.length === 0 ? rest : { ...rest, [field]: keys };
-    });
+    setPickedBlocks((current) => ({ ...current, [field]: keys }));
     clearFinishedProgress();
   };
   const fieldOptions = [
     ...eligibleFields.map((field) => {
       const blocks = pickableBlocks(field.slug);
       const { picked, total, unit } = pickCount(blocks, pickedBlocks[field.slug] ?? blocks.map(({ key }) => key));
-      const label = total > 0 && fieldsToTranslate.includes(field.slug) ? `${field.label} ${picked}/${plural(total, unit)}` : field.label;
+      const label = total > 0 && selectedFields.includes(field.slug) ? `${field.label} ${picked}/${plural(total, unit)}` : field.label;
       return { slug: field.slug, label, disabled: false };
     }),
     ...(isSourceEntry ? [] : seoFields.map((field) => ({ slug: field.slug, label: field.label, disabled: !seoAllowed }))),
@@ -578,7 +580,7 @@ export function ContentEditorPanel({ collection, entry, locale, editorDraft }: C
       {fieldOptions.length === 0 ? null : (
         <FieldChips
           options={fieldOptions}
-          selected={fieldsToTranslate}
+          selected={selectedFields}
           disabled={translating}
           description={
             fieldOptions.length > MAX_CONTENT_FIELDS

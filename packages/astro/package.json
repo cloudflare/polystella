@@ -1,6 +1,6 @@
 {
   "name": "@cloudflare/polystella-astro",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "type": "module",
   "description": "AI-driven content localization for Astro (build-time markdown translation, R2-cached).",
   "license": "MIT",
@@ -103,21 +103,21 @@
   "dependencies": {
     "@cloudflare/polystella-core": "workspace:^",
     "acorn": "^8.19.0",
-    "p-retry": "^8.0.0",
+    "p-retry": "^9.0.0",
     "picomatch": "^4.0.7",
-    "s3mini": "^0.9.4",
+    "s3mini": "^1.0.3",
     "satteri": "^0.11.7",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@astrojs/sitemap": "^3.7.6",
+    "@astrojs/sitemap": "^3.7.7",
     "@types/mdast": "^4.0.4",
     "@types/picomatch": "^4.0.0",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "astro": "^7.4.7",
     "react": "^19.3.1",
     "typescript": "^6.0.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "astro": "^7.0.10",

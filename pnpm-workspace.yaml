@@ -10,6 +10,7 @@ allowBuilds:
   workerd: true
 
 overrides:
+  "css-what@<8.1.0": 8.1.0
   "devalue@<5.9.3": 5.9.3
   "esbuild@>=0.27.3 <0.28.1": 0.28.2
   "js-yaml@>=4.0.0 <4.3.2": 4.3.2

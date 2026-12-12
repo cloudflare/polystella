@@ -362,6 +362,12 @@ with every locale under `locales` (for example from Constellation). A
 configured locale missing from the bundle logs a warning and translates
 without a glossary.
 
+Each batch's prompt only carries the terms that appear in it. A style
+rule with `when: { terms: [...] }` or `when: { pattern: "<regex>" }` is
+sent only when the batch matches. `doNotTranslate` and
+`preferredTranslations` entries can use `{ term | translation, matchCase: true }`
+to need exact capitalisation.
+
 Editing a glossary changes that locale's glossary hash and re-translates
 the whole corpus for that locale.
 

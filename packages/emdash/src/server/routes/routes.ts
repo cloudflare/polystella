@@ -164,7 +164,8 @@ import {
 import { emitBatchResult, providerCallListener } from "../events.js";
 import { throwTranslationFailure, translationFailureMessage } from "./failures.js";
 import { createAgentRoutes } from "./agent.js";
-import { createTranslator, translatorParams, type PluginRouteDependencies } from "./provider.js";
+import { createTranslator, translatorParams, type ContentWriteRuntime, type PluginRouteDependencies } from "./provider.js";
+import { executeTranslateEntry, parseTranslateEntryRequest, prepareTranslateEntry, type TranslateEntryHelpers } from "./translate-entry.js";
 import {
   isRecord,
   readBoolean,
@@ -176,7 +177,7 @@ import {
   readText,
 } from "./validators.js";
 
-export type { PluginRouteDependencies };
+export type { ContentWriteRuntime, PluginRouteDependencies };
 
 const MAX_CATALOG_SOURCE_CHARACTERS = 30_000;
 const RECENT_BATCH_JOBS = 10;
@@ -206,6 +207,18 @@ export function createPluginRoutes(
   const sourceContentLocale = () => contentLocale(options.catalogs.defaultLocale, dependencies);
   // Read per request: EmDash may set up its i18n config after the routes are created.
   const localeTags = () => adminLocaleTags(options, dependencies);
+  const translateEntryHelpers: TranslateEntryHelpers = {
+    configuredTargetLocale: (locale) => configuredTargetLocale(options, locale),
+    catalogLocale: (locale) => catalogLocale(options, locale, dependencies),
+    contentLocale: (locale) => contentLocale(locale, dependencies),
+    sameContentLocale: (left, right) => sameContentLocale(left, right, dependencies),
+    collectionSchema,
+    isTranslatableField,
+    repeaterSubFields,
+    blocksFieldSlugs,
+    savedEntryData: (ctx, collection, item) => savedEntryData(contentAccess(ctx), collection, item),
+    translationSettings: (locale, settings, log) => translationSettings(options, locale, settings, log, dependencies),
+  };
   const routes: Record<string, PluginRoute> = {
     "settings/collections": {
       permission: "plugins:manage",
@@ -1287,15 +1300,19 @@ export function createPluginRoutes(
           rows.map(({ entryId }) => entryId),
         );
         return {
-          results: rows.map((row) => ({
-            entryId: row.entryId,
-            title: titles.get(row.entryId)?.title ?? row.entryId,
-            locale: row.locale,
-            outcome: row.outcome,
-            message: row.message,
-            translation: row.translation,
-            ...withUsage(row.usage),
-          })),
+          results: rows.map((row) => {
+            const source = titles.get(row.entryId);
+            return {
+              entryId: row.entryId,
+              title: source?.title ?? row.entryId,
+              sourceSlug: source?.slug ?? null,
+              locale: row.locale,
+              outcome: row.outcome,
+              message: row.message,
+              translation: row.translation,
+              ...withUsage(row.usage),
+            };
+          }),
           nextCursor: page.hasMore && page.cursor !== undefined ? page.cursor : null,
         } satisfies BatchJobResultsResponse;
       },
@@ -1342,10 +1359,19 @@ export function createPluginRoutes(
         return { enabled: true, overrides: applyCatalogOverrides(locale, {}, overrides) } satisfies RuntimeOverridesResponse;
       },
     },
+    "translate-entry": {
+      permission: "plugins:manage",
+      methods: ["POST"],
+      async handler(ctx) {
+        const request = parseTranslateEntryRequest(ctx.input);
+        const prepared = await prepareTranslateEntry(ctx, options, dependencies, translateEntryHelpers, request);
+        return executeTranslateEntry(ctx, options, dependencies, translateEntryHelpers, prepared);
+      },
+    },
   };
   return {
     ...routes,
-    ...createAgentRoutes(routes, options),
+    ...createAgentRoutes(routes, options, dependencies, translateEntryHelpers),
     openapi: {
       permission: "plugins:manage",
       methods: ["GET"],

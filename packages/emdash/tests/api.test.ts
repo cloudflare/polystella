@@ -62,6 +62,7 @@ describe("Polystella client", () => {
     await client.checkBatchEntries({ collection: "posts", entryIds: ["a"] });
     await client.getCollectionPolicy("posts");
     await client.translateText({ text: "Hi", targetLocale: "fr-FR", model: "model-a" });
+    await client.translateEntry({ collection: "posts", sourceEntryId: "src-1", targetLocale: "fr-FR", fields: ["title"], action: "check" });
     expect(calls.map(({ url, body }) => [url.slice(BASE.length + 1), body])).toEqual([
       ["batch/jobs", {}],
       ["catalog", {}],
@@ -71,6 +72,7 @@ describe("Polystella client", () => {
       ["batch/check", { collection: "posts", entryIds: ["a"] }],
       ["policy", { collection: "posts" }],
       ["translation-sandbox", { text: "Hi", targetLocale: "fr-FR", model: "model-a" }],
+      ["translate-entry", { collection: "posts", sourceEntryId: "src-1", targetLocale: "fr-FR", fields: ["title"], action: "check" }],
     ]);
     expect(calls.every(({ method }) => method === "POST")).toBe(true);
   });

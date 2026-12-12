@@ -7,7 +7,17 @@ import { fileURLToPath } from "node:url";
 import { S3mini } from "s3mini";
 import { parse as parseYaml } from "yaml";
 
-import { EMPTY_GLOSSARY, parseGlossaryBundle, validateGlossary, type Glossary, type Logger, type StyleRule } from "../index.js";
+import {
+  doNotTranslateTerm,
+  EMPTY_GLOSSARY,
+  parseGlossaryBundle,
+  preferredTranslationText,
+  validateGlossary,
+  type Glossary,
+  type Logger,
+  type StyleRule,
+} from "../index.js";
+import { canonicalTermEntry, entryFlags } from "../glossary-schema.js";
 
 import type { CatalogGlossaryConfig } from "./config.js";
 
@@ -408,8 +418,13 @@ function validateR2Endpoint(value: string): string {
 export function hashGlossary(glossary: Glossary): string {
   const canonical = JSON.stringify({
     version: glossary.version,
-    doNotTranslate: glossary.doNotTranslate,
-    preferredTranslations: sortedRecord(glossary.preferredTranslations),
+    doNotTranslate: glossary.doNotTranslate.map((entry) => canonicalTermEntry("term", doNotTranslateTerm(entry), entryFlags(entry))),
+    preferredTranslations: Object.fromEntries(
+      Object.entries(sortedRecord(glossary.preferredTranslations)).map(([source, target]) => [
+        source,
+        canonicalTermEntry("translation", preferredTranslationText(target), entryFlags(target)),
+      ]),
+    ),
     styleRules: glossary.styleRules.map(canonicaliseStyleRule),
     notes: glossary.notes,
   });
@@ -418,15 +433,17 @@ export function hashGlossary(glossary: Glossary): string {
 
 export const EMPTY_GLOSSARY_HASH: string = hashGlossary(EMPTY_GLOSSARY);
 
-function canonicaliseStyleRule(rule: StyleRule): { category: string; instruction: string; example?: string } {
+function canonicaliseStyleRule(rule: StyleRule): StyleRule {
+  const { when } = rule;
   return {
     category: rule.category,
     instruction: rule.instruction,
     ...(rule.example === undefined ? {} : { example: rule.example }),
+    ...(when === undefined ? {} : { when: "terms" in when ? { terms: when.terms } : { pattern: when.pattern } }),
   };
 }
 
-function sortedRecord(record: Record<string, string>): Record<string, string> {
+function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)));
 }
 

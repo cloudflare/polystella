@@ -23,6 +23,21 @@ const startOutcome = z.object({
   confirm: z.string().optional().describe("Send this value back with the same arguments to start the job"),
 });
 
+const entryConfirm = z
+  .string()
+  .min(1)
+  .max(128)
+  .optional()
+  .describe(
+    "Only for publish or updateDraft. Leave out on the first call to receive a plan and confirm value; repeat the same call with that value to go ahead",
+  );
+
+const agentTranslateEntryResponse = outputs.translateEntry.extend({
+  outcome: z.enum(["checked", "confirmation_required", "created", "updated"]),
+  summary: z.string().optional().describe("What running the save or publish would do"),
+  confirm: z.string().optional().describe("Send this value back with the same arguments to run the save or publish"),
+});
+
 /** Narrower than the REST contract on purpose: a model chooses these arguments, so nothing here can overwrite or publish without the switches and the confirmation in `server/routes/agent.ts`. */
 export const MCP_TOOLS = {
   batch_jobs: {
@@ -99,5 +114,13 @@ export const MCP_TOOLS = {
       model: inputs.sandbox.shape.model.optional().describe("A model the deployment allows; leave out for the configured one"),
     }),
     output: outputs.sandbox,
+  },
+  translate_entry: {
+    description:
+      'Check, create, or update one entry\'s translation for selected policy-enabled fields, optional "seo.title"/"seo.description", and optionally picked top-level blocks of Portable Text or blocks fields on updateDraft. action="check" spends no tokens and lists block keys (with Portable Text heading/paragraph style). action="createDraft" (default) creates a missing draft only. action="updateDraft" updates an existing draft only and needs an administrator to allow agents to update existing translations. publish=true makes the saved translation live and needs an administrator to allow agents to publish. An administrator must also allow agents to translate SEO text. The first call for publish or updateDraft returns a plan and confirm value; repeat it with that value to go ahead.',
+    route: "agent/translate-entry",
+    input: z.strictObject({ ...inputs.translateEntry.shape, confirm: entryConfirm }),
+    output: agentTranslateEntryResponse,
+    destructive: true,
   },
 } satisfies McpConfig["tools"];

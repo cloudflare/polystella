@@ -230,3 +230,47 @@ Two free-form text fields with subtly different purposes:
 
 When in doubt, use `styleRules` — the structure helps the model
 follow specific rules more reliably than a long `notes` block.
+
+## Conditional style rules
+
+By default every style rule goes into every batch's prompt. Add `when`
+to send a rule only when the batch needs it:
+
+```yaml
+styleRules:
+  - category: Numbers & currency
+    instruction: Use a comma as the decimal separator.
+    when: { pattern: "\\d" } # only batches with a digit
+  - category: Plan tier names
+    instruction: Keep Free, Pro, Business, Enterprise in English.
+    when: { terms: [Free, Pro, Business, Enterprise] }
+```
+
+- `terms` matches like glossary terms: case-insensitive, whole words, so
+  `Pro` doesn't match "Product" (unless `glossary.matchInflections` is on).
+- `pattern` is a JavaScript regular expression without flags, so it is
+  case-sensitive and `\p{…}` isn't supported. It is tested against the
+  batch's segments and document context joined by newlines, so `^` and
+  `$` match the start and end of that whole text. An invalid pattern
+  fails when the glossary loads.
+- Set exactly one of `terms` or `pattern`. Rules without `when` are always sent.
+
+## Match case
+
+Glossary terms match any capitalisation. To match only the exact one,
+use the object form:
+
+```yaml
+doNotTranslate:
+  - Workers # matches "workers", "WORKERS", …
+  - { term: API, matchCase: true } # matches "API" only
+
+preferredTranslations:
+  data center: Rechenzentrum
+  Edge: { translation: Edge, matchCase: true }
+```
+
+`matchCase` is optional: an object without it, or with `matchCase: false`,
+is the same as the plain string. Adding `when` or
+`matchCase` changes the glossary hash; glossaries without them keep the
+hash they had before these fields existed.

@@ -1,3 +1,4 @@
+import type { GLOSSARY_ENTRY_FLAGS } from "@cloudflare/polystella-core";
 import { checkLocaleTags, formatLocaleTagIssues } from "@cloudflare/polystella-core/catalog";
 import { z } from "astro/zod";
 
@@ -172,6 +173,11 @@ const matchInflectionsSchema = z
     'Let any letters follow a glossary term when deciding whether a batch uses it, so "Worker" also matches "Workers". Default false: the term must end at a word boundary.',
   );
 
+// `satisfies` fails to compile when core adds a flag this schema doesn't list yet.
+const glossaryEntryFlagsShape = {
+  matchCase: z.boolean().optional(),
+} satisfies Record<(typeof GLOSSARY_ENTRY_FLAGS)[number], z.ZodOptional<z.ZodBoolean>>;
+
 const glossaryFileSchema = z
   .object({
     file: z
@@ -195,8 +201,10 @@ const glossaryInlineSchema = z
       z.string(),
       z.object({
         version: z.string().optional(),
-        doNotTranslate: z.array(z.string()).optional(),
-        preferredTranslations: z.record(z.string(), z.string()).optional(),
+        doNotTranslate: z.array(z.union([z.string(), z.object({ term: z.string(), ...glossaryEntryFlagsShape }).strict()])).optional(),
+        preferredTranslations: z
+          .record(z.string(), z.union([z.string(), z.object({ translation: z.string(), ...glossaryEntryFlagsShape }).strict()]))
+          .optional(),
         notes: z.string().optional(),
       }),
     ),

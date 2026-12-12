@@ -589,15 +589,22 @@ still in flight.
 **Per-batch glossary.** `buildBatchPrompt` (in `translate-batch.ts`)
 sends only the `doNotTranslate` terms and `preferredTranslations` whose
 source term appears in the batch's segments or document context:
-case-insensitive, whitespace-collapsed, starting and ending at a word
+case-insensitive (exact case for entries with `matchCase: true`),
+whitespace-collapsed, starting and ending at a word
 boundary (a term edge that isn't a letter or digit, like `.NET`, is its
 own boundary). `matchInflections` drops the end boundary so `Worker`
 matches "Workers"; it's a config option, not part of `Glossary`, so
-`hashGlossary` ignores it. Style rules and notes aren't term-bound and
-are always sent. Matching runs on the masked text, so link URLs never
+`hashGlossary` ignores it. A style rule with `when: { terms }` is sent
+only when one of its terms matches (same matcher, case-insensitive);
+`when: { pattern }` tests a JS regex against the raw batch text, and the
+loader rejects invalid patterns. Rules without `when`, and notes, are
+always sent. `GlossaryStats` counts sent terms and rules for debug
+traces. Matching runs on the masked text, so link URLs never
 match. The cache key still hashes the whole glossary (**Invariant 1**
 untouched); like `documentContext`, the per-batch selection is not in
-the key, so existing cache entries stay valid.
+the key, so existing cache entries stay valid. `hashGlossary` adds
+`when` and object-form entries only when present, so a glossary without
+them keeps its earlier hash.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document
@@ -851,11 +858,22 @@ their arguments:
 
 - Tools run as `POST` only. EmDash rejects a tool whose route doesn't accept
   `POST`, so the five read routes accept `GET` and `POST`.
-- Tools that start or retry work go through `server/routes/agent.ts`.
-  `publish` and `updateExisting` need two things there: the administrator
-  switches `agentsMayPublish` / `agentsMayUpdateExisting` (Translation
-  settings, off by default), and a `confirm` value that only the plan for the
-  same arguments and user returns. The REST routes stay admin-equivalent.
+- Tools that start, retry, or save single-entry work go through
+  `server/routes/agent.ts`. `publish` and `updateExisting` (and single-entry
+  `updateDraft`) need two things there: the administrator switches
+  `agentsMayPublish` / `agentsMayUpdateExisting` (Translation settings, off by
+  default), and a `confirm` value that only the plan for the same arguments
+  and user returns. The REST routes stay admin-equivalent.
+- Single-entry translation (`translate-entry` over REST, `agent/translate-entry`
+  for MCP `polystella__translate_entry`) runs synchronously across up to 4 parts
+  (`MAX_SYNC_TRANSLATE_PARTS`) under a 120 s deadline (`SYNC_TRANSLATE_TIMEOUT_MS`),
+  saves through EmDash's revision-guarded runtime (`handleContentCreate` /
+  `handleContentUpdate` with `_rev`) and publishes with `handleContentPublish`
+  when asked. It refuses picked block `_key`s absent from the target draft so
+  migrated translations do not accumulate duplicate text. SEO text goes to the
+  SEO panel (`seo`, not `data`) and is refused on published or scheduled targets
+  because EmDash applies it immediately; MCP `publish` and SEO both need
+  `agentsMayPublish`, and every publish or update needs a `confirm`.
 - The `confirm` value guards against mistakes, not a hostile agent: the same
   caller can ask for its own plan. The switches and the destructive tool flag
   are the controls. Per-call human approval is not built.

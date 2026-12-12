@@ -16,6 +16,7 @@ import {
   JobProgress,
   jobHeaderStyle,
   listStyle,
+  ResultGroup,
   ResultItem,
   startedAt,
 } from "./tabs/BatchTab/JobParts.js";
@@ -28,6 +29,7 @@ import {
   canRetryResult,
   clearBatchRun,
   countOutcomes,
+  groupResultsByEntry,
   isWrittenResult,
   jobsLeft,
   loadAllItems,
@@ -394,11 +396,24 @@ function RunTabs({
   ];
   const [chosen, setChosen] = useState<DetailTab | null>(null);
   const [shown, setShown] = useState(ROWS_PER_STEP);
+  const [firstOpen, setFirstOpen] = useState<Partial<Record<"results" | "failures", string>>>({});
   // Once results arrive they're what the run is about, so they open by default.
   const active = tabs.find((tab) => tab.value === chosen)?.value ?? (results.length > 0 ? "results" : tabs[0]?.value);
-  if (active === undefined) return null;
   const rows = active === "failures" ? failed : results;
+  const tabKey = active === "failures" ? "failures" : "results";
+  const visibleRows = active === "results" || active === "failures" ? rows.slice(0, shown) : [];
+  const rememberedId = firstOpen[tabKey];
+  const openId = visibleRows.some(({ item }) => item.id === rememberedId) ? rememberedId : visibleRows[0]?.item.id;
+  useEffect(() => {
+    if (openId !== undefined && openId !== rememberedId) {
+      setFirstOpen((current) => ({ ...current, [tabKey]: openId }));
+    }
+  }, [tabKey, openId, rememberedId]);
+  if (active === undefined) return null;
   const listed = active === "entries" ? (items?.length ?? 0) : rows.length;
+  const groups = groupResultsByEntry(
+    visibleRows.map((result) => ({ ...result, entryId: result.item.id, title: result.item.title, sourceSlug: result.item.slug })),
+  );
   return (
     <JobDetailTabs
       tabs={tabs}
@@ -417,28 +432,37 @@ function RunTabs({
           </ul>
         ) : (
           <ul style={listStyle}>
-            {rows.slice(0, shown).map((result) => {
-              const key = batchJobKey(result);
-              return (
-                <ResultItem
-                  key={key}
-                  row={{ ...result, title: result.item.title, locale: result.target.locale }}
-                  sourceId={result.item.id}
-                  collection={collection}
-                  urlContext={urlContext}
-                  showTitle={(items?.length ?? 0) !== 1}
-                  pick={
-                    picking === undefined || !canRetryResult(result)
-                      ? undefined
-                      : {
-                          checked: picking.picked.has(key),
-                          toggle: (checked) => picking.toggle(key, checked),
-                          retry: () => picking.retryOne(key),
-                        }
-                  }
-                />
-              );
-            })}
+            {groups.map(({ entryId, title, sourceSlug, rows: groupRows }) => (
+              <ResultGroup
+                key={entryId}
+                title={title}
+                sourceSlug={sourceSlug}
+                countLabel={`${plural(groupRows.length, active === "failures" ? "failure" : "result")}${listed > shown ? " shown" : ""}`}
+                open={entryId === openId}
+              >
+                {groupRows.map((result) => {
+                  const key = batchJobKey(result);
+                  return (
+                    <ResultItem
+                      key={key}
+                      row={{ ...result, locale: result.target.locale }}
+                      sourceId={entryId}
+                      collection={collection}
+                      urlContext={urlContext}
+                      pick={
+                        picking === undefined || !canRetryResult(result)
+                          ? undefined
+                          : {
+                              checked: picking.picked.has(key),
+                              toggle: (checked) => picking.toggle(key, checked),
+                              retry: () => picking.retryOne(key),
+                            }
+                      }
+                    />
+                  );
+                })}
+              </ResultGroup>
+            ))}
           </ul>
         )}
         {listed <= shown ? null : (

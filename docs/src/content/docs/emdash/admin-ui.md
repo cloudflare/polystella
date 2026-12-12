@@ -126,11 +126,12 @@ in-flight translations finish and starts no new ones. When the run
 ends, a green, amber or grey banner says whether it finished, finished
 with failures, or stopped early, with the counts that aren't zero; an
 error shows in red. After a stop or an error, **Translate the
-… left** continues the translations that never started. Each entry and
-locale gets a result row (created, updated, skipped, or failed) with
-links that open in a new tab: **Edit**, **View live** for a published
-translation, and **Preview draft** for an unpublished one. Rows show
-100 at a time, with **Show more**. **Retry**
+… left** continues the translations that never started. Results and
+failures are grouped in collapsible sections by source entry (with its
+title and slug); each locale gets a result row (created, updated,
+skipped, or failed) with links that open in a new tab: **Edit**,
+**View live** for a published translation, and **Preview draft** for an
+unpublished one. Rows show 100 at a time, with **Show more**. **Retry**
 opens the run settings, filled in with the ones the run used, and
 reruns the failed rows. **Also redo the translations this run created
 or updated** translates them again and overwrites them; any that were
@@ -156,10 +157,11 @@ the original job's start time while that job is still listed), its run
 settings (hover for details), and a bar split into created,
 updated, skipped and failed. A running job opens on its own; open any
 other to see its tabs: **Entries** (the selected source entries, each
-opening in the editor in a new tab), **Results** (every row with the
-same links as browser runs, with **Refresh** to reload them after **Load more**), and
-**Failures** (every failed row with its entry title, locale, reason
-and an **Edit source** link). It also offers
+opening in the editor in a new tab), **Results** (grouped by source
+entry with the same links as browser runs, with **Refresh** to reload
+them after **Load more**), and **Failures** (failed rows grouped by
+source entry with their locale, reason and an **Edit source** link). It
+also offers
 **Cancel** (queued entries finish without translating; the job then
 says how many translations didn't finish), **Retry** on a finished
 or cancelled job, and **Remove**, which takes a finished or cancelled job off the list.
@@ -311,8 +313,10 @@ in the source and a paragraph in the translation, the keys can't be
 trusted at all: the caret explains this, and the field is translated
 whole.
 With every block picked, the whole field is replaced, as before.
-Unticking the last block turns the field off. The caret appears only on
-target-locale entries, because a new draft has no blocks to keep.
+Choosing **None** or unticking the last block keeps the picker open and
+skips the field when translating. Reopening the picker preserves the
+selection. The caret appears only on target-locale entries, because a new
+draft has no blocks to keep.
 
 Before any model call, the panel checks the source entry. If custom
 block types that `blockFields` doesn't list would be copied

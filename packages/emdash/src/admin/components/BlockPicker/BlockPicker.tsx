@@ -13,7 +13,7 @@ interface BlockTypeDisplay {
   icon: Icon;
 }
 
-/** The caret half of a selected block field's chip, opening its sections and blocks. Unticking the last one turns the field off. */
+/** The caret half of a selected block field's chip, opening its sections and blocks. */
 export function BlockPicker({
   fieldLabel,
   blocks,
@@ -158,10 +158,28 @@ export function BlockPicker({
                     {fieldLabel} {grouped ? "sections" : "blocks"}
                   </strong>
                   <span style={{ display: "inline-flex", gap: 4 }}>
-                    <Button size="sm" variant="ghost" disabled={disabled || picked.length === all.length} onClick={() => onChange(all)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={disabled}
+                      aria-disabled={disabled || picked.length === all.length}
+                      style={!disabled && picked.length === all.length ? inactiveActionStyle : undefined}
+                      onClick={() => {
+                        if (picked.length !== all.length) onChange(all);
+                      }}
+                    >
                       All
                     </Button>
-                    <Button size="sm" variant="ghost" disabled={disabled || picked.length === 0} onClick={() => onChange([])}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={disabled}
+                      aria-disabled={disabled || picked.length === 0}
+                      style={!disabled && picked.length === 0 ? inactiveActionStyle : undefined}
+                      onClick={() => {
+                        if (picked.length !== 0) onChange([]);
+                      }}
+                    >
                       None
                     </Button>
                   </span>
@@ -182,6 +200,8 @@ export function BlockPicker({
   );
 }
 
+// Keep focus on All or None after it becomes unavailable.
+const inactiveActionStyle: CSSProperties = { cursor: "not-allowed", opacity: 0.5 };
 // A `minmax(0, 1fr)` column lets rows shrink below their text, so long names truncate instead of scrolling sideways.
 const listStyle: CSSProperties = { display: "grid", gap: 6, gridTemplateColumns: "minmax(0, 1fr)" };
 const labelStyle: CSSProperties = { alignItems: "center", display: "flex", flex: "1 1 auto", gap: 6, minWidth: 0 };

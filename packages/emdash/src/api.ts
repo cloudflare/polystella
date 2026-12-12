@@ -7,9 +7,18 @@ import {
   type CatalogExportResponse,
   type CatalogViewResponse,
   type CollectionPolicyResponse,
+  type TranslateEntryResponse,
   type TranslationSandboxResponse,
 } from "./contracts.js";
-import type { BatchCheckInput, BatchResultsInput, BatchRetryInput, BatchStartInput, CatalogInput, SandboxInput } from "./operations.js";
+import type {
+  BatchCheckInput,
+  BatchResultsInput,
+  BatchRetryInput,
+  BatchStartInput,
+  CatalogInput,
+  SandboxInput,
+  TranslateEntryInput,
+} from "./operations.js";
 
 export interface PolystellaClientOptions {
   /** The site's origin, such as https://example.com. */
@@ -66,6 +75,8 @@ export function createPolystellaClient({ baseUrl, token, fetch: fetchImpl = fetc
       call<CollectionPolicyResponse>("policy", { collection }, options),
     translateText: (input: SandboxInput, options?: PolystellaCallOptions) =>
       call<TranslationSandboxResponse>("translation-sandbox", input, options),
+    translateEntry: (input: TranslateEntryInput, options?: PolystellaCallOptions) =>
+      call<TranslateEntryResponse>("translate-entry", input, options),
   };
 }
 

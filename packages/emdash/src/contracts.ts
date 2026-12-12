@@ -3,6 +3,10 @@ import type { Glossary, TokenUsage } from "@cloudflare/polystella-core";
 export const POLYSTELLA_PLUGIN_ID = "polystella";
 export const POLYSTELLA_API_BASE = "/_emdash/api/plugins/polystella";
 export const MAX_CONTENT_FIELDS = 25;
+export const MAX_PICKED_BLOCKS = 500;
+export const MAX_CHECK_BLOCKS = 200;
+export const MAX_SYNC_TRANSLATE_PARTS = 4;
+export const SYNC_TRANSLATE_TIMEOUT_MS = 120_000;
 export const MAX_CATALOG_KEYS = 100;
 export const MAX_COLLECTION_POLICY_FIELDS = 100;
 export const MAX_SANDBOX_CHARACTERS = 30_000;
@@ -95,7 +99,7 @@ export interface TranslationSettingsResponse extends WithLocaleTags {
   clearAiFlagOnEdit: boolean;
   /** Off by default: SEO text is translated only on entries that aren't published. */
   translateSeoWhenPublished: boolean;
-  /** Off by default: MCP agents can't start batch jobs that publish translations immediately. */
+  /** Off by default: MCP agents can't publish translations or translate SEO text. */
   agentsMayPublish: boolean;
   /** Off by default: MCP agents can't start batch jobs that retranslate (overwrite) existing translations. */
   agentsMayUpdateExisting: boolean;
@@ -172,6 +176,8 @@ export interface TranslationDebugBatch {
   estimatedInputTokens: number;
   /** Glossary terms the prompt carried, out of the locale's whole glossary. Absent in traces saved before it existed. */
   glossaryTerms?: { sent: number; total: number } | undefined;
+  /** Style rules the prompt carried, after their `when` conditions. Absent in traces saved before it existed. */
+  glossaryRules?: { sent: number; total: number } | undefined;
   attempts: TranslationDebugAttempt[];
 }
 
@@ -418,6 +424,8 @@ export interface BatchJobResultView {
   entryId: string;
   /** Source entry title, slug, or id, in that order. */
   title: string;
+  /** The source entry's slug, not the translated entry's slug. */
+  sourceSlug: string | null;
   locale: string;
   outcome: BatchJobOutcome;
   message: string | null;
@@ -440,4 +448,40 @@ export interface BatchJobsResponse extends WithLocaleTags {
   /** False when the deployment has no `batchQueueBinding`; the admin then translates in the browser only. */
   queueEnabled: boolean;
   jobs: BatchJobView[];
+}
+
+export const TRANSLATE_ENTRY_ACTIONS = ["check", "createDraft", "updateDraft"] as const;
+export type TranslateEntryAction = (typeof TRANSLATE_ENTRY_ACTIONS)[number];
+
+export interface TranslateEntryTarget {
+  exists: boolean;
+  id: string | null;
+  /** Resolved EmDash content locale (may differ from the catalog code via `localeAliases`). */
+  locale: string;
+  status: string | null;
+}
+
+export interface TranslateEntryResponse {
+  outcome: "checked" | "created" | "updated";
+  target?: TranslateEntryTarget | undefined;
+  fits?: boolean | undefined;
+  partCount?: number | undefined;
+  tooLarge?: string | undefined;
+  blocks?: Record<string, ContentBlockSummary[]> | undefined;
+  /** Picked block `_key`s absent from the existing target draft. */
+  unmatchedBlockKeys?: Record<string, string[]> | undefined;
+  /** Fields whose blocks don't line up with the source's by `_key`, so `blocks` can't pick from them. */
+  misalignedBlockFields?: string[] | undefined;
+  translation?: BatchTranslationLink | undefined;
+  fieldsWritten?: string[] | undefined;
+  unlistedBlockTypes?: string[] | undefined;
+  notice?: string | null | undefined;
+  warnings?: string[] | undefined;
+  usage?: TranslationUsage | undefined;
+}
+
+export interface AgentTranslateEntryResponse extends Omit<TranslateEntryResponse, "outcome"> {
+  outcome: "checked" | "confirmation_required" | "created" | "updated";
+  summary?: string | undefined;
+  confirm?: string | undefined;
 }
