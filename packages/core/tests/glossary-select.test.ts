@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  doNotTranslateTerm,
   EMPTY_GLOSSARY,
   PromptTooLargeError,
   selectGlossaryForText,
@@ -41,7 +42,57 @@ describe("selectGlossaryForText", () => {
   it("keeps style rules and notes, and counts what it sent", () => {
     const selected = selectGlossaryForText(glossary, "The API");
     expect(selected.glossary).toMatchObject({ styleRules: glossary.styleRules, notes: "Keep it short." });
-    expect(selected.stats).toEqual({ totalTerms: 6, sentTerms: 1, sentCharacters: 3 });
+    expect(selected.stats).toEqual({ totalTerms: 6, sentTerms: 1, sentCharacters: 3, totalRules: 1, sentRules: 1 });
+  });
+
+  it("sends a style rule only when its when condition matches", () => {
+    const conditional: Glossary = {
+      ...EMPTY_GLOSSARY,
+      styleRules: [
+        { category: "tone", instruction: "Formal." },
+        { category: "numbers", instruction: "Comma decimal.", when: { pattern: "\\d" } },
+        { category: "tiers", instruction: "Keep tier names.", when: { terms: ["Pro", "Free"] } },
+      ],
+    };
+    const categories = (text: string) => selectGlossaryForText(conditional, text).glossary.styleRules.map((rule) => rule.category);
+    expect(categories("Upgrade to pro today")).toEqual(["tone", "tiers"]);
+    expect(categories("A Product that costs 9.99")).toEqual(["tone", "numbers"]);
+    expect(categories("Welcome back")).toEqual(["tone"]);
+    expect(selectGlossaryForText(conditional, "Welcome back").stats).toMatchObject({ totalRules: 3, sentRules: 1 });
+  });
+
+  it("combines matchInflections with when.terms", () => {
+    const conditional: Glossary = {
+      ...EMPTY_GLOSSARY,
+      styleRules: [{ category: "tiers", instruction: "Keep tier names.", when: { terms: ["Access"] } }],
+    };
+    const sent = (text: string, matchInflections?: boolean) =>
+      selectGlossaryForText(conditional, text, { matchInflections }).stats.sentRules;
+    expect(sent("Accessibility matters")).toBe(0);
+    expect(sent("Accessibility matters", true)).toBe(1);
+    expect(sent("Welcome", true)).toBe(0);
+  });
+
+  it("matches a matchCase term across whitespace and newlines, still case-sensitively", () => {
+    const cased: Glossary = { ...EMPTY_GLOSSARY, doNotTranslate: [{ term: "Cloudflare Access", matchCase: true }] };
+    const sent = (text: string) => selectGlossaryForText(cased, text).glossary.doNotTranslate.length;
+    expect(sent("Meet Cloudflare\n  Access today")).toBe(1);
+    expect(sent("Meet cloudflare\nAccess today")).toBe(0);
+    expect(sent("Meet Cloudflare Access's")).toBe(1);
+  });
+
+  it("matches matchCase terms only with their exact capitalisation", () => {
+    const cased: Glossary = {
+      ...EMPTY_GLOSSARY,
+      doNotTranslate: [{ term: "API", matchCase: true }, "Workers", { term: "R2" }, { term: "D1", matchCase: false }],
+      preferredTranslations: { Edge: { translation: "Edge", matchCase: true }, cache: "Cache (FR)", blog: { translation: "Blog" } },
+    };
+    const sent = (text: string) => {
+      const selected = selectGlossaryForText(cased, text).glossary;
+      return [...selected.doNotTranslate.map(doNotTranslateTerm), ...Object.keys(selected.preferredTranslations)];
+    };
+    expect(sent("the api, the edge, workers, r2, d1, BLOG and CACHE")).toEqual(["Workers", "R2", "D1", "cache", "blog"]);
+    expect(sent("The API on the Edge")).toEqual(["API", "Edge"]);
   });
 });
 
@@ -67,6 +118,23 @@ describe("translateSegments glossary and prompt ceiling", () => {
     expect(systems[0]).toContain("- Cache -> Cache (FR)");
     expect(systems[0]).not.toContain("Accès");
     expect(systems[0]).toContain("Use the formal register.");
+  });
+
+  it("prints match-case entries as their text and flags match-case preferred translations", async () => {
+    const systems: string[] = [];
+    await translateSegments({
+      ...base,
+      glossary: {
+        ...EMPTY_GLOSSARY,
+        doNotTranslate: [{ term: "API", matchCase: true }],
+        preferredTranslations: { Edge: { translation: "Bord", matchCase: true }, cache: { translation: "Cache (FR)", matchCase: false } },
+      },
+      translator: echo(systems),
+      segments: [{ id: "a", text: "The API at the Edge, with a cache" }],
+    });
+    expect(systems[0]).toContain("- API\n");
+    expect(systems[0]).toContain("- Edge -> Bord (match case)");
+    expect(systems[0]).toContain("- cache -> Cache (FR)\n");
   });
 
   it("splits a batch whose whole prompt is over maxPromptTokens, and fails when one segment is", async () => {

@@ -12,7 +12,61 @@ import {
   hashGlossary,
   loadGlossaries,
   loadGlossariesWithSources,
+  validateGlossary,
 } from "../../src/cli/glossary.js";
+
+describe("validateGlossary match case and rule conditions", () => {
+  it("reads match-case entries and when conditions, and reads matchCase: false as a plain string", () => {
+    const glossary = validateGlossary(
+      {
+        doNotTranslate: [
+          "Workers",
+          { term: "API", matchCase: true },
+          { term: "R2", matchCase: false },
+          "Workers",
+          { term: "D1", matchCase: true },
+          { term: "KV" },
+          "KV",
+        ],
+        preferredTranslations: {
+          Edge: { translation: "Bord", matchCase: true },
+          cache: { translation: "Cache", matchCase: false },
+          blog: { translation: "Blog" },
+        },
+        styleRules: [
+          { category: "numbers", instruction: "Comma decimal.", when: { pattern: "\\d" } },
+          { category: "tiers", instruction: "Keep names.", when: { terms: ["Free", "Pro"] } },
+        ],
+      },
+      "test",
+    );
+    expect(glossary.doNotTranslate).toEqual([{ term: "API", matchCase: true }, { term: "D1", matchCase: true }, "KV", "R2", "Workers"]);
+    expect(validateGlossary({ doNotTranslate: [{ term: "API", matchCase: true }, "API"] }, "test").doNotTranslate).toEqual([
+      "API",
+      { term: "API", matchCase: true },
+    ]);
+    expect(glossary.preferredTranslations).toEqual({ Edge: { translation: "Bord", matchCase: true }, cache: "Cache", blog: "Blog" });
+    expect(glossary.styleRules.map((rule) => rule.when)).toEqual([{ pattern: "\\d" }, { terms: ["Free", "Pro"] }]);
+  });
+
+  it.each([
+    [{ when: { pattern: "[abc" } }, /styleRules\.0\.when\.pattern: Invalid regular expression/],
+    [{ when: { pattern: "\\d", terms: ["x"] } }, /styleRules\.0\.when: Expected an object with either terms or pattern/],
+    [{ when: {} }, /styleRules\.0\.when: Expected an object with either terms or pattern/],
+    [{ when: { terms: [] } }, /styleRules\.0\.when\.terms: Expected at least one term/],
+    [{ when: { terms: ["x"], flags: "i" } }, /styleRules\.0\.when\.flags: Unrecognized key/],
+  ])("rejects an invalid when condition: %j", (extra, error) => {
+    expect(() => validateGlossary({ styleRules: [{ category: "c", instruction: "i", ...extra }] }, "test")).toThrow(error);
+  });
+
+  it.each([
+    [{ doNotTranslate: [{ term: "API", matchCase: "yes" }] }, /doNotTranslate\.0\.matchCase: Expected boolean/],
+    [{ doNotTranslate: [{ term: "API", matchCase: true, note: "x" }] }, /doNotTranslate\.0\.note: Unrecognized key/],
+    [{ preferredTranslations: { Edge: { matchCase: true } } }, /preferredTranslations\.Edge\.translation: Expected non-empty string/],
+  ])("rejects an invalid match-case entry: %j", (raw, error) => {
+    expect(() => validateGlossary(raw, "test")).toThrow(error);
+  });
+});
 
 describe("external glossaries", () => {
   it("loads one HTTP glossary per configured locale", async () => {

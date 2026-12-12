@@ -1,4 +1,5 @@
 import {
+  GLOSSARY_ENTRY_FLAGS,
   modelPriceProblem,
   resolveModelId,
   type Glossary,
@@ -298,9 +299,9 @@ export function serializeOptions(options: PolystellaEmdashOptions): SerializedPo
               locale,
               {
                 version: glossary.version,
-                doNotTranslate: [...glossary.doNotTranslate],
-                preferredTranslations: { ...glossary.preferredTranslations },
-                styleRules: glossary.styleRules.map((rule) => ({ ...rule })),
+                doNotTranslate: structuredClone(glossary.doNotTranslate),
+                preferredTranslations: structuredClone(glossary.preferredTranslations),
+                styleRules: structuredClone(glossary.styleRules),
                 notes: glossary.notes,
                 ...(glossary.source === undefined ? {} : { source: glossary.source }),
               },
@@ -515,9 +516,12 @@ function modelSpecEntries(models: ModelChoiceSpec): Array<[string, ModelChoice]>
 function validateGlossary(value: unknown, label: string): Record<string, unknown> {
   const glossary = readRecord(value, label);
   readStringValue(glossary.version, `${label}.version`);
-  readStringArray(glossary.doNotTranslate, `${label}.doNotTranslate`, true);
+  if (!Array.isArray(glossary.doNotTranslate)) fail(`${label}.doNotTranslate must be an array`);
+  for (const [index, entry] of glossary.doNotTranslate.entries()) readTermEntry(entry, "term", `${label}.doNotTranslate[${index}]`);
   const preferred = readRecord(glossary.preferredTranslations, `${label}.preferredTranslations`);
-  for (const [term, translation] of Object.entries(preferred)) readString(translation, `${label}.preferredTranslations.${term}`);
+  for (const [term, translation] of Object.entries(preferred)) {
+    readTermEntry(translation, "translation", `${label}.preferredTranslations.${term}`);
+  }
   const rules = glossary.styleRules;
   if (!Array.isArray(rules)) fail(`${label}.styleRules must be an array`);
   for (const [index, rawRule] of rules.entries()) {
@@ -525,9 +529,40 @@ function validateGlossary(value: unknown, label: string): Record<string, unknown
     readString(rule.category, `${label}.styleRules[${index}].category`);
     readString(rule.instruction, `${label}.styleRules[${index}].instruction`);
     if (rule.example !== undefined) readString(rule.example, `${label}.styleRules[${index}].example`);
+    if (rule.when !== undefined) readStyleRuleCondition(rule.when, `${label}.styleRules[${index}].when`);
   }
   readStringValue(glossary.notes, `${label}.notes`);
   return glossary;
+}
+
+function readTermEntry(value: unknown, textKey: "term" | "translation", label: string): void {
+  if (typeof value === "string") {
+    readString(value, label);
+    return;
+  }
+  const entry = readRecord(value, label);
+  rejectUnknownKeys(entry, [textKey, ...GLOSSARY_ENTRY_FLAGS], label);
+  readString(entry[textKey], `${label}.${textKey}`);
+  for (const flag of GLOSSARY_ENTRY_FLAGS) {
+    if (entry[flag] !== undefined && typeof entry[flag] !== "boolean") fail(`${label}.${flag} must be a boolean`);
+  }
+}
+
+function readStyleRuleCondition(value: unknown, label: string): void {
+  const condition = readRecord(value, label);
+  rejectUnknownKeys(condition, ["terms", "pattern"], label);
+  if ((condition.terms === undefined) === (condition.pattern === undefined)) fail(`${label} must set exactly one of terms or pattern`);
+  if (condition.terms !== undefined) {
+    readStringArray(condition.terms, `${label}.terms`, false);
+    return;
+  }
+  const pattern = readStringValue(condition.pattern, `${label}.pattern`);
+  if (pattern.length === 0) fail(`${label}.pattern must be a non-empty string`);
+  try {
+    new RegExp(pattern);
+  } catch (error) {
+    fail(`${label}.pattern is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function readStringValue(value: unknown, label: string): string {

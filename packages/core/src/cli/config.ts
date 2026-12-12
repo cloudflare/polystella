@@ -6,7 +6,15 @@ import { pathToFileURL } from "node:url";
 import { compileIgnoreKeys, type IgnoreKey } from "../catalog/flatten.js";
 import { assertLocaleTags, parseLocaleTags, type LocaleTags } from "../catalog/locale-tags.js";
 import { DEFAULT_MESSAGE_SYNTAX, type MessageSyntax } from "../catalog/message.js";
-import { modelPriceProblem, type ModelChoice, type ModelChoiceSpec, type ModelPrice, type ModelSpec } from "../index.js";
+import {
+  modelPriceProblem,
+  type DoNotTranslateEntry,
+  type ModelChoice,
+  type ModelChoiceSpec,
+  type ModelPrice,
+  type ModelSpec,
+  type PreferredTranslation,
+} from "../index.js";
 import { workersAIParamsProblem } from "../providers/workers-ai.js";
 
 import { validateGlossary } from "./glossary.js";
@@ -44,8 +52,8 @@ export interface AnthropicProviderConfig {
 export type CatalogProviderConfig = WorkersAiProviderConfig | AnthropicProviderConfig;
 export interface GlossaryInput {
   version?: string | undefined;
-  doNotTranslate?: string[] | undefined;
-  preferredTranslations?: Record<string, string> | undefined;
+  doNotTranslate?: DoNotTranslateEntry[] | undefined;
+  preferredTranslations?: Record<string, PreferredTranslation> | undefined;
   notes?: string | undefined;
 }
 export interface HttpGlossaryConfig {

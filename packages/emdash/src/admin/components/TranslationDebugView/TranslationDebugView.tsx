@@ -67,7 +67,10 @@ export function TranslationDebugView({ trace, onDismiss }: { trace: TranslationD
                 {number(batch.sourceCharacters)} source characters
                 {batch.glossaryTerms === undefined
                   ? ""
-                  : ` · ${batch.glossaryTerms.sent} of ${batch.glossaryTerms.total} glossary terms sent`}{" "}
+                  : ` · ${batch.glossaryTerms.sent} of ${batch.glossaryTerms.total} glossary terms sent`}
+                {batch.glossaryRules === undefined || batch.glossaryRules.total === 0
+                  ? ""
+                  : ` · ${batch.glossaryRules.sent} of ${batch.glossaryRules.total} style rules sent`}{" "}
                 · Segments: {batch.segmentLabels.join(", ")}
               </small>
               <BatchAttempts attempts={batch.attempts} />

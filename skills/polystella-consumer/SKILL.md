@@ -357,6 +357,12 @@ URLs, and R2 keys use `{locale}`; PolyStella loads one object per target
 locale. See the glossary concept guide for the YAML shape and private
 repository examples.
 
+Each batch's prompt only carries the terms that appear in it. A style
+rule with `when: { terms: [...] }` or `when: { pattern: "<regex>" }` is
+sent only when the batch matches. `doNotTranslate` and
+`preferredTranslations` entries can use `{ term | translation, matchCase: true }`
+to need exact capitalisation.
+
 Editing a glossary changes that locale's glossary hash and re-translates
 the whole corpus for that locale.
 

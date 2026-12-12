@@ -221,6 +221,65 @@ describe("loadGlossaries", () => {
     ).rejects.toThrow(/{locale}/);
   });
 
+  it("loads when conditions and matchCase entries from YAML", async () => {
+    writeFileSync(
+      path.join(tmpDir, "i18n/glossary/pt-BR.yaml"),
+      [
+        "doNotTranslate:",
+        "  - Cloudflare",
+        "  - term: R2",
+        "    matchCase: true",
+        "preferredTranslations:",
+        "  edge: borda",
+        "  Pro:",
+        "    translation: Pro",
+        "    matchCase: true",
+        "styleRules:",
+        "  - category: tiers",
+        "    instruction: Keep tier names.",
+        "    when:",
+        "      terms: [Pro, Free]",
+        "  - category: numbers",
+        "    instruction: Comma decimal.",
+        "    when: { pattern: '\\d+' }",
+      ].join("\n"),
+      { flag: "wx" },
+    );
+
+    const pt = (
+      await loadGlossaries({
+        config: makeConfig({ locales: ["pt-BR"], glossary: { file: "./i18n/glossary/{locale}.yaml" } }),
+        projectRoot,
+      })
+    ).get("pt-BR")!;
+
+    expect(pt.doNotTranslate).toEqual(["Cloudflare", { term: "R2", matchCase: true }]);
+    expect(pt.preferredTranslations).toEqual({ edge: "borda", Pro: { translation: "Pro", matchCase: true } });
+    expect(pt.styleRules.map((rule) => rule.when)).toEqual([{ terms: ["Pro", "Free"] }, { pattern: "\\d+" }]);
+  });
+
+  it("hashes a YAML glossary with matchCase: false objects like the plain-string one", async () => {
+    const load = async (lines: string[]) => {
+      writeFileSync(path.join(tmpDir, "i18n/glossary/pt-BR.yaml"), lines.join("\n"));
+      const result = await loadGlossaries({
+        config: makeConfig({ locales: ["pt-BR"], glossary: { file: "./i18n/glossary/{locale}.yaml" } }),
+        projectRoot,
+      });
+      return hashGlossary(result.get("pt-BR")!);
+    };
+    const plain = await load(["doNotTranslate:", "  - Cloudflare", "preferredTranslations:", "  edge: borda"]);
+    const objects = await load([
+      "doNotTranslate:",
+      "  - term: Cloudflare",
+      "    matchCase: false",
+      "preferredTranslations:",
+      "  edge:",
+      "    translation: borda",
+      "    matchCase: false",
+    ]);
+    expect(objects).toBe(plain);
+  });
+
   it("throws when a glossary YAML's structure violates the schema", async () => {
     writeFileSync(
       path.join(tmpDir, "i18n/glossary/pt-BR.yaml"),
@@ -377,6 +436,38 @@ describe("hashGlossary", () => {
       return r as unknown as Glossary["styleRules"][number];
     })();
     expect(hashGlossary({ ...sample, styleRules: [sample.styleRules[0]!, reorderedRule] })).toBe(hashGlossary(sample));
+  });
+
+  it("keeps the hash it had before when, matchCase and object entries existed", () => {
+    // Pinned from the code before those fields existed: a glossary without them must not bust the cache.
+    expect(hashGlossary(sample)).toBe("f04cc3dcd2df275d61e200d028c0b9c5093e93c450d91c1b283fceafa3ff5e05");
+  });
+
+  it("differs when a style rule gains a when condition, or when it changes", () => {
+    const withWhen = (when: NonNullable<Glossary["styleRules"][number]["when"]>) =>
+      hashGlossary({ ...sample, styleRules: [{ ...sample.styleRules[0]!, when }, sample.styleRules[1]!] });
+    expect(withWhen({ terms: ["Pro"] })).not.toBe(hashGlossary(sample));
+    expect(withWhen({ terms: ["Pro"] })).not.toBe(withWhen({ terms: ["Free"] }));
+    expect(withWhen({ pattern: "\\d" })).not.toBe(withWhen({ pattern: "\\w" }));
+  });
+
+  it("hashes object entries without matchCase, or with matchCase false, like the plain string", () => {
+    expect(
+      hashGlossary({
+        ...sample,
+        doNotTranslate: [{ term: "Cloudflare" }, { term: "R2", matchCase: false }, "Workers"],
+        preferredTranslations: { blog: { translation: "blog" }, edge: { translation: "borda", matchCase: false } },
+      }),
+    ).toBe(hashGlossary(sample));
+  });
+
+  it("differs when a term gains matchCase", () => {
+    expect(hashGlossary({ ...sample, doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }, "Workers"] })).not.toBe(
+      hashGlossary(sample),
+    );
+    expect(hashGlossary({ ...sample, preferredTranslations: { blog: "blog", edge: { translation: "borda", matchCase: true } } })).not.toBe(
+      hashGlossary(sample),
+    );
   });
 
   it("EMPTY_GLOSSARY_HASH equals hashGlossary(EMPTY_GLOSSARY)", () => {

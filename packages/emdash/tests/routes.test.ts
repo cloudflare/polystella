@@ -22,6 +22,7 @@ import {
 } from "../src/contracts.js";
 import { createPluginRoutes, type PluginRouteDependencies } from "../src/server/routes/routes.js";
 import { clearReasoningCapabilities } from "../src/server/reasoning.js";
+import { createTranslationDebugCollector } from "../src/server/routes/debug-collector.js";
 import { translatorParams, withThinking } from "../src/server/routes/provider.js";
 import { workersAIParamsProblem } from "@cloudflare/polystella-core/providers/workers-ai";
 
@@ -4710,5 +4711,34 @@ describe("EmDash global default model", () => {
     const own = await generate();
     expect([own?.model, own?.input.reasoning_effort]).toEqual(["model-b", "none"]);
     expect((await record())?.model).toBe("model-b");
+  });
+});
+
+describe("translation debug collector", () => {
+  it("records how many style rules a batch sent", () => {
+    const collector = createTranslationDebugCollector({
+      operation: "content",
+      provider: "workers-ai-binding",
+      model: "model-a",
+      requestInput: null,
+      maxOutputTokens: 8192,
+      maxSegmentsPerBatch: null,
+      sourceLocale: "en-US",
+      targetLocale: "fr-FR",
+      labelSegment: (id) => id,
+    });
+    collector.record({
+      attempt: 1,
+      totalAttempts: 1,
+      modelId: "model-a",
+      segments: [{ id: "a", text: "Hello" }],
+      estimatedInputTokens: 10,
+      sourceCharacters: 5,
+      systemPrompt: "",
+      userPrompt: "",
+      glossary: { totalTerms: 4, sentTerms: 1, sentCharacters: 3, totalRules: 3, sentRules: 2 },
+      durationMs: 1,
+    });
+    expect(collector.finish().batches[0]).toMatchObject({ glossaryTerms: { sent: 1, total: 4 }, glossaryRules: { sent: 2, total: 3 } });
   });
 });

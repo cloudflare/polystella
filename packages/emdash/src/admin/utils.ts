@@ -267,11 +267,15 @@ function isTranslationDebugBatch(value: unknown): boolean {
     isStringArray(value.segmentLabels) &&
     typeof value.sourceCharacters === "number" &&
     typeof value.estimatedInputTokens === "number" &&
-    (value.glossaryTerms === undefined ||
-      (isRecord(value.glossaryTerms) && typeof value.glossaryTerms.sent === "number" && typeof value.glossaryTerms.total === "number")) &&
+    isOptionalSentCount(value.glossaryTerms) &&
+    isOptionalSentCount(value.glossaryRules) &&
     Array.isArray(value.attempts) &&
     value.attempts.every(isTranslationDebugAttempt)
   );
+}
+
+function isOptionalSentCount(value: unknown): boolean {
+  return value === undefined || (isRecord(value) && typeof value.sent === "number" && typeof value.total === "number");
 }
 
 function isTranslationDebugAttempt(value: unknown): boolean {

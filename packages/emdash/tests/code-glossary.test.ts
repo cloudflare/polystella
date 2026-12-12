@@ -179,6 +179,30 @@ describe("CodeGlossaryView", () => {
     expect(html).not.toContain("# kept as written");
   });
 
+  it("marks match-case entries and says when a style rule applies", () => {
+    const html = renderToStaticMarkup(
+      createElement(CodeGlossaryView, {
+        glossary: {
+          ...glossary,
+          doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }],
+          preferredTranslations: { edge: { translation: "Bord", matchCase: true } },
+          styleRules: [
+            { category: "tiers", instruction: "Keep tier names.", when: { terms: ["Pro", "Free"] } },
+            { category: "numbers", instruction: "Comma decimal.", when: { pattern: "\\d+" } },
+            { category: "tone", instruction: "Use vous." },
+          ],
+        },
+        source: { format: "json", text: "{}" },
+      }),
+    );
+    expect(html.match(/· match case/g)).toHaveLength(2);
+    expect(html).toContain("R2");
+    expect(html).toContain("Bord");
+    expect(html).toContain("the text mentions Pro, Free");
+    expect(html).toContain("the text matches /\\d+/");
+    expect(html.match(/Only when/g)).toHaveLength(2);
+  });
+
   it("labels the copy button JSON for an inline glossary", () => {
     const html = renderToStaticMarkup(createElement(CodeGlossaryView, { glossary, source: { format: "json", text: "{}" } }));
     expect(html).toContain("Copy JSON");

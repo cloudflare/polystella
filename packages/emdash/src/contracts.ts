@@ -176,6 +176,8 @@ export interface TranslationDebugBatch {
   estimatedInputTokens: number;
   /** Glossary terms the prompt carried, out of the locale's whole glossary. Absent in traces saved before it existed. */
   glossaryTerms?: { sent: number; total: number } | undefined;
+  /** Style rules the prompt carried, after their `when` conditions. Absent in traces saved before it existed. */
+  glossaryRules?: { sent: number; total: number } | undefined;
   attempts: TranslationDebugAttempt[];
 }
 

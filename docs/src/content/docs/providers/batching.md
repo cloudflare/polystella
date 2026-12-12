@@ -59,9 +59,12 @@ shows a specific bottleneck; the value isn't sacred.
 Each batch's prompt carries only the glossary terms that appear in its
 segments or document context. Matching ignores case and needs the term to
 start and end at a word boundary, so `Access` matches "Cloudflare Access"
-but not "Accessibility", and `API` doesn't match "rapid". Style rules and
-notes are always sent. Set `glossary.matchInflections: true` to let any
-letters follow a term (`Worker` then matches "Workers").
+but not "Accessibility", and `API` doesn't match "rapid". Entries with
+`matchCase: true` need the exact capitalisation. Notes and style rules
+without `when` are always sent; a rule with `when` is sent only when its
+condition matches the batch (see [Glossaries](/concepts/glossaries/#conditional-style-rules)).
+Set `glossary.matchInflections: true` to let any letters follow a term
+(`Worker` then matches "Workers").
 
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the
 instructions, matched terms, style rules, notes, document context and
