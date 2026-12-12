@@ -313,8 +313,10 @@ in the source and a paragraph in the translation, the keys can't be
 trusted at all: the caret explains this, and the field is translated
 whole.
 With every block picked, the whole field is replaced, as before.
-Unticking the last block turns the field off. The caret appears only on
-target-locale entries, because a new draft has no blocks to keep.
+Choosing **None** or unticking the last block keeps the picker open and
+skips the field when translating. Reopening the picker preserves the
+selection. The caret appears only on target-locale entries, because a new
+draft has no blocks to keep.
 
 Before any model call, the panel checks the source entry. If custom
 block types that `blockFields` doesn't list would be copied

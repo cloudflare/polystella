@@ -292,6 +292,9 @@ describe("blockSections", () => {
     expect(setPickedKeys(all, ["c", "a"], ["b", "c"], true)).toEqual(["a", "b", "c"]);
     expect(setPickedKeys(all, all, ["a", "p"], false)).toEqual(["b", "c"]);
     expect(setPickedKeys(all, ["p"], ["a", "p"], true)).toEqual(["a", "p"]);
+    // After None, picking one block starts again from zero.
+    expect(setPickedKeys(all, [], ["b"], true)).toEqual(["b"]);
+    expect(setPickedKeys(all, [], ["b"], false)).toEqual([]);
   });
 
   it("counts whole sections, or blocks once a section is only partly picked", () => {
@@ -299,6 +302,7 @@ describe("blockSections", () => {
     expect(pickCount(blocks, ["a", "p", "c"])).toEqual({ picked: 2, total: 3, unit: "section" });
     expect(pickCount(blocks, ["p", "c"])).toEqual({ picked: 2, total: 4, unit: "block" });
     expect(pickCount(blocks, [])).toEqual({ picked: 0, total: 3, unit: "section" });
+    expect(pickCount([text("a", "normal"), text("b", "normal")], [])).toEqual({ picked: 0, total: 2, unit: "block" });
     expect(pickCount([text("a", "normal"), text("b", "normal")], ["a"])).toEqual({ picked: 1, total: 2, unit: "block" });
   });
 });
