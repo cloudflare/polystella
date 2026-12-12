@@ -216,6 +216,17 @@ describe("resolveOptions — option-surface", () => {
     ).toMatchObject({ r2: { bucket: "glossaries", key: "{locale}.yaml" } });
   });
 
+  it("accepts a glossary bundle and rejects mixing it with another source", () => {
+    const bundle = { url: "https://example.com/blog.json", headers: { "CF-Access-Client-Secret": "secret" } };
+    expect(resolveOptions({ glossary: { bundle, matchInflections: true } }, HAPPY_I18N).glossary).toEqual({
+      bundle,
+      matchInflections: true,
+    });
+    expect(() =>
+      resolveOptions({ glossary: { bundle, http: { url: "https://example.com/{locale}.yaml" } } } as Record<string, unknown>, HAPPY_I18N),
+    ).toThrowError(/glossary/);
+  });
+
   it("rejects mixed or unknown glossary sources", () => {
     expect(() =>
       resolveOptions(

@@ -183,7 +183,7 @@ Astro's types so the CLI can run without Astro on the import path.
 
 Sequenced steps:
 
-1. Load glossaries (`packages/astro/src/glossary/`).
+1. Load glossaries (`packages/astro/src/glossary/`). A `bundle` source makes one request and splits it per locale.
 2. Walk sources (`packages/astro/src/source/walk.ts`) — respects `include` / `exclude`.
 3. Bulk pre-list R2 once per (prefix × locale) — populates an
    in-memory existence predicate (see [#bulk-prelist](#bulk-prelist)).

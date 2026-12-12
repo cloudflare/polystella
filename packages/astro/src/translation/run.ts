@@ -291,6 +291,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     config: resolved,
     projectRoot: pathToFileURL(rootDir + path.sep),
     signal,
+    logger,
   });
   const glossaryHashByLocale = new Map<string, string>();
   for (const locale of resolved.locales) {

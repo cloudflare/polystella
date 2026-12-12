@@ -135,6 +135,20 @@ describe("resolveCatalogConfig", () => {
     ).toMatchObject({ r2: { bucket: "glossaries", key: "{locale}.yaml" } });
   });
 
+  it("accepts a glossary bundle with headers and rejects unknown bundle keys", () => {
+    const bundle = { url: "https://example.com/blog.json", headers: { "CF-Access-Client-Id": "id" } };
+    expect(resolveCatalogConfig({ glossary: { bundle } }, i18n).glossary).toEqual({ bundle });
+    expect(() => resolveCatalogConfig({ glossary: { bundle: { url: "https://example.com/blog.json", token: "x" } } }, i18n)).toThrow(
+      /glossary.bundle/,
+    );
+    expect(() =>
+      resolveCatalogConfig({ glossary: { bundle: { url: "https://example.com/blog.json", headers: { a: "" } } } }, i18n),
+    ).toThrow(/glossary.bundle.headers.a/);
+    expect(() => resolveCatalogConfig({ glossary: { bundle, http: { url: "https://example.com/{locale}.yaml" } } }, i18n)).toThrow(
+      /exactly one/,
+    );
+  });
+
   it("requires exactly one glossary source", () => {
     expect(() =>
       resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", http: { url: "https://example.com/{locale}.yaml" } } }, i18n),

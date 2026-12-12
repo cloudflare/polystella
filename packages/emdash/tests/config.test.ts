@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { loadGlossaryDefaults, type LoadGlossaryDefaultsOptions } from "../src/config.js";
 
@@ -14,6 +14,20 @@ describe("loadGlossaryDefaults", () => {
     });
 
     expect(glossaries["pt-BR"]?.preferredTranslations.edge).toBe("borda");
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("loads a glossary bundle; terms show as JSON since there is no YAML text", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ site: "blog", release: 1, locales: { "pt-BR": { doNotTranslate: ["Workers"] } } }));
+    vi.stubGlobal("fetch", fetchImpl);
+    vi.spyOn(console, "info").mockImplementation(() => {});
+
+    const glossaries = await loadGlossaryDefaults({ locales: ["pt-BR"], bundle: { url: "https://example.com/blog.json" } });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(glossaries["pt-BR"]?.doNotTranslate).toEqual(["Workers"]);
+    expect(glossaries["pt-BR"]).not.toHaveProperty("source");
   });
 
   it("rejects multiple sources at runtime", async () => {

@@ -176,9 +176,10 @@ glossaryDefaults: await loadGlossaryDefaults({
 }),
 ```
 
-The helper also accepts the same `http` and `r2` source forms as the
-Astro integration. Remote sources do not require `projectRoot`. It
-keeps each file's text as `source`, so the admin's code-defined
+The helper also accepts the same `http`, `r2`, and `bundle` source forms
+as the Astro integration. Remote sources do not require `projectRoot`. It
+keeps each YAML file's text as `source` (a bundle has none, so the admin
+shows its terms as JSON), so the admin's code-defined
 glossary page can show it as written; `source` is never sent to the
 model. The text is stored in the plugin options, so the deployed
 Worker carries each glossary file twice (parsed and as text); only the

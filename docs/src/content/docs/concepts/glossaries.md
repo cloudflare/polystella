@@ -74,6 +74,58 @@ http: {
 Remote missing files and authentication failures stop the build instead
 of silently translating without terminology constraints.
 
+## One bundle for every locale
+
+Use `glossary.bundle` when a central service serves every locale in one
+JSON document. PolyStella fetches it once per run with the same rules as
+`http`: HTTPS only, optional `headers`, one retry on 429 or 5xx, and no
+redirects.
+
+```js
+export default {
+  glossary: {
+    bundle: {
+      url: "https://constellation.example.com/glossaries/blog@12.json",
+      headers: {
+        "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID,
+        "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET,
+      },
+    },
+  },
+};
+```
+
+The bundle maps each locale to a glossary with the same fields as the
+YAML files below:
+
+```json
+{
+  "site": "blog",
+  "release": 12,
+  "locales": {
+    "de-DE": {
+      "version": "3",
+      "doNotTranslate": ["Workers"],
+      "preferredTranslations": { "data center": "Rechenzentrum" }
+    }
+  }
+}
+```
+
+- `locales` is required. `site` and `release` are optional and only
+  appear in the build log (`glossary bundle blog@12 from …`). Other
+  top-level keys are ignored.
+- A configured locale missing from `locales` logs a warning and is
+  translated without a glossary.
+- Every entry under `locales` is validated, so an invalid entry fails
+  the build even for a locale the site doesn't translate.
+- The bundle may be up to 8 MiB.
+- The bundle replaces local glossary files. Use `overridesDir` or
+  `prompt.context` for site-local control.
+
+`GlossaryBundle` and `parseGlossaryBundle` are exported from
+`@cloudflare/polystella-core` for services that produce bundles.
+
 ## R2 glossaries
 
 Private R2 buckets use S3-compatible read credentials:
@@ -98,7 +150,7 @@ are required for S3 Signature V4 requests. The Cloudflare API token value
 itself cannot replace this credential pair.
 
 The glossary source is mutually exclusive: configure one of `file`,
-`inline`, `http`, or `r2`. Source URLs, object keys, and credentials
+`inline`, `http`, `r2`, or `bundle`. Source URLs, object keys, and credentials
 are not part of the translation cache key; only the validated glossary
 content is hashed.
 

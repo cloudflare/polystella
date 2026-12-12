@@ -3,6 +3,7 @@ import {
   buildPrompt,
   EMPTY_GLOSSARY,
   packGroupsIntoBatches,
+  parseGlossaryBundle,
   parseResponse,
   translateBatch,
   type Segment,
@@ -21,6 +22,12 @@ describe("core in workerd", () => {
 
     expect(translate("greeting", { name: "Diogo" })).toBe("Ola, Diogo");
     expect(extractTokens("Ola, {{name}}")).toEqual(new Set(["name"]));
+  });
+
+  it("parses a glossary bundle without nodejs_compat", () => {
+    const bundle = parseGlossaryBundle({ site: "blog", release: 12, locales: { "de-DE": { doNotTranslate: ["Workers"] } } }, "test");
+
+    expect(bundle).toEqual({ site: "blog", release: 12, locales: { "de-DE": { ...EMPTY_GLOSSARY, doNotTranslate: ["Workers"] } } });
   });
 
   it("formats ICU plurals and numbers without nodejs_compat", () => {

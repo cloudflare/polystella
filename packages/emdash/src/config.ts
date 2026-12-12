@@ -34,5 +34,6 @@ export async function loadGlossaryDefaults(options: LoadGlossaryDefaultsOptions)
 function nonFileSource(options: Exclude<LoadGlossaryDefaultsOptions, { file: string }>): Exclude<CatalogGlossaryConfig, { file: string }> {
   if (options.inline !== undefined) return { inline: options.inline };
   if (options.http !== undefined) return { http: options.http };
+  if (options.bundle !== undefined) return { bundle: options.bundle };
   return { r2: options.r2 };
 }

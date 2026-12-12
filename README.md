@@ -44,7 +44,7 @@ still enable it.
 
 - **Build-time translation.** Translates `.md`, `.mdx`, `.json`, `.yaml`, and `.toml` content into additional locales during `astro build`. Visitors get static bytes; no runtime AI calls.
 - **R2-cached.** Translations are content-addressed by source bytes + glossary + model. Unchanged pages cost zero on rebuild. Translations are never committed to the repo.
-- **Glossary control.** Per-locale YAML files pin do-not-translate terms, preferred translations, and free-form translator notes.
+- **Glossary control.** Per-locale YAML files, or one JSON bundle for every locale, pin do-not-translate terms, preferred translations, and free-form translator notes.
 - **Hand-translation overrides.** Drop a file at `i18n/overrides/{locale}/<mirrored-path>` and it wins over AI output verbatim.
 - **Locale-prefixed routing.** Ships its own route shims that locale-prefix pages via injected dynamic routes.
 - **UI-string maintenance.** Per-locale JSON files for chrome text, with build-time drift detection and a CLI for sync + AI-fill.
