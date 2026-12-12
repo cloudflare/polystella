@@ -3,6 +3,7 @@ import { MdxPlaceholderError } from "@cloudflare/polystella-core/adapters";
 import {
   translateSegments,
   type Glossary,
+  type GlossaryPluralRules,
   type Logger,
   type Segment,
   type TranslateBatchAttemptEvent,
@@ -47,6 +48,8 @@ export interface TranslateOrLoadOptions {
   maxPromptTokens?: number | undefined;
   /** See `GlossaryMatchOptions`. Not in the cache key, like `documentContext`. */
   matchInflections?: boolean | undefined;
+  /** See `GlossaryMatchOptions`. Not in the cache key, like `documentContext`. */
+  pluralRules?: GlossaryPluralRules | undefined;
   /** Surfaces oversize-section warnings from the batcher. */
   logger?: Logger;
   /** Forward-slash path; threads through to the oversize warning. */
@@ -158,6 +161,7 @@ export async function translateOrLoadFromCache(opts: TranslateOrLoadOptions): Pr
     inputTokenBudget,
     maxPromptTokens,
     matchInflections,
+    pluralRules,
     logger,
     sourcePath,
     apply,
@@ -245,6 +249,7 @@ export async function translateOrLoadFromCache(opts: TranslateOrLoadOptions): Pr
         ...(inputTokenBudget !== undefined ? { inputTokenBudget } : {}),
         ...(maxPromptTokens !== undefined ? { maxPromptTokens } : {}),
         ...(matchInflections !== undefined ? { matchInflections } : {}),
+        ...(pluralRules !== undefined ? { pluralRules } : {}),
         ...(logger !== undefined ? { logger } : {}),
         ...(sourcePath !== undefined ? { sourcePath } : {}),
         glossary,

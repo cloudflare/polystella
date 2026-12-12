@@ -202,6 +202,50 @@ describe("translateUiStringsForLocale", () => {
     expect(result.batchCount).toBe(1);
   });
 
+  it.each([
+    ["en-US", true],
+    ["de-DE", false],
+  ])("sends a plural-only glossary term to the prompt for a %s source: %s", async (sourceLocale, sent) => {
+    const systems: string[] = [];
+    const translator: Translator = {
+      modelId: "stub/ui",
+      translate: async (system) => {
+        systems.push(system);
+        return markerResponse([[0, "Trad"]]);
+      },
+    };
+    await translateUiStringsForLocale({
+      translator,
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { policy: "politique" } },
+      sourceDict: { a: "Our policies" },
+      localeDict: { a: "" },
+      sourceLocale,
+      targetLocale: "fr-FR",
+    });
+    expect(systems[0]?.includes("- policy -> politique") ?? false).toBe(sent);
+  });
+
+  it("lets pluralRules replace the built-in English rule on the catalog path", async () => {
+    const systems: string[] = [];
+    const translator: Translator = {
+      modelId: "stub/ui",
+      translate: async (system) => {
+        systems.push(system);
+        return markerResponse([[0, "Trad"]]);
+      },
+    };
+    await translateUiStringsForLocale({
+      translator,
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { policy: "politique" } },
+      sourceDict: { a: "Our policies" },
+      localeDict: { a: "" },
+      sourceLocale: "en-US",
+      targetLocale: "fr-FR",
+      pluralRules: { en: [["", "s"]] },
+    });
+    expect(systems[0]).not.toContain("- policy -> politique");
+  });
+
   it("splits UI strings into multiple provider requests", async () => {
     const translator = makeStubTranslator([
       markerResponse([

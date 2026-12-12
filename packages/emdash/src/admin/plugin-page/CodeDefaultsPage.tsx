@@ -305,6 +305,7 @@ function GlossaryOverview({ glossary }: { glossary: Glossary }): ReactNode {
                 <span>
                   {typeof translation === "string" ? translation : translation.translation}
                   {typeof translation !== "string" && translation.matchCase === true ? <span style={mutedStyle}> · match case</span> : null}
+                  {typeof translation !== "string" && translation.plurals === false ? <span style={mutedStyle}> · no plurals</span> : null}
                 </span>
               </div>
             ))}
@@ -394,6 +395,7 @@ function DoNotTranslateCard({ terms }: { terms: Glossary["doNotTranslate"] }): R
             <Badge key={index} variant="outline">
               {termText(entry)}
               {typeof entry !== "string" && entry.matchCase === true ? <span style={mutedStyle}> · match case</span> : null}
+              {typeof entry !== "string" && entry.plurals === true ? <span style={mutedStyle}> · plurals</span> : null}
             </Badge>
           ))}
           {shown.length < matches.length ? (

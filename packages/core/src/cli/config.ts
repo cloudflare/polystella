@@ -7,8 +7,10 @@ import { compileIgnoreKeys, type IgnoreKey } from "../catalog/flatten.js";
 import { assertLocaleTags, parseLocaleTags, type LocaleTags } from "../catalog/locale-tags.js";
 import { DEFAULT_MESSAGE_SYNTAX, type MessageSyntax } from "../catalog/message.js";
 import {
+  glossaryPluralRulesProblem,
   modelPriceProblem,
   type DoNotTranslateEntry,
+  type GlossaryPluralRules,
   type ModelChoice,
   type ModelChoiceSpec,
   type ModelPrice,
@@ -82,6 +84,8 @@ export type CatalogGlossaryConfig = (
 ) & {
   /** Let any letters follow a term when deciding whether a batch uses it. See `GlossaryMatchOptions`. */
   matchInflections?: boolean | undefined;
+  /** Plural rules by language, replacing the built-in rule for each language listed. See `GlossaryMatchOptions`. */
+  pluralRules?: GlossaryPluralRules | undefined;
 };
 
 export interface CatalogResolvedConfig {
@@ -333,11 +337,18 @@ function parseModelChoice(value: unknown, label: string, allowChoices: boolean):
 
 function parseGlossaryConfig(value: unknown): CatalogGlossaryConfig {
   const glossary = requireRecord(value, "glossary");
-  rejectUnknownKeys(glossary, ["file", "inline", "http", "r2", "bundle", "matchInflections"], "glossary");
+  rejectUnknownKeys(glossary, ["file", "inline", "http", "r2", "bundle", "matchInflections", "pluralRules"], "glossary");
   const source = parseGlossarySource(glossary);
-  if (glossary.matchInflections === undefined) return source;
-  if (typeof glossary.matchInflections !== "boolean") throw configurationError("glossary.matchInflections", "must be a boolean");
-  return { ...source, matchInflections: glossary.matchInflections };
+  if (glossary.matchInflections !== undefined && typeof glossary.matchInflections !== "boolean") {
+    throw configurationError("glossary.matchInflections", "must be a boolean");
+  }
+  const pluralRulesProblem = glossary.pluralRules === undefined ? undefined : glossaryPluralRulesProblem(glossary.pluralRules);
+  if (pluralRulesProblem !== undefined) throw configurationError("glossary.pluralRules", pluralRulesProblem);
+  return {
+    ...source,
+    ...(glossary.matchInflections === undefined ? {} : { matchInflections: glossary.matchInflections }),
+    ...(glossary.pluralRules === undefined ? {} : { pluralRules: glossary.pluralRules as GlossaryPluralRules }),
+  };
 }
 
 function parseGlossarySource(glossary: Record<string, unknown>): CatalogGlossaryConfig {

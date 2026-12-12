@@ -50,8 +50,11 @@ per configured locale and do not require `projectRoot`.
 
 Each translation request carries only the glossary terms its text uses, plus
 the style rules and notes, so code-defined glossaries can be large (up to
-1,000,000 characters per locale). `glossaryMatchInflections: true` lets any
-letters follow a term, so `Worker` also matches "Workers".
+1,000,000 characters per locale). On an English source, preferred
+translations also match their plurals (`policy` matches "policies");
+`glossaryPluralRules` adds rules for other source languages.
+`glossaryMatchInflections: true` lets any letters follow a term, so `Access`
+also matches "Accessibility".
 
 Keep `polystellaEmdashAstro()` after `emdash()`. It binds `Astro.locals.t` and
 `Astro.locals.lhref`, overlays enabled EmDash overrides, and falls back to the

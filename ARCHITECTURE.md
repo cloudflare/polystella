@@ -592,10 +592,21 @@ source term appears in the batch's segments or document context:
 case-insensitive (exact case for entries with `matchCase: true`),
 whitespace-collapsed, starting and ending at a word
 boundary (a term edge that isn't a letter or digit, like `.NET`, is its
-own boundary). `matchInflections` drops the end boundary so `Worker`
-matches "Workers"; it's a config option, not part of `Glossary`, so
-`hashGlossary` ignores it. A style rule with `when: { terms }` is sent
-only when one of its terms matches (same matcher, case-insensitive);
+own boundary). An entry with `plurals` on also matches its plural
+forms: the source language (`Intl.Locale(sourceLocale).language`) picks
+`[ending, replacement]` pairs from `DEFAULT_GLOSSARY_PLURAL_RULES`
+(built-in `en`: `s`, `es`, `y`→`ies`) merged with the `pluralRules`
+option, which replaces a language's rule. Terms ending in a digit or
+symbol (`R2`, `C++`) get no plural forms; a language with no rule
+matches exactly. `plurals` defaults on for `preferredTranslations` and
+off for `doNotTranslate` (`GLOSSARY_ENTRY_FLAG_DEFAULTS`), so product
+names stay exact unless tagged. The prompt tells the model to inflect
+preferred renderings to fit the sentence. `matchInflections` drops the
+end boundary altogether (`Access` matches "Accessibility"), mainly for
+inflected non-English sources. `matchInflections` and `pluralRules` are
+config options, not part of `Glossary`, so `hashGlossary` ignores them.
+A style rule with `when: { terms }` is sent
+only when one of its terms matches (same matcher, case-insensitive, no plurals);
 `when: { pattern }` tests a JS regex against the raw batch text, and the
 loader rejects invalid patterns. Rules without `when`, and notes, are
 always sent. `GlossaryStats` counts sent terms and rules for debug
@@ -604,7 +615,8 @@ match. The cache key still hashes the whole glossary (**Invariant 1**
 untouched); like `documentContext`, the per-batch selection is not in
 the key, so existing cache entries stay valid. `hashGlossary` adds
 `when` and object-form entries only when present, so a glossary without
-them keeps its earlier hash.
+them keeps its earlier hash; an entry flag equal to its list's default is
+dropped, so `{ translation: "x", plurals: true }` hashes like `"x"`.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document

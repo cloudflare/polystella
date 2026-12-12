@@ -218,9 +218,11 @@ describe("resolveOptions — option-surface", () => {
 
   it("accepts a glossary bundle and rejects mixing it with another source", () => {
     const bundle = { url: "https://example.com/blog.json", headers: { "CF-Access-Client-Secret": "secret" } };
-    expect(resolveOptions({ glossary: { bundle, matchInflections: true } }, HAPPY_I18N).glossary).toEqual({
+    const pluralRules = { es: [["", "s"]] } as Record<string, [string, string][]>;
+    expect(resolveOptions({ glossary: { bundle, matchInflections: true, pluralRules } }, HAPPY_I18N).glossary).toEqual({
       bundle,
       matchInflections: true,
+      pluralRules,
     });
     expect(() =>
       resolveOptions({ glossary: { bundle, http: { url: "https://example.com/{locale}.yaml" } } } as Record<string, unknown>, HAPPY_I18N),
@@ -240,11 +242,42 @@ describe("resolveOptions — option-surface", () => {
     expect(() => resolveOptions({ glossary: { file: "./{locale}.yaml", http: undefined } }, HAPPY_I18N)).not.toThrow();
   });
 
-  it("accepts glossary.matchInflections and provider.maxPromptTokens", () => {
-    expect(resolveOptions({ glossary: { file: "./{locale}.yaml", matchInflections: true } }, HAPPY_I18N).glossary).toEqual({
+  it("accepts a plurals flag on inline glossary entries and rejects a non-boolean one", () => {
+    const inline = (entry: unknown) => ({ glossary: { inline: { "pt-BR": { doNotTranslate: [entry] } } } });
+    const entry = { term: "Tunnel", plurals: true };
+    expect(resolveOptions(inline(entry), HAPPY_I18N).glossary).toEqual(inline(entry).glossary);
+    expect(() => resolveOptions(inline({ term: "Tunnel", plurals: "yes" }) as Record<string, unknown>, HAPPY_I18N)).toThrowError(
+      /glossary/,
+    );
+    expect(() =>
+      resolveOptions(
+        { glossary: { inline: { "pt-BR": { preferredTranslations: { policy: { translation: "politique", plurals: 1 } } } } } } as Record<
+          string,
+          unknown
+        >,
+        HAPPY_I18N,
+      ),
+    ).toThrowError(/glossary/);
+  });
+
+  it("accepts glossary.matchInflections, glossary.pluralRules and provider.maxPromptTokens", () => {
+    const pluralRules = {
+      es: [
+        ["", "s"],
+        ["z", "ces"],
+      ],
+    } as Record<string, [string, string][]>;
+    expect(resolveOptions({ glossary: { file: "./{locale}.yaml", matchInflections: true, pluralRules } }, HAPPY_I18N).glossary).toEqual({
       file: "./{locale}.yaml",
       matchInflections: true,
+      pluralRules,
     });
+    expect(() => resolveOptions({ glossary: { file: "./{locale}.yaml", pluralRules: { "es-MX": [] } } }, HAPPY_I18N)).toThrowError(
+      /glossary/,
+    );
+    expect(() => resolveOptions({ glossary: { file: "./{locale}.yaml", pluralRules: { es: [["z", ""]] } } }, HAPPY_I18N)).toThrowError(
+      /glossary/,
+    );
     const provider = { kind: "anthropic", apiKey: "sk-ant-test", model: "claude-3-5-haiku-latest", maxPromptTokens: 12000 } as const;
     expect(resolveOptions({ provider }, HAPPY_I18N).provider).toMatchObject({ maxPromptTokens: 12000 });
     expect(() => resolveOptions({ provider: { ...provider, maxPromptTokens: 0 } }, HAPPY_I18N)).toThrowError(/maxPromptTokens/);

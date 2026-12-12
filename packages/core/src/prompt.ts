@@ -62,6 +62,9 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (preferred.length > 0) {
     systemLines.push("");
     systemLines.push("PREFERRED TRANSLATIONS (use these renderings, case-insensitive, when the source term appears):");
+    systemLines.push(
+      "Inflect each rendering (plural, grammatical case, gender) to fit the sentence; a source term's plural takes the rendering's plural.",
+    );
     for (const [source, target] of preferred) {
       // The heading says case-insensitive, so flag the entries that aren't.
       systemLines.push(`- ${source} -> ${preferredTranslationText(target)}${entryFlag(target, "matchCase") ? " (match case)" : ""}`);

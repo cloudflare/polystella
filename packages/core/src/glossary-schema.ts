@@ -1,5 +1,6 @@
 import {
   doNotTranslateTerm,
+  GLOSSARY_ENTRY_FLAG_DEFAULTS,
   GLOSSARY_ENTRY_FLAGS,
   type DoNotTranslateEntry,
   type Glossary,
@@ -193,8 +194,8 @@ function parseTermEntry(
 }
 
 /**
- * The one canonical form of a term entry, used by both loading and hashing: the plain string when no flag is on,
- * otherwise the text plus only the flags that are on, in `GLOSSARY_ENTRY_FLAGS` order. Keeps old hashes stable.
+ * The one canonical form of a term entry, used by both loading and hashing: the plain string when every flag has its
+ * list's default, otherwise the text plus only the flags that differ, in `GLOSSARY_ENTRY_FLAGS` order. Keeps old hashes stable.
  */
 export function canonicalTermEntry(textKey: "term", text: string, flags: GlossaryEntryFlags): DoNotTranslateEntry;
 export function canonicalTermEntry(textKey: "translation", text: string, flags: GlossaryEntryFlags): PreferredTranslation;
@@ -203,10 +204,14 @@ export function canonicalTermEntry(
   text: string,
   flags: GlossaryEntryFlags,
 ): DoNotTranslateEntry | PreferredTranslation {
-  const on: GlossaryEntryFlags = {};
-  for (const flag of GLOSSARY_ENTRY_FLAGS) if (flags[flag] === true) on[flag] = true;
-  if (Object.keys(on).length === 0) return text;
-  return textKey === "term" ? { term: text, ...on } : { translation: text, ...on };
+  const changed: GlossaryEntryFlags = {};
+  for (const flag of GLOSSARY_ENTRY_FLAGS) {
+    const fallback = GLOSSARY_ENTRY_FLAG_DEFAULTS[textKey][flag];
+    const value = flags[flag] ?? fallback;
+    if (value !== fallback) changed[flag] = value;
+  }
+  if (Object.keys(changed).length === 0) return text;
+  return textKey === "term" ? { term: text, ...changed } : { translation: text, ...changed };
 }
 
 export function entryFlags(entry: DoNotTranslateEntry | PreferredTranslation): GlossaryEntryFlags {
