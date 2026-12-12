@@ -1,0 +1,140 @@
+import type { Entity } from "../changes.js";
+import { ALL_LOCALES, type ListKind, SHARED, type Scope, type SendMode, rulePattern } from "../model.js";
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const fail = (message: string): never => {
+  throw new HttpError(400, message);
+};
+
+type Fields = Record<string, unknown>;
+
+export const object = (value: unknown, at: string): Fields =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : fail(`${at} must be an object`);
+
+export const string = (value: unknown, at: string, max = 50_000): string =>
+  typeof value === "string" && value.length <= max ? value : fail(`${at} must be a string of at most ${max} characters`);
+
+const boolean = (value: unknown, at: string): boolean => (typeof value === "boolean" ? value : fail(`${at} must be true or false`));
+
+const strings = (value: unknown, at: string): string[] =>
+  Array.isArray(value) && value.length <= 1000
+    ? value.map((v, i) => string(v, `${at}[${i}]`, 500))
+    : fail(`${at} must be a list of at most 1000 strings`);
+
+const nonEmpty = (value: unknown, at: string, max: number): string => {
+  const s = string(value, at, max);
+  return s.trim() === "" ? fail(`${at} can't be empty`) : s;
+};
+
+const optional = (value: unknown, at: string): string | undefined => (value === undefined || value === "" ? undefined : string(value, at));
+
+export const ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+export const id = (value: unknown, at: string): string => {
+  const s = string(value, at, 100);
+  return ID.test(s) ? s : fail(`${at} may only contain letters, digits, - and _`);
+};
+
+const LOCALE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
+
+/** Canonical casing, so de-de and de-DE are the same layer. Null when `s` isn't a locale tag. */
+export function canonicalLocale(s: string): string | null {
+  try {
+    return (s.length <= 35 && LOCALE.test(s) && Intl.getCanonicalLocales(s)[0]) || null;
+  } catch {
+    return null;
+  }
+}
+
+export const locale = (value: unknown, at: string): string =>
+  canonicalLocale(string(value, at, 35)) ?? fail(`${at} must be a locale tag like de-DE`);
+
+export function scope(value: unknown, at: string): Scope {
+  const v = object(value, at);
+  const site = v.site === SHARED ? SHARED : id(v.site, `${at}.site`);
+  const loc = v.locale === ALL_LOCALES ? ALL_LOCALES : locale(v.locale, `${at}.locale`);
+  return { site, locale: loc };
+}
+
+const SEND_MODES: SendMode[] = ["always", "contains", "matches"];
+const LISTS: ListKind[] = ["rules", "dnt", "terms"];
+
+/** Validates an entity from a request and rebuilds it with a fixed key order, so equal entities serialize equally. */
+export function parseEntity(value: unknown): Entity {
+  const e = object(value, "entity");
+  const v = object(e.value, "entity.value");
+  switch (e.kind) {
+    case "rule": {
+      const send = SEND_MODES.find((m) => m === v.send) ?? fail(`rule.send must be one of ${SEND_MODES.join(", ")}`);
+      const rule = {
+        id: id(v.id, "rule.id"),
+        ruleId: id(v.ruleId, "rule.ruleId"),
+        scope: scope(v.scope, "rule.scope"),
+        category: string(v.category, "rule.category", 200),
+        instruction: string(v.instruction, "rule.instruction"),
+        send,
+        terms: strings(v.terms, "rule.terms"),
+        pattern: string(v.pattern, "rule.pattern", 1000),
+        review: optional(v.review, "rule.review"),
+      };
+      if (send === "contains" && rule.terms.length === 0) fail("A rule sent when the text contains terms needs at least one term");
+      if (send === "matches" && !rulePattern(rule.pattern)) fail(`rule.pattern is not a valid regular expression: ${rule.pattern}`);
+      return { kind: "rule", value: rule };
+    }
+    case "dnt":
+      return {
+        kind: "dnt",
+        value: {
+          id: id(v.id, "dnt.id"),
+          scope: scope(v.scope, "dnt.scope"),
+          term: nonEmpty(v.term, "dnt.term", 500),
+          matchCase: boolean(v.matchCase, "dnt.matchCase"),
+          action: v.action === "remove" ? "remove" : v.action === "add" ? "add" : fail("dnt.action must be add or remove"),
+        },
+      };
+    case "term": {
+      const termScope = scope(v.scope, "term.scope");
+      if (termScope.locale === ALL_LOCALES) fail("A term needs a locale");
+      return {
+        kind: "term",
+        value: {
+          id: id(v.id, "term.id"),
+          scope: termScope,
+          source: nonEmpty(v.source, "term.source", 500),
+          translation: string(v.translation, "term.translation", 500),
+          matchCase: boolean(v.matchCase, "term.matchCase"),
+          warning: optional(v.warning, "term.warning"),
+        },
+      };
+    }
+    case "readme":
+      return { kind: "readme", value: { scope: scope(v.scope, "readme.scope"), body: string(v.body, "readme.body", 100_000) } };
+    case "site": {
+      const useShared = object(v.useShared, "site.useShared");
+      const siteId = id(v.id, "site.id");
+      if (siteId === SHARED) fail(`"${SHARED}" is reserved for the shared layers`);
+      return {
+        kind: "site",
+        value: {
+          id: siteId,
+          name: string(v.name, "site.name", 200),
+          locales: [...new Set(strings(v.locales, "site.locales").map((l, i) => locale(l, `site.locales[${i}]`)))],
+          useShared: Object.fromEntries(LISTS.map((list) => [list, boolean(useShared[list], `site.useShared.${list}`)])) as Record<
+            ListKind,
+            boolean
+          >,
+        },
+      };
+    }
+    default:
+      return fail("entity.kind must be rule, dnt, term, readme or site");
+  }
+}

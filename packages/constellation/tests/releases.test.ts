@@ -1,0 +1,218 @@
+import { parseGlossaryBundle } from "@cloudflare/polystella-core";
+import { describe, expect, it } from "vitest";
+
+import {
+  type Change,
+  type Entity,
+  type Release,
+  applyChanges,
+  buildBundle,
+  entityRef,
+  entityScope,
+  localeVersion,
+  nextReleases,
+  planReleases,
+} from "../src/index.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, site, term, workspace } from "./fixtures.js";
+
+const change = (before: Entity | null, after: Entity | null): Change => {
+  const subject = after ?? before;
+  if (!subject) throw new Error("change needs an entity");
+  return { id: entityRef(subject), ref: entityRef(subject), scope: entityScope(subject), before, after, by: "inger", at: "" };
+};
+
+const publish = (before: ReturnType<typeof workspace>, changes: Change[]) => planReleases(before, applyChanges(before, changes), changes);
+
+describe("planReleases", () => {
+  it("sends a global change to every site and locale", () => {
+    const plans = publish(workspace(), [change(null, { kind: "rule", value: rule("r", "r", GLOBAL, "x") })]);
+    expect(plans).toEqual([
+      { site: "blog", locales: ["de-DE", "ja-JP"] },
+      { site: "www", locales: ["de-DE"] },
+    ]);
+  });
+
+  it("skips sites that switched the list off and locales a site override hides", () => {
+    const base = workspace({
+      sites: { blog: site("blog", ["de-DE"]), www: site("www", ["de-DE"], { useShared: { rules: true, dnt: false, terms: true } }) },
+      dnt: [dnt("b1", BLOG_DE, "Workers", { action: "remove" })],
+    });
+    expect(publish(base, [change(null, { kind: "dnt", value: dnt("g1", GLOBAL, "Workers") })])).toEqual([]);
+  });
+
+  it("releases README-only changes without moving any language", () => {
+    const plans = publish(workspace(), [change(null, { kind: "readme", value: { scope: SHARED_DE, body: "Hi" } })]);
+    expect(plans).toEqual([
+      { site: "blog", locales: [] },
+      { site: "www", locales: [] },
+    ]);
+  });
+
+  it("counts a locale the site just added", () => {
+    const before = workspace({ sites: { blog: site("blog", ["de-DE"]) } });
+    const plans = publish(before, [
+      change({ kind: "site", value: site("blog", ["de-DE"]) }, { kind: "site", value: site("blog", ["de-DE", "ja-JP"]) }),
+    ]);
+    expect(plans).toEqual([{ site: "blog", locales: ["ja-JP"] }]);
+  });
+});
+
+describe("versions and bundles", () => {
+  const releases: Release[] = [
+    { site: "blog", number: 1, locales: ["de-DE", "ja-JP"], note: "Initial import", by: "inger", at: "" },
+    { site: "blog", number: 2, locales: [], note: "README", by: "inger", at: "" },
+    { site: "blog", number: 3, locales: ["de-DE"], note: "", by: "roberta", at: "" },
+    { site: "www", number: 1, locales: ["de-DE"], note: "", by: "inger", at: "" },
+  ];
+
+  it("counts each language's own releases per site", () => {
+    expect(localeVersion(releases, "blog", "de-DE")).toBe(2);
+    expect(localeVersion(releases, "blog", "ja-JP")).toBe(1);
+    expect(localeVersion(releases, "blog", "de-DE", 2)).toBe(1);
+    expect(nextReleases(releases, [{ site: "blog", locales: ["ja-JP"] }], { note: "n", by: "b", at: "t" })[0]?.number).toBe(4);
+  });
+
+  it("builds one bundle with every site locale", () => {
+    const ws = workspace({
+      rules: [
+        rule("r1", "voice", GLOBAL, "Be friendly."),
+        rule("r2", "plans", BLOG, "Keep plan names.", { send: "contains", terms: ["Pro"] }),
+        rule("r3", "numbers", SHARED_DE, "Decimal comma.", { send: "matches", pattern: "\\d" }),
+      ],
+      dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "API", { matchCase: true }), dnt("d3", GLOBAL, "data center")],
+      terms: [term("t1", SHARED_DE, "data center", "Rechenzentrum")],
+    });
+    const bundle = buildBundle(ws, releases, "blog", 3);
+    expect(Object.keys(bundle.locales)).toEqual(["de-DE", "ja-JP"]);
+    expect(bundle.locales["de-DE"]).toEqual({
+      version: "2",
+      doNotTranslate: ["Workers", { term: "API", matchCase: true }],
+      preferredTranslations: { "data center": "Rechenzentrum" },
+      styleRules: [
+        { category: "voice", instruction: "Be friendly." },
+        { category: "plans", instruction: "Keep plan names.", when: { terms: ["Pro"] } },
+        { category: "numbers", instruction: "Decimal comma.", when: { pattern: "\\d" } },
+      ],
+    });
+    expect(bundle.locales["ja-JP"]?.version).toBe("1");
+    expect(bundle.locales["ja-JP"]?.doNotTranslate).toContain("data center");
+
+    // PolyStella sites load this exact shape, so it must pass their parser unchanged.
+    const parsed = parseGlossaryBundle(JSON.parse(JSON.stringify(bundle)), "bundle");
+    expect(parsed.site).toBe("blog");
+    expect(parsed.release).toBe(3);
+    const { doNotTranslate = [], ...rest } = bundle.locales["de-DE"] ?? {};
+    // The parser sorts Do not translate entries; nothing else changes.
+    expect(parsed.locales["de-DE"]).toEqual({ ...rest, notes: "", doNotTranslate: expect.arrayContaining(doNotTranslate) });
+    expect(parsed.locales["de-DE"]?.doNotTranslate).toHaveLength(doNotTranslate.length);
+  });
+});
+
+describe("planReleases edge cases", () => {
+  const SHARED_JA = { site: "shared", locale: "ja-JP" };
+  const meta = { note: "", by: "inger", at: "" };
+  const ruleEntity = (r: ReturnType<typeof rule>): Entity => ({ kind: "rule", value: r });
+
+  it("releases nothing for a site whose override hides an edit", () => {
+    const voice = rule("g", "voice", GLOBAL, "Be friendly.");
+    const before = workspace({ rules: [voice, rule("b", "voice", BLOG, "Be casual.")] });
+    const plans = publish(before, [change(ruleEntity(voice), ruleEntity({ ...voice, instruction: "Be warm." }))]);
+    expect(plans).toEqual([{ site: "www", locales: ["de-DE"] }]);
+  });
+
+  it("hides a Do not translate entry behind terminology only in the locales that have the term", () => {
+    const before = workspace({ terms: [term("t", SHARED_DE, "workers", "Worker")] });
+    const plans = publish(before, [change(null, { kind: "dnt", value: dnt("d", GLOBAL, "Workers") })]);
+    expect(plans).toEqual([{ site: "blog", locales: ["ja-JP"] }]);
+  });
+
+  it("sends a shared-locale change only to sites that use that locale", () => {
+    const added = (scope: typeof SHARED_DE) =>
+      publish(workspace(), [change(null, { kind: "term", value: term("t", scope, "edge", "Rand") })]);
+    expect(added(SHARED_DE)).toEqual([
+      { site: "blog", locales: ["de-DE"] },
+      { site: "www", locales: ["de-DE"] },
+    ]);
+    expect(added(SHARED_JA)).toEqual([{ site: "blog", locales: ["ja-JP"] }]);
+    expect(added({ site: "shared", locale: "fr-FR" })).toEqual([]);
+    expect(added(BLOG_DE)).toEqual([{ site: "blog", locales: ["de-DE"] }]);
+  });
+
+  it("moves every locale of a site when it turns a shared list off, and none when the list was empty", () => {
+    const blog = site("blog", ["de-DE", "ja-JP"]);
+    const off = (list: "rules" | "dnt") => ({ ...blog, useShared: { ...blog.useShared, [list]: false } });
+    const switchOff = (ws: ReturnType<typeof workspace>, list: "rules" | "dnt") =>
+      publish(ws, [change({ kind: "site", value: blog }, { kind: "site", value: off(list) })]);
+
+    const before = workspace({ dnt: [dnt("d", GLOBAL, "Workers")] });
+    const plans = switchOff(before, "dnt");
+    expect(plans).toEqual([{ site: "blog", locales: ["de-DE", "ja-JP"] }]);
+    expect(switchOff(before, "rules")).toEqual([]);
+
+    const first = nextReleases([], [{ site: "blog", locales: ["de-DE", "ja-JP"] }], meta);
+    const second = nextReleases(first, plans, meta);
+    const all = [...first, ...second];
+    expect(["de-DE", "ja-JP"].map((l) => localeVersion(all, "blog", l))).toEqual([2, 2]);
+  });
+
+  it("treats a reordered rule or Do not translate list as a change, but not reordered terminology", () => {
+    const a = rule("a", "a", GLOBAL, "A");
+    const b = rule("b", "b", GLOBAL, "B");
+    const before = workspace({ rules: [a, b], dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "Pages")] });
+    const everywhere = [
+      { site: "blog", locales: ["de-DE", "ja-JP"] },
+      { site: "www", locales: ["de-DE"] },
+    ];
+    expect(planReleases(before, { ...before, rules: [b, a] }, [])).toEqual(everywhere);
+    expect(planReleases(before, { ...before, dnt: [...before.dnt].reverse() }, [])).toEqual(everywhere);
+
+    const terms = [term("t1", SHARED_DE, "a", "x"), term("t2", SHARED_DE, "b", "y")];
+    const withTerms = workspace({ terms });
+    expect(planReleases(withTerms, { ...withTerms, terms: [...terms].reverse() }, [])).toEqual([]);
+  });
+
+  it("gives a brand-new site every locale, even when nothing is inherited, and a site without locales nothing", () => {
+    const before = workspace();
+    const docs = site("docs", ["de-DE", "fr-FR"]);
+    expect(publish(before, [change(null, { kind: "site", value: docs })])).toEqual([{ site: "docs", locales: ["de-DE", "fr-FR"] }]);
+    expect(publish(before, [change(null, { kind: "site", value: site("empty", []) })])).toEqual([]);
+  });
+
+  it("releases nothing for a site that was deleted", () => {
+    const before = workspace();
+    expect(publish(before, [change({ kind: "site", value: site("www", ["de-DE"]) }, null)])).toEqual([]);
+  });
+
+  it("only releases READMEs to sites that use the README's locale or site", () => {
+    const readme = (scope: typeof BLOG_DE): Entity => ({ kind: "readme", value: { scope, body: "Hi" } });
+    expect(publish(workspace(), [change(null, readme({ site: "shared", locale: "ja-JP" }))])).toEqual([{ site: "blog", locales: [] }]);
+    expect(publish(workspace(), [change(null, readme({ site: "www", locale: "ja-JP" }))])).toEqual([]);
+    expect(publish(workspace(), [change(null, readme(BLOG))])).toEqual([{ site: "blog", locales: [] }]);
+    const existing = workspace({ readmes: [{ scope: BLOG_DE, body: "Hi" }] });
+    expect(publish(existing, [change(readme(BLOG_DE), null)])).toEqual([{ site: "blog", locales: [] }]);
+  });
+
+  it("combines a README change with a glossary change in one plan", () => {
+    const changes = [
+      change(null, { kind: "readme", value: { scope: BLOG, body: "Hi" } }),
+      change(null, { kind: "term", value: term("t", BLOG_DE, "edge", "Rand") }),
+    ];
+    expect(publish(workspace(), changes)).toEqual([{ site: "blog", locales: ["de-DE"] }]);
+  });
+});
+
+describe("localeVersion edge cases", () => {
+  const releases: Release[] = [
+    { site: "blog", number: 1, locales: ["de-DE"], note: "", by: "", at: "" },
+    { site: "www", number: 1, locales: ["de-DE"], note: "", by: "", at: "" },
+    { site: "blog", number: 2, locales: ["de-DE"], note: "", by: "", at: "" },
+  ];
+
+  it("is 0 for an unknown site, an unused locale or release 0, and ignores other sites", () => {
+    expect(localeVersion(releases, "nope", "de-DE")).toBe(0);
+    expect(localeVersion(releases, "blog", "ja-JP")).toBe(0);
+    expect(localeVersion(releases, "blog", "de-DE", 0)).toBe(0);
+    expect(localeVersion(releases, "www", "de-DE")).toBe(1);
+    expect(localeVersion(releases, "blog", "de-DE", 1)).toBe(1);
+  });
+});

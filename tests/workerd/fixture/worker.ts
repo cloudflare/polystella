@@ -3,9 +3,16 @@ import { buildPrompt, EMPTY_GLOSSARY } from "@cloudflare/polystella-core";
 import { buildTranslateFn } from "@cloudflare/polystella-core/catalog";
 import { extractTokens } from "@cloudflare/polystella-core/catalog/translate";
 import { createWorkersAIBindingTranslator } from "@cloudflare/polystella-core/providers";
+import { access, d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
+import { createConstellation } from "@cloudflare/polystella-constellation/server";
+
+interface Env {
+  DB: Parameters<typeof d1>[0];
+  SNAPSHOTS: Parameters<typeof r2>[0];
+}
 
 export default {
-  async fetch(): Promise<Response> {
+  async fetch(_request: Request, env: Env): Promise<Response> {
     const prompt = buildPrompt({
       segments: [{ id: "title", text: "Hello" }],
       glossary: EMPTY_GLOSSARY,
@@ -21,12 +28,21 @@ export default {
       run: async () => "Ola",
     });
 
+    const constellation = createConstellation({
+      db: d1(env.DB),
+      snapshots: r2(env.SNAPSHOTS),
+      identity: access({ teamDomain: "example.cloudflareaccess.com", audience: "test" }),
+      admins: [],
+    });
+    const signedOut = await constellation.fetch(new Request("https://example.test/api/state"));
+
     return Response.json({
       prompt: prompt.userPrompt.includes("@@title@@"),
       catalog: buildTranslateFn({ greeting: "Ola, {{name}}" })("greeting", { name: "Diogo" }),
       tokens: [...extractTokens("Ola, {{name}}")],
       title: (JSON.parse(output) as { entry: { title: string } }).entry.title,
       translation: await translator.translate("system", "user"),
+      constellation: signedOut.status,
     });
   },
 };

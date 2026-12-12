@@ -1,0 +1,148 @@
+import {
+  ALL_LOCALES,
+  type Change,
+  type DntEntry,
+  type Entity,
+  type PublishGrant,
+  type Rule,
+  SHARED,
+  type Scope,
+  type Site,
+  type Term,
+  type Workspace,
+  layersFor,
+  sameScope,
+  termsOverlap,
+} from "../../src/index.js";
+
+type Sites = Record<string, Site>;
+
+export const siteName = (sites: Sites, id: string): string => sites[id]?.name ?? id;
+
+export function scopeLabel(s: Scope, sites: Sites): string {
+  if (s.site === SHARED) return s.locale === ALL_LOCALES ? "Global" : `Shared · ${s.locale}`;
+  return `${siteName(sites, s.site)} · ${s.locale === ALL_LOCALES ? "all locales" : s.locale}`;
+}
+
+export function grantLabel(g: PublishGrant, sites: Sites): string {
+  if (g.site === "*" && g.locale === "*") return "Everything";
+  if (g.site === "*") return `All sites · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
+  if (g.locale === "*") return g.site === SHARED ? "Shared, every locale" : `${siteName(sites, g.site)}, every locale`;
+  return scopeLabel(g, sites);
+}
+
+const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
+
+export function languageName(tag: string): string {
+  try {
+    return languageNames.of(tag) ?? tag;
+  } catch {
+    return tag;
+  }
+}
+
+/** Today's events show the time, older ones the date. */
+export function formatTime(iso: string, now = new Date()): string {
+  const at = new Date(iso);
+  return at.toDateString() === now.toDateString()
+    ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : at.toLocaleDateString([], { day: "numeric", month: "short", year: at.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+export interface DiffLine {
+  sign: "+" | "-";
+  text: string;
+}
+
+export function describeRule(r: Rule): string {
+  const when =
+    r.send === "contains"
+      ? ` (when text contains ${r.terms.join(", ")})`
+      : r.send === "matches"
+        ? ` (when text matches /${r.pattern}/)`
+        : "";
+  return `[${r.category}] ${r.instruction}${when}`;
+}
+
+export function readmeFile(s: Scope): string {
+  const base = s.locale === ALL_LOCALES ? "README.md" : `README.${s.locale}.md`;
+  return s.site === SHARED ? base : `sites/${s.site}/${base}`;
+}
+
+const caseText = (e: DntEntry): string => `${e.term} (${e.matchCase ? "match case" : "any case"})`;
+const termText = (t: Term): string => `${t.source} → ${t.translation}${t.matchCase ? " (match case)" : ""}`;
+const onOff = (on: boolean): string => (on ? "on" : "off");
+
+function linesOf(e: Entity): string[] {
+  if (e.kind === "rule") return [describeRule(e.value)];
+  if (e.kind === "dnt") return [e.value.action === "remove" ? `“${e.value.term}” is translated here` : caseText(e.value)];
+  if (e.kind === "term") return [termText(e.value)];
+  if (e.kind === "readme") return e.value.body.split("\n");
+  const s = e.value;
+  return [
+    `Name: ${s.name}`,
+    `Locales: ${s.locales.join(", ") || "none"}`,
+    `Shared rules: ${onOff(s.useShared.rules)}`,
+    `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
+    `Shared Terminology: ${onOff(s.useShared.terms)}`,
+  ];
+}
+
+const titleOf = (e: Entity): string =>
+  e.kind === "rule"
+    ? e.value.category
+    : e.kind === "dnt"
+      ? e.value.term
+      : e.kind === "term"
+        ? e.value.source
+        : e.kind === "readme"
+          ? readmeFile(e.value.scope)
+          : e.value.name;
+
+const NOUN: Record<Entity["kind"], string> = { rule: "rule", dnt: "term", term: "term", readme: "README", site: "site" };
+
+/** True when a lower layer has the same rule or term, so the new entity overrides it. */
+function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
+  if (e.kind !== "rule" && e.kind !== "term") return false;
+  const lower = layersFor(e.value.scope).slice(1);
+  const inLower = (scope: Scope) => lower.some((l) => sameScope(l, scope));
+  if (e.kind === "rule") return ws.rules.some((r) => r.ruleId === e.value.ruleId && inLower(r.scope));
+  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, t.matchCase, e.value.source, e.value.matchCase));
+}
+
+/** Lines only `before` has, then lines only `after` has. Good enough to show what an edit changed. */
+function lineDiff(before: string[], after: string[]): DiffLine[] {
+  return [
+    ...before.filter((l) => !after.includes(l)).map((text): DiffLine => ({ sign: "-", text })),
+    ...after.filter((l) => !before.includes(l)).map((text): DiffLine => ({ sign: "+", text })),
+  ];
+}
+
+export interface ChangeSummary {
+  kind: string;
+  title: string;
+  diff: DiffLine[];
+}
+
+/** How a pending change reads in lists. `ws` is the draft view, used to spot overrides. */
+export function describeChange(change: Change, ws: Workspace): ChangeSummary {
+  const subject = change.after ?? change.before;
+  if (!subject) return { kind: "Change", title: change.ref, diff: [] };
+  const diff = lineDiff(change.before ? linesOf(change.before) : [], change.after ? linesOf(change.after) : []);
+  // A removal takes an inherited term off Do not translate, so the term gets translated on this layer.
+  if (subject.kind === "dnt" && subject.value.action === "remove") {
+    return change.after
+      ? { kind: change.before ? "Edited removal" : "New removal", title: `Translate “${subject.value.term}” here`, diff }
+      : { kind: "Removed removal", title: `Keep “${subject.value.term}” untranslated again`, diff };
+  }
+  if (subject.kind === "site" && change.before && change.after) return { kind: "Site setting", title: subject.value.name, diff };
+  const noun = NOUN[subject.kind];
+  const kind = !change.before
+    ? overridesLowerLayer(subject, ws)
+      ? "New override"
+      : `New ${noun}`
+    : change.after
+      ? `Edited ${noun}`
+      : `Removed ${noun}`;
+  return { kind, title: titleOf(subject), diff };
+}

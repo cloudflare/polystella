@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import type { Change } from "../../src/index.js";
+import type { ConstellationState } from "../../src/server/index.js";
+import { GLOBAL, rule, workspace } from "../../tests/fixtures.js";
+import { type DraftItem, createSync } from "./sync";
+
+const draftOf = (id: string): Change => ({
+  id,
+  ref: `rule:${id}`,
+  scope: GLOBAL,
+  before: null,
+  after: { kind: "rule", value: rule(id, id, GLOBAL, id) },
+  by: "inger@example.com",
+  at: "",
+});
+
+const state = (...drafts: string[]): ConstellationState => ({
+  me: { email: "inger@example.com", name: "Inger", grants: [], admin: true },
+  workspace: workspace(),
+  drafts: drafts.map(draftOf),
+  releases: [],
+  people: [],
+  delivery: [],
+  requests: [],
+  events: [],
+  formats: [],
+});
+
+const saveRule = (id: string): DraftItem[] => [{ after: { kind: "rule", value: rule(id, id, GLOBAL, id) } }];
+const ok = (s: ConstellationState) => new Response(JSON.stringify(s));
+const failure = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A fetch whose requests stay open until the test answers them, oldest first. */
+function stubServer() {
+  const calls: string[] = [];
+  const open: ((answer: Response | Error) => void)[] = [];
+  const fetch = (path: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${path}`);
+    return new Promise<Response>((resolve, reject) => open.push((a) => (a instanceof Error ? reject(a) : resolve(a))));
+  };
+  const answer = async (a: Response | Error) => {
+    await flush();
+    const settle = open.shift();
+    if (!settle) throw new Error("No request is open");
+    settle(a);
+    await flush();
+  };
+  return { calls, fetch, answer };
+}
+
+async function setup() {
+  const server = stubServer();
+  const shown: ConstellationState[] = [];
+  const errors: string[] = [];
+  const sync = createSync({ fetch: server.fetch, show: (s) => shown.push(s), fail: (m) => errors.push(m) });
+  const loaded = sync.load();
+  await server.answer(ok(state()));
+  await loaded;
+  const shownDrafts = () => shown.at(-1)?.drafts.map((d) => d.ref);
+  return { server, sync, errors, shownDrafts };
+}
+
+describe("sync", () => {
+  it("sends one request at a time, in order, and keeps later edits on screen while earlier answers land", async () => {
+    const { server, sync, shownDrafts } = await setup();
+    const first = sync.write("/api/drafts", {}, saveRule("a"));
+    const second = sync.write("/api/drafts", {}, saveRule("b"));
+    await flush();
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts"]);
+    expect(shownDrafts()).toEqual(["rule:a", "rule:b"]);
+    await server.answer(ok(state("a")));
+    expect(server.calls).toHaveLength(3);
+    expect(shownDrafts()).toEqual(["rule:a", "rule:b"]);
+    await server.answer(ok(state("a", "b")));
+    expect(await first).toMatchObject({ drafts: [{ ref: "rule:a" }] });
+    expect(await second).toMatchObject({ drafts: [{ ref: "rule:a" }, { ref: "rule:b" }] });
+    expect(shownDrafts()).toEqual(["rule:a", "rule:b"]);
+  });
+
+  it("puts back the drafts from before a failed save, even when the reload after it fails too", async () => {
+    const { server, sync, errors, shownDrafts } = await setup();
+    const saved = sync.write("/api/drafts", {}, saveRule("a"));
+    expect(shownDrafts()).toEqual(["rule:a"]);
+    await server.answer(failure(400, "rule.category is too long"));
+    expect(await saved).toBeNull();
+    expect(shownDrafts()).toEqual([]);
+    await server.answer(new TypeError("Failed to fetch"));
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "GET /api/state"]);
+    expect(shownDrafts()).toEqual([]);
+    expect(errors).toEqual(["rule.category is too long"]);
+  });
+
+  it("holds a newer save until the reload after a failure answers, so the reload's older state can't replace it", async () => {
+    const { server, sync, shownDrafts } = await setup();
+    const failed = sync.write("/api/drafts", {}, saveRule("a"));
+    await server.answer(failure(409, "Someone else published at the same time"));
+    await failed;
+    const next = sync.write("/api/drafts", {}, saveRule("b"));
+    await flush();
+    expect(server.calls.at(-1)).toBe("GET /api/state");
+    await server.answer(ok(state()));
+    expect(shownDrafts()).toEqual(["rule:b"]);
+    await server.answer(ok(state("b")));
+    await next;
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "GET /api/state", "POST /api/drafts"]);
+    expect(shownDrafts()).toEqual(["rule:b"]);
+  });
+
+  it("keeps a queued edit on screen when the edit before it fails", async () => {
+    const { server, sync, errors, shownDrafts } = await setup();
+    const first = sync.write("/api/drafts", {}, saveRule("a"));
+    const second = sync.write("/api/drafts", {}, saveRule("b"));
+    expect(shownDrafts()).toEqual(["rule:a", "rule:b"]);
+    await server.answer(failure(400, "rule.category is too long"));
+    expect(await first).toBeNull();
+    expect(shownDrafts()).toEqual(["rule:b"]);
+    await server.answer(ok(state("b")));
+    expect(await second).toMatchObject({ drafts: [{ ref: "rule:b" }] });
+    await server.answer(ok(state("b")));
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "POST /api/drafts", "GET /api/state"]);
+    expect(shownDrafts()).toEqual(["rule:b"]);
+    expect(errors).toEqual(["rule.category is too long"]);
+    expect(sync.pending()).toBe(false);
+  });
+
+  it("shares one reload between calls made while it waits in line", async () => {
+    const { server, sync } = await setup();
+    const save = sync.write("/api/drafts", {}, saveRule("a"));
+    const reloads = [sync.load(), sync.load()];
+    await server.answer(ok(state("a")));
+    await save;
+    await server.answer(ok(state("a")));
+    expect(await Promise.all(reloads)).toEqual([true, true]);
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "GET /api/state"]);
+  });
+});

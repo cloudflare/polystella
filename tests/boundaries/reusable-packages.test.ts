@@ -6,7 +6,9 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const ROOT = process.cwd();
-const PACKAGE_NAMES = ["core"] as const;
+/** Each package's Node-only directory, exempt from the portability rules. */
+const NODE_ONLY_ROOTS = { core: "src/cli", constellation: "src/node" } as const;
+const PACKAGE_NAMES = Object.keys(NODE_ONLY_ROOTS) as (keyof typeof NODE_ONLY_ROOTS)[];
 const NODE_BUILTINS = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const FORBIDDEN_PACKAGES = new Set(["astro", "react", "react-dom", "satteri", "dotenv", "std-env", "wrangler"]);
 
@@ -18,7 +20,7 @@ interface ModuleReference {
 describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
   it("has only portable, declared source imports", async () => {
     const packageRoot = join(ROOT, "packages", packageName);
-    const cliRoot = join(packageRoot, "src", "cli");
+    const cliRoot = join(packageRoot, NODE_ONLY_ROOTS[packageName]);
     const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8")) as {
       name: string;
       dependencies?: Record<string, string>;
