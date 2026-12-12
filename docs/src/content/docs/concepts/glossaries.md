@@ -122,6 +122,9 @@ YAML files below:
 - The bundle may be up to 8 MiB.
 - The bundle replaces local glossary files. Use `overridesDir` or
   `prompt.context` for site-local control.
+- Entries can carry `matchCase` and `plurals` flags, but
+  [plural rules](#plurals) and `matchInflections` stay in the site
+  config, next to `bundle`.
 
 `GlossaryBundle` and `parseGlossaryBundle` are exported from
 `@cloudflare/polystella-core` for services that produce bundles.
@@ -248,6 +251,7 @@ styleRules:
 
 - `terms` matches like glossary terms: case-insensitive, whole words, so
   `Pro` doesn't match "Product" (unless `glossary.matchInflections` is on).
+  Plurals don't count: `Pro` doesn't match "Pros".
 - `pattern` is a JavaScript regular expression without flags, so it is
   case-sensitive and `\p{…}` isn't supported. It is tested against the
   batch's segments and document context joined by newlines, so `^` and
@@ -274,3 +278,66 @@ preferredTranslations:
 is the same as the plain string. Adding `when` or
 `matchCase` changes the glossary hash; glossaries without them keep the
 hash they had before these fields existed.
+
+## Plurals
+
+When the source language is English, a preferred translation also
+matches the term's plural, and the model is told to inflect the
+rendering to fit the sentence:
+
+| Term          | Also matches                       | Doesn't match         |
+| :------------ | :--------------------------------- | :-------------------- |
+| `Worker`      | Workers, Worker's                  | Workforce, Workerless |
+| `address`     | addresses                          | addressed             |
+| `policy`      | policies                           | policyholder          |
+| `data center` | data centers                       | data-centered         |
+| `R2`, `C++`   | nothing: ends in a digit or symbol | R2s                   |
+
+`doNotTranslate` terms stay exact by default, because product names are
+often ordinary words too ("Workers" the product, "workers" the people).
+Turn plurals on or off per entry with `plurals`:
+
+```yaml
+doNotTranslate:
+  - { term: Tunnel, matchCase: true, plurals: true } # also "Tunnels"
+
+preferredTranslations:
+  Pro: { translation: Pro, plurals: false } # not "Pros"
+```
+
+A `plurals` value equal to its list's default (on for
+`preferredTranslations`, off for `doNotTranslate`) is the same as leaving
+it out and keeps the glossary hash; any other value changes it.
+
+The English rule adds `s` or `es`, or swaps a final `y` for `ies`, on the
+last word. Irregular plurals (`index`/`indices`, `child`/`children`)
+and changes inside a word need a second entry.
+
+Other source languages match exactly until you give them a rule, as
+`[ending, replacement]` pairs in the site config:
+
+```js
+glossary: {
+  file: "./i18n/glossary/{locale}.yaml",
+  pluralRules: {
+    es: [["", "s"], ["", "es"], ["z", "ces"]], // casa→casas, ciudad→ciudades, luz→luces
+    fr: [["", "s"], ["", "x"], ["al", "aux"]], // chat→chats, bateau→bateaux, journal→journaux
+  },
+}
+```
+
+`["z", "ces"]` means a term ending in `z` also matches with `ces` in its
+place; an empty ending adds to the end. Endings are lowercase and match
+any capitalisation of the term. Keys are language codes (`es`,
+not `es-MX`), matched against the source locale's language. A language
+you list replaces its built-in rule: `en: [["", "s"]]` keeps only `s`,
+and `en: []` turns English plurals off. The EmDash plugin takes the same
+value as `glossaryPluralRules`. Plural rules and `matchInflections` are
+site config, not glossary content, so changing them doesn't change the
+cache key: pages already in the cache keep their translations until
+their source changes (or you bump the glossary's `version`).
+
+For inflected source languages, where endings change for more than
+plurals (German "des Rechenzentrums"), `glossary.matchInflections: true`
+lets any letters follow a term instead. It is looser: `Pro` then matches
+"Product".

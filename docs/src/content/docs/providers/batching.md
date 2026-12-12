@@ -63,8 +63,12 @@ but not "Accessibility", and `API` doesn't match "rapid". Entries with
 `matchCase: true` need the exact capitalisation. Notes and style rules
 without `when` are always sent; a rule with `when` is sent only when its
 condition matches the batch (see [Glossaries](/concepts/glossaries/#conditional-style-rules)).
-Set `glossary.matchInflections: true` to let any letters follow a term
-(`Worker` then matches "Workers").
+On an English source, preferred translations also match their plurals
+(`policy` matches "policies"); see [Plurals](/concepts/glossaries/#plurals)
+for the rule, the per-entry `plurals` flag and `glossary.pluralRules`
+for other languages. Set `glossary.matchInflections: true` to let any
+letters follow a term (`Access` then matches "Accessibility"), mainly for
+non-English sources.
 
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the
 instructions, matched terms, style rules, notes, document context and
@@ -72,7 +76,7 @@ segments. A batch over it is split until it fits. A single segment that is
 still over it fails with "prompt for segment … is about N tokens, over
 maxPromptTokens"; shorten the style rules or notes, or raise the ceiling.
 
-Neither setting changes the cache key.
+None of these settings changes the cache key.
 
 ## Cache implications
 

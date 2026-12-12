@@ -250,6 +250,7 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
         maxRetries: resolved.maxRetries,
         inputTokenBudget: provider.batchInputTokenBudget,
         ...(resolved.glossary?.matchInflections === undefined ? {} : { matchInflections: resolved.glossary.matchInflections }),
+        ...(resolved.glossary?.pluralRules === undefined ? {} : { pluralRules: resolved.glossary.pluralRules }),
         messageSyntax: catalog.messageSyntax,
         retryMinTimeoutMs: 250,
         retryFactor: 2,

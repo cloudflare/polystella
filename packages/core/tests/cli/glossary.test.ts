@@ -66,6 +66,38 @@ describe("validateGlossary match case and rule conditions", () => {
   ])("rejects an invalid match-case entry: %j", (raw, error) => {
     expect(() => validateGlossary(raw, "test")).toThrow(error);
   });
+
+  it("keeps a plurals flag only where it differs from its list's default, and hashes defaults like plain strings", () => {
+    const glossary = validateGlossary(
+      {
+        doNotTranslate: [
+          { term: "Tunnel", plurals: true },
+          { term: "R2", plurals: false },
+        ],
+        preferredTranslations: { Pro: { translation: "Pro", plurals: false }, policy: { translation: "politique", plurals: true } },
+      },
+      "test",
+    );
+    expect(glossary.doNotTranslate).toEqual(["R2", { term: "Tunnel", plurals: true }]);
+    expect(glossary.preferredTranslations).toEqual({ Pro: { translation: "Pro", plurals: false }, policy: "politique" });
+    expect(hashGlossary(validateGlossary({ doNotTranslate: ["R2"], preferredTranslations: { policy: "politique" } }, "test"))).toBe(
+      hashGlossary({ ...glossary, doNotTranslate: ["R2"], preferredTranslations: { policy: { translation: "politique", plurals: true } } }),
+    );
+    expect(hashGlossary(glossary)).not.toBe(hashGlossary({ ...glossary, preferredTranslations: { Pro: "Pro", policy: "politique" } }));
+    const plain = validateGlossary({ doNotTranslate: ["R2"], preferredTranslations: { policy: "politique", edge: "bord" } }, "test");
+    const explicit = validateGlossary(
+      {
+        doNotTranslate: [{ term: "R2", plurals: false, matchCase: false }],
+        preferredTranslations: { policy: { translation: "politique", plurals: true }, edge: { translation: "bord", matchCase: false } },
+      },
+      "test",
+    );
+    expect(explicit).toEqual(plain);
+    expect(hashGlossary(explicit)).toBe(hashGlossary(plain));
+    expect(() => validateGlossary({ doNotTranslate: [{ term: "API", plurals: "yes" }] }, "test")).toThrow(
+      /doNotTranslate\.0\.plurals: Expected boolean/,
+    );
+  });
 });
 
 describe("external glossaries", () => {

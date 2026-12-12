@@ -1,8 +1,10 @@
 import {
   GLOSSARY_ENTRY_FLAGS,
+  glossaryPluralRulesProblem,
   modelPriceProblem,
   resolveModelId,
   type Glossary,
+  type GlossaryPluralRules,
   type ModelChoice,
   type ModelChoiceSpec,
   type ModelPrice,
@@ -86,8 +88,13 @@ export interface PolystellaEmdashOptions {
     prices?: Readonly<Record<string, ModelPrice>> | undefined;
   };
   glossaryDefaults?: Readonly<Record<string, GlossaryDefault>> | undefined;
-  /** Let any letters follow a glossary term when deciding whether a batch uses it, so `Worker` matches "Workers". Default false. */
+  /**
+   * Let any letters follow a glossary term when deciding whether a batch uses it, so `Access` matches "Accessibility".
+   * Mainly for non-English sources, whose words change endings. Default false.
+   */
   glossaryMatchInflections?: boolean | undefined;
+  /** Plural rules by source language, as `[ending, replacement]` pairs; each language listed replaces its built-in rule. */
+  glossaryPluralRules?: GlossaryPluralRules | undefined;
   rules?: readonly string[] | undefined;
   /**
    * Text paths translated inside custom Portable Text blocks, by block `_type`. `a.b` follows objects, `a[]` walks a list,
@@ -119,6 +126,7 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
       "models",
       "glossaryDefaults",
       "glossaryMatchInflections",
+      "glossaryPluralRules",
       "rules",
       "blockFields",
       "localeTags",
@@ -223,6 +231,10 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
   if (options.glossaryMatchInflections !== undefined && typeof options.glossaryMatchInflections !== "boolean") {
     fail("options.glossaryMatchInflections must be a boolean");
   }
+  if (options.glossaryPluralRules !== undefined) {
+    const problem = glossaryPluralRulesProblem(options.glossaryPluralRules);
+    if (problem !== undefined) fail(`options.glossaryPluralRules: ${problem}`);
+  }
 
   if (options.rules !== undefined) readStringArray(options.rules, "options.rules", true);
 
@@ -309,6 +321,7 @@ export function serializeOptions(options: PolystellaEmdashOptions): SerializedPo
           ),
         }),
     ...(options.glossaryMatchInflections === undefined ? {} : { glossaryMatchInflections: options.glossaryMatchInflections }),
+    ...(options.glossaryPluralRules === undefined ? {} : { glossaryPluralRules: structuredClone(options.glossaryPluralRules) }),
     ...(options.rules === undefined ? {} : { rules: [...options.rules] }),
     ...(options.blockFields === undefined
       ? {}

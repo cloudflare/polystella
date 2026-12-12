@@ -16,7 +16,7 @@ import path from "node:path";
 
 import type { Loader } from "astro/loaders";
 import { parsePath, readAtPath, writeAtPath, type PathSegment } from "@cloudflare/polystella-core/adapters";
-import { EMPTY_GLOSSARY, type Glossary, type Segment, type Translator } from "@cloudflare/polystella-core";
+import { EMPTY_GLOSSARY, type Glossary, type GlossaryPluralRules, type Segment, type Translator } from "@cloudflare/polystella-core";
 import { resolveLocaleTag, type LocaleTags } from "@cloudflare/polystella-core/catalog";
 
 import type { CapturedEntry, PolystellaCustomLoaderMarker } from "../content/custom-loader.js";
@@ -55,6 +55,10 @@ export interface PolystellaRuntimeBridge {
   polystellaVersion: string;
   /** Prompt context, if configured. */
   context?: string;
+  /** See `GlossaryMatchOptions`. */
+  matchInflections?: boolean | undefined;
+  /** See `GlossaryMatchOptions`. */
+  pluralRules?: GlossaryPluralRules | undefined;
   /** Resolved R2 prefix; undefined when no R2 configured. */
   r2Prefix?: string;
   /** When `true`, skips R2 PUT (preview-branch behaviour). */
@@ -274,6 +278,8 @@ async function translateEntry(input: TranslateEntryInput): Promise<TranslateEntr
     sourceLocale: resolveLocaleTag(bridge.defaultLocale, bridge.localeTags),
     targetLanguageTag: resolveLocaleTag(locale, bridge.localeTags),
     ...(bridge.context !== undefined ? { context: bridge.context } : {}),
+    ...(bridge.matchInflections !== undefined ? { matchInflections: bridge.matchInflections } : {}),
+    ...(bridge.pluralRules !== undefined ? { pluralRules: bridge.pluralRules } : {}),
     metadata,
     events,
     readOnly: bridge.r2ReadOnly,

@@ -170,12 +170,23 @@ const matchInflectionsSchema = z
   .boolean()
   .optional()
   .describe(
-    'Let any letters follow a glossary term when deciding whether a batch uses it, so "Worker" also matches "Workers". Default false: the term must end at a word boundary.',
+    'Let any letters follow a glossary term when deciding whether a batch uses it, so "Access" also matches "Accessibility". Mainly for non-English sources, whose words change endings (German "Rechenzentrums"). Default false: the term must end at a word boundary or at one of its plural forms.',
+  );
+
+const pluralRulesSchema = z
+  .record(
+    z.string().regex(/^[a-z]{2,3}$/, 'must be a lowercase language code such as "en" or "es"'),
+    z.array(z.tuple([z.string().refine((ending) => ending === ending.toLowerCase(), "must be lowercase"), z.string().min(1)])),
+  )
+  .optional()
+  .describe(
+    'Plural rules by source language, as [ending, replacement] pairs: `{ es: [["", "s"], ["", "es"], ["z", "ces"]] }`. Each language listed replaces its built-in rule; English is built in as `[["", "s"], ["", "es"], ["y", "ies"]]`, and `en: []` turns it off.',
   );
 
 // `satisfies` fails to compile when core adds a flag this schema doesn't list yet.
 const glossaryEntryFlagsShape = {
   matchCase: z.boolean().optional(),
+  plurals: z.boolean().optional(),
 } satisfies Record<(typeof GLOSSARY_ENTRY_FLAGS)[number], z.ZodOptional<z.ZodBoolean>>;
 
 const glossaryFileSchema = z
@@ -191,6 +202,7 @@ const glossaryFileSchema = z
     r2: z.never().optional(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
+    pluralRules: pluralRulesSchema,
   })
   .strict();
 
@@ -212,6 +224,7 @@ const glossaryInlineSchema = z
     r2: z.never().optional(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
+    pluralRules: pluralRulesSchema,
   })
   .strict();
 
@@ -228,6 +241,7 @@ const glossaryHttpSchema = z
     r2: z.never().optional(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
+    pluralRules: pluralRulesSchema,
   })
   .strict();
 
@@ -248,6 +262,7 @@ const glossaryR2Schema = z
       .strict(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
+    pluralRules: pluralRulesSchema,
   })
   .strict();
 
@@ -272,6 +287,7 @@ const glossaryBundleSchema = z
       })
       .strict(),
     matchInflections: matchInflectionsSchema,
+    pluralRules: pluralRulesSchema,
   })
   .strict();
 

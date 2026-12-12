@@ -2,6 +2,7 @@ import {
   emptyTokenUsage,
   translateSegments,
   type Glossary,
+  type GlossaryPluralRules,
   type ModelPrice,
   type Segment,
   type Translator,
@@ -438,6 +439,7 @@ export function createPluginRoutes(
                 translator: settings.translator,
                 glossary: settings.glossary,
                 matchInflections: settings.matchInflections,
+                pluralRules: settings.pluralRules,
                 sourceLocale: localeTag(options, options.catalogs.defaultLocale),
                 targetLocale: localeTag(options, targetLocale),
                 ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),
@@ -587,6 +589,7 @@ export function createPluginRoutes(
             translator: settings.translator,
             glossary: settings.glossary,
             matchInflections: settings.matchInflections,
+            pluralRules: settings.pluralRules,
             sourceLocale: localeTag(options, options.catalogs.defaultLocale),
             targetLocale: localeTag(options, locale),
             maxRetries: 2,
@@ -771,6 +774,7 @@ export function createPluginRoutes(
             segments: [segment],
             glossary: settings.glossary,
             matchInflections: settings.matchInflections,
+            pluralRules: settings.pluralRules,
             sourceLocale: localeTag(options, options.catalogs.defaultLocale),
             targetLocale: localeTag(options, targetLocale),
             ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),
@@ -1173,6 +1177,7 @@ export function createPluginRoutes(
             translator: settings.translator,
             glossary: settings.glossary,
             matchInflections: settings.matchInflections,
+            pluralRules: settings.pluralRules,
             sourceLocale: localeTag(options, options.catalogs.defaultLocale),
             targetLocale: localeTag(options, message.locale),
             ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),
@@ -1914,6 +1919,7 @@ async function translationSettings(
   translator: Translator;
   glossary: Glossary;
   matchInflections: boolean;
+  pluralRules: GlossaryPluralRules | undefined;
   debugEnabled: boolean;
   maxTokens: number;
   promptInstruction?: string | undefined;
@@ -1957,6 +1963,7 @@ async function translationSettings(
     requestInput: workersAIRequestParams(translatorParams(options, model, locale, thinking)) ?? null,
     glossary,
     matchInflections: options.glossaryMatchInflections === true,
+    pluralRules: options.glossaryPluralRules,
     debugEnabled: storedSettings.debugEnabled,
     maxTokens,
     price,

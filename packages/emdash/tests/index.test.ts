@@ -203,8 +203,12 @@ describe("polystellaEmdash", () => {
 
     it("accepts when conditions and matchCase entries, and keeps them through serialization", () => {
       const glossaryDefaults = withGlossary({
-        doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }, { term: "D1", matchCase: false }, { term: "KV" }],
-        preferredTranslations: { edge: "bord", Pro: { translation: "Pro", matchCase: true }, cache: { translation: "cache" } },
+        doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }, { term: "D1", matchCase: false }, { term: "KV", plurals: true }],
+        preferredTranslations: {
+          edge: "bord",
+          Pro: { translation: "Pro", matchCase: true, plurals: false },
+          cache: { translation: "cache" },
+        },
         styleRules: [
           { category: "a", instruction: "A.", when: { terms: ["Pro", "Free"] } },
           { category: "b", instruction: "B.", when: { pattern: "\\d+" } },
@@ -230,20 +234,33 @@ describe("polystellaEmdash", () => {
         withGlossary({ preferredTranslations: { edge: { translation: "bord", matchCase: 1 } } }),
         "matchCase must be a boolean",
       ],
+      ["plurals as a string", withGlossary({ doNotTranslate: [{ term: "R2", plurals: "true" }] }), "plurals must be a boolean"],
+      [
+        "plurals as a number on a translation",
+        withGlossary({ preferredTranslations: { edge: { translation: "bord", plurals: 1 } } }),
+        "plurals must be a boolean",
+      ],
       ["an unknown term key", withGlossary({ doNotTranslate: [{ term: "R2", note: "x" }] }), "note"],
     ])("rejects %s", (_name, options, message) => {
       expect(() => validatePolystellaEmdashOptions(options)).toThrow(message);
     });
   });
 
-  it("validates model params and timeouts, and keeps them and glossaryMatchInflections through serialization", () => {
+  it("validates model params and timeouts, and keeps them and the glossary match options through serialization", () => {
     const base = validOptions();
     const params = { "model-a": { enable_thinking: false } };
+    const glossaryPluralRules = {
+      es: [
+        ["", "s"],
+        ["z", "ces"],
+      ],
+    } as const;
     const options: PolystellaEmdashOptions = {
       ...base,
       provider: { kind: "workers-ai-binding", binding: "AI", timeoutMs: 120_000 },
       models: { ...base.models, params },
       glossaryMatchInflections: true,
+      glossaryPluralRules,
     };
     const runtimeOptions = polystellaEmdash(options).options;
     if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
@@ -251,7 +268,11 @@ describe("polystellaEmdash", () => {
       provider: { timeoutMs: 120_000 },
       models: { params },
       glossaryMatchInflections: true,
+      glossaryPluralRules,
     });
+    expect(() => validatePolystellaEmdashOptions({ ...options, glossaryPluralRules: { es: [["z"]] } })).toThrow(
+      "options.glossaryPluralRules: es[0] must be [ending, replacement]",
+    );
 
     expect(() => validatePolystellaEmdashOptions({ ...options, models: { ...base.models, params: { "model-c": {} } } })).toThrow(
       "options.models.params.model-c must exist in options.models.allowed",

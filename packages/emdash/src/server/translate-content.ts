@@ -1,6 +1,7 @@
 import {
   translateSegments,
   type Glossary,
+  type GlossaryPluralRules,
   type Segment,
   type TranslateBatchAttemptEvent,
   type Translator,
@@ -152,6 +153,7 @@ export interface ContentTranslateOptions {
   translator: Translator;
   glossary: Glossary;
   matchInflections?: boolean | undefined;
+  pluralRules?: GlossaryPluralRules | undefined;
   sourceLocale: string;
   targetLocale: string;
   promptInstruction?: string | undefined;
@@ -282,6 +284,7 @@ export async function translateContentPart(
     groups,
     glossary: options.glossary,
     matchInflections: options.matchInflections,
+    pluralRules: options.pluralRules,
     sourceLocale: options.sourceLocale,
     targetLocale: options.targetLocale,
     concurrency: BATCH_CONCURRENCY,

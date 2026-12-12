@@ -1,7 +1,7 @@
 import pRetry from "p-retry";
 
 import { estimateInputTokens } from "./batch.js";
-import { selectGlossaryForText, type Glossary, type GlossaryStats } from "./glossary.js";
+import { selectGlossaryForText, type Glossary, type GlossaryPluralRules, type GlossaryStats } from "./glossary.js";
 import { buildPrompt, parseResponse, type BuiltPrompt } from "./prompt.js";
 import type { Segment } from "./segment.js";
 import { isPermanentProviderError, type ProviderResponseInfo, type Translator } from "./translator.js";
@@ -18,6 +18,8 @@ export interface TranslateBatchOptions {
   promptInstruction?: string | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
   matchInflections?: boolean | undefined;
+  /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
+  pluralRules?: GlossaryPluralRules | undefined;
   maxRetries?: number;
   onRetry?: ((event: TranslateBatchRetryEvent) => void) | undefined;
   onBatchAttempt?: ((event: TranslateBatchAttemptEvent) => void) | undefined;
@@ -58,11 +60,23 @@ export interface TranslateBatchAttemptEvent {
 export function buildBatchPrompt(
   options: Pick<
     TranslateBatchOptions,
-    "segments" | "glossary" | "sourceLocale" | "targetLocale" | "context" | "documentContext" | "promptInstruction" | "matchInflections"
+    | "segments"
+    | "glossary"
+    | "sourceLocale"
+    | "targetLocale"
+    | "context"
+    | "documentContext"
+    | "promptInstruction"
+    | "matchInflections"
+    | "pluralRules"
   >,
 ): BuiltPrompt & { glossaryStats: GlossaryStats } {
   const text = [...options.segments.map((segment) => segment.text), options.documentContext ?? ""].join("\n");
-  const selected = selectGlossaryForText(options.glossary, text, { matchInflections: options.matchInflections });
+  const selected = selectGlossaryForText(options.glossary, text, {
+    matchInflections: options.matchInflections,
+    sourceLocale: options.sourceLocale,
+    pluralRules: options.pluralRules,
+  });
   return { ...buildPrompt({ ...options, glossary: selected.glossary }), glossaryStats: selected.stats };
 }
 
@@ -95,6 +109,7 @@ export async function translateBatch(options: TranslateBatchOptions): Promise<Ma
     documentContext,
     promptInstruction,
     matchInflections: options.matchInflections,
+    pluralRules: options.pluralRules,
   });
   const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = Math.max(1, maxRetries + 1);

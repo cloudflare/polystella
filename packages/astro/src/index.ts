@@ -423,6 +423,8 @@ async function publishRuntimeBridge(opts: {
     localeTags: resolved.localeTags,
     polystellaVersion: POLYSTELLA_VERSION,
     ...(resolved.prompt?.context !== undefined ? { context: resolved.prompt.context } : {}),
+    ...(resolved.glossary?.matchInflections !== undefined ? { matchInflections: resolved.glossary.matchInflections } : {}),
+    ...(resolved.glossary?.pluralRules !== undefined ? { pluralRules: resolved.glossary.pluralRules } : {}),
     r2,
     ...(resolved.r2?.prefix !== undefined ? { r2Prefix: resolved.r2.prefix } : {}),
     r2ReadOnly: resolved.r2?.readOnly ?? false,

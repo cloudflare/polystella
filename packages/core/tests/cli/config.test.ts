@@ -138,6 +138,8 @@ describe("resolveCatalogConfig", () => {
   it("accepts a glossary bundle with headers and rejects unknown bundle keys", () => {
     const bundle = { url: "https://example.com/blog.json", headers: { "CF-Access-Client-Id": "id" } };
     expect(resolveCatalogConfig({ glossary: { bundle } }, i18n).glossary).toEqual({ bundle });
+    const pluralRules = { es: [["", "s"]] };
+    expect(resolveCatalogConfig({ glossary: { bundle, pluralRules } }, i18n).glossary).toEqual({ bundle, pluralRules });
     expect(() => resolveCatalogConfig({ glossary: { bundle: { url: "https://example.com/blog.json", token: "x" } } }, i18n)).toThrow(
       /glossary.bundle/,
     );
@@ -163,6 +165,22 @@ describe("resolveCatalogConfig", () => {
     });
     expect(() => resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", matchInflections: "yes" } }, i18n)).toThrow(
       /glossary\.matchInflections/,
+    );
+  });
+
+  it("reads glossary.pluralRules next to the source", () => {
+    const pluralRules = {
+      es: [
+        ["", "s"],
+        ["z", "ces"],
+      ],
+    };
+    expect(resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", pluralRules } }, i18n).glossary).toEqual({
+      file: "./{locale}.yaml",
+      pluralRules,
+    });
+    expect(() => resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", pluralRules: { "es-MX": [] } } }, i18n)).toThrow(
+      /glossary\.pluralRules: key "es-MX" must be a lowercase language code/,
     );
   });
 });

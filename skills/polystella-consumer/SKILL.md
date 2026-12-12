@@ -366,7 +366,11 @@ Each batch's prompt only carries the terms that appear in it. A style
 rule with `when: { terms: [...] }` or `when: { pattern: "<regex>" }` is
 sent only when the batch matches. `doNotTranslate` and
 `preferredTranslations` entries can use `{ term | translation, matchCase: true }`
-to need exact capitalisation.
+to need exact capitalisation. On an English source, preferred translations
+also match plurals (`policy` → "policies"); `doNotTranslate` stays exact.
+Flip either per entry with `plurals: true | false`. Other source languages
+match exactly unless `glossary.pluralRules` gives them `[ending, replacement]`
+pairs (`{ es: [["", "s"], ["z", "ces"]] }`).
 
 Editing a glossary changes that locale's glossary hash and re-translates
 the whole corpus for that locale.

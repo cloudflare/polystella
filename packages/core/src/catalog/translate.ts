@@ -3,7 +3,7 @@ import pRetry from "p-retry";
 
 import { packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
-import type { Glossary } from "../glossary.js";
+import type { Glossary, GlossaryPluralRules } from "../glossary.js";
 import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import { translateBatch, type TranslateBatchAttemptEvent, type TranslateBatchRetryEvent } from "../translate-batch.js";
 import { isPermanentProviderError, type Translator } from "../translator.js";
@@ -333,6 +333,8 @@ export interface CatalogTranslationOptions {
   context?: string | undefined;
   /** See `GlossaryMatchOptions`. */
   matchInflections?: boolean | undefined;
+  /** See `GlossaryMatchOptions`. */
+  pluralRules?: GlossaryPluralRules | undefined;
   /** Default `"polystella"`. */
   messageSyntax?: MessageSyntax | undefined;
   maxRetries?: number | undefined;
@@ -457,6 +459,7 @@ type TranslateUiBatchOptions = Pick<
   | "targetLocale"
   | "context"
   | "matchInflections"
+  | "pluralRules"
   | "maxRetries"
   | "retryMinTimeoutMs"
   | "retryFactor"
@@ -532,6 +535,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
             ...(opts.onBatchAttempt === undefined ? {} : { onBatchAttempt: opts.onBatchAttempt }),
             ...(opts.context === undefined ? {} : { context: opts.context }),
             ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
+            ...(opts.pluralRules === undefined ? {} : { pluralRules: opts.pluralRules }),
             ...(opts.signal === undefined ? {} : { signal: opts.signal }),
           });
           const issues: TokenValidationIssue[] = [];
