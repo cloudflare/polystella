@@ -87,8 +87,8 @@ Required:
 - **Tests are integration-heavy.** Package tests live under each
   `packages/*/tests/` directory. Astro tests under `packages/astro/tests/`
   mirror `packages/astro/src/` and include an end-to-end smoke suite.
-  External glossary checks are documented in
-  [`TESTING_EXTERNAL_GLOSSARIES.md`](./TESTING_EXTERNAL_GLOSSARIES.md).
+  External glossary sources (`http`, `r2`, `bundle`) are tested with
+  injected `fetch` mocks in `packages/core/tests/cli/glossary.test.ts`.
 
 ## Adding new APIs
 

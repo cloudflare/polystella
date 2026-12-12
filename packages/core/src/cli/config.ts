@@ -68,11 +68,17 @@ export interface R2GlossaryConfig {
   secretAccessKey: string;
   endpoint?: string | undefined;
 }
+/** One HTTPS JSON document holding every locale; see `GlossaryBundle`. */
+export interface BundleGlossaryConfig {
+  url: string;
+  headers?: Record<string, string> | undefined;
+}
 export type CatalogGlossaryConfig = (
-  | { file: string; inline?: undefined; http?: undefined; r2?: undefined }
-  | { file?: undefined; inline: Record<string, GlossaryInput>; http?: undefined; r2?: undefined }
-  | { file?: undefined; inline?: undefined; http: HttpGlossaryConfig; r2?: undefined }
-  | { file?: undefined; inline?: undefined; http?: undefined; r2: R2GlossaryConfig }
+  | { file: string; inline?: undefined; http?: undefined; r2?: undefined; bundle?: undefined }
+  | { file?: undefined; inline: Record<string, GlossaryInput>; http?: undefined; r2?: undefined; bundle?: undefined }
+  | { file?: undefined; inline?: undefined; http: HttpGlossaryConfig; r2?: undefined; bundle?: undefined }
+  | { file?: undefined; inline?: undefined; http?: undefined; r2: R2GlossaryConfig; bundle?: undefined }
+  | { file?: undefined; inline?: undefined; http?: undefined; r2?: undefined; bundle: BundleGlossaryConfig }
 ) & {
   /** Let any letters follow a term when deciding whether a batch uses it. See `GlossaryMatchOptions`. */
   matchInflections?: boolean | undefined;
@@ -327,7 +333,7 @@ function parseModelChoice(value: unknown, label: string, allowChoices: boolean):
 
 function parseGlossaryConfig(value: unknown): CatalogGlossaryConfig {
   const glossary = requireRecord(value, "glossary");
-  rejectUnknownKeys(glossary, ["file", "inline", "http", "r2", "matchInflections"], "glossary");
+  rejectUnknownKeys(glossary, ["file", "inline", "http", "r2", "bundle", "matchInflections"], "glossary");
   const source = parseGlossarySource(glossary);
   if (glossary.matchInflections === undefined) return source;
   if (typeof glossary.matchInflections !== "boolean") throw configurationError("glossary.matchInflections", "must be a boolean");
@@ -335,9 +341,9 @@ function parseGlossaryConfig(value: unknown): CatalogGlossaryConfig {
 }
 
 function parseGlossarySource(glossary: Record<string, unknown>): CatalogGlossaryConfig {
-  const sources = ["file", "inline", "http", "r2"].filter((key) => glossary[key] !== undefined);
+  const sources = ["file", "inline", "http", "r2", "bundle"].filter((key) => glossary[key] !== undefined);
   if (sources.length !== 1) {
-    throw configurationError("glossary", "must configure exactly one of file, inline, http, or r2");
+    throw configurationError("glossary", "must configure exactly one of file, inline, http, r2, or bundle");
   }
 
   if (sources[0] === "file") return { file: requireNonEmptyString(glossary.file, "glossary.file") };
@@ -356,26 +362,8 @@ function parseGlossarySource(glossary: Record<string, unknown>): CatalogGlossary
     }
     return { inline: entries };
   }
-  if (sources[0] === "http") {
-    const http = requireRecord(glossary.http, "glossary.http");
-    rejectUnknownKeys(http, ["url", "headers"], "glossary.http");
-    const rawHeaders = http.headers === undefined ? undefined : requireRecord(http.headers, "glossary.http.headers");
-    const headers =
-      rawHeaders === undefined
-        ? undefined
-        : Object.fromEntries(
-            Object.entries(rawHeaders).map(([name, headerValue]) => [
-              name,
-              requireNonEmptyString(headerValue, `glossary.http.headers.${name}`),
-            ]),
-          );
-    return {
-      http: {
-        url: requireNonEmptyString(http.url, "glossary.http.url"),
-        ...(headers === undefined ? {} : { headers }),
-      },
-    };
-  }
+  if (sources[0] === "http") return { http: parseUrlWithHeaders(glossary.http, "glossary.http") };
+  if (sources[0] === "bundle") return { bundle: parseUrlWithHeaders(glossary.bundle, "glossary.bundle") };
 
   const r2 = requireRecord(glossary.r2, "glossary.r2");
   rejectUnknownKeys(r2, ["accountId", "bucket", "key", "accessKeyId", "secretAccessKey", "endpoint"], "glossary.r2");
@@ -389,6 +377,22 @@ function parseGlossarySource(glossary: Record<string, unknown>): CatalogGlossary
       secretAccessKey: requireNonEmptyString(r2.secretAccessKey, "glossary.r2.secretAccessKey"),
       ...(endpoint === undefined ? {} : { endpoint }),
     },
+  };
+}
+
+function parseUrlWithHeaders(value: unknown, label: string): HttpGlossaryConfig {
+  const source = requireRecord(value, label);
+  rejectUnknownKeys(source, ["url", "headers"], label);
+  const rawHeaders = source.headers === undefined ? undefined : requireRecord(source.headers, `${label}.headers`);
+  const headers =
+    rawHeaders === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(rawHeaders).map(([name, headerValue]) => [name, requireNonEmptyString(headerValue, `${label}.headers.${name}`)]),
+        );
+  return {
+    url: requireNonEmptyString(source.url, `${label}.url`),
+    ...(headers === undefined ? {} : { headers }),
   };
 }
 

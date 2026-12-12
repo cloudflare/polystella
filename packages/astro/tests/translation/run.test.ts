@@ -847,6 +847,29 @@ describe("runTranslationPass — early returns", () => {
     expect(info).toContain("dry-run: glossary pt-BR from https://example.com/glossaries/pt-BR.yaml");
     expect(info.join("\n")).not.toContain("do-not-log");
   });
+
+  it("logs a redacted bundle source label during dry runs", async () => {
+    const { rootDir, stagingDir } = await makeProjectFixture({
+      files: { "content/publications/sample.md": SAMPLE_MD },
+    });
+    const resolved = resolveOptions(
+      {
+        sourceDir: "./content",
+        include: ["**/*.md"],
+        dryRun: true,
+        glossary: { bundle: { url: "https://example.com/glossaries/blog.json?token=do-not-log" } },
+      },
+      { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+    );
+    const info: string[] = [];
+    const logger: Logger = { ...NULL_LOGGER, info: (message) => info.push(message) };
+    vi.stubGlobal("fetch", async () => Response.json({ locales: { "pt-BR": { notes: "Test glossary" } } }));
+
+    await runTranslationPass({ resolved, rootDir, stagingDir, logger, polystellaVersion: "0.2.0" });
+
+    expect(info).toContain("dry-run: glossary pt-BR from https://example.com/glossaries/blog.json#pt-BR");
+    expect(info.join("\n")).not.toContain("do-not-log");
+  });
 });
 
 describe("runTranslationPass — URL rewriting", () => {

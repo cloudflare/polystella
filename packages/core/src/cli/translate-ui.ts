@@ -215,7 +215,12 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
 
   let glossaries: Awaited<ReturnType<typeof loadGlossaries>>;
   try {
-    glossaries = await loadGlossaries({ config: resolved, projectRoot: pathToFileURL(deps.cwd + path.sep), signal: deps.signal });
+    glossaries = await loadGlossaries({
+      config: resolved,
+      projectRoot: pathToFileURL(deps.cwd + path.sep),
+      signal: deps.signal,
+      logger: { info: (message) => deps.log(`[polystella] ${message}`), warn: (message) => deps.err(`[polystella] ${message}`) },
+    });
   } catch (error) {
     deps.err(`[polystella] ${errorMessage(error)}`);
     return 1;

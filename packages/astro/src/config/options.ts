@@ -189,6 +189,7 @@ const glossaryFileSchema = z
     inline: z.never().optional(),
     http: z.never().optional(),
     r2: z.never().optional(),
+    bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
   })
   .strict();
@@ -209,6 +210,7 @@ const glossaryInlineSchema = z
     ),
     http: z.never().optional(),
     r2: z.never().optional(),
+    bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
   })
   .strict();
@@ -224,6 +226,7 @@ const glossaryHttpSchema = z
       })
       .strict(),
     r2: z.never().optional(),
+    bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
   })
   .strict();
@@ -243,13 +246,38 @@ const glossaryR2Schema = z
         endpoint: z.string().url().optional().describe("Override the default R2 endpoint. Useful for testing."),
       })
       .strict(),
+    bundle: z.never().optional(),
+    matchInflections: matchInflectionsSchema,
+  })
+  .strict();
+
+const glossaryBundleSchema = z
+  .object({
+    file: z.never().optional(),
+    inline: z.never().optional(),
+    http: z.never().optional(),
+    r2: z.never().optional(),
+    bundle: z
+      .object({
+        url: z
+          .string()
+          .min(1)
+          .describe(
+            'HTTPS URL returning one JSON bundle with every locale: `{ "site", "release", "locales": { "<locale>": <glossary> } }`.',
+          ),
+        headers: z
+          .record(z.string(), z.string().min(1))
+          .optional()
+          .describe("Optional request headers, such as Cloudflare Access `CF-Access-Client-Id` and `CF-Access-Client-Secret`."),
+      })
+      .strict(),
     matchInflections: matchInflectionsSchema,
   })
   .strict();
 
 const glossarySchema = z
-  .union([glossaryFileSchema, glossaryInlineSchema, glossaryHttpSchema, glossaryR2Schema])
-  .describe("Per-locale glossary source. Configure exactly one of file, inline, http, or r2.");
+  .union([glossaryFileSchema, glossaryInlineSchema, glossaryHttpSchema, glossaryR2Schema, glossaryBundleSchema])
+  .describe("Per-locale glossary source. Configure exactly one of file, inline, http, r2, or bundle.");
 
 const mdxComponentRuleSchema = z
   .object({
@@ -477,7 +505,9 @@ export const polystellaOptionsSchema = z
 
     r2: r2OptionsSchema.optional().describe("Cloudflare R2 cache configuration. Omit to run without caching."),
     provider: providerSchema.optional().describe("AI translator provider. Omit for dry-run / parse-only workflows."),
-    glossary: glossarySchema.optional().describe("Per-locale glossary source. Configure exactly one of `file`, `inline`, `http`, or `r2`."),
+    glossary: glossarySchema
+      .optional()
+      .describe("Per-locale glossary source. Configure exactly one of `file`, `inline`, `http`, `r2`, or `bundle`."),
     overridesDir: z
       .string()
       .default("./i18n/overrides")

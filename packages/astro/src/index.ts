@@ -1,4 +1,4 @@
-import type { AstroIntegration } from "astro";
+import type { AstroIntegration, AstroIntegrationLogger } from "astro";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -300,6 +300,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
           rootDirPath,
           stagingDir,
           bridgeReportSink,
+          logger,
           preloadedGlossaries: reportState.runResult?.glossariesByLocale,
           preloadedGlossaryHashes: reportState.runResult?.glossaryHashByLocale,
         });
@@ -377,16 +378,18 @@ async function publishRuntimeBridge(opts: {
   rootDirPath: string;
   stagingDir: string;
   bridgeReportSink: CustomLoaderTranslateRecord[];
+  logger: AstroIntegrationLogger;
   preloadedGlossaries?: Map<string, Glossary> | undefined;
   preloadedGlossaryHashes?: Map<string, string> | undefined;
 }): Promise<void> {
-  const { resolved, rootDirPath, stagingDir, bridgeReportSink, preloadedGlossaries, preloadedGlossaryHashes } = opts;
+  const { resolved, rootDirPath, stagingDir, bridgeReportSink, logger, preloadedGlossaries, preloadedGlossaryHashes } = opts;
 
   const glossaries: Map<string, Glossary> =
     preloadedGlossaries ??
     (await loadGlossaries({
       config: resolved,
       projectRoot: pathToFileURL(rootDirPath + path.sep),
+      logger,
     }));
   const glossaryHashByLocale = preloadedGlossaryHashes ?? new Map<string, string>();
   if (preloadedGlossaryHashes === undefined) {

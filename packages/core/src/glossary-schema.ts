@@ -1,0 +1,264 @@
+import {
+  doNotTranslateTerm,
+  GLOSSARY_ENTRY_FLAGS,
+  type DoNotTranslateEntry,
+  type Glossary,
+  type GlossaryEntryFlags,
+  type PreferredTranslation,
+  type StyleRule,
+  type StyleRuleCondition,
+} from "./glossary.js";
+
+/** Every locale's glossary for one site release, fetched in a single request. */
+export interface GlossaryBundle {
+  site?: string | undefined;
+  release?: number | undefined;
+  locales: Record<string, Glossary>;
+}
+
+/** Validates a parsed bundle; each locale goes through `validateGlossary`. Unknown top-level keys are ignored. */
+export function parseGlossaryBundle(raw: unknown, context: string): GlossaryBundle {
+  const data = asRecord(raw);
+  const issues: string[] = [];
+  if (data === undefined) issues.push("  • <root>: Expected object");
+  const value = data ?? {};
+  const site = optionalNonEmptyString(value.site, "site", issues);
+  const release = value.release;
+  if (release !== undefined && (typeof release !== "number" || !Number.isSafeInteger(release) || release < 0)) {
+    issues.push("  • release: Expected non-negative integer");
+  }
+  const locales = asRecord(value.locales);
+  if (locales === undefined) issues.push("  • locales: Expected object");
+  if (issues.length > 0) throw new Error(`[polystella] invalid glossary bundle at ${context}:\n${issues.join("\n")}`);
+
+  // fromEntries defines own properties, so a "__proto__" locale stays a plain key.
+  const glossaries: Record<string, Glossary> = Object.fromEntries(
+    Object.entries(locales ?? {}).map(([locale, entry]) => [locale, validateGlossary(entry, `${context} locale "${locale}"`)]),
+  );
+  return {
+    ...(site === undefined ? {} : { site }),
+    ...(typeof release === "number" ? { release } : {}),
+    locales: glossaries,
+  };
+}
+
+export function validateGlossary(raw: unknown, context: string): Glossary {
+  const data = asRecord(raw);
+  const issues: string[] = [];
+  if (data === undefined) {
+    issues.push("  • <root>: Expected object");
+  }
+
+  const value = data ?? {};
+  const allowed = new Set(["version", "doNotTranslate", "preferredTranslations", "styleRules", "notes"]);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) issues.push(`  • ${key}: Unrecognized key`);
+  }
+
+  const version = optionalString(value.version, "version", issues);
+  const notes = optionalString(value.notes, "notes", issues);
+  const doNotTranslate = parseDoNotTranslate(value.doNotTranslate, issues);
+  const preferredTranslations = parsePreferredTranslations(value.preferredTranslations, issues);
+  const styleRules = parseStyleRules(value.styleRules, issues);
+
+  if (issues.length > 0) throw new Error(`[polystella] invalid glossary at ${context}:\n${issues.join("\n")}`);
+  return {
+    version: version ?? "",
+    doNotTranslate,
+    preferredTranslations,
+    styleRules,
+    notes: notes ?? "",
+  };
+}
+
+function parseStyleRules(value: unknown, issues: string[]): StyleRule[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    issues.push("  • styleRules: Expected array");
+    return [];
+  }
+  const rules: StyleRule[] = [];
+  for (let index = 0; index < value.length; index++) {
+    const rule = asRecord(value[index]);
+    if (rule === undefined) {
+      issues.push(`  • styleRules.${index}: Expected object`);
+      continue;
+    }
+    rejectUnrecognizedKeys(rule, ["category", "instruction", "example", "when"], `styleRules.${index}`, issues);
+    const category = nonEmptyString(rule.category, `styleRules.${index}.category`, issues);
+    const instruction = nonEmptyString(rule.instruction, `styleRules.${index}.instruction`, issues);
+    const example = optionalNonEmptyString(rule.example, `styleRules.${index}.example`, issues);
+    const when = rule.when === undefined ? undefined : parseStyleRuleCondition(rule.when, `styleRules.${index}.when`, issues);
+    if (category !== undefined && instruction !== undefined) {
+      rules.push({ category, instruction, ...(example === undefined ? {} : { example }), ...(when === undefined ? {} : { when }) });
+    }
+  }
+  return rules;
+}
+
+function parseStyleRuleCondition(value: unknown, path: string, issues: string[]): StyleRuleCondition | undefined {
+  const condition = asRecord(value);
+  if (condition === undefined || (condition.terms === undefined) === (condition.pattern === undefined)) {
+    issues.push(`  • ${path}: Expected an object with either terms or pattern`);
+    return undefined;
+  }
+  rejectUnrecognizedKeys(condition, ["terms", "pattern"], path, issues);
+  if (condition.terms !== undefined) {
+    const terms = stringArray(condition.terms, `${path}.terms`, issues);
+    if (terms.length === 0) {
+      if (Array.isArray(condition.terms) && condition.terms.length === 0) issues.push(`  • ${path}.terms: Expected at least one term`);
+      return undefined;
+    }
+    return { terms };
+  }
+  const pattern = nonEmptyString(condition.pattern, `${path}.pattern`, issues);
+  if (pattern === undefined) return undefined;
+  try {
+    new RegExp(pattern);
+  } catch (error) {
+    issues.push(`  • ${path}.pattern: ${errorMessage(error)}`);
+    return undefined;
+  }
+  return { pattern };
+}
+
+function parseDoNotTranslate(value: unknown, issues: string[]): DoNotTranslateEntry[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    issues.push("  • doNotTranslate: Expected array");
+    return [];
+  }
+  const entries = new Map<string, DoNotTranslateEntry>();
+  for (let index = 0; index < value.length; index++) {
+    const parsed = parseTermEntry(value[index], "term", `doNotTranslate.${index}`, issues);
+    if (parsed === undefined) continue;
+    const entry = canonicalTermEntry("term", parsed.text, parsed.flags);
+    entries.set(JSON.stringify(entry), entry);
+  }
+  // Same order as the plain string sort this replaced, so string-only lists keep their hash; ties put the plain string first.
+  return [...entries.entries()]
+    .sort(([keyA, a], [keyB, b]) => {
+      const [termA, termB] = [doNotTranslateTerm(a), doNotTranslateTerm(b)];
+      if (termA !== termB) return termA < termB ? -1 : 1;
+      return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
+    })
+    .map(([, entry]) => entry);
+}
+
+function parsePreferredTranslations(value: unknown, issues: string[]): Record<string, PreferredTranslation> {
+  if (value === undefined) return {};
+  const record = asRecord(value);
+  if (record === undefined) {
+    issues.push("  • preferredTranslations: Expected object");
+    return {};
+  }
+  const translations: Record<string, PreferredTranslation> = {};
+  for (const [source, raw] of Object.entries(record)) {
+    const parsed = parseTermEntry(raw, "translation", `preferredTranslations.${source}`, issues);
+    if (parsed !== undefined) translations[source] = canonicalTermEntry("translation", parsed.text, parsed.flags);
+  }
+  return translations;
+}
+
+/** Reads a non-empty string, or an object with the text under `textKey` plus optional boolean `GLOSSARY_ENTRY_FLAGS`. */
+function parseTermEntry(
+  value: unknown,
+  textKey: "term" | "translation",
+  path: string,
+  issues: string[],
+): { text: string; flags: GlossaryEntryFlags } | undefined {
+  if (typeof value === "string") {
+    const text = nonEmptyString(value, path, issues);
+    return text === undefined ? undefined : { text, flags: {} };
+  }
+  const record = asRecord(value);
+  if (record === undefined) {
+    issues.push(`  • ${path}: Expected non-empty string or object with ${textKey}`);
+    return undefined;
+  }
+  rejectUnrecognizedKeys(record, [textKey, ...GLOSSARY_ENTRY_FLAGS], path, issues);
+  const text = nonEmptyString(record[textKey], `${path}.${textKey}`, issues);
+  const flags: GlossaryEntryFlags = {};
+  let flagsValid = true;
+  for (const flag of GLOSSARY_ENTRY_FLAGS) {
+    const flagValue = record[flag];
+    if (flagValue === undefined) continue;
+    if (typeof flagValue === "boolean") flags[flag] = flagValue;
+    else {
+      issues.push(`  • ${path}.${flag}: Expected boolean`);
+      flagsValid = false;
+    }
+  }
+  return text === undefined || !flagsValid ? undefined : { text, flags };
+}
+
+/**
+ * The one canonical form of a term entry, used by both loading and hashing: the plain string when no flag is on,
+ * otherwise the text plus only the flags that are on, in `GLOSSARY_ENTRY_FLAGS` order. Keeps old hashes stable.
+ */
+export function canonicalTermEntry(textKey: "term", text: string, flags: GlossaryEntryFlags): DoNotTranslateEntry;
+export function canonicalTermEntry(textKey: "translation", text: string, flags: GlossaryEntryFlags): PreferredTranslation;
+export function canonicalTermEntry(
+  textKey: "term" | "translation",
+  text: string,
+  flags: GlossaryEntryFlags,
+): DoNotTranslateEntry | PreferredTranslation {
+  const on: GlossaryEntryFlags = {};
+  for (const flag of GLOSSARY_ENTRY_FLAGS) if (flags[flag] === true) on[flag] = true;
+  if (Object.keys(on).length === 0) return text;
+  return textKey === "term" ? { term: text, ...on } : { translation: text, ...on };
+}
+
+export function entryFlags(entry: DoNotTranslateEntry | PreferredTranslation): GlossaryEntryFlags {
+  return typeof entry === "string" ? {} : entry;
+}
+
+function rejectUnrecognizedKeys(record: Record<string, unknown>, allowed: readonly string[], path: string, issues: string[]): void {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) issues.push(`  • ${path}.${key}: Unrecognized key`);
+  }
+}
+
+function optionalString(value: unknown, path: string, issues: string[]): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    issues.push(`  • ${path}: Expected string`);
+    return undefined;
+  }
+  return value;
+}
+
+function optionalNonEmptyString(value: unknown, path: string, issues: string[]): string | undefined {
+  if (value === undefined) return undefined;
+  return nonEmptyString(value, path, issues);
+}
+
+function nonEmptyString(value: unknown, path: string, issues: string[]): string | undefined {
+  if (typeof value !== "string" || value.length === 0) {
+    issues.push(`  • ${path}: Expected non-empty string`);
+    return undefined;
+  }
+  return value;
+}
+
+function stringArray(value: unknown, path: string, issues: string[]): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    issues.push(`  • ${path}: Expected array`);
+    return [];
+  }
+  const strings: string[] = [];
+  for (let index = 0; index < value.length; index++) {
+    const item = nonEmptyString(value[index], `${path}.${index}`, issues);
+    if (item !== undefined) strings.push(item);
+  }
+  return strings;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -10,22 +10,25 @@ import { parse as parseYaml } from "yaml";
 import {
   doNotTranslateTerm,
   EMPTY_GLOSSARY,
-  GLOSSARY_ENTRY_FLAGS,
+  parseGlossaryBundle,
   preferredTranslationText,
-  type DoNotTranslateEntry,
+  validateGlossary,
   type Glossary,
-  type GlossaryEntryFlags,
-  type PreferredTranslation,
+  type Logger,
   type StyleRule,
-  type StyleRuleCondition,
 } from "../index.js";
+import { canonicalTermEntry, entryFlags } from "../glossary-schema.js";
 
 import type { CatalogGlossaryConfig } from "./config.js";
+
+export { validateGlossary };
 
 interface LoadGlossariesBaseOptions {
   signal?: AbortSignal | undefined;
   /** Inject a fetch implementation. Mainly for tests. */
   fetch?: typeof fetch | undefined;
+  /** Receives bundle details and missing-locale warnings. Defaults to `console`. */
+  logger?: Pick<Logger, "info" | "warn"> | undefined;
 }
 
 type NonFileGlossaryConfig = Exclude<CatalogGlossaryConfig, { file: string }>;
@@ -38,14 +41,20 @@ export type LoadGlossariesOptions = LoadGlossariesBaseOptions &
   );
 
 const MAX_GLOSSARY_BYTES = 1024 * 1024;
+const MAX_GLOSSARY_BUNDLE_BYTES = 8 * MAX_GLOSSARY_BYTES;
 const REQUEST_TIMEOUT_MS = 30_000;
 const RETRY_DELAY_MS = 100;
+
+const CONSOLE_LOGGER: Pick<Logger, "info" | "warn"> = {
+  info: (message) => console.info(`[polystella] ${message}`),
+  warn: (message) => console.warn(`[polystella] ${message}`),
+};
 
 class PermanentGlossaryResponseError extends Error {}
 
 export interface LoadedGlossary {
   glossary: Glossary;
-  /** The YAML text exactly as read or fetched; absent for inline glossaries. Never part of the glossary hash. */
+  /** The YAML text exactly as read or fetched; absent for inline and bundle glossaries. Never part of the glossary hash. */
   source?: string | undefined;
 }
 
@@ -90,19 +99,70 @@ export async function loadGlossariesWithSources(opts: LoadGlossariesOptions): Pr
   }
 
   if (config.glossary.http !== undefined) return loadHttpGlossaries(config.locales, config.glossary, opts);
+  if (config.glossary.bundle !== undefined) return loadGlossaryBundle(config.locales, config.glossary, opts);
   return loadR2Glossaries(config.locales, config.glossary, opts);
 }
 
 export function assertSingleGlossarySource(config: CatalogGlossaryConfig): void {
-  const count = [config.file, config.inline, config.http, config.r2].filter((source) => source !== undefined).length;
-  if (count !== 1) throw new Error("[polystella] glossary must configure exactly one of file, inline, http, or r2");
+  const count = [config.file, config.inline, config.http, config.r2, config.bundle].filter((source) => source !== undefined).length;
+  if (count !== 1) throw new Error("[polystella] glossary must configure exactly one of file, inline, http, r2, or bundle");
 }
 
 export function glossarySourceLabel(config: CatalogGlossaryConfig, locale: string): string {
   if (config.file !== undefined) return config.file.replaceAll("{locale}", locale);
   if (config.inline !== undefined) return "<inline>";
   if (config.http !== undefined) return safeHttpLabel(config.http.url.replaceAll("{locale}", encodeURIComponent(locale)));
+  if (config.bundle !== undefined) return `${safeHttpLabel(config.bundle.url)}#${locale}`;
   return `r2://${config.r2.bucket}/${config.r2.key.replaceAll("{locale}", locale)}`;
+}
+
+async function loadGlossaryBundle(
+  locales: ReadonlyArray<string>,
+  config: Extract<CatalogGlossaryConfig, { bundle: unknown }>,
+  opts: LoadGlossariesOptions,
+): Promise<Map<string, LoadedGlossary>> {
+  if (config.bundle.url.includes("{locale}")) throw new Error('[polystella] glossary.bundle.url must not contain "{locale}"');
+  const url = parseHttpsUrl(config.bundle.url, "glossary.bundle.url");
+  const headers = parseHeaders(config.bundle.headers, "glossary.bundle.headers");
+  const label = safeHttpLabel(url);
+  let raw: string;
+  try {
+    raw = await fetchHttpGlossary(
+      createRequestFetch(opts.fetch ?? fetch, opts.signal),
+      url,
+      headers,
+      label,
+      opts.signal,
+      MAX_GLOSSARY_BUNDLE_BYTES,
+    );
+  } catch (error) {
+    opts.signal?.throwIfAborted();
+    if (error instanceof PermanentGlossaryResponseError) throw error;
+    throw new Error(`[polystella] failed to load glossary bundle from ${label}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`[polystella] failed to parse glossary bundle JSON at ${label}: ${errorMessage(error)}`);
+  }
+  const bundle = parseGlossaryBundle(parsed, label);
+
+  const logger = opts.logger ?? CONSOLE_LOGGER;
+  const release = bundle.release === undefined ? "" : `@${bundle.release}`;
+  const site = bundle.site?.replace(/\p{Cc}/gu, "") ?? "<unnamed>";
+  logger.info(`glossary bundle ${site}${release} from ${label}`);
+  const result = new Map<string, LoadedGlossary>();
+  const missing: string[] = [];
+  for (const locale of locales) {
+    const glossary = Object.hasOwn(bundle.locales, locale) ? bundle.locales[locale] : undefined;
+    if (glossary === undefined) missing.push(locale);
+    else result.set(locale, { glossary });
+  }
+  if (missing.length > 0) {
+    logger.warn(`glossary bundle at ${label} has no glossary for ${missing.join(", ")}; translating without one`);
+  }
+  return result;
 }
 
 async function loadHttpGlossaries(
@@ -111,16 +171,11 @@ async function loadHttpGlossaries(
   opts: LoadGlossariesOptions,
 ): Promise<Map<string, LoadedGlossary>> {
   requireLocalePlaceholder(config.http.url, "glossary.http.url");
-  let headers: Headers;
-  try {
-    headers = new Headers(config.http.headers);
-  } catch {
-    throw new Error("[polystella] glossary.http.headers contains an invalid header");
-  }
+  const headers = parseHeaders(config.http.headers, "glossary.http.headers");
   const fetchImpl = createRequestFetch(opts.fetch ?? fetch, opts.signal);
   const entries = await Promise.all(
     locales.map(async (locale) => {
-      const url = parseHttpGlossaryUrl(config.http.url, locale);
+      const url = parseHttpsUrl(config.http.url.replaceAll("{locale}", encodeURIComponent(locale)), "glossary.http.url");
       const label = safeHttpLabel(url);
       let raw: string;
       try {
@@ -175,6 +230,7 @@ async function fetchHttpGlossary(
   headers: Headers,
   label: string,
   signal?: AbortSignal,
+  maxBytes = MAX_GLOSSARY_BYTES,
 ): Promise<string> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -189,7 +245,7 @@ async function fetchHttpGlossary(
         }
         throw new PermanentGlossaryResponseError(`[polystella] failed to load glossary from ${label}: HTTP ${response.status}`);
       }
-      return await readLimitedText(response, label, signal);
+      return await readLimitedText(response, label, signal, maxBytes);
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof PermanentGlossaryResponseError) throw error;
@@ -260,11 +316,11 @@ async function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<void
   else await sleep(delayMs, undefined, { signal });
 }
 
-async function readLimitedText(response: Response, context: string, signal?: AbortSignal): Promise<string> {
+async function readLimitedText(response: Response, context: string, signal?: AbortSignal, maxBytes = MAX_GLOSSARY_BYTES): Promise<string> {
   const declaredLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_GLOSSARY_BYTES) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel();
-    throw new PermanentGlossaryResponseError(`[polystella] glossary at ${context} exceeds the ${MAX_GLOSSARY_BYTES}-byte limit`);
+    throw new PermanentGlossaryResponseError(`[polystella] glossary at ${context} exceeds the ${maxBytes}-byte limit`);
   }
   if (response.body === null) return "";
 
@@ -277,9 +333,9 @@ async function readLimitedText(response: Response, context: string, signal?: Abo
       const chunk = await reader.read();
       if (chunk.done) break;
       total += chunk.value.byteLength;
-      if (total > MAX_GLOSSARY_BYTES) {
+      if (total > maxBytes) {
         await reader.cancel();
-        throw new PermanentGlossaryResponseError(`[polystella] glossary at ${context} exceeds the ${MAX_GLOSSARY_BYTES}-byte limit`);
+        throw new PermanentGlossaryResponseError(`[polystella] glossary at ${context} exceeds the ${maxBytes}-byte limit`);
       }
       chunks.push(chunk.value);
     }
@@ -310,17 +366,25 @@ function requireLocalePlaceholder(template: string, field: string): void {
   if (!template.includes("{locale}")) throw new Error(`[polystella] ${field} must contain the "{locale}" placeholder`);
 }
 
-function parseHttpGlossaryUrl(template: string, locale: string): URL {
+function parseHttpsUrl(value: string, field: string): URL {
   let url: URL;
   try {
-    url = new URL(template.replaceAll("{locale}", encodeURIComponent(locale)));
+    url = new URL(value);
   } catch {
-    throw new Error("[polystella] glossary.http.url must be a valid HTTPS URL");
+    throw new Error(`[polystella] ${field} must be a valid HTTPS URL`);
   }
   if (url.protocol !== "https:" || url.username !== "" || url.password !== "") {
-    throw new Error("[polystella] glossary.http.url must be an HTTPS URL without embedded credentials");
+    throw new Error(`[polystella] ${field} must be an HTTPS URL without embedded credentials`);
   }
   return url;
+}
+
+function parseHeaders(headers: Record<string, string> | undefined, field: string): Headers {
+  try {
+    return new Headers(headers);
+  } catch {
+    throw new Error(`[polystella] ${field} contains an invalid header`);
+  }
 }
 
 function safeHttpLabel(value: string | URL): string {
@@ -369,219 +433,6 @@ export function hashGlossary(glossary: Glossary): string {
 
 export const EMPTY_GLOSSARY_HASH: string = hashGlossary(EMPTY_GLOSSARY);
 
-export function validateGlossary(raw: unknown, context: string): Glossary {
-  const data = asRecord(raw);
-  const issues: string[] = [];
-  if (data === undefined) {
-    issues.push("  • <root>: Expected object");
-  }
-
-  const value = data ?? {};
-  const allowed = new Set(["version", "doNotTranslate", "preferredTranslations", "styleRules", "notes"]);
-  for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) issues.push(`  • ${key}: Unrecognized key`);
-  }
-
-  const version = optionalString(value.version, "version", issues);
-  const notes = optionalString(value.notes, "notes", issues);
-  const doNotTranslate = parseDoNotTranslate(value.doNotTranslate, issues);
-  const preferredTranslations = parsePreferredTranslations(value.preferredTranslations, issues);
-  const styleRules = parseStyleRules(value.styleRules, issues);
-
-  if (issues.length > 0) throw new Error(`[polystella] invalid glossary at ${context}:\n${issues.join("\n")}`);
-  return {
-    version: version ?? "",
-    doNotTranslate,
-    preferredTranslations,
-    styleRules,
-    notes: notes ?? "",
-  };
-}
-
-function parseStyleRules(value: unknown, issues: string[]): StyleRule[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) {
-    issues.push("  • styleRules: Expected array");
-    return [];
-  }
-  const rules: StyleRule[] = [];
-  for (let index = 0; index < value.length; index++) {
-    const rule = asRecord(value[index]);
-    if (rule === undefined) {
-      issues.push(`  • styleRules.${index}: Expected object`);
-      continue;
-    }
-    rejectUnrecognizedKeys(rule, ["category", "instruction", "example", "when"], `styleRules.${index}`, issues);
-    const category = nonEmptyString(rule.category, `styleRules.${index}.category`, issues);
-    const instruction = nonEmptyString(rule.instruction, `styleRules.${index}.instruction`, issues);
-    const example = optionalNonEmptyString(rule.example, `styleRules.${index}.example`, issues);
-    const when = rule.when === undefined ? undefined : parseStyleRuleCondition(rule.when, `styleRules.${index}.when`, issues);
-    if (category !== undefined && instruction !== undefined) {
-      rules.push({ category, instruction, ...(example === undefined ? {} : { example }), ...(when === undefined ? {} : { when }) });
-    }
-  }
-  return rules;
-}
-
-function parseStyleRuleCondition(value: unknown, path: string, issues: string[]): StyleRuleCondition | undefined {
-  const condition = asRecord(value);
-  if (condition === undefined || (condition.terms === undefined) === (condition.pattern === undefined)) {
-    issues.push(`  • ${path}: Expected an object with either terms or pattern`);
-    return undefined;
-  }
-  rejectUnrecognizedKeys(condition, ["terms", "pattern"], path, issues);
-  if (condition.terms !== undefined) {
-    const terms = stringArray(condition.terms, `${path}.terms`, issues);
-    if (terms.length === 0) {
-      if (Array.isArray(condition.terms) && condition.terms.length === 0) issues.push(`  • ${path}.terms: Expected at least one term`);
-      return undefined;
-    }
-    return { terms };
-  }
-  const pattern = nonEmptyString(condition.pattern, `${path}.pattern`, issues);
-  if (pattern === undefined) return undefined;
-  try {
-    new RegExp(pattern);
-  } catch (error) {
-    issues.push(`  • ${path}.pattern: ${errorMessage(error)}`);
-    return undefined;
-  }
-  return { pattern };
-}
-
-function parseDoNotTranslate(value: unknown, issues: string[]): DoNotTranslateEntry[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) {
-    issues.push("  • doNotTranslate: Expected array");
-    return [];
-  }
-  const entries = new Map<string, DoNotTranslateEntry>();
-  for (let index = 0; index < value.length; index++) {
-    const parsed = parseTermEntry(value[index], "term", `doNotTranslate.${index}`, issues);
-    if (parsed === undefined) continue;
-    const entry = canonicalTermEntry("term", parsed.text, parsed.flags);
-    entries.set(JSON.stringify(entry), entry);
-  }
-  // Same order as the plain string sort this replaced, so string-only lists keep their hash; ties put the plain string first.
-  return [...entries.entries()]
-    .sort(([keyA, a], [keyB, b]) => {
-      const [termA, termB] = [doNotTranslateTerm(a), doNotTranslateTerm(b)];
-      if (termA !== termB) return termA < termB ? -1 : 1;
-      return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
-    })
-    .map(([, entry]) => entry);
-}
-
-function parsePreferredTranslations(value: unknown, issues: string[]): Record<string, PreferredTranslation> {
-  if (value === undefined) return {};
-  const record = asRecord(value);
-  if (record === undefined) {
-    issues.push("  • preferredTranslations: Expected object");
-    return {};
-  }
-  const translations: Record<string, PreferredTranslation> = {};
-  for (const [source, raw] of Object.entries(record)) {
-    const parsed = parseTermEntry(raw, "translation", `preferredTranslations.${source}`, issues);
-    if (parsed !== undefined) translations[source] = canonicalTermEntry("translation", parsed.text, parsed.flags);
-  }
-  return translations;
-}
-
-/** Reads a non-empty string, or an object with the text under `textKey` plus optional boolean `GLOSSARY_ENTRY_FLAGS`. */
-function parseTermEntry(
-  value: unknown,
-  textKey: "term" | "translation",
-  path: string,
-  issues: string[],
-): { text: string; flags: GlossaryEntryFlags } | undefined {
-  if (typeof value === "string") {
-    const text = nonEmptyString(value, path, issues);
-    return text === undefined ? undefined : { text, flags: {} };
-  }
-  const record = asRecord(value);
-  if (record === undefined) {
-    issues.push(`  • ${path}: Expected non-empty string or object with ${textKey}`);
-    return undefined;
-  }
-  rejectUnrecognizedKeys(record, [textKey, ...GLOSSARY_ENTRY_FLAGS], path, issues);
-  const text = nonEmptyString(record[textKey], `${path}.${textKey}`, issues);
-  const flags: GlossaryEntryFlags = {};
-  let flagsValid = true;
-  for (const flag of GLOSSARY_ENTRY_FLAGS) {
-    const flagValue = record[flag];
-    if (flagValue === undefined) continue;
-    if (typeof flagValue === "boolean") flags[flag] = flagValue;
-    else {
-      issues.push(`  • ${path}.${flag}: Expected boolean`);
-      flagsValid = false;
-    }
-  }
-  return text === undefined || !flagsValid ? undefined : { text, flags };
-}
-
-/**
- * The one canonical form of a term entry, used by both loading and hashing: the plain string when no flag is on,
- * otherwise the text plus only the flags that are on, in `GLOSSARY_ENTRY_FLAGS` order. Keeps old hashes stable.
- */
-function canonicalTermEntry(textKey: "term", text: string, flags: GlossaryEntryFlags): DoNotTranslateEntry;
-function canonicalTermEntry(textKey: "translation", text: string, flags: GlossaryEntryFlags): PreferredTranslation;
-function canonicalTermEntry(
-  textKey: "term" | "translation",
-  text: string,
-  flags: GlossaryEntryFlags,
-): DoNotTranslateEntry | PreferredTranslation {
-  const on: GlossaryEntryFlags = {};
-  for (const flag of GLOSSARY_ENTRY_FLAGS) if (flags[flag] === true) on[flag] = true;
-  if (Object.keys(on).length === 0) return text;
-  return textKey === "term" ? { term: text, ...on } : { translation: text, ...on };
-}
-
-function entryFlags(entry: DoNotTranslateEntry | PreferredTranslation): GlossaryEntryFlags {
-  return typeof entry === "string" ? {} : entry;
-}
-
-function rejectUnrecognizedKeys(record: Record<string, unknown>, allowed: readonly string[], path: string, issues: string[]): void {
-  for (const key of Object.keys(record)) {
-    if (!allowed.includes(key)) issues.push(`  • ${path}.${key}: Unrecognized key`);
-  }
-}
-
-function optionalString(value: unknown, path: string, issues: string[]): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") {
-    issues.push(`  • ${path}: Expected string`);
-    return undefined;
-  }
-  return value;
-}
-
-function optionalNonEmptyString(value: unknown, path: string, issues: string[]): string | undefined {
-  if (value === undefined) return undefined;
-  return nonEmptyString(value, path, issues);
-}
-
-function nonEmptyString(value: unknown, path: string, issues: string[]): string | undefined {
-  if (typeof value !== "string" || value.length === 0) {
-    issues.push(`  • ${path}: Expected non-empty string`);
-    return undefined;
-  }
-  return value;
-}
-
-function stringArray(value: unknown, path: string, issues: string[]): string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) {
-    issues.push(`  • ${path}: Expected array`);
-    return [];
-  }
-  const strings: string[] = [];
-  for (let index = 0; index < value.length; index++) {
-    const item = nonEmptyString(value[index], `${path}.${index}`, issues);
-    if (item !== undefined) strings.push(item);
-  }
-  return strings;
-}
-
 function canonicaliseStyleRule(rule: StyleRule): StyleRule {
   const { when } = rule;
   return {
@@ -594,10 +445,6 @@ function canonicaliseStyleRule(rule: StyleRule): StyleRule {
 
 function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function isNotFound(error: unknown): boolean {

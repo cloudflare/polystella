@@ -695,7 +695,7 @@ Astro's types so the CLI can run without Astro on the import path.
 
 Sequenced steps:
 
-1. Load glossaries (`packages/astro/src/glossary/`).
+1. Load glossaries (`packages/astro/src/glossary/`). A `bundle` source makes one request and splits it per locale.
 2. Walk sources (`packages/astro/src/source/walk.ts`) — respects `include` / `exclude`.
 3. Bulk pre-list R2 once per (prefix × locale) — populates an
    in-memory existence predicate (see [#bulk-prelist](#bulk-prelist)).
@@ -1590,7 +1590,7 @@ export default {
   // Per-locale model override (optional):
   // model: { default: "@cf/meta/...", "ja-JP": "@cf/qwen/..." },
 
-  glossaryDir: "i18n/glossary", // YAML files: <locale>.yaml
+  glossary: { file: "./i18n/glossary/{locale}.yaml" }, // or http, r2, inline, bundle
   overridesDir: "i18n/overrides", // <locale>/<mirrored-path>
 
   // Translatable frontmatter keys per source glob:
@@ -1852,6 +1852,11 @@ URLs, and R2 keys use `{locale}`; PolyStella loads one object per target
 locale. See the glossary concept guide for the YAML shape and private
 repository examples.
 
+`glossary.bundle: { url, headers }` instead fetches one JSON document
+with every locale under `locales` (for example from Constellation). A
+configured locale missing from the bundle logs a warning and translates
+without a glossary.
+
 Each batch's prompt only carries the terms that appear in it. A style
 rule with `when: { terms: [...] }` or `when: { pattern: "<regex>" }` is
 sent only when the batch matches. `doNotTranslate` and
@@ -1919,7 +1924,7 @@ When a translation is wrong:
 1. Run `polystella translate --dry-run --file '<source-path>'` to see the planned R2 key. Verify the key is what you expect.
 2. Inspect the staged file at `<root>/.astro/i18n-staging/<locale>/<source-path>`. Did the AI output land there? Is the marker (`aiTranslated: true`) in the frontmatter?
 3. Check the build report (`dist/i18n-r2-report.json`) — was it a hit, miss, override, or error?
-4. If a glossary entry should have applied: `cat <glossaryDir>/<locale>.yaml` and confirm the term is listed.
+4. If a glossary entry should have applied: open the configured `glossary` source for that locale (for example `i18n/glossary/<locale>.yaml`, or the bundle's `locales.<locale>`) and confirm the term is listed. `polystella translate --dry-run` logs which source each locale loaded from.
 5. If an override should have applied: confirm the path `i18n/overrides/<locale>/<exact-mirror-of-source>` exists.
 6. Re-run with `LOG_LEVEL=debug polystella translate --file '...'` for batch-level detail (segment count, batch count, oversize warnings).
 7. To force re-translation: bump the source file (any edit changes its hash), or delete the R2 object directly, or delete the local cache index entry at `<root>/.astro/i18n-staging/.polystella-cache.json`.

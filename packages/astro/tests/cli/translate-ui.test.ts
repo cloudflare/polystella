@@ -254,6 +254,45 @@ describe("runTranslateUi", () => {
     }
   });
 
+  it("sends glossary bundle warnings to err and the load line to log", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en-US",
+      locales: ["en-US", "de-DE", "es-ES"],
+      polystellaConfig: `export default {
+  maxRetries: 0,
+  glossary: { bundle: { url: "https://glossary.example.com/blog.json?token=do-not-log" } },
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`,
+      files: {
+        "src/content/i18n/en-US.json": `{ "a": "A" }`,
+        "src/content/i18n/de-DE.json": `{ "a": "" }`,
+      },
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).startsWith("https://glossary.example.com/"))
+        return Response.json({ site: "blog", locales: { "de-DE": { version: "1" } } });
+      return new Response(JSON.stringify({ result: { response: workersAiResponseFromPrompt(workersAiUserPrompt(init)) }, success: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const log = vi.fn();
+      const err = vi.fn();
+      await runTranslateUi({ syncOnly: false, help: false }, { cwd, log, warn: vi.fn(), err });
+      const errLines = err.mock.calls.map((call) => String(call[0]));
+      expect(errLines.some((line) => line.startsWith("[polystella] ") && line.includes("es-ES"))).toBe(true);
+      expect(
+        log.mock.calls.some((call) => String(call[0]).includes("glossary bundle blog from https://glossary.example.com/blog.json")),
+      ).toBe(true);
+      expect([...errLines, ...log.mock.calls.map((call) => String(call[0]))].join("\n")).not.toContain("do-not-log");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("translates nested catalogs and writes them back nested, preserving group titles", async () => {
     const cwd = await tmpProjectWithAstroConfig({
       defaultLocale: "en-US",

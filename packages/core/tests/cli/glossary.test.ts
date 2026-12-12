@@ -294,7 +294,147 @@ describe("external glossaries", () => {
     expect(hashGlossary(http.get("pt-BR")!)).toBe(hashGlossary(inline.get("pt-BR")!));
   });
 
+  describe("bundle", () => {
+    const bundle = {
+      site: "blog",
+      release: 12,
+      generatedAt: "ignored",
+      locales: {
+        "de-DE": { version: "3", doNotTranslate: ["Workers"], preferredTranslations: { "data center": "Rechenzentrum" } },
+        "ja-JP": { version: "7", notes: "ja" },
+        "fr-FR": { version: "1" },
+      },
+    };
+    const url = "https://constellation.example.com/glossaries/blog@12.json?token=do-not-log";
+    const logger = () => ({ info: vi.fn<(message: string) => void>(), warn: vi.fn<(message: string) => void>() });
+
+    it("fetches once with headers and splits per configured locale", async () => {
+      const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+        const request = new Request(input, init);
+        expect(request.headers.get("cf-access-client-id")).toBe("id");
+        expect(request.headers.get("cf-access-client-secret")).toBe("secret");
+        return Response.json(bundle);
+      });
+      const log = logger();
+      const loaded = await loadGlossariesWithSources({
+        config: {
+          locales: ["de-DE", "ja-JP"],
+          glossary: { bundle: { url, headers: { "CF-Access-Client-Id": "id", "CF-Access-Client-Secret": "secret" } } },
+        },
+        fetch: fetchImpl,
+        logger: log,
+      });
+
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect([...loaded.keys()]).toEqual(["de-DE", "ja-JP"]);
+      expect(loaded.get("de-DE")?.glossary.preferredTranslations["data center"]).toBe("Rechenzentrum");
+      expect(loaded.get("de-DE")).not.toHaveProperty("source");
+      expect(log.info).toHaveBeenCalledWith("glossary bundle blog@12 from https://constellation.example.com/glossaries/blog@12.json");
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it("hashes a bundle locale like the same YAML glossary", async () => {
+      const fromBundle = await loadGlossaries({
+        config: { locales: ["de-DE"], glossary: { bundle: { url } } },
+        fetch: async () => Response.json(bundle),
+        logger: logger(),
+      });
+      const fromHttp = await loadGlossaries({
+        config: { locales: ["de-DE"], glossary: { http: { url: "https://example.com/{locale}.yaml" } } },
+        fetch: async () => new Response('version: "3"\ndoNotTranslate: [Workers]\npreferredTranslations:\n  data center: Rechenzentrum\n'),
+      });
+      expect(hashGlossary(fromBundle.get("de-DE")!)).toBe(hashGlossary(fromHttp.get("de-DE")!));
+    });
+
+    it("warns and skips configured locales the bundle lacks", async () => {
+      const log = logger();
+      const loaded = await loadGlossaries({
+        config: { locales: ["de-DE", "es-ES", "pt-BR"], glossary: { bundle: { url } } },
+        fetch: async () => Response.json({ locales: bundle.locales }),
+        logger: log,
+      });
+      expect([...loaded.keys()]).toEqual(["de-DE"]);
+      expect(log.info).toHaveBeenCalledWith(expect.stringContaining("glossary bundle <unnamed> from"));
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("has no glossary for es-ES, pt-BR"));
+    });
+
+    it("rejects invalid bundles, non-HTTPS URLs and bad headers without leaking the query", async () => {
+      const load = (body: string, bundleUrl = url, headers?: Record<string, string>) =>
+        loadGlossaries({
+          config: { locales: ["de-DE"], glossary: { bundle: { url: bundleUrl, headers } } },
+          fetch: async () => new Response(body),
+          logger: logger(),
+        });
+      await expect(load("not json")).rejects.toThrow(/failed to parse glossary bundle JSON/);
+      await expect(load("not json")).rejects.not.toThrow(/do-not-log/);
+      await expect(load(JSON.stringify({ site: "blog" }))).rejects.toThrow(/locales: Expected object/);
+      await expect(load(JSON.stringify({ release: -1, locales: {} }))).rejects.toThrow(/release: Expected non-negative integer/);
+      await expect(load(JSON.stringify({ locales: { "de-DE": { nope: 1 } } }))).rejects.toThrow(
+        /locale "de-DE"[\s\S]*nope: Unrecognized key/,
+      );
+      await expect(load("{}", "http://example.com/blog.json")).rejects.toThrow(/glossary.bundle.url must be an HTTPS URL/);
+      await expect(load("{}", url, { "bad header": "x" })).rejects.toThrow(/glossary.bundle.headers contains an invalid header/);
+    });
+
+    it("fails on redirects such as an Access login page, and retries transient errors once", async () => {
+      const redirect = vi.fn<typeof fetch>(
+        async () => new Response(null, { status: 302, headers: { location: "https://login.example.com" } }),
+      );
+      await expect(
+        loadGlossaries({ config: { locales: ["de-DE"], glossary: { bundle: { url } } }, fetch: redirect, logger: logger() }),
+      ).rejects.toThrow(/HTTP 302/);
+      expect(redirect).toHaveBeenCalledTimes(1);
+
+      const flaky = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+        .mockResolvedValueOnce(Response.json(bundle));
+      const loaded = await loadGlossaries({
+        config: { locales: ["de-DE"], glossary: { bundle: { url } } },
+        fetch: flaky,
+        logger: logger(),
+      });
+      expect(flaky).toHaveBeenCalledTimes(2);
+      expect(loaded.size).toBe(1);
+    });
+
+    it("allows bundles larger than one per-locale file but caps them, and forwards cancellation", async () => {
+      const big = vi.fn<typeof fetch>(async () => new Response("", { headers: { "content-length": String(8 * 1024 * 1024 + 1) } }));
+      await expect(loadGlossaries({ config: { locales: ["de-DE"], glossary: { bundle: { url } } }, fetch: big })).rejects.toThrow(
+        /8388608-byte limit/,
+      );
+      const controller = new AbortController();
+      let requestSignal: AbortSignal | null | undefined;
+      const aborting = vi.fn<typeof fetch>(async (_input, init) => {
+        requestSignal = init?.signal;
+        controller.abort();
+        throw new DOMException("aborted", "AbortError");
+      });
+      await expect(
+        loadGlossaries({ config: { locales: ["de-DE"], glossary: { bundle: { url } } }, fetch: aborting, signal: controller.signal }),
+      ).rejects.toThrow(/aborted/i);
+      expect(aborting).toHaveBeenCalledTimes(1);
+      expect(requestSignal?.aborted).toBe(true);
+    });
+
+    it("keeps a __proto__ locale as data and rejects a {locale} placeholder", async () => {
+      const loaded = await loadGlossaries({
+        config: { locales: ["__proto__", "constructor"], glossary: { bundle: { url } } },
+        fetch: async () => new Response('{"locales":{"__proto__":{"notes":"odd"}}}'),
+        logger: logger(),
+      });
+      expect(loaded.get("__proto__")?.notes).toBe("odd");
+      expect(loaded.has("constructor")).toBe(false);
+      await expect(
+        loadGlossaries({ config: { locales: ["de-DE"], glossary: { bundle: { url: "https://example.com/{locale}.json" } } } }),
+      ).rejects.toThrow(/must not contain "{locale}"/);
+    });
+  });
+
   it("redacts HTTP source labels and describes R2 keys", () => {
+    expect(glossarySourceLabel({ bundle: { url: "https://user:pass@example.com/blog.json?token=secret" } }, "de-DE")).toBe(
+      "https://example.com/blog.json#de-DE",
+    );
     expect(glossarySourceLabel({ http: { url: "https://user:pass@example.com/{locale}.yaml?token=secret#part" } }, "pt-BR")).toBe(
       "https://example.com/pt-BR.yaml",
     );

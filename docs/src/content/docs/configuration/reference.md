@@ -75,7 +75,7 @@ For prose context on individual options, see the
 | `provider (kind = "anthropic").batchInputTokenBudget` | number | `4000` | Optional | Soft cap on per-batch input tokens. See the Workers AI provider's identical field for the rationale. |
 | `provider (kind = "anthropic").maxPromptTokens` | number | — | Optional | Ceiling for one whole prompt (instructions, matched glossary terms, style rules, notes and segments), default 8000. A batch over it is split; a single segment over it fails. |
 | `provider (kind = "anthropic").prices` | record (string → object) | — | Optional | USD list prices per million tokens, keyed by model id, for estimated costs (tokens × list price) in the build log and report. Workers AI models default to the Workers AI catalog's prices. |
-| `glossary` | object | — | Optional | Per-locale glossary source. Configure exactly one of `file`, `inline`, `http`, or `r2`. |
+| `glossary` | object | — | Optional | Per-locale glossary source. Configure exactly one of `file`, `inline`, `http`, `r2`, or `bundle`. |
 | `glossary (file).file` | string | — | Required | Path template for per-locale glossary files. Use `{locale}` as the placeholder. Example: './i18n/glossary/{locale}.yaml'. |
 | `glossary (file).matchInflections` | boolean | — | Optional | Let any letters follow a glossary term when deciding whether a batch uses it, so "Worker" also matches "Workers". Default false: the term must end at a word boundary. |
 | `glossary (inline).inline` | record (string → object) | — | Required |  |
@@ -92,6 +92,10 @@ For prose context on individual options, see the
 | `glossary (r2).r2.secretAccessKey` | string | — | Required | R2 secret access key for the glossary bucket. |
 | `glossary (r2).r2.endpoint` | string | — | Optional | Override the default R2 endpoint. Useful for testing. |
 | `glossary (r2).matchInflections` | boolean | — | Optional | Let any letters follow a glossary term when deciding whether a batch uses it, so "Worker" also matches "Workers". Default false: the term must end at a word boundary. |
+| `glossary (bundle).bundle` | object | — | Required |  |
+| `glossary (bundle).bundle.url` | string | — | Required | HTTPS URL returning one JSON bundle with every locale: `{ "site", "release", "locales": { "<locale>": <glossary> } }`. |
+| `glossary (bundle).bundle.headers` | record (string → string) | — | Optional | Optional request headers, such as Cloudflare Access `CF-Access-Client-Id` and `CF-Access-Client-Secret`. |
+| `glossary (bundle).matchInflections` | boolean | — | Optional | Let any letters follow a glossary term when deciding whether a batch uses it, so "Worker" also matches "Workers". Default false: the term must end at a word boundary. |
 | `overridesDir` | string | `"./i18n/overrides"` | Optional | Project-relative directory where hand-translated overrides live. Drop files at `<overridesDir>/<locale>/<mirrored-source-path>`. |
 | `prompt` | object | `{}` | Optional | Prompt-tuning hooks for the translator. |
 | `prompt.context` | string | — | Optional | Site-/domain-specific guidance appended to the default 'You are a professional translator.' opener. |
