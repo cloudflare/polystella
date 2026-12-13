@@ -17,7 +17,7 @@
   "dependencies": {
     "@astrojs/mdx": "^8.1.6",
     "@cloudflare/polystella-astro": "workspace:*",
-    "astro": "^7.4.7"
+    "astro": "^7.4.14"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
