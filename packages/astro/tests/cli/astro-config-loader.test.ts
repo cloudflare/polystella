@@ -83,7 +83,7 @@ catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
   return JSON.parse(stdout);
 }
 
-// Core's raw loader backs the shared catalog commands; the Astro host's own loader backs `polystella translate`.
+// Both hosts load polystella.config.mjs through core's raw loader; the Astro host adds its own validation on top.
 describe("polystella.config.mjs loaders across the CLI hosts", () => {
   it("both name the missing file the same way", async () => {
     const cwd = await scaffoldProject({});
@@ -106,15 +106,8 @@ describe("polystella.config.mjs loaders across the CLI hosts", () => {
       ...TS_ONLY_PACKAGE,
       "polystella.config.mjs": `import { patterns } from "ts-only-pkg/static";\nexport default { catalog: { ignoreKeys: patterns } };\n`,
     });
-    const { config, error } = await loadPolystellaConfigInNode(astroConfigModule, cwd);
-    if (error === undefined) {
-      expect(config).toEqual({ catalog: { ignoreKeys: ["\\$schema"] } });
-      return;
-    }
-    // Known divergence: the Astro host's loader has no Vite fallback, so `polystella translate` rejects what
-    // `check-ui` accepts. Any other failure still fails this test.
-    // TODO(F1): delete this branch and require success only.
-    expect(error).toContain(`failed to load ${path.join(cwd, "polystella.config.mjs")}: Stripping types is currently unsupported`);
-    expect(error).toContain("files under node_modules");
+    await expect(loadPolystellaConfigInNode(astroConfigModule, cwd)).resolves.toEqual({
+      config: { catalog: { ignoreKeys: ["\\$schema"] } },
+    });
   }, 20_000);
 });

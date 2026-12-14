@@ -210,4 +210,33 @@ describe("audit-mdx CLI", () => {
 
     expect(lines.join("\n")).not.toContain("opaque-component-children");
   });
+
+  it("aggregates host validation diagnostics from the raw config and object-form locales", async () => {
+    const cwd = await makeProject({
+      "astro.config.mjs": `export default { i18n: { defaultLocale: "en-US", locales: ["en-US", { path: "pt", codes: ["pt-BR"] }] } };\n`,
+      "polystella.config.mjs": `export default { concurrency: "many" };\n`,
+    });
+    const lines: string[] = [];
+
+    const code = await runAuditMdx({ json: false, help: false }, { cwd, log: (msg) => lines.push(msg), err: (msg) => lines.push(msg) });
+
+    const output = lines.join("\n");
+    expect(code).toBe(1);
+    expect(output).toContain("Invalid PolyStella options:");
+    expect(output).toContain("concurrency");
+    expect(output).toContain("Invalid Astro `i18n` config");
+    expect(output).toContain("object-form entries (pt)");
+  });
+
+  it("exits 1 naming the path when polystella.config.mjs is missing", async () => {
+    const cwd = await makeProject({
+      "astro.config.mjs": `export default { i18n: { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] } };\n`,
+    });
+    const lines: string[] = [];
+
+    const code = await runAuditMdx({ json: false, help: false }, { cwd, log: (msg) => lines.push(msg), err: (msg) => lines.push(msg) });
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("polystella.config.mjs");
+  });
 });
