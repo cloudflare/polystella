@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
+import { checkCliHosts } from "./check-cli-hosts.mjs";
 import { cleanupCommands, runCommand } from "./run-command.mjs";
 
 const repositoryRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -267,21 +268,7 @@ async function main() {
       { cwd: consumerDirectory },
     );
     assertEqual("canonical CLI version", cli.stdout.trim(), astroVersion);
-    const emdashCli = await runCommand(
-      process.execPath,
-      [path.join("node_modules", "@cloudflare", "polystella-emdash", "dist", "cli.js"), "--help"],
-      { cwd: consumerDirectory },
-    );
-    if (!emdashCli.stdout.includes("check-ui")) throw new Error("EmDash CLI help omits catalog commands");
-    for (const [host, cliPath] of [
-      ["Astro", path.join("node_modules", "@cloudflare", "polystella-astro", "dist", "cli.js")],
-      ["EmDash", path.join("node_modules", "@cloudflare", "polystella-emdash", "dist", "cli.js")],
-    ]) {
-      const catalogCli = await runCommand(process.execPath, [cliPath, "check-ui", "--help"], { cwd: consumerDirectory });
-      if (!catalogCli.stdout.includes("polystella check-ui")) {
-        throw new Error(`${host} CLI does not dispatch catalog commands`);
-      }
-    }
+    await checkCliHosts(consumerDirectory);
     await runCommand(
       process.execPath,
       [path.join("node_modules", "@cloudflare", "polystella-constellation", "dist", "node", "cli.js"), "init", "constellation-app"],
