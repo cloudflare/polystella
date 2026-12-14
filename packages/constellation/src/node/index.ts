@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { SnapshotStore } from "../server/ports.js";
 import type { SqlDatabase, SqlRow } from "../server/sql.js";
 
+export { type NodeHandlerOptions, nodeHandler, send, toRequest } from "./http.js";
+
 /** A SQLite file (or ":memory:") through Node's built-in driver. */
 export function sqlite(path = ":memory:"): SqlDatabase {
   const db = new DatabaseSync(path);

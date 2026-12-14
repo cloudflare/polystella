@@ -82,5 +82,10 @@
     "vite": "^8.1.6",
     "vitest": "^5.1.2",
     "yaml": "^2.9.1"
+  },
+  "dependencies": {
+    "@oslojs/crypto": "^1.0.1",
+    "@oslojs/encoding": "^1.1.0",
+    "@oslojs/webauthn": "^1.0.0"
   }
 }

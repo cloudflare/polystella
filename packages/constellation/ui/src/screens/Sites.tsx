@@ -1,5 +1,5 @@
 import { Badge, Banner, Button, ClipboardText, Dialog, Input, Select, Switch, Table, Tabs } from "@cloudflare/kumo";
-import { PencilSimpleIcon, PlusIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
+import { LinkIcon, PencilSimpleIcon, PlusIcon, UserMinusIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import {
   ALL_LOCALES,
@@ -17,7 +17,7 @@ import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { formatTime, grantLabel } from "../describe";
 import { personName, useStore } from "../state";
-import { Avatar, Card, ExportMenu, SectionHeader } from "../ui";
+import { Avatar, Card, ExportMenu, LinkDialog, SectionHeader, type SignInLink } from "../ui";
 
 const LISTS: { kind: ListKind; label: string }[] = [
   { kind: "rules", label: "Rules" },
@@ -528,15 +528,60 @@ function Releases({ site }: { site: Site }) {
 }
 
 function People() {
-  const { server } = useStore();
+  const { server, post } = useStore();
+  const [invite, setInvite] = useState("");
+  const [link, setLink] = useState<SignInLink | null>(null);
+  const passkeys = server.signIn === "passkeys";
+  const createLink = async (email: string, title: string): Promise<boolean> => {
+    const answer = await post<{ url: string }>("/api/auth/links", { email });
+    if (answer) setLink({ title, url: answer.url });
+    return answer !== null;
+  };
+
   return (
     <Card>
-      <SectionHeader title="People" sub="Everyone who has signed in. Admins publish everywhere and manage this list." />
+      <SectionHeader
+        title="People"
+        sub={
+          passkeys
+            ? "Everyone who has signed in or been invited. Admins publish everywhere, invite people and manage this list."
+            : "Everyone who has signed in. Admins publish everywhere and manage this list."
+        }
+      />
+      {passkeys ? (
+        <form
+          className="mt-3 flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const email = invite.trim();
+            void createLink(email, `Invite link for ${email}`).then((ok) => ok && setInvite(""));
+          }}
+        >
+          <Input
+            size="sm"
+            className="w-64"
+            type="email"
+            required
+            label="Invite someone"
+            placeholder="name@example.com"
+            value={invite}
+            onChange={(e) => setInvite(e.target.value)}
+          />
+          <Button type="submit" size="sm" icon={<LinkIcon />}>
+            Create invite link
+          </Button>
+        </form>
+      ) : null}
       <ul className="mt-2 flex flex-col divide-y divide-kumo-hairline">
         {server.people.map((p) => (
-          <PersonRow key={JSON.stringify(p)} person={p} />
+          <PersonRow
+            key={JSON.stringify(p)}
+            person={p}
+            {...(passkeys ? { onLink: () => void createLink(p.email, `Sign-in link for ${p.name}`) } : {})}
+          />
         ))}
       </ul>
+      <LinkDialog link={link} onClose={() => setLink(null)} />
       <div className="mt-3 flex flex-col gap-1.5 border-t border-kumo-hairline pt-3 text-xs text-kumo-subtle">
         <p>
           <b className="font-medium text-kumo-default">Publishers</b> publish their areas straight away and approve requests there.
@@ -550,8 +595,10 @@ function People() {
   );
 }
 
-function PersonRow({ person }: { person: ConstellationState["people"][number] }) {
+/** `onLink` is set when Constellation signs people in itself, so admins can send links and remove access. */
+function PersonRow({ person, onLink }: { person: ConstellationState["people"][number]; onLink?: () => void }) {
   const { server, draft, act } = useStore();
+  const [askRevoke, setAskRevoke] = useState(false);
   const [name, setName] = useState(person.name);
   const [grants, setGrants] = useState(person.grants);
   const [site, setSite] = useState("*");
@@ -571,6 +618,16 @@ function PersonRow({ person }: { person: ConstellationState["people"][number] })
         </span>
         {person.admin ? <Badge variant="primary">Admin</Badge> : null}
         <span className="flex-1" />
+        {onLink && !isMe ? (
+          <>
+            <Button size="xs" variant="ghost" icon={<LinkIcon />} onClick={onLink}>
+              Sign-in link
+            </Button>
+            <Button size="xs" variant="ghost" icon={<UserMinusIcon />} onClick={() => setAskRevoke(true)}>
+              Remove access
+            </Button>
+          </>
+        ) : null}
         <Button
           size="xs"
           variant="primary"
@@ -580,6 +637,27 @@ function PersonRow({ person }: { person: ConstellationState["people"][number] })
           Save
         </Button>
       </div>
+      <Dialog.Root open={askRevoke} onOpenChange={setAskRevoke}>
+        <Dialog className="p-6" size="lg">
+          <Dialog.Title className="text-lg font-semibold">Remove {person.name}'s access?</Dialog.Title>
+          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
+            Their passkeys and sign-in links stop working, they're signed out right away, and their publish rights are cleared. Their past
+            changes stay. You can send them a new sign-in link later.
+          </Dialog.Description>
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setAskRevoke(false);
+                void act("/api/auth/revoke", { email: person.email });
+              }}
+            >
+              Remove access
+            </Button>
+          </div>
+        </Dialog>
+      </Dialog.Root>
       {person.admin ? (
         <p className="mt-2 pl-9 text-xs text-kumo-subtle">Publishes everything and manages people.</p>
       ) : (

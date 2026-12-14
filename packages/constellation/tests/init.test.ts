@@ -54,8 +54,8 @@ describe("init", () => {
     init(directory, { name: "team-glossary" });
     expect(readFileSync(join(directory, "wrangler.jsonc"), "utf8")).toContain('"name": "team-glossary"');
 
-    expect(() => init(join(scratch(), "x"), { name: "Bad_Name" })).toThrow(/can't be a Worker name/);
-    expect(() => init(join(scratch(), "x"), { name: "" })).toThrow(/can't be a Worker name/);
+    expect(() => init(join(scratch(), "x"), { name: "Bad_Name" })).toThrow(/can't be an app name/);
+    expect(() => init(join(scratch(), "x"), { name: "" })).toThrow(/can't be an app name/);
     const busy = join(scratch(), "busy");
     mkdirSync(busy);
     writeFileSync(join(busy, "keep.txt"), "mine");
@@ -63,7 +63,37 @@ describe("init", () => {
     expect(readFileSync(join(busy, "keep.txt"), "utf8")).toBe("mine");
   });
 
-  describe("worker name", () => {
+  describe("node target", () => {
+    it("writes the Node app with the name and package version filled in", () => {
+      const directory = join(scratch(), "My Glossary");
+      expect(init(directory, { target: "node" })).toEqual([
+        ".gitignore",
+        "README.md",
+        "env.example",
+        "package.json",
+        "src/example-format.ts",
+        "src/server.ts",
+        "tsconfig.json",
+      ]);
+      const read = (file: string) => readFileSync(join(directory, file), "utf8");
+      const manifest = JSON.parse(read("package.json")) as { name: string; dependencies: Record<string, string> };
+      expect(manifest.name).toBe("my-glossary");
+      expect(manifest.dependencies["@cloudflare/polystella-constellation"]).toBe(`^${version}`);
+      expect(read("README.md")).toMatch(/^# my-glossary\n/);
+      expect(read(".gitignore").split("\n")).toEqual(expect.arrayContaining(["node_modules/", "data/", ".env"]));
+      expect(read("src/server.ts")).toContain('from "./example-format.ts"');
+      expect(existsSync(join(directory, "gitignore"))).toBe(false);
+      for (const file of filesOnDisk(directory)) expect(read(file), file).not.toMatch(/\{\{|\}\}/);
+    });
+
+    it("refuses an unknown target and writes nothing", () => {
+      const directory = join(scratch(), "x");
+      expect(() => init(directory, { target: "deno" as "node" })).toThrow(/isn't a target: use workers or node/);
+      expect(existsSync(directory)).toBe(false);
+    });
+  });
+
+  describe("app name", () => {
     it("slugifies the directory name", () => {
       for (const [basename, slug] of [
         ["Team Glossary", "team-glossary"],
@@ -79,7 +109,7 @@ describe("init", () => {
 
     it("throws when the directory name slugifies to nothing, and writes nothing", () => {
       const directory = join(scratch(), "___");
-      expect(() => init(directory)).toThrow(/can't be a Worker name/);
+      expect(() => init(directory)).toThrow(/can't be an app name/);
       expect(existsSync(directory)).toBe(false);
     });
 
@@ -88,12 +118,12 @@ describe("init", () => {
       init(ok, { name: "a".repeat(53) });
       expect(manifestName(ok)).toBe("a".repeat(53));
       init(join(scratch(), "b".repeat(53)));
-      expect(() => init(join(scratch(), "app"), { name: "a".repeat(54) })).toThrow(/can't be a Worker name/);
-      expect(() => init(join(scratch(), "b".repeat(54)))).toThrow(/can't be a Worker name/);
+      expect(() => init(join(scratch(), "app"), { name: "a".repeat(54) })).toThrow(/can't be an app name/);
+      expect(() => init(join(scratch(), "b".repeat(54)))).toThrow(/can't be an app name/);
     });
 
     it("refuses a leading or trailing dash in --name", () => {
-      for (const name of ["-app", "app-", "-"]) expect(() => init(join(scratch(), "x"), { name })).toThrow(/can't be a Worker name/);
+      for (const name of ["-app", "app-", "-"]) expect(() => init(join(scratch(), "x"), { name })).toThrow(/can't be an app name/);
     });
   });
 
@@ -159,7 +189,7 @@ describe("init", () => {
         for (const args of [["frobnicate"], ["init"], ["init", "a", "b"], ["init", dir, "--bogus"], ["init", dir, "--name"]]) {
           const result = run(...args);
           expect(result.status, args.join(" ")).toBe(1);
-          expect(result.stdout + result.stderr).toMatch(/Usage|can't be a Worker name/);
+          expect(result.stdout + result.stderr).toMatch(/Usage|can't be an app name/);
         }
         expect(existsSync(dir)).toBe(false);
       });
@@ -171,6 +201,28 @@ describe("init", () => {
         expect(result.stdout).toContain(`Created ${dir}:`);
         for (const file of filesOnDisk(dir)) expect(result.stdout).toContain(`  ${file}\n`);
         expect(readFileSync(join(dir, "wrangler.jsonc"), "utf8")).toContain('"name": "team-glossary"');
+      });
+
+      it("creates the Node app with --target node", () => {
+        const dir = join(scratch(), "app");
+        const result = run("init", dir, "--target", "node", "--name", "team-glossary");
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain("  src/server.ts\n");
+        expect(manifestName(dir)).toBe("team-glossary");
+        expect(existsSync(join(dir, "wrangler.jsonc"))).toBe(false);
+      });
+
+      it("exits 1 for an unknown or missing --target and writes nothing", () => {
+        const dir = join(scratch(), "x");
+        for (const args of [
+          ["init", dir, "--target", "deno"],
+          ["init", dir, "--target"],
+        ]) {
+          const result = run(...args);
+          expect(result.status, args.join(" ")).toBe(1);
+          expect(result.stderr).toMatch(/--target must be workers or node/);
+        }
+        expect(existsSync(dir)).toBe(false);
       });
 
       it("exits 1 with the error message for a non-empty directory", () => {

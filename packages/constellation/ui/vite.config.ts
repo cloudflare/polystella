@@ -1,33 +1,21 @@
 import { mkdirSync } from "node:fs";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { type Plugin, defineConfig } from "vite";
 
+import { send, toRequest } from "../src/node/http.js";
 import { fileSnapshots, sqlite } from "../src/node/index.js";
-import { createConstellation, devIdentity } from "../src/server/index.js";
+import { createConstellation, devIdentity, passkeys } from "../src/server/index.js";
 import { seed } from "./dev/seed.js";
 
 const DATA = fileURLToPath(new URL("../.data/", import.meta.url));
 
-async function toRequest(req: IncomingMessage): Promise<Request> {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(req.headers)) if (typeof value === "string") headers.set(name, value);
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
-  const body = req.method === "GET" || req.method === "HEAD" ? null : Buffer.concat(chunks);
-  return new Request(new URL(req.url ?? "/", "http://localhost"), { method: req.method ?? "GET", headers, body });
-}
-
-async function send(res: ServerResponse, response: Response): Promise<void> {
-  res.statusCode = response.status;
-  response.headers.forEach((value, name) => res.setHeader(name, value));
-  res.end(Buffer.from(await response.arrayBuffer()));
-}
-
-/** Runs the real API on a local SQLite file. CONSTELLATION_USER picks who you are; inger@example.com is the admin. */
+/**
+ * Runs the real API on a local SQLite file. CONSTELLATION_USER picks who you are; inger@example.com is the admin.
+ * CONSTELLATION_PASSKEYS=1 uses the built-in passkey sign-in instead.
+ */
 function devApi(): Plugin {
   return {
     name: "constellation-dev-api",
@@ -40,10 +28,17 @@ function devApi(): Plugin {
       const as = (email: string) =>
         createConstellation({ db, snapshots, admins, identity: devIdentity({ email, name: email.split("@")[0] }) });
       await seed(as);
-      const app = as(process.env.CONSTELLATION_USER ?? "inger@example.com");
+      const app = process.env.CONSTELLATION_PASSKEYS
+        ? createConstellation({
+            db,
+            snapshots,
+            admins,
+            identity: passkeys({ origin: `http://localhost:${server.config.server.port ?? 5173}` }),
+          })
+        : as(process.env.CONSTELLATION_USER ?? "inger@example.com");
       server.middlewares.use((req, res, next) => {
         if (!req.url?.startsWith("/api/") && !req.url?.startsWith("/glossaries/")) return next();
-        toRequest(req)
+        toRequest(req, "http://localhost")
           .then((request) => app.fetch(request))
           .then((response) => send(res, response))
           .catch(next);
