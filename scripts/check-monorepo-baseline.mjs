@@ -63,7 +63,8 @@ try {
     rm(path.join(playgroundRoot, ".astro", "i18n-staging"), { recursive: true, force: true }),
     rm(path.join(playgroundRoot, "i18n-r2-report.json"), { force: true }),
   ]);
-  await runCommand(pnpm, ["build"], { cwd: repositoryRoot, timeoutMs: 300_000 });
+  // --skip-build reuses a `pnpm build` that already ran earlier in the same CI job.
+  if (!process.argv.includes("--skip-build")) await runCommand(pnpm, ["build"], { cwd: repositoryRoot, timeoutMs: 300_000 });
   const dryRunResult = await runCommand(pnpm, ["--filter", "polystella-playground-mdx-jsx", "translate:dry-run"], {
     cwd: repositoryRoot,
     env: { ...process.env, LOG_LEVEL: "debug" },

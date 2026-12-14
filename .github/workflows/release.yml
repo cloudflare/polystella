@@ -34,11 +34,12 @@ jobs:
       - run: npm install -g "npm@11.21.3"
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit:prod
-      - run: pnpm test
-      - run: pnpm typecheck
+      # Build once; every later check and the publish step reuse this dist.
       - run: pnpm build
-      - run: pnpm check:baseline
-      - run: pnpm check:packages
+      - run: pnpm test:prebuilt
+      - run: pnpm typecheck:packages
+      - run: pnpm check:baseline --skip-build
+      - run: pnpm check:packages --skip-build
       - name: Create release PR or publish
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1
         with:
