@@ -47,6 +47,7 @@ Required:
 | `pnpm test`                           | Run package, Astro, workerd, and boundary tests.                |
 | `pnpm typecheck`                      | Build and typecheck all three public packages.                  |
 | `pnpm build`                          | Build all three public packages.                                |
+| `pnpm lint`                           | Run Oxlint over the workspace.                                  |
 | `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.           |
 | `pnpm --filter polystella-docs dev`   | Run the Nimbus docs site locally.                               |
 | `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference). |
@@ -72,7 +73,7 @@ only right after that build in the same checkout.
 3. **Add a changeset** for any user-visible change. Run
    `pnpm changeset` from the repo root and follow the prompts.
    The Changesets bot will pick this up at release time.
-4. **Run the test suite + typecheck + docs build** locally before
+4. **Run the test suite + typecheck + lint + docs build** locally before
    pushing. CI does the same but local-first saves round-trips.
 5. **Reference the issue or Discussion** in the PR description if you
    opened one.

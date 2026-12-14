@@ -48,8 +48,7 @@ describe("polystella file() — recording", () => {
   it("makes the marker key non-writable (prevents accidental override)", () => {
     const loader = file("./content/site.toml");
     expect(() => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (loader as any)[POLYSTELLA_SOURCE_PATH_KEY] = "tampered";
+      Object.assign(loader, { [POLYSTELLA_SOURCE_PATH_KEY]: "tampered" });
     }).toThrow();
     expect(readRecordedSourcePath(loader)).toBe("./content/site.toml");
   });

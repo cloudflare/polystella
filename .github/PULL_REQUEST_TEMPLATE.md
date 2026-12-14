@@ -38,6 +38,7 @@ Closes #
 - [ ] I have updated docs, or this change does not affect public behavior
 - [ ] `pnpm test` passes, or I have explained why it was not run
 - [ ] `pnpm typecheck` passes, or I have explained why it was not run
+- [ ] `pnpm lint` passes, or I have explained why it was not run
 - [ ] Docs checks/builds pass if docs or public APIs changed
 
 ## AI-generated code disclosure
