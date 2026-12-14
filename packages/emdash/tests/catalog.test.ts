@@ -1,3 +1,4 @@
+import { flattenCatalog, type CatalogSource } from "@cloudflare/polystella-core/catalog";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -5,9 +6,13 @@ import {
   catalogGroupTitles,
   catalogOverrideId,
   catalogOverrideState,
+  flattenEmdashCatalogs,
   serializeCatalog,
+  usableOverrides,
   type CatalogOverride,
 } from "../src/catalog.js";
+import { validatePolystellaEmdashOptions, type PolystellaEmdashOptions } from "../src/index.js";
+import { catalogIgnoreKey } from "../src/server/options.js";
 
 function override(key: string, value: string, locale = "ja-JP"): CatalogOverride {
   return { locale, key, value, updatedAt: "2026-09-02T00:00:00.000Z", updatedBy: "user-1" };
@@ -63,5 +68,104 @@ describe("catalog overrides", () => {
     expect(Object.hasOwn(result, "__proto__")).toBe(true);
     expect(result.__proto__).toBe("Safe");
     expect(serializeCatalog("ja-JP", {}, overrides)).toBe('{\n  "__proto__": "Safe",\n  "a": "First",\n  "z": "Last"\n}\n');
+  });
+});
+
+describe("catalog export round trip", () => {
+  const schema = "https://inlang.com/schema/inlang-message-format";
+  const variants = [{ match: { "count=one": "x" } }];
+  const catalog = { ignoreKeys: ["\\$schema", "internal", "nav\\.secret"] };
+  const ignoreKey = catalogIgnoreKey({ catalog });
+
+  const source = {
+    $schema: schema,
+    title: "Site",
+    nav: { i18n_group_title: "Navigation", home: "Home", secret: variants, menu: { open: "Open", close: "Close" } },
+    internal: { i18n_group_title: "Internal", flag: variants },
+    footer: { i18n_group_title: "Footer", legal: "Legal", extra: "Extra" },
+  } as unknown as CatalogSource;
+  // The locale file lacks `footer.extra`, has its own group title and keeps different ignored values.
+  const locale = {
+    $schema: schema,
+    title: "Site FR",
+    nav: { i18n_group_title: "Navigation FR", home: "Accueil", secret: [{ match: {} }], menu: { open: "Ouvrir", close: "Fermer" } },
+    internal: { i18n_group_title: "Interne", flag: [{ match: { "count=one": "y" } }] },
+    footer: { i18n_group_title: "Pied", legal: "Mentions" },
+  } as unknown as CatalogSource;
+  const overrides = [
+    override("nav.menu.open", "Déployer", "fr-FR"),
+    override("footer.extra", "Plus", "fr-FR"),
+    override("title", "Site FR!", "fr-FR"),
+  ];
+
+  const exportJson = () => serializeCatalog("fr-FR", flattenCatalog(locale, ignoreKey), overrides, locale, ignoreKey, source);
+  const effective = (value: unknown) => flattenCatalog(value, ignoreKey);
+
+  it("flattens the exported JSON to the deployed dictionary plus overrides", () => {
+    const exported = JSON.parse(exportJson()) as unknown;
+    expect(effective(exported)).toEqual({
+      title: "Site FR!",
+      "nav.home": "Accueil",
+      "nav.menu.open": "Déployer",
+      "nav.menu.close": "Fermer",
+      "footer.legal": "Mentions",
+      "footer.extra": "Plus",
+    });
+    expect(effective(exported)).toEqual(applyCatalogOverrides("fr-FR", effective(locale), overrides));
+  });
+
+  it("keeps ignored entries and group labels from the deployed file, and hides ignored groups", () => {
+    const exported = JSON.parse(exportJson()) as Record<string, Record<string, unknown>>;
+    expect(exported.$schema).toBe(schema);
+    expect(exported.internal).toEqual({ i18n_group_title: "Interne", flag: [{ match: { "count=one": "y" } }] });
+    expect(exported.nav?.secret).toEqual([{ match: {} }]);
+    expect(exported.nav?.i18n_group_title).toBe("Navigation FR");
+    expect(exported.footer?.i18n_group_title).toBe("Pied");
+    expect(Object.keys(exported)[0]).toBe("$schema");
+    expect(catalogGroupTitles(exported as CatalogSource, ignoreKey)).toEqual([
+      { key: "footer", title: "Pied" },
+      { key: "nav", title: "Navigation FR" },
+    ]);
+  });
+
+  it("is accepted by options validation and flattens to the same dictionary", () => {
+    const exported = JSON.parse(exportJson()) as CatalogSource;
+    const options: PolystellaEmdashOptions = {
+      provider: { kind: "workers-ai-binding", binding: "AI" },
+      catalog,
+      catalogs: {
+        defaultLocale: "en-US",
+        locales: {
+          "en-US": { dictionary: source, filePath: "src/i18n/en-US.json" },
+          "fr-FR": { dictionary: exported, filePath: "src/i18n/fr-FR.json" },
+        },
+      },
+      models: { allowed: ["model-a"], defaults: "model-a" },
+    };
+
+    expect(() => validatePolystellaEmdashOptions(options)).not.toThrow();
+    expect(() => validatePolystellaEmdashOptions({ ...options, catalog: undefined })).toThrow("got array");
+    const flat = flattenEmdashCatalogs(options, ignoreKey);
+    expect(flat.catalogs.locales["fr-FR"]?.dictionary).toEqual(applyCatalogOverrides("fr-FR", effective(locale), overrides));
+    expect(usableOverrides(flat, "fr-FR", overrides)).toEqual(overrides);
+  });
+
+  it("is stable when the export is deployed and exported again", () => {
+    const first = exportJson();
+    const deployed = JSON.parse(first) as CatalogSource;
+    expect(serializeCatalog("fr-FR", effective(deployed), overrides, deployed, ignoreKey, source)).toBe(first);
+  });
+
+  it("round-trips a flat catalog with an ignored schema", () => {
+    const flatLocale = { $schema: schema, greeting: "Bonjour", bye: "Salut" };
+    const json = serializeCatalog(
+      "fr-FR",
+      { greeting: "Bonjour", bye: "Salut" },
+      [override("greeting", "Coucou", "fr-FR")],
+      flatLocale,
+      ignoreKey,
+    );
+    expect(JSON.parse(json)).toEqual({ $schema: schema, greeting: "Coucou", bye: "Salut" });
+    expect(effective(JSON.parse(json))).toEqual({ greeting: "Coucou", bye: "Salut" });
   });
 });
