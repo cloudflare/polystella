@@ -22,7 +22,7 @@ rules:
       - release.yml:34
       # Pinned opencode CLI that runs the AI review; a tool, not a project
       # dependency, so it stays out of the lockfile.
-      - review.yml:140
+      - review.yml:141
   use-trusted-publishing:
     ignore:
       # pkg.pr.new publishes preview artifacts to pkg.pr.new, not to the npm

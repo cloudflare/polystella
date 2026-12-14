@@ -126,7 +126,8 @@ jobs:
         run: |
           marker="<!-- polystella-review:${HEAD_SHA} -->"
           filter='[.[] | select(.user.login == "polystella-bot[bot]" and ((.body // "") | contains($m)))] | length'
-          reviews=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" | jq -s --arg m "$marker" "add | ${filter}")
+          review_filter='[.[] | select(.user.login == "polystella-bot[bot]" and (.commit_id == $sha or ((.body // "") | contains($m))))] | length'
+          reviews=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" | jq -s --arg m "$marker" --arg sha "$HEAD_SHA" "add | ${review_filter}")
           comments=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" | jq -s --arg m "$marker" "add | ${filter}")
           if [[ "$EVENT_NAME" == "pull_request" && $((reviews + comments)) -gt 0 ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -181,7 +182,8 @@ jobs:
         run: |
           marker="<!-- polystella-review:${HEAD_SHA} -->"
           filter='[.[] | select(.user.login == "polystella-bot[bot]" and ((.body // "") | contains($m)))] | length'
-          reviews=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" | jq -s --arg m "$marker" "add | ${filter}")
+          review_filter='[.[] | select(.user.login == "polystella-bot[bot]" and (.commit_id == $sha or ((.body // "") | contains($m))))] | length'
+          reviews=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" | jq -s --arg m "$marker" --arg sha "$HEAD_SHA" "add | ${review_filter}")
           comments=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" | jq -s --arg m "$marker" "add | ${filter}")
           if [[ $((reviews + comments)) -eq 0 ]]; then
             echo "::error::The reviewer finished without posting a review for ${HEAD_SHA}."
