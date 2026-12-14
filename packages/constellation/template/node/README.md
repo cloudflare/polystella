@@ -9,6 +9,8 @@ npm install
 ADMINS=you@example.com npm start
 ```
 
+While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from a tarball inside this folder first, such as `npm install ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build one.
+
 Open http://localhost:8787, enter `you@example.com` and create a passkey. You're the first admin.
 
 ## Set up on a server

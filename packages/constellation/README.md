@@ -48,7 +48,26 @@ npx @cloudflare/polystella-constellation init my-glossary
 npx @cloudflare/polystella-constellation init my-glossary --target node
 ```
 
-The package isn't on npm yet. Until it is, run `node packages/constellation/dist/node/cli.js init my-glossary` from a built PolyStella checkout, then point the app's `@cloudflare/polystella-constellation` dependency at `packages/constellation` (for example with `link:`).
+### Before it's on npm
+
+The package isn't published yet, so `npx` and `npm install` can't fetch it. Until it is, build it from a PolyStella checkout and install it from a tarball:
+
+```sh
+# In the PolyStella checkout: build the package and pack it
+pnpm install
+pnpm --filter @cloudflare/polystella-constellation build
+pnpm --filter @cloudflare/polystella-constellation pack --pack-destination /tmp
+
+# Generate the app: Workers by default, or add --target node
+node packages/constellation/dist/node/cli.js init ~/my-glossary --target node
+
+# In the app: keep the tarball inside it, so the app can be copied to a server as is
+cd ~/my-glossary
+mkdir vendor && cp /tmp/cloudflare-polystella-constellation-*.tgz vendor/
+npm install ./vendor/cloudflare-polystella-constellation-*.tgz
+```
+
+`npm install` replaces the dependency with `file:vendor/…tgz`, so later installs (including `npm install --omit=dev` on the server) use the tarball and don't need the checkout. The same steps work for a Workers app: leave out `--target node`.
 
 To wire it up yourself, `createConstellation` needs four things:
 
@@ -190,7 +209,9 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-All endpoints except bundles need a signed-in user. `POST` bodies must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Write endpoints answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries. Token rotation is the exception: it answers `{ "token": "…" }`, the only time the token is shown.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the bundle paths in [Bundles](#bundles), which take a site token instead of a sign-in.
+
+The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with two exceptions: token rotation answers `{ "token": "…" }`, the only time the token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
 | Endpoint                                                | Does                                                                                                          |
 | :------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------ |
@@ -203,16 +224,16 @@ All endpoints except bundles need a signed-in user. `POST` bodies must be JSON w
 | `POST /api/people`                                      | Set a person's name and publish grants (admins).                                                              |
 | `GET /api/export`, `POST /api/import`                   | Run a format.                                                                                                 |
 
-With `passkeys()`, `/api/auth/*` signs people in. These endpoints work without a session, except where noted:
+With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 
-| Endpoint                                              | Does                                                                                          |
-| :---------------------------------------------------- | :-------------------------------------------------------------------------------------------- |
-| `GET /api/auth/status`                                | `{ "setup": true }` until someone has a passkey.                                              |
-| `POST /api/auth/register/options`, `/register/verify` | Create a passkey: the first admin's (`{ email, name }`) or with a sign-in link (`{ token }`). |
-| `POST /api/auth/sign-in/options`, `/sign-in/verify`   | Sign in with a passkey.                                                                       |
-| `POST /api/auth/sign-out`                             | End the session.                                                                              |
-| `POST /api/auth/links`                                | Make a sign-in link (signed in; admins for anyone, others for themselves).                    |
-| `POST /api/auth/revoke`                               | Remove someone's access (admins).                                                             |
+| Endpoint                                              | Does                                                                                                                                             |
+| :---------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/auth/status`                                | `{ "setup": true }` until someone has a passkey.                                                                                                 |
+| `POST /api/auth/register/options`, `/register/verify` | Create a passkey: the first admin's (`{ email, name }`), with a sign-in link (`{ token }`) or with an operator's recovery link (`{ recovery }`). |
+| `POST /api/auth/sign-in/options`, `/sign-in/verify`   | Sign in with a passkey.                                                                                                                          |
+| `POST /api/auth/sign-out`                             | End the session.                                                                                                                                 |
+| `POST /api/auth/links`                                | Make a sign-in link (signed in; admins for anyone, others for themselves).                                                                       |
+| `POST /api/auth/revoke`                               | Remove someone's access (admins).                                                                                                                |
 
 ## Local development
 
