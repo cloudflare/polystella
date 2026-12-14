@@ -23,6 +23,10 @@ Useful reports include:
 - Impact and attacker capabilities.
 - Any relevant config, with credentials and tokens redacted.
 
+## Security Design
+
+[`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md) describes PolyStella's intended security design, policy ownership, assumptions and related tests. This file is the reporting policy.
+
 ## Secrets
 
 Never include live R2 credentials, Workers AI tokens, Anthropic API keys, or other provider secrets in issues, discussions, pull requests, logs, fixtures, or screenshots.
