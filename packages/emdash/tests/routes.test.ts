@@ -1708,6 +1708,87 @@ describe("EmDash plugin routes", () => {
     await expect(storage.get('["fr-FR","ok"]')).resolves.toMatchObject({ value: "D'accord" });
   });
 
+  it("bounds catalog generation input and reports failures with a debug trace", async () => {
+    const configured = options();
+    configured.catalogs.locales["en-US"] = {
+      dictionary: { greeting: "Hello", empty: "", big1: "x".repeat(20_000), big2: "y".repeat(10_001) },
+      filePath: "src/i18n/en-US.json",
+    };
+    const kv = createKv();
+    const storage = createStorage();
+    const generate = (routes: Record<string, PluginRoute>, keys: string[]) =>
+      route(routes, "catalog/generate").handler(context({ locale: "fr-FR", keys }, "POST", kv, storage));
+    const routes = createPluginRoutes(configured, dependencies());
+
+    await expect(
+      generate(
+        routes,
+        Array.from({ length: 101 }, (_, index) => `k${index}`),
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: "keys cannot contain more than 100 values",
+    });
+    await expect(generate(routes, ["missing"])).rejects.toMatchObject({ status: 400, message: 'key "missing" has no source value' });
+    await expect(generate(routes, ["empty"])).rejects.toMatchObject({ status: 400, message: 'key "empty" has no source value' });
+    await expect(generate(routes, ["big1", "big2"])).rejects.toMatchObject({
+      status: 400,
+      message: "source values cannot exceed 30000 characters in total",
+    });
+
+    const failing = createPluginRoutes(configured, {
+      ...dependencies(),
+      getEnv: async () => ({ AI: { run: async () => ({ response: "no markers @@" }) } }),
+    });
+    await expect(generate(failing, ["greeting"])).rejects.toMatchObject({ status: 502, code: "TRANSLATION_FAILED" });
+    await enableDebug(failing, kv, storage);
+    const failed = (await generate(failing, ["greeting"])) as CatalogGenerationResponse;
+    expect(failed).toMatchObject({
+      translations: null,
+      error: expect.stringMatching(/Diagnostic ID:/),
+      debug: { operation: "catalog", error: expect.stringMatching(/Diagnostic ID:/), batches: [{ segmentLabels: ["greeting"] }] },
+    });
+  });
+
+  it("validates override requests, reports conflicts, toggles the runtime flag and names exports", async () => {
+    const routes = createPluginRoutes(options(), dependencies());
+    const kv = createKv();
+    const storage = createStorage();
+    const put = (overrides: Record<string, string | null>, expected: unknown) =>
+      route(routes, "catalog/overrides").handler(context({ locale: "fr-FR", overrides, expected }, "PUT", kv, storage));
+
+    await expect(put({}, null)).rejects.toMatchObject({ status: 400, message: "overrides must contain exactly one key" });
+    await expect(put({ greeting: "Salut" }, 1)).rejects.toMatchObject({
+      status: 400,
+      message: "expected must be the override value you last loaded, or null",
+    });
+    await expect(put({ nope: "x" }, null)).rejects.toMatchObject({ status: 400, message: 'unknown catalog key "nope"' });
+    await expect(put({ greeting: "x".repeat(20_001) }, null)).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(/^override cannot exceed \d+ characters$/),
+    });
+    await put({ greeting: "Salut" }, null);
+    await expect(put({ greeting: "Coucou" }, null)).rejects.toMatchObject({
+      status: 409,
+      message: 'Override for "greeting" changed since you loaded it. Reload the catalog and try again.',
+    });
+
+    const runtime = (enabled: boolean) =>
+      route(routes, "catalog/runtime").handler(context({ locale: "fr-FR", enabled }, "PUT", kv, storage));
+    const overrides = () => route(routes, "overrides").handler(context({ locale: "fr-FR" }, "GET", kv, storage));
+    await runtime(true);
+    await expect(overrides()).resolves.toEqual({ enabled: true, overrides: { greeting: "Salut" } });
+    await expect(runtime(false)).resolves.toEqual({ locale: "fr-FR", enabled: false });
+    await expect(kv.get("settings:runtimeOverride:fr-FR")).resolves.toBeNull();
+    await expect(overrides()).resolves.toEqual({ enabled: false, overrides: {} });
+
+    await expect(route(routes, "catalog/export").handler(context({ locale: "fr-FR" }, "GET", kv, storage))).resolves.toMatchObject({
+      filePath: "src/i18n/fr-FR.json",
+      filename: "fr-FR.json",
+      json: '{\n  "greeting": "Salut"\n}\n',
+    });
+  });
+
   it("refuses fields the live schema does not mark as translatable text", async () => {
     const routes = createPluginRoutes(options(), dependencies());
     const kv = createKv();
@@ -1802,7 +1883,7 @@ describe("EmDash plugin routes", () => {
 
   it("declares HTTP methods on every route", () => {
     const routes = createPluginRoutes(options(), dependencies());
-    expect(Object.fromEntries(Object.entries(routes).map(([name, value]) => [name, value.methods]))).toEqual({
+    const methods = {
       "settings/collections": ["GET", "PUT"],
       "settings/translation": ["GET", "PUT"],
       policy: ["GET", "POST"],
@@ -1839,7 +1920,10 @@ describe("EmDash plugin routes", () => {
       "agent/translate-text": ["POST"],
       "agent/translate-entry": ["POST"],
       openapi: ["GET"],
-    });
+    };
+    expect(Object.fromEntries(Object.entries(routes).map(([name, value]) => [name, value.methods]))).toEqual(methods);
+    expect(Object.keys(routes)).toEqual(Object.keys(methods));
+    expect(routes.overrides?.cacheControl).toBe("public, max-age=60, stale-while-revalidate=300");
   });
 
   it("keeps every batch and agent route for plugin managers only", () => {
