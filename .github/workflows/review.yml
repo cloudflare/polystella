@@ -148,8 +148,11 @@ jobs:
           GH_TOKEN: ${{ steps.polystellabot-token.outputs.token }}
           MODEL: ${{ vars.POLYSTELLABOT_MODEL || 'cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214' }}
           # Workers AI models are not in opencode's catalog under the gateway provider, so they are declared here.
+          # small_model is pinned too; otherwise opencode picks a Claude model for side tasks such as titles.
           OPENCODE_CONFIG_CONTENT: >-
-            {"share":"disabled","provider":{"cloudflare-ai-gateway":{"models":{
+            {"share":"disabled",
+            "small_model":"cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+            "provider":{"cloudflare-ai-gateway":{"models":{
             "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214":{"name":"DeepSeek V4.1 Flash 1214",
             "reasoning":true,"tool_call":true,"temperature":true,"interleaved":{"field":"reasoning_content"},
             "modalities":{"input":["text"],"output":["text"]},"limit":{"context":1048576,"output":64000},
