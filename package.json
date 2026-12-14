@@ -38,7 +38,7 @@
   "devDependencies": {
     "@changesets/changelog-github": "^2.0.1",
     "@changesets/cli": "^2.27.0",
-    "@cloudflare/vitest-plugin": "^1.10.2",
+    "@cloudflare/vitest-plugin": "^1.10.4",
     "@cloudflare/polystella-core": "workspace:*",
     "@cloudflare/polystella-emdash": "workspace:*",
     "@cloudflare/polystella-astro": "workspace:*",
@@ -46,7 +46,7 @@
     "prettier": "3.10.2",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2",
-    "wrangler": "^4.170.0",
+    "wrangler": "^4.171.1",
     "@cloudflare/polystella-constellation": "workspace:*"
   }
 }

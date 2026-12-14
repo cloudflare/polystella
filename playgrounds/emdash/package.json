@@ -27,14 +27,14 @@
     "@astrojs/react": "7.1.9",
     "@cloudflare/kumo": "2.19.1",
     "@cloudflare/polystella-emdash": "workspace:*",
-    "@emdash-cms/admin": "1.7.0",
-    "@emdash-cms/cloudflare": "1.7.0",
+    "@emdash-cms/admin": "1.7.1",
+    "@emdash-cms/cloudflare": "1.7.1",
     "@types/node": "^26.6.11",
     "astro": "^7.4.7",
-    "emdash": "1.7.0",
+    "emdash": "1.7.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^6.0.3",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.171.1"
   }
 }
