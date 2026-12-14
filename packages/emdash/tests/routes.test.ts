@@ -1842,6 +1842,21 @@ describe("EmDash plugin routes", () => {
     });
   });
 
+  it("keeps every batch and agent route for plugin managers only", () => {
+    const routes = createPluginRoutes(options(), dependencies());
+    const access = Object.entries(routes).map(([name, value]) => [name, value.public === true ? "public" : value.permission]);
+    expect(access.filter(([, level]) => level !== "plugins:manage")).toEqual([
+      ["policy", "content:edit_any"],
+      ["ai-translation", "content:edit_any"],
+      ["ai-translation/pending", "content:edit_any"],
+      ["ai-translation/status", "content:edit_any"],
+      ["ai-translation/review", "content:edit_any"],
+      ["translate-content", "content:edit_any"],
+      ["translate-content/check", "content:edit_any"],
+      ["overrides", "public"],
+    ]);
+  });
+
   it("normalizes nested catalogs for admin routes and preserves nested exports", async () => {
     const configured = options();
     configured.catalogs.locales["en-US"] = {
@@ -3014,6 +3029,32 @@ describe("EmDash batch queue routes", () => {
     await expect(call("batch/cancel", { jobId: running.id })).resolves.toMatchObject({ status: "cancelled" });
     await expect(call("batch/cancel", { jobId: running.id })).rejects.toMatchObject({ status: 409 });
     await expect(call("batch/cancel", { jobId: "nope" })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("refuses a cancel that races another write to the job, and leaves the job running", async () => {
+    const { kv, call, batch } = batchSetup();
+    await enablePosts(kv);
+    const job = (await call("batch/start", { collection: "posts", locales: ["fr-FR"], entryIds: ["a"] })) as BatchJobView;
+    const { compareAndSet, getVersioned } = batch.jobs;
+
+    batch.jobs.compareAndSet = async () => ({ applied: false });
+    await expect(call("batch/cancel", { jobId: job.id })).rejects.toMatchObject({
+      status: 409,
+      message: "The batch job changed. Reload and try again.",
+    });
+    batch.jobs.compareAndSet = compareAndSet;
+
+    // Another request cancelled it after this one read the job.
+    batch.jobs.getVersioned = async (id: string) => {
+      const stored = await getVersioned(id);
+      return stored === null ? null : { ...stored, value: { ...(stored.value as object), status: "cancelled" } };
+    };
+    await expect(call("batch/cancel", { jobId: job.id })).rejects.toMatchObject({
+      status: 409,
+      message: "The job is already cancelled, so there is nothing to cancel.",
+    });
+    batch.jobs.getVersioned = getVersioned;
+    expect(await batch.jobs.get(job.id)).toMatchObject({ status: "running" });
   });
 
   it("fails a row whose entry id doesn't exist with a message that says so", async () => {
@@ -4198,6 +4239,44 @@ describe("EmDash batch queue routes", () => {
         expect(sent).toEqual([{ kind: "list", jobId: retry.id, page: 0 }]);
         expect(retry).toMatchObject({ listing: true, entryCount: "all", status: "running" });
         expect(await batch.jobs.get(retry.id)).toMatchObject({ listing: { page: 0, cursor: "c4" }, entryIds: "all" });
+      });
+
+      it("reads every page of results for the job's usage and its retry rows", async () => {
+        const { sent, kv, call, batch } = settingsSetup();
+        await enablePosts(kv);
+        const job = (await call("batch/start", { ...start, entryIds: ["a", "b", "c"] })) as BatchJobView;
+        const usage = { calls: 1, inputTokens: 10, cachedInputTokens: 0, outputTokens: 5, reasoningTokens: 0, unreportedCalls: 0 };
+        const link = { id: "b-fr", locale: "fr-FR", slug: "hello", published: false };
+        for (const [entryId, outcome] of [
+          ["a", "failed"],
+          ["b", "created"],
+          ["c", "failed"],
+        ] as const) {
+          const translation = outcome === "created" ? { translation: link } : {};
+          await call("batch/record", { ...message(job.id), entryId, outcome, message: null, usage, ...translation });
+        }
+        // The in-memory storage ignores `limit` and `cursor`, so page one row at a time.
+        const query = batch.results.query.bind(batch.results);
+        batch.results.query = async (options = {}) => {
+          const all = (await query(options.where === undefined ? {} : { where: options.where })).items;
+          const at = options.cursor === undefined ? 0 : Number(options.cursor);
+          const hasMore = at + 1 < all.length;
+          return { items: all.slice(at, at + 1), hasMore, ...(hasMore ? { cursor: String(at + 1) } : {}) };
+        };
+
+        const listed = (await call("batch/jobs", {}, "GET")) as BatchJobsResponse;
+        expect(listed.jobs.find(({ id }) => id === job.id)).toMatchObject({
+          status: "finished",
+          usage: { calls: 3, inputTokens: 30, outputTokens: 15 },
+        });
+        sent.length = 0;
+        const retry = (await call("batch/retry", { jobId: job.id, redo: true })) as BatchJobView;
+        expect((sent as Array<{ entryId: string; redo?: string }>).map(({ entryId, redo }) => [entryId, redo])).toEqual([
+          ["a", undefined],
+          ["b", "b-fr"],
+          ["c", undefined],
+        ]);
+        expect(retry).toMatchObject({ retryOf: job.id, total: 3, entryCount: 3 });
       });
     });
 
