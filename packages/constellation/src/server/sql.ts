@@ -41,6 +41,10 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE IF NOT EXISTS sign_in_links (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS challenges (challenge TEXT PRIMARY KEY, purpose TEXT NOT NULL, email TEXT, name TEXT, link TEXT, expires_at TEXT NOT NULL)`,
   ],
+  [
+    // Made only by the operator's recover command. Kept apart from sign_in_links so neither kind can stand in for the other.
+    `CREATE TABLE IF NOT EXISTS recovery_links (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at TEXT NOT NULL)`,
+  ],
 ];
 
 // shortcut: two isolates can run the same migration at once; fine while every statement is idempotent, add a lock before the first ALTER.

@@ -312,6 +312,7 @@ async function main() {
       }
     }
     await checkConstellationNodeApp(path.join(consumerDirectory, "constellation-node-app"));
+    await checkConstellationRecover(consumerDirectory);
     await runCommand(pnpm, ["exec", "astro", "build"], {
       cwd: consumerDirectory,
       env: { ...process.env, CI: "true" },
@@ -333,6 +334,19 @@ async function main() {
   } finally {
     await cleanup();
   }
+}
+
+// runCommand's output is piped, so recover must refuse to make a link and only answer --help.
+async function checkConstellationRecover(consumerDirectory) {
+  const cli = path.join(consumerDirectory, "node_modules", "@cloudflare", "polystella-constellation", "dist", "node", "cli.js");
+  const cwd = path.join(consumerDirectory, "constellation-node-app");
+  const help = await runCommand(process.execPath, [cli, "recover", "--help"], { cwd });
+  if (!help.stdout.startsWith("Usage: polystella-constellation recover")) throw new Error("Constellation recover --help printed no usage");
+  const refusal = await runCommand(process.execPath, [cli, "recover", "a@example.com"], { cwd }).then(
+    () => "",
+    (error) => String(error),
+  );
+  if (!refusal.includes("interactive terminal")) throw new Error(`Constellation recover ran without a terminal\n${refusal}`);
 }
 
 // The generated app resolves the packed package from the consumer's node_modules one level up.

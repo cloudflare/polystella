@@ -214,7 +214,9 @@ in `dist/ui`. Deployment-specific wiring and formats belong to the host, not
 this package. The `polystella-constellation init` bin
 ([`node/init.ts`](./packages/constellation/src/node/init.ts)) copies
 [`template/`](./packages/constellation/template/): `common/` plus `workers/`
-or `node/`, a host to adapt.
+or `node/`, a host to adapt. Its `recover` command
+([`node/recover.ts`](./packages/constellation/src/node/recover.ts)) is the
+operator's way to let an admin back into a Node app with passkey sign-in.
 
 ## Astro Build Flow
 

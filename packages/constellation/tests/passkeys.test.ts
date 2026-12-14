@@ -1,7 +1,14 @@
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { sqlite } from "../src/node/index.js";
+import { issueRecoveryLink, runRecover } from "../src/node/recover.js";
 import { type SqlDatabase, createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
+import { migrate } from "../src/server/sql.js";
 
 const ORIGIN = "https://glossary.test";
 const ADMIN = "inger@example.com";
@@ -503,5 +510,420 @@ describe("passkey sign-in: hostile input", () => {
     await setUp(ADMIN, "Inger", key);
     expect((await signIn(key)).status).toBe(200);
     expect((await signIn(key, { tamper: true })).status).toBe(401);
+  });
+});
+
+describe("operator recovery", () => {
+  const OTHER = "roberta@example.com";
+  const recoveryOptions = { admins: [ADMIN, SECOND_ADMIN], origin: ORIGIN, operator: "ops" };
+  const issue = async (email = ADMIN) => {
+    const url = await issueRecoveryLink(db, { ...recoveryOptions, email });
+    return String(url.split("#recover=")[1]);
+  };
+  const startRecovery = (recovery: string) => call("POST", "/api/auth/register/options", { recovery });
+  async function recover(recovery: string, key?: Authenticator) {
+    key ??= await Authenticator.create();
+    const options = optionsOf(await startRecovery(recovery));
+    return { key, done: await call("POST", "/api/auth/register/verify", { credential: await key.register(options), recovery }) };
+  }
+  const rows = async (table: string, where = "1 = 1", params: string[] = []) =>
+    db.all(`SELECT * FROM ${table} WHERE ${where} ORDER BY 1`, params);
+  const accessOf = async (email: string) => ({
+    passkeys: await rows("passkeys", "email = ?", [email]),
+    sessions: await rows("sessions", "email = ?", [email]),
+    links: await rows("sign_in_links", "email = ?", [email]),
+    people: await rows("people", "email = ?", [email]),
+  });
+  /** An admin, a second admin and a non-admin, each with a passkey, a session and an unused self-made sign-in link. */
+  async function team() {
+    const admin = await setUp();
+    const lead = await invite(admin.cookie, SECOND_ADMIN, "Lead");
+    const roberta = await invite(admin.cookie, OTHER, "Roberta");
+    const selfLink = async (cookie: string, email: string) =>
+      String(String((await call("POST", "/api/auth/links", { email }, cookie)).body.url).split("#sign-in=")[1]);
+    return {
+      admin: { ...admin, link: await selfLink(admin.cookie, ADMIN) },
+      lead: { ...lead, link: await selfLink(lead.cookie, SECOND_ADMIN) },
+      roberta: { ...roberta, link: await selfLink(roberta.cookie, OTHER) },
+    };
+  }
+
+  it("lets a locked-out admin back in, and replaces their old access only then", async () => {
+    const { admin, lead, roberta } = await team();
+    const others = { lead: await accessOf(SECOND_ADMIN), roberta: await accessOf(OTHER) };
+    const recovery = await issue();
+    const [link] = await rows("recovery_links");
+    expect(Date.parse(String(link?.expires_at)) - Date.now()).toBeGreaterThan(59 * 60_000);
+    expect(Date.parse(String(link?.expires_at)) - Date.now()).toBeLessThanOrEqual(60 * 60_000);
+
+    // Issuing alone changes none of the admin's access.
+    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(200);
+    expect((await signIn(admin.key)).status).toBe(200);
+
+    const { key, done } = await recover(recovery);
+    expect(done.status).toBe(200);
+    const state = await call("GET", "/api/state", undefined, done.cookie);
+    expect(state.body.me).toMatchObject({ email: ADMIN, admin: true });
+    expect((await signIn(key)).status).toBe(200);
+
+    expect((await signIn(admin.key)).status).toBe(401);
+    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(401);
+    expect((await call("POST", "/api/auth/register/options", { token: admin.link })).status).toBe(400);
+    expect((await startRecovery(recovery)).status).toBe(400);
+    expect(await rows("recovery_links")).toEqual([]);
+
+    expect({ lead: await accessOf(SECOND_ADMIN), roberta: await accessOf(OTHER) }).toEqual(others);
+    expect((await call("GET", "/api/state", undefined, lead.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/state", undefined, roberta.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: false });
+  });
+
+  it("works when the passkeys table was emptied by hand, and closes setup again", async () => {
+    await setUp();
+    await db.batch([{ sql: "DELETE FROM passkeys", params: [] }]);
+    expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: true });
+    const { key, done } = await recover(await issue());
+    expect(done.status).toBe(200);
+    expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: false });
+    expect((await call("GET", "/api/state", undefined, done.cookie)).body.me).toMatchObject({ email: ADMIN, admin: true });
+    expect((await call("POST", "/api/auth/register/options", { email: SECOND_ADMIN })).status).toBe(409);
+    expect((await signIn(key)).status).toBe(200);
+  });
+
+  it("keeps the admin's name and grants unless a new name is sent, and cancels links another admin made for them", async () => {
+    const { admin, lead } = await team();
+    const grants = [{ site: "*", locale: "*" }];
+    await call("POST", "/api/people", { email: SECOND_ADMIN, name: "Lead", grants }, admin.cookie);
+    const person = async () => (await rows("people", "email = ?", [SECOND_ADMIN]))[0];
+    const before = await person();
+    const byAdmin = String(
+      String((await call("POST", "/api/auth/links", { email: SECOND_ADMIN }, admin.cookie)).body.url).split("#sign-in=")[1],
+    );
+    expect((await recover(await issue(SECOND_ADMIN))).done.status).toBe(200);
+    expect(await person()).toEqual(before);
+    expect((await call("POST", "/api/auth/register/options", { token: byAdmin })).status).toBe(400);
+    expect((await call("GET", "/api/state", undefined, lead.cookie)).status).toBe(401);
+
+    const key = await Authenticator.create();
+    const recovery = await issue(SECOND_ADMIN);
+    const options = optionsOf(await startRecovery(recovery));
+    const named = await call("POST", "/api/auth/register/verify", { credential: await key.register(options), recovery, name: "Lead Two" });
+    expect(named.status).toBe(200);
+    expect(await person()).toMatchObject({ name: "Lead Two", grants: before?.grants });
+  });
+
+  it("only recovers admins, and writes nothing otherwise", async () => {
+    await setUp();
+    const before = { links: await rows("recovery_links"), events: await rows("events") };
+    await expect(issueRecoveryLink(db, { ...recoveryOptions, email: OTHER })).rejects.toThrow("isn't in ADMINS");
+    await expect(issueRecoveryLink(db, { ...recoveryOptions, email: ADMIN, origin: "http://glossary.test" })).rejects.toThrow("https");
+    expect({ links: await rows("recovery_links"), events: await rows("events") }).toEqual(before);
+
+    // An admin dropped from ADMINS after the link was made can't use it.
+    const recovery = await issue();
+    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [SECOND_ADMIN] });
+    expect((await startRecovery(recovery)).status).toBe(400);
+  });
+
+  it("works once and only for an hour, and an expired link changes nothing", async () => {
+    await team();
+    const recovery = await issue();
+    const [a, b] = [await Authenticator.create(), await Authenticator.create()];
+    const optionsA = optionsOf(await startRecovery(recovery));
+    const optionsB = optionsOf(await startRecovery(recovery));
+    expect((await call("POST", "/api/auth/register/verify", { credential: await a.register(optionsA), recovery })).status).toBe(200);
+    const second = await call("POST", "/api/auth/register/verify", { credential: await b.register(optionsB), recovery });
+    expect(second.status).toBe(400);
+    expect(second.body.error).toContain("recovery link");
+
+    const before = await accessOf(SECOND_ADMIN);
+    const expiring = await issue(SECOND_ADMIN);
+    const options = optionsOf(await startRecovery(expiring));
+    await db.batch([{ sql: "UPDATE recovery_links SET expires_at = ?", params: ["2000-01-01T00:00:00.000Z"] }]);
+    const late = await call("POST", "/api/auth/register/verify", { credential: await b.register(options), recovery: expiring });
+    expect(late.status).toBe(400);
+    expect((await startRecovery(expiring)).status).toBe(400);
+    expect(await accessOf(SECOND_ADMIN)).toEqual(before);
+  });
+
+  it("cancels earlier recovery links for the same admin only, and nothing else, when a new one is made", async () => {
+    const { admin } = await team();
+    const first = await issue();
+    const lead = await issue(SECOND_ADMIN);
+    const before = await accessOf(ADMIN);
+    const second = await issue();
+    expect(await accessOf(ADMIN)).toEqual(before);
+    expect((await call("POST", "/api/auth/register/options", { token: admin.link })).status).toBe(200);
+
+    expect((await startRecovery(first)).status).toBe(400);
+    expect((await recover(lead)).done.status).toBe(200);
+    expect((await recover(second)).done.status).toBe(200);
+  });
+
+  it("refuses a link replaced between starting and finishing, and leaves access as it was", async () => {
+    const { admin } = await team();
+    const first = await issue();
+    const key = await Authenticator.create();
+    const options = optionsOf(await startRecovery(first));
+    await issue();
+    const before = await accessOf(ADMIN);
+    const done = await call("POST", "/api/auth/register/verify", { credential: await key.register(options), recovery: first });
+    expect(done.status).toBe(400);
+    expect(done.setCookie).toBe("");
+    expect(await accessOf(ADMIN)).toEqual(before);
+    expect((await signIn(admin.key)).status).toBe(200);
+  });
+
+  it("keeps old access after a failed recovery", async () => {
+    const { admin } = await team();
+    const recovery = await issue();
+    const before = await accessOf(ADMIN);
+    const key = await Authenticator.create();
+    const options = optionsOf(await startRecovery(recovery));
+    const bad = await call("POST", "/api/auth/register/verify", {
+      credential: await key.register(options, ORIGIN, { rpId: "evil.test" }),
+      recovery,
+    });
+    expect(bad.status).toBe(400);
+    expect(await accessOf(ADMIN)).toEqual(before);
+    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(200);
+  });
+
+  it("can't be finished by naming a passkey that already exists", async () => {
+    const { admin } = await team();
+    const recovery = await issue();
+    const options = optionsOf(await startRecovery(recovery));
+    await issue(); // the link is gone, so the insert below would be skipped
+    const before = await accessOf(ADMIN);
+    const replayed = await call("POST", "/api/auth/register/verify", { credential: await admin.key.register(options), recovery });
+    expect(replayed.status).toBe(409);
+    expect(replayed.setCookie).toBe("");
+    expect(await accessOf(ADMIN)).toEqual(before);
+  });
+
+  it("doesn't let an old passkey's sign-in finish after a recovery lands", async () => {
+    const { admin } = await team();
+    const recovery = await issue();
+    const key = await Authenticator.create();
+    const recoveryOptions = optionsOf(await startRecovery(recovery));
+    const recoveryCredential = await key.register(recoveryOptions);
+    // The recovery commits after the old passkey's signature was checked, before its session is written.
+    const real = db;
+    let landRecovery = false;
+    db = {
+      all: async (sql, params) => {
+        if (sql.startsWith("SELECT email, public_key")) landRecovery = true;
+        return real.all(sql, params);
+      },
+      batch: async (statements) => {
+        if (landRecovery) {
+          landRecovery = false;
+          db = real;
+          const done = await call("POST", "/api/auth/register/verify", { credential: recoveryCredential, recovery });
+          expect(done.status).toBe(200);
+        }
+        return real.batch(statements);
+      },
+    };
+    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [ADMIN, SECOND_ADMIN] });
+    const late = await signIn(admin.key);
+    expect(late.status).toBe(401);
+    expect(late.setCookie).toBe("");
+  });
+
+  it("doesn't let a sign-in link finish after a recovery lands", async () => {
+    const { admin } = await team();
+    const recovery = await issue();
+    const key = await Authenticator.create();
+    const recoveryCredential = await key.register(optionsOf(await startRecovery(recovery)));
+    const other = await Authenticator.create();
+    const linkOptions = optionsOf(await call("POST", "/api/auth/register/options", { token: admin.link }));
+    // The link's passkey is written first; the recovery lands before that sign-in's session is.
+    const real = db;
+    let passkeyWritten = false;
+    let landed = false;
+    db = {
+      all: (sql, params) => real.all(sql, params),
+      batch: async (statements) => {
+        if (passkeyWritten && !landed) {
+          landed = true;
+          db = real;
+          const done = await call("POST", "/api/auth/register/verify", { credential: recoveryCredential, recovery });
+          expect(done.status).toBe(200);
+        }
+        if (statements[0]?.sql.startsWith("INSERT INTO passkeys")) passkeyWritten = true;
+        return real.batch(statements);
+      },
+    };
+    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [ADMIN, SECOND_ADMIN] });
+    const late = await call("POST", "/api/auth/register/verify", { credential: await other.register(linkOptions), token: admin.link });
+    expect(late.status).toBe(401);
+    expect(late.setCookie).toBe("");
+    expect((await signIn(other)).status).toBe(401);
+    expect((await signIn(key)).status).toBe(200);
+  });
+
+  it("is kept apart from setup and invite links", async () => {
+    const { admin } = await team();
+    const recovery = await issue();
+    expect((await call("POST", "/api/auth/register/options", { token: recovery })).status).toBe(400);
+    expect((await startRecovery(admin.link)).status).toBe(400);
+    expect((await call("POST", "/api/auth/register/options", { token: admin.link, recovery })).status).toBe(400);
+
+    const key = await Authenticator.create();
+    const options = optionsOf(await startRecovery(recovery));
+    expect((await call("POST", "/api/auth/register/verify", { credential: await key.register(options) })).status).toBe(400);
+    const link = optionsOf(await call("POST", "/api/auth/register/options", { token: admin.link }));
+    expect((await call("POST", "/api/auth/register/verify", { credential: await key.register(link), recovery })).status).toBe(400);
+
+    expect((await call("POST", "/api/auth/recover", { email: ADMIN })).status).toBe(404);
+    expect((await call("GET", "/api/auth/recover")).status).toBe(404);
+    expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: false });
+  });
+
+  it("records who made and used the link, never the link itself", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "constellation-recover-"));
+    try {
+      db = sqlite(join(dir, "constellation.sqlite"));
+      app = createConstellation({
+        db,
+        snapshots: memorySnapshots(),
+        identity: passkeys({ origin: ORIGIN }),
+        admins: [ADMIN, SECOND_ADMIN],
+      });
+      await setUp();
+      const out: string[] = [];
+      const err: string[] = [];
+      const io = {
+        env: { ADMINS: `${ADMIN},${SECOND_ADMIN}`, ORIGIN, DATA_DIR: dir },
+        cwd: dir,
+        interactive: true,
+        out: (text: string) => out.push(text),
+        err: (text: string) => err.push(text),
+      };
+      expect(await runRecover([ADMIN], io)).toBe(0);
+      const recovery = String(/#recover=([\w-]+)/.exec(out.join("\n"))?.[1]);
+      const hash = String((await rows("recovery_links"))[0]?.hash);
+      expect(out.join("\n").split(recovery)).toHaveLength(2);
+      expect(err).toEqual([]);
+      expect((await recover(recovery)).done.status).toBe(200);
+
+      const events = await rows("events", "type = 'people'");
+      expect(events.map((e) => e.title)).toEqual(
+        expect.arrayContaining([`The server operator made a recovery link for ${ADMIN}`, "Inger recovered access with a recovery link"]),
+      );
+      expect(events.find((e) => String(e.title).startsWith("The server operator"))?.detail).toContain("Run on the server as");
+      const everything = JSON.stringify(
+        await Promise.all(
+          (await db.all("SELECT name FROM sqlite_master WHERE type = 'table'")).map((t) => db.all(`SELECT * FROM ${String(t.name)}`)),
+        ),
+      );
+      expect(everything).not.toContain(recovery);
+      expect(everything).not.toContain(hash);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe("recover command", () => {
+    const io = (dir: string, env: Record<string, string> = {}, interactive = true) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      return {
+        out,
+        err,
+        io: {
+          env: { ADMINS: ADMIN, ORIGIN, DATA_DIR: dir, ...env },
+          cwd: dir,
+          interactive,
+          out: (text: string) => out.push(text),
+          err: (text: string) => err.push(text),
+        },
+      };
+    };
+    let dir: string;
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "constellation-recover-"));
+      return () => rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("refuses without an interactive terminal, with no override, and changes nothing", async () => {
+      const database = join(dir, "constellation.sqlite");
+      for (const args of [[ADMIN], [ADMIN, "--force"], ["--yes", ADMIN]]) {
+        const run = io(dir, { CI: "", FORCE_TTY: "1" }, false);
+        expect(await runRecover(args, run.io)).toBe(1);
+        expect(run.err.join("")).toContain("interactive terminal");
+        expect(run.out).toEqual([]);
+      }
+      expect(existsSync(database)).toBe(false);
+
+      sqlite(database); // an existing database stays untouched too
+      const help = io(dir, {}, false);
+      expect(await runRecover(["--help"], help.io)).toBe(0);
+      expect(help.out.join("")).toMatch(/^Usage: polystella-constellation recover/);
+      const refused = io(dir, {}, false);
+      expect(await runRecover([ADMIN], refused.io)).toBe(1);
+      expect(await sqlite(database).all("SELECT name FROM sqlite_master WHERE type = 'table'")).toEqual([]);
+    });
+
+    it("refuses from the built bin when its output is piped", () => {
+      const cli = fileURLToPath(new URL("../dist/node/cli.js", import.meta.url));
+      const result = spawnSync(process.execPath, [cli, "recover", ADMIN], { encoding: "utf8", cwd: dir });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("interactive terminal");
+      expect(existsSync(join(dir, "data"))).toBe(false);
+      const help = spawnSync(process.execPath, [cli, "recover", "--help"], { encoding: "utf8", cwd: dir });
+      expect(help.status).toBe(0);
+    });
+
+    it("explains a missing database, Access sign-in, a non-admin and bad arguments", async () => {
+      const missing = io(join(dir, "nowhere"));
+      expect(await runRecover([ADMIN], missing.io)).toBe(1);
+      expect(missing.err.join("")).toContain("No Constellation database");
+      expect(existsSync(join(dir, "nowhere"))).toBe(false);
+
+      const access = io(dir, { SIGN_IN: "access" });
+      expect(await runRecover([ADMIN], access.io)).toBe(1);
+      expect(access.err.join("")).toContain("passkey sign-in");
+
+      sqlite(join(dir, "constellation.sqlite"));
+      const stranger = io(dir);
+      expect(await runRecover([OTHER], stranger.io)).toBe(1);
+      expect(stranger.err.join("")).toContain("isn't in ADMINS");
+      for (const args of [[], [ADMIN, SECOND_ADMIN], ["--email"]]) expect(await runRecover(args, io(dir).io)).toBe(1);
+    });
+
+    it("reads .env in the app's folder, with the environment winning", async () => {
+      mkdirSync(join(dir, "data"));
+      sqlite(join(dir, "data", "constellation.sqlite"));
+      writeFileSync(join(dir, ".env"), `ADMINS=${ADMIN}\nORIGIN=https://from-dotenv.test\n`);
+      const run = io(dir, { ORIGIN: "https://from-env.test" });
+      delete (run.io.env as Record<string, string | undefined>).DATA_DIR;
+      delete (run.io.env as Record<string, string | undefined>).ADMINS;
+      expect(await runRecover([ADMIN], run.io)).toBe(0);
+      expect(run.out.join("")).toContain("https://from-env.test/#recover=");
+    });
+
+    it("waits for a running app's write instead of failing", async () => {
+      const database = join(dir, "constellation.sqlite");
+      await migrate(sqlite(database));
+      const holder = spawn(
+        process.execPath,
+        [
+          "-e",
+          `const { DatabaseSync } = require("node:sqlite");
+           const db = new DatabaseSync(${JSON.stringify(database)});
+           db.exec("BEGIN IMMEDIATE");
+           console.log("locked");
+           setTimeout(() => { db.exec("COMMIT"); }, 500);`,
+        ],
+        { stdio: ["ignore", "pipe", "inherit"] },
+      );
+      const exited = new Promise((resolve) => holder.once("exit", resolve));
+      await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
+      const run = io(dir);
+      expect(await runRecover([ADMIN], run.io)).toBe(0);
+      await exited;
+    });
   });
 });

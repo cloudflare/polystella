@@ -79,7 +79,24 @@ A passkey lives on a device or in a password manager. Someone who loses it, or w
 - **Anyone still signed in** can make a link for themselves from the menu under their name, then open it on the new device. Sessions last 30 days.
 - **An admin** can make a link for anyone, next to their name in **People**.
 
-If no admin can sign in any more (every admin lost their passkey and their sessions ended), the app has no way back in. There's no recovery command yet. Keep at least two admins, each with a passkey that's synced or backed up, such as in a password manager. Don't delete the passkeys from the database to start over: that reopens setup to anyone who knows an admin email.
+### When no admin can sign in
+
+If an admin can't sign in and nobody can make them a link (for example, every admin lost their passkey), whoever runs the server can let them back in. On the server, in the app's folder, run:
+
+```sh
+npm run recover -- admin@example.com
+```
+
+It prints a recovery link. Send it to that admin privately. They open it and create a new passkey.
+
+- It only works for an email in `ADMINS`. To recover someone else, add them to `ADMINS` and restart the app first.
+- The link works once, for 1 hour. Making a new one cancels any earlier unused recovery link for the same admin. Making a link changes nothing else.
+- Once the admin creates the new passkey, their old passkeys stop working, they're signed out everywhere, and their other sign-in links are cancelled. Nobody else's access changes. If they never use the link, nothing changes.
+- It only runs in an interactive terminal, such as an SSH session, so the link can't end up in a log. It refuses from cron, CI or a service.
+- The **Activity** feed records who made the link on the server, and when it was used, but never the link itself.
+- It reads `ORIGIN`, `ADMINS` and `DATA_DIR` from `.env` like the app does, and works while the app is running.
+
+Recovery is separate from the first-admin setup and never reopens it. Don't delete passkeys from the database to start over: that reopens setup to anyone who knows an admin email. Keeping at least two admins with synced or backed-up passkeys still saves you the trip to the server.
 
 ## Back up
 

@@ -4,7 +4,7 @@ import { type ReactNode, createContext, useCallback, useContext, useEffect, useM
 import { ALL_LOCALES, type Entity, SHARED, type Scope, type Workspace, applyChanges } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { scopeLabel } from "./describe";
-import { type AuthStatus, SignIn, authStatus, signInToken } from "./SignIn";
+import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
 export type { DraftItem };
@@ -53,7 +53,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [view, setView] = useState<Scope>({ site: SHARED, locale: ALL_LOCALES });
   const [publishOpen, setPublishOpen] = useState(false);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [token, setToken] = useState(() => signInToken(location.hash));
+  const [token, setToken] = useState(() => linkToken(location.hash));
   const [sync] = useState(() =>
     createSync({
       fetch: (path, init) => fetch(path, init),
@@ -75,7 +75,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [token]);
 
   useEffect(() => {
-    const readHash = () => setToken(signInToken(location.hash));
+    const readHash = () => setToken(linkToken(location.hash));
     window.addEventListener("hashchange", readHash);
     return () => window.removeEventListener("hashchange", readHash);
   }, []);
@@ -121,7 +121,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   if (token || (auth && !server))
     return (
       <SignIn
-        token={token}
+        link={token}
         status={auth}
         onDone={() => {
           history.replaceState(null, "", location.pathname + location.search);

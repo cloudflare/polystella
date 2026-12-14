@@ -27,13 +27,14 @@ async function post<T>(path: string, body: object): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** Creates a passkey for a first admin (`email`) or from a sign-in link (`token`), which also signs in. */
-async function register(start: { email: string; name: string } | { token: string }, name: string): Promise<void> {
+/** Creates a passkey for a first admin (`email`), from a sign-in link (`token`) or a recovery link (`recovery`), which also signs in. */
+async function register(start: { email: string; name: string } | { token: string } | { recovery: string }, name: string): Promise<void> {
   const { options } = await post<{ options: CreationOptionsJSON }>("/api/auth/register/options", start);
   const credential = await createPasskey(options);
   await post("/api/auth/register/verify", {
     credential,
     ...("token" in start ? { token: start.token } : {}),
+    ...("recovery" in start ? { recovery: start.recovery } : {}),
     ...(name ? { name } : {}),
   });
 }
@@ -43,10 +44,19 @@ async function signIn(): Promise<void> {
   await post("/api/auth/sign-in/verify", { credential: await getPasskey(options) });
 }
 
-export const signInToken = (hash: string): string | null => /^#sign-in=(.+)$/.exec(hash)?.[1] ?? null;
+export interface LinkToken {
+  token: string;
+  recovery: boolean;
+}
+
+/** The token from a sign-in link (`#sign-in=`) or an operator's recovery link (`#recover=`). */
+export function linkToken(hash: string): LinkToken | null {
+  const match = /^#(sign-in|recover)=(.+)$/.exec(hash);
+  return match?.[2] ? { token: match[2], recovery: match[1] === "recover" } : null;
+}
 
 /** The token from a sign-in link, or the first-admin setup, or the passkey sign-in. */
-export function SignIn({ token, status, onDone }: { token: string | null; status: AuthStatus | null; onDone: () => void }) {
+export function SignIn({ link, status, onDone }: { link: LinkToken | null; status: AuthStatus | null; onDone: () => void }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,10 +80,26 @@ export function SignIn({ token, status, onDone }: { token: string | null; status
     <Input label="Your name" description="Optional. Shown next to your changes." value={name} onChange={(e) => setName(e.target.value)} />
   );
 
-  if (token)
+  if (link?.recovery)
+    return (
+      <Screen title="Recover your access" error={error}>
+        <form className="flex flex-col gap-3" onSubmit={run(() => register({ recovery: link.token }, name.trim()))}>
+          <p className="text-sm text-kumo-subtle">
+            Create a new passkey on this device. Your old passkeys stop working, you're signed out everywhere else, and any other sign-in
+            links for you are cancelled.
+          </p>
+          {nameField}
+          <Button type="submit" variant="primary" icon={<FingerprintIcon />} loading={busy}>
+            Create passkey
+          </Button>
+        </form>
+      </Screen>
+    );
+
+  if (link)
     return (
       <Screen title="Welcome to Constellation" error={error}>
-        <form className="flex flex-col gap-3" onSubmit={run(() => register({ token }, name.trim()))}>
+        <form className="flex flex-col gap-3" onSubmit={run(() => register({ token: link.token }, name.trim()))}>
           <p className="text-sm text-kumo-subtle">
             Create a passkey on this device to sign in. You'll use it next time instead of a password.
           </p>

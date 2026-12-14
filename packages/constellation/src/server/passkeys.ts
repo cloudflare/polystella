@@ -21,6 +21,7 @@ import { json, newToken, readJson, sha256 } from "./http.js";
 import { HttpError, object, string } from "./parse.js";
 import type { Identity } from "./ports.js";
 import type { SqlDatabase, SqlStatement, SqlValue } from "./sql.js";
+import { insertEvent } from "./store.js";
 
 export interface PasskeyOptions {
   /** The address people open, such as "https://glossary.example.com". Passkeys only work there. */
@@ -57,6 +58,8 @@ const MAX_OPEN_CHALLENGES = 10_000;
 
 const INVALID = "Couldn't verify this passkey. Try again.";
 const LINK_GONE = "This sign-in link has expired or was already used. Ask an admin for a new one.";
+const RECOVERY_GONE =
+  "This recovery link has expired, was already used or was replaced by a newer one. Ask the server operator for a new one.";
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 const secure = (config: PasskeySignIn): boolean => config.origin.startsWith("https:");
@@ -181,16 +184,16 @@ async function takeChallenge(db: SqlDatabase, challenge: Uint8Array, purpose: st
   return { email: text(row.email) ?? "", name: text(row.name), link: text(row.link) };
 }
 
-async function startSession(db: SqlDatabase, config: PasskeySignIn, email: string): Promise<Response> {
+async function startSession(db: SqlDatabase, config: PasskeySignIn, email: string, passkeyId: string): Promise<Response> {
   const token = newToken();
   const now = Date.now();
   const hash = await sha256(token);
-  // Only while the person still has a passkey, so access removed mid-sign-in can't leave a session behind.
+  // Only while the passkey just used still exists, so access removed or recovered mid-sign-in can't leave a session behind.
   await db.batch([
     { sql: "DELETE FROM sessions WHERE expires_at <= ?", params: [iso(now)] },
     {
-      sql: "INSERT INTO sessions (hash, email, expires_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM passkeys WHERE email = ?)",
-      params: [hash, email, iso(now + SESSION_MS), email],
+      sql: "INSERT INTO sessions (hash, email, expires_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM passkeys WHERE id = ? AND email = ?)",
+      params: [hash, email, iso(now + SESSION_MS), passkeyId, email],
     },
   ]);
   if ((await db.all("SELECT 1 FROM sessions WHERE hash = ?", [hash])).length === 0) throw new HttpError(401, "Your access was removed");
@@ -209,11 +212,18 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
   const body = await readJson(request);
 
   if (route === "register/options") {
-    let purpose: "setup" | "link";
+    let purpose: "setup" | "link" | "recover";
     let email: string;
     let name: string | null = null;
     let link: string | null = null;
-    if (body.token !== undefined) {
+    if (body.recovery !== undefined) {
+      if (body.token !== undefined) throw new HttpError(400, "Send a sign-in link or a recovery link, not both");
+      link = await sha256(string(body.recovery, "recovery", 200));
+      const [row] = await db.all("SELECT email FROM recovery_links WHERE hash = ? AND expires_at > ?", [link, iso(Date.now())]);
+      if (!row || !admins.has(String(row.email))) throw new HttpError(400, RECOVERY_GONE);
+      purpose = "recover";
+      email = String(row.email);
+    } else if (body.token !== undefined) {
       link = await sha256(string(body.token, "token", 200));
       const [row] = await db.all("SELECT email FROM sign_in_links WHERE hash = ? AND expires_at > ?", [link, iso(Date.now())]);
       if (!row) throw new HttpError(400, LINK_GONE);
@@ -227,7 +237,8 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
       if (!admins.has(email)) throw new HttpError(403, "Use the email of one of the admins set on the server");
     }
     const challenge = await startChallenge(db, purpose, email, name, link);
-    const existing = await db.all("SELECT id FROM passkeys WHERE email = ?", [email]);
+    // A recovery replaces the old passkeys, so the device may make a new one even where an old one lives.
+    const existing = purpose === "recover" ? [] : await db.all("SELECT id FROM passkeys WHERE email = ?", [email]);
     return json({
       options: {
         challenge,
@@ -251,9 +262,11 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     const response = object(credential.response, "credential.response");
     const clientDataJSON = bytes(response.clientDataJSON, "credential.response.clientDataJSON");
     const clientData = clientDataOf(clientDataJSON, ClientDataType.Create, config);
+    const recovery = body.recovery === undefined ? null : await sha256(string(body.recovery, "recovery", 200));
     const link = body.token === undefined ? null : await sha256(string(body.token, "token", 200));
-    const pending = await takeChallenge(db, clientData.challenge, link ? "link" : "setup");
-    if (pending.link !== link) throw new HttpError(400, INVALID);
+    if (recovery && link) throw new HttpError(400, "Send a sign-in link or a recovery link, not both");
+    const pending = await takeChallenge(db, clientData.challenge, recovery ? "recover" : link ? "link" : "setup");
+    if (pending.link !== (recovery ?? link)) throw new HttpError(400, INVALID);
 
     let auth;
     try {
@@ -268,10 +281,40 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     const email = pending.email;
     const name = (body.name === undefined ? "" : string(body.name, "name", 200).trim()) || pending.name;
     const now = iso(Date.now());
+    if (recovery && !admins.has(email)) throw new HttpError(400, RECOVERY_GONE);
+    // Checked first, so "this passkey exists now" below can only mean this request added it.
+    if ((await db.all("SELECT 1 FROM passkeys WHERE id = ?", [id])).length > 0) {
+      throw new HttpError(409, "This passkey is already registered. Sign in with it instead.");
+    }
     // The guard re-checks inside the write, so two people finishing setup, or one link used twice, can't both win.
-    const guard = link
-      ? { sql: "EXISTS (SELECT 1 FROM sign_in_links WHERE hash = ? AND expires_at > ?)", params: [link, now] }
-      : { sql: "NOT EXISTS (SELECT 1 FROM passkeys)", params: [] };
+    const guard = recovery
+      ? { sql: "EXISTS (SELECT 1 FROM recovery_links WHERE hash = ? AND email = ? AND expires_at > ?)", params: [recovery, email, now] }
+      : link
+        ? { sql: "EXISTS (SELECT 1 FROM sign_in_links WHERE hash = ? AND expires_at > ?)", params: [link, now] }
+        : { sql: "NOT EXISTS (SELECT 1 FROM passkeys)", params: [] };
+    const added = { sql: "EXISTS (SELECT 1 FROM passkeys WHERE id = ? AND email = ?)", params: [id, email] };
+    const [known] = recovery ? await db.all("SELECT name FROM people WHERE email = ?", [email]) : [];
+    // Old access goes only in the same write that adds the new passkey, so a failed recovery changes nothing. Each step
+    // re-checks the link too, so a passkey with this id added by someone else can't set it off; the link goes last.
+    const recovered = { sql: `${guard.sql} AND ${added.sql}`, params: [...guard.params, ...added.params] };
+    const replaceOldAccess: SqlStatement[] = [
+      { sql: `DELETE FROM passkeys WHERE email = ? AND id <> ? AND ${recovered.sql}`, params: [email, id, ...recovered.params] },
+      { sql: `DELETE FROM sessions WHERE email = ? AND ${recovered.sql}`, params: [email, ...recovered.params] },
+      { sql: `DELETE FROM sign_in_links WHERE email = ? AND ${recovered.sql}`, params: [email, ...recovered.params] },
+      insertEvent(
+        {
+          id: crypto.randomUUID(),
+          at: now,
+          by: email,
+          type: "people",
+          title: `${name ?? text(known?.name) ?? email} recovered access with a recovery link`,
+          detail: "Their earlier passkeys, sessions and sign-in links no longer work.",
+          requestId: null,
+        },
+        recovered,
+      ),
+      { sql: `DELETE FROM recovery_links WHERE email = ? AND ${recovered.sql}`, params: [email, ...recovered.params] },
+    ];
     try {
       await db.batch([
         {
@@ -279,6 +322,7 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
           params: [id, email, publicKey, algorithm, auth.signatureCounter, now, ...guard.params],
         },
         ...(link ? [{ sql: "DELETE FROM sign_in_links WHERE hash = ?", params: [link] }] : []),
+        ...(recovery ? replaceOldAccess : []),
         {
           sql: `INSERT INTO people (email, name, grants) SELECT ?, ?, '[]' WHERE EXISTS (SELECT 1 FROM passkeys WHERE id = ? AND email = ?)
                 ON CONFLICT(email) DO ${name ? "UPDATE SET name = excluded.name" : "NOTHING"}`,
@@ -291,9 +335,10 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     }
     const [stored] = await db.all("SELECT email FROM passkeys WHERE id = ?", [id]);
     if (stored?.email !== email) {
+      if (recovery) throw new HttpError(400, RECOVERY_GONE);
       throw link ? new HttpError(400, LINK_GONE) : new HttpError(409, "Someone else finished setting up first. Sign in instead.");
     }
-    return startSession(db, config, email);
+    return startSession(db, config, email, id);
   }
 
   if (route === "sign-in/options") {
@@ -336,7 +381,7 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
         params: [auth.signatureCounter, iso(Date.now()), id, auth.signatureCounter],
       },
     ]);
-    return startSession(db, config, String(row.email));
+    return startSession(db, config, String(row.email), id);
   }
 
   if (route === "sign-out") {
@@ -381,8 +426,20 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
       { sql: `DELETE FROM passkeys WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
       { sql: `DELETE FROM sessions WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
       { sql: `DELETE FROM sign_in_links WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
+      { sql: `DELETE FROM recovery_links WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
       { sql: `UPDATE people SET grants = '[]' WHERE email = ? AND ${stillHere}`, params: [email, me.email] },
-      deps.event(me, "people", `${me.name} removed ${email}'s access`),
+      insertEvent(
+        {
+          id: crypto.randomUUID(),
+          at: iso(Date.now()),
+          by: me.email,
+          type: "people",
+          title: `${me.name} removed ${email}'s access`,
+          detail: "",
+          requestId: null,
+        },
+        { sql: stillHere, params: [me.email] },
+      ),
     ]);
   }
 

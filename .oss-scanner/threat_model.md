@@ -155,9 +155,23 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 - **Sessions** last 30 days in an `HttpOnly`, `SameSite=Lax` cookie, with
   the `__Host-` prefix on HTTPS. Session and link tokens are stored as
   SHA-256 hashes.
-- **Removing access** deletes the person's passkeys, sessions and links and
+- **Removing access** deletes the person's passkeys, sessions, sign-in and recovery links and
   clears their grants. It refuses to remove yourself, and can't leave nobody
   with a passkey, which would reopen setup.
+- **Operator recovery (Node only)** has no web route. The
+  `polystella-constellation recover` command needs shell access to the
+  server's data directory, refuses unless stdin and stdout are a terminal
+  (no override), and only accepts an email in `admins`. Its link works once,
+  for 1 hour, and is stored as a hash in its own table, so it can't stand in
+  for a sign-in link or the reverse. Making one cancels that admin's earlier
+  recovery links and nothing else. Using one adds the new passkey and, in the
+  same write, deletes that admin's other passkeys, sessions and sign-in links;
+  a failed or superseded attempt changes nothing. Activity entries record the
+  link being made and used, never the link or its hash.
+- A new **session** is only written while the passkey that signed in still
+  exists, and a registration naming an existing passkey is refused. A
+  request already past sign-in when access is removed or recovered may still
+  finish its write (code only); every later request gets 401.
 - **Origins:** `passkeys()` refuses origins other than HTTPS or
   `http://localhost`. The Node handler builds request URLs from the configured
   origin, never the `Host` header. It refuses absolute-form targets, caps
@@ -189,9 +203,10 @@ Observed behaviour, not retention guarantees:
 - Astro prunes old variants only for the source and locale pairs a build
   touched, and only on writing builds with `r2.keepLastN` enabled (code only).
 - Constellation has no deletion path for releases, snapshots, requests,
-  activity or people (code only). Removing someone's access deletes their
-  passkeys, sessions and sign-in links (tested). Expired sessions, links and
-  challenges are deleted when new ones are created (code only).
+  activity or people (code only). Removing someone's access, or a successful
+  operator recovery, deletes that person's passkeys, sessions and sign-in
+  links (tested). Expired sessions, links and challenges are deleted when new
+  ones are created (code only).
 
 ## Assumptions
 
@@ -213,8 +228,10 @@ Observed behaviour, not retention guarantees:
    - **First setup** goes to whoever first finishes it with an email in
      `admins`, which is not verified. The operator has to finish setup
      before sharing the address.
-   - **Lockout:** if no admin can sign in, there is no recovery path in the
-     app; only the operator's database access remains.
+   - **Lockout:** if no admin can sign in, the operator recovers one with the
+     `recover` command on the server (Node only). This trusts whoever has a
+     shell there, and the private channel the operator uses to send the
+     link. On Workers with Access, the identity provider handles recovery.
    - **`trustedHeader()`** is safe only when nothing reaches the app around
      the proxy and the proxy replaces the header on every path, including
      the `/glossaries/*` bypass.

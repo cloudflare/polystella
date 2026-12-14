@@ -141,7 +141,8 @@ export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>
     requestId: textOrNull(r.request_id),
   }));
 
-export const insertEvent = (e: ActivityEvent): SqlStatement => ({
-  sql: "INSERT INTO events (id, at, by, type, title, detail, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId],
+/** With `when`, the event is only recorded if that condition holds inside the same write. */
+export const insertEvent = (e: ActivityEvent, when?: SqlStatement): SqlStatement => ({
+  sql: `INSERT INTO events (id, at, by, type, title, detail, request_id) ${when ? `SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}` : "VALUES (?, ?, ?, ?, ?, ?, ?)"}`,
+  params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId, ...(when?.params ?? [])],
 });
