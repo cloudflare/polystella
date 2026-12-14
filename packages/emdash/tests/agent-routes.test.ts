@@ -48,6 +48,14 @@ describe("agent/batch-start", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("stores the delegated job on the batch routes' storage, as the caller's, and lists it", async () => {
+    const { start, call, batch } = await enabled();
+    const result = await start(safe, "user-7");
+    const listed = (await call("batch/jobs", {})) as { jobs: BatchJobView[] };
+    expect(listed.jobs.map(({ id }) => id)).toEqual([result.job?.id]);
+    expect(await batch.jobs.get(result.job?.id ?? "")).toMatchObject({ createdBy: "user-7", collection: "posts", status: "running" });
+  });
+
   it("drops keys other than the five it forwards, such as job settings", async () => {
     const { start } = await enabled();
     const result = await start({ ...safe, settings: { model: "model-a", maxTokens: 512 }, confirm: "x", extra: 1 });
@@ -212,6 +220,22 @@ describe("agent/batch-retry", () => {
       await allow({ [switchName]: true });
       await expect(call("agent/batch-retry", { jobId: job.id })).resolves.toMatchObject({ retryOf: job.id, [flag]: true });
     }
+  });
+
+  it("stores the retry as the caller's job, keeping the original's collection, locales and both flags", async () => {
+    const { call, job, allow, batch } = await cancelledJob({ publish: true, updateExisting: true });
+    await allow({ agentsMayPublish: true, agentsMayUpdateExisting: true });
+
+    const retry = (await call("agent/batch-retry", { jobId: job.id }, "user-2")) as BatchJobView;
+
+    expect(await batch.jobs.get(retry.id)).toMatchObject({
+      createdBy: "user-2",
+      retryOf: job.id,
+      collection: "posts",
+      locales: ["fr-FR"],
+      publish: true,
+      updateExisting: true,
+    });
   });
 
   it("answers 404 for an unknown job", async () => {

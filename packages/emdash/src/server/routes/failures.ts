@@ -1,5 +1,7 @@
 import { PluginRouteError, type LogAccess } from "emdash";
 
+export const SOURCE_CHANGED = "The source entry changed while it was being translated. Start the translation again.";
+
 export function throwTranslationFailure(error: unknown, log: LogAccess, operation: string, exposeReason = true): never {
   const message = translationFailureMessage(error, log, operation, exposeReason);
   throw new PluginRouteError("TRANSLATION_FAILED", message, 502);
