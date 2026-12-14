@@ -4569,8 +4569,12 @@ describe("EmDash thinking effort", () => {
     };
     const sandbox = (model: string) =>
       route(routes, "translation-sandbox").handler(context({ targetLocale: "fr-FR", model, text: "Hello" }, "POST", kv, storage));
-    const efforts = (model: string) => route(routes, "models/reasoning").handler(context({ model }, "GET", kv, storage));
-    return { inputs, saveSettings, sandbox, efforts, catalog };
+    const warn = vi.fn();
+    const efforts = (model: string) => {
+      const ctx = context({ model }, "GET", kv, storage);
+      return route(routes, "models/reasoning").handler({ ...ctx, log: { ...ctx.log, warn } });
+    };
+    return { inputs, saveSettings, sandbox, efforts, warn, catalog };
   }
 
   it("lists the efforts a model accepts", async () => {
@@ -4581,8 +4585,27 @@ describe("EmDash thinking effort", () => {
   });
 
   it("answers with an error instead of failing when the catalog is unreachable", async () => {
-    const { efforts } = setup(undefined, true);
-    await expect(efforts("model-a")).resolves.toMatchObject({ efforts: null, error: expect.any(String) });
+    const { efforts, warn } = setup(undefined, true);
+    await expect(efforts("model-a")).resolves.toEqual({
+      efforts: null,
+      error: "PolyStella could not read this model's thinking options from Workers AI",
+    });
+    expect(warn).toHaveBeenCalledWith("PolyStella could not read the Workers AI model catalog", {
+      model: "model-a",
+      error: "catalog down",
+    });
+  });
+
+  it("rethrows an environment failure that is not a route error", async () => {
+    const routes = createPluginRoutes(options(), {
+      ...dependencies(),
+      getEnv: async () => {
+        throw new Error("env unavailable");
+      },
+    });
+    await expect(
+      route(routes, "models/reasoning").handler(context({ model: "model-a" }, "GET", createKv(), createStorage())),
+    ).rejects.toThrow("env unavailable");
   });
 
   it("stores an effort only with a model override the model accepts", async () => {
