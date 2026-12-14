@@ -123,12 +123,14 @@ jobs:
           PR_NUMBER: ${{ steps.pr-number.outputs.number }}
           HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
           EVENT_NAME: ${{ github.event_name }}
+        shell: bash
         run: |
           marker="<!-- polystella-review:${HEAD_SHA} -->"
           filter='[.[] | select(.user.login == "polystella-bot[bot]" and ((.body // "") | contains($m)))] | length'
           review_filter='[.[] | select(.user.login == "polystella-bot[bot]" and (.commit_id == $sha or ((.body // "") | contains($m))))] | length'
           reviews=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" | jq -s --arg m "$marker" --arg sha "$HEAD_SHA" "add | ${review_filter}")
           comments=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" | jq -s --arg m "$marker" "add | ${filter}")
+          echo "count=$((reviews + comments))" >> "$GITHUB_OUTPUT"
           if [[ "$EVENT_NAME" == "pull_request" && $((reviews + comments)) -gt 0 ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "::notice::polystella-bot already reviewed ${HEAD_SHA}; skipping."
@@ -147,6 +149,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_GATEWAY_ID: ${{ secrets.CLOUDFLARE_GATEWAY_ID }}
           GH_TOKEN: ${{ steps.polystellabot-token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr-number.outputs.number }}
+          HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
+          EXISTING_COUNT: ${{ steps.dedup.outputs.count }}
           MODEL: ${{ vars.POLYSTELLABOT_MODEL || 'cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214' }}
           # Workers AI models are not in opencode's catalog under the gateway provider, so they are declared here.
           # small_model is pinned too; otherwise opencode picks a Claude model for side tasks such as titles.
@@ -169,23 +175,32 @@ jobs:
             <pr_description>
             ${{ steps.pr-details.outputs.body }}
             </pr_description>
-        run: printf '%s' "$PROMPT" | opencode run --agent auto-reviewer --model "$MODEL"
-
-      # opencode exits 0 even when the agent never posted (model error, rejected tool call).
-      - name: Verify the review was posted
-        if: steps.verify-pr.outputs.exists == 'true' && steps.dedup.outputs.skip == 'false'
-        env:
-          GH_TOKEN: ${{ steps.polystellabot-token.outputs.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ steps.pr-number.outputs.number }}
-          HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
+        shell: bash
         run: |
           marker="<!-- polystella-review:${HEAD_SHA} -->"
           filter='[.[] | select(.user.login == "polystella-bot[bot]" and ((.body // "") | contains($m)))] | length'
           review_filter='[.[] | select(.user.login == "polystella-bot[bot]" and (.commit_id == $sha or ((.body // "") | contains($m))))] | length'
-          reviews=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" | jq -s --arg m "$marker" --arg sha "$HEAD_SHA" "add | ${review_filter}")
-          comments=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" | jq -s --arg m "$marker" "add | ${filter}")
-          if [[ $((reviews + comments)) -eq 0 ]]; then
-            echo "::error::The reviewer finished without posting a review for ${HEAD_SHA}."
-            exit 1
-          fi
+
+          # OpenCode can exit successfully without posting. Retry only after checking GitHub.
+          for attempt in 1 2; do
+            prompt="$PROMPT"
+            resume=()
+            if [[ "$attempt" == 2 ]]; then
+              prompt=$'The first attempt ended without posting. Finish the review and post it now.\nUse the investigation already done; do not repeat it.\n\n'"$PROMPT"
+              resume=(--continue)
+            fi
+            # Leave time for both attempts and verification within the job limit.
+            printf '%s' "$prompt" | timeout --kill-after=10s 12m opencode run --agent auto-reviewer --model "$MODEL" "${resume[@]}" ||
+              echo "::warning::OpenCode exited with status $? on attempt ${attempt}."
+
+            reviews=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" | jq -s --arg m "$marker" --arg sha "$HEAD_SHA" "add | ${review_filter}")
+            comments=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" | jq -s --arg m "$marker" "add | ${filter}")
+            if [[ $((reviews + comments)) -gt "$EXISTING_COUNT" ]]; then
+              exit 0
+            fi
+            if [[ "$attempt" == 1 ]]; then
+              echo "::warning::No new review for ${HEAD_SHA}; resuming the reviewer once."
+            fi
+          done
+          echo "::error::The reviewer finished without posting a new review for ${HEAD_SHA}."
+          exit 1
