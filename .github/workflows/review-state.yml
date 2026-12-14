@@ -107,7 +107,9 @@ jobs:
                 review.user
                 && review.user.login !== pr.user.login
                 && (review.user.type === "Bot" || ["OWNER", "MEMBER", "COLLABORATOR"].includes(review.author_association))
-                && ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].includes(review.state),
+                && ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].includes(review.state)
+                // The AI reviewer may be steered by PR content, so its approvals never count.
+                && !(review.user.login === "polystella-bot[bot]" && review.state === "APPROVED"),
               );
 
               let lastReview = null;
