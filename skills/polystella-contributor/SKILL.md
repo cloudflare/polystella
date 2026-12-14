@@ -174,7 +174,7 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-2. Register a shared catalog command in `packages/core/src/cli/run-command.ts` and both host CLIs. For an Astro-only command, wire `packages/astro/src/cli.ts`:
+2. Register a shared catalog command once, in the `CATALOG_COMMANDS` table in `packages/core/src/cli/run-command.ts` (name, summary, lazy handler loader). Both host CLIs take the guard, help block (`CATALOG_CLI_USAGE`) and dispatch from it; do not edit their lists. For an Astro-only command, wire `packages/astro/src/cli.ts`:
    - Add to the `Subcommand` union type.
    - Add the literal to `parseSubcommand`'s `if (first === "translate" || ...)` check.
    - Add a case to `main()`'s switch statement.

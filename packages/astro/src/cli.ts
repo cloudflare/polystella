@@ -3,10 +3,9 @@
 /**
  * `polystella` — single CLI entry point with verb-style subcommands:
  *
- *   polystella translate      Run the markdown translation pipeline.
- *   polystella check-ui       Detect drift in UI-string JSONs.
- *   polystella sync-ui        Reconcile UI-string JSON key sets.
- *   polystella translate-ui   Sync + AI-fill empty placeholders.
+ *   polystella translate   Run the markdown translation pipeline.
+ *   polystella audit-mdx   Warn about likely missed MDX translation surfaces.
+ *   check-ui, sync-ui, translate-ui   Catalog commands owned by Core's `run-command`.
  *
  * Dispatch is a thin layer: each subcommand owns its argv parsing and
  * `runX(args, deps)` handler. This file only routes.
@@ -19,6 +18,8 @@ import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
+import { CATALOG_CLI_USAGE, isCatalogCommand, runCatalogCommand, type CatalogCommand } from "@cloudflare/polystella-core/cli/run-command";
+
 import type { PolyStellaResolvedOptions } from "./config/options.js";
 import type { BuildReport } from "./storage/report.js";
 import { POLYSTELLA_VERSION } from "./version.js";
@@ -27,25 +28,17 @@ import { POLYSTELLA_VERSION } from "./version.js";
 // Top-level dispatch
 // ---------------------------------------------------------------
 
-export type Subcommand = "translate" | "check-ui" | "sync-ui" | "translate-ui" | "audit-mdx";
+export type Subcommand = "translate" | CatalogCommand | "audit-mdx";
 
 export const TOP_LEVEL_USAGE = `polystella v${POLYSTELLA_VERSION}
 
 Astro integration for AI-driven content + UI-string localization.
 
-Usage:
-  polystella <subcommand> [flags]
+${CATALOG_CLI_USAGE}
 
-Subcommands:
-  translate       Run the markdown translation pipeline (R2 cache, AI provider).
-  check-ui        Detect drift in UI-string JSONs. Runs offline.
-  sync-ui         Reconcile UI-string key sets (add missing as empty,
-                  remove extras). Runs offline.
-  translate-ui    sync-ui, then AI-fill empty placeholders via the
-                  configured provider.
-  audit-mdx       Warn about likely missed MDX translation surfaces.
-
-Run \`polystella <subcommand> --help\` for subcommand-specific flags.
+Astro-only commands:
+  translate     Run the markdown translation pipeline (R2 cache, AI provider).
+  audit-mdx     Warn about likely missed MDX translation surfaces.
 
 Top-level flags:
   --help, -h      Print this message.
@@ -78,7 +71,7 @@ export function parseSubcommand(argv: ReadonlyArray<string>): SubcommandDispatch
   if (first === "--version" || first === "-v") {
     return { name: "version", rest: argv.slice(1) };
   }
-  if (first === "translate" || first === "check-ui" || first === "sync-ui" || first === "translate-ui" || first === "audit-mdx") {
+  if (first === "translate" || first === "audit-mdx" || isCatalogCommand(first)) {
     return { name: first, rest: argv.slice(1) };
   }
   return { name: "unknown", raw: first, rest: argv.slice(1) };
@@ -472,20 +465,17 @@ async function main(): Promise<number> {
   }
 
   const cwd = process.cwd();
+  if (isCatalogCommand(dispatch.name)) {
+    return runCatalogCommand(dispatch.name, dispatch.rest, {
+      cwd,
+      log: (msg) => console.log(msg),
+      warn: (msg) => console.warn(msg),
+      err: (msg) => console.error(msg),
+    });
+  }
   switch (dispatch.name) {
     case "translate":
       return runTranslateSubcommand(dispatch.rest);
-    case "check-ui":
-    case "sync-ui":
-    case "translate-ui": {
-      const { runCatalogCommand } = await import("@cloudflare/polystella-core/cli/run-command");
-      return runCatalogCommand(dispatch.name, dispatch.rest, {
-        cwd,
-        log: (msg) => console.log(msg),
-        warn: (msg) => console.warn(msg),
-        err: (msg) => console.error(msg),
-      });
-    }
     case "audit-mdx": {
       const { AUDIT_MDX_USAGE, parseAuditMdxArgs, runAuditMdx } = await import("./cli/audit-mdx.js");
       let args: ReturnType<typeof parseAuditMdxArgs>;
