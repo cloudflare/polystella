@@ -1,5 +1,6 @@
 import { GLOSSARY_ENTRY_FLAG_DEFAULTS, parseGlossaryBundle, selectGlossaryForText } from "@cloudflare/polystella-core";
-import { describe, expect, it } from "vitest";
+import { hashGlossary, loadGlossaries } from "@cloudflare/polystella-core/cli/glossary";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   type Change,
@@ -106,6 +107,58 @@ describe("versions and bundles", () => {
     // The parser sorts Do not translate entries; nothing else changes.
     expect(parsed.locales["de-DE"]).toEqual({ ...rest, notes: "", doNotTranslate: expect.arrayContaining(doNotTranslate) });
     expect(parsed.locales["de-DE"]?.doNotTranslate).toHaveLength(doNotTranslate.length);
+  });
+});
+
+describe("bundle loaded by PolyStella's glossary loader", () => {
+  const BLOG_JA = { site: "blog", locale: "ja-JP" };
+  const url = "https://constellation.example.com/glossaries/blog.json";
+  const meta = { note: "", by: "inger", at: "" };
+
+  const loadFromBundle = async (ws: ReturnType<typeof workspace>, releases: Release[], siteRelease: number) => {
+    const body = JSON.stringify(buildBundle(ws, releases, "blog", siteRelease));
+    const fetchFixture = vi.fn(async () => new Response(body));
+    const info = vi.fn();
+    const loaded = await loadGlossaries({
+      config: { locales: ["de-DE", "ja-JP"], glossary: { bundle: { url } } },
+      fetch: fetchFixture,
+      logger: { info, warn: vi.fn() },
+    });
+    expect(fetchFixture).toHaveBeenCalledOnce();
+    return { loaded, info };
+  };
+
+  const glossaryOf = ({ loaded }: Awaited<ReturnType<typeof loadFromBundle>>, locale: string) => {
+    const entry = loaded.get(locale);
+    if (!entry) throw new Error(`no glossary loaded for ${locale}`);
+    return entry;
+  };
+
+  it("keeps an untouched locale's version and hash when only another locale is released", async () => {
+    const before = workspace({
+      rules: [rule("r1", "voice", GLOBAL, "Be friendly.")],
+      dnt: [dnt("d1", GLOBAL, "Workers")],
+      terms: [term("t1", SHARED_DE, "edge", "Rand"), term("t2", BLOG_JA, "edge", "エッジ")],
+    });
+    const first = nextReleases([], [{ site: "blog", locales: ["de-DE", "ja-JP"] }], meta);
+    const initial = await loadFromBundle(before, first, 1);
+    expect([...initial.loaded.keys()]).toEqual(["de-DE", "ja-JP"]);
+    expect(initial.info).toHaveBeenCalledWith(expect.stringContaining("blog@1"));
+    expect(["de-DE", "ja-JP"].map((l) => glossaryOf(initial, l).version)).toEqual(["1", "1"]);
+
+    const changes = [change(null, { kind: "term", value: term("t3", BLOG_JA, "zone", "ゾーン") })];
+    const after = applyChanges(before, changes);
+    const plans = planReleases(before, after, changes);
+    expect(plans).toEqual([{ site: "blog", locales: ["ja-JP"] }]);
+    const second = await loadFromBundle(after, [...first, ...nextReleases(first, plans, meta)], 2);
+
+    expect(second.info).toHaveBeenCalledWith(expect.stringContaining("blog@2"));
+    expect(glossaryOf(second, "de-DE")).toEqual(glossaryOf(initial, "de-DE"));
+    expect(glossaryOf(second, "de-DE").version).toBe("1");
+    expect(hashGlossary(glossaryOf(second, "de-DE"))).toBe(hashGlossary(glossaryOf(initial, "de-DE")));
+    expect(glossaryOf(second, "ja-JP").version).toBe("2");
+    expect(glossaryOf(second, "ja-JP").preferredTranslations).toEqual({ edge: "エッジ", zone: "ゾーン" });
+    expect(hashGlossary(glossaryOf(second, "ja-JP"))).not.toBe(hashGlossary(glossaryOf(initial, "ja-JP")));
   });
 });
 
