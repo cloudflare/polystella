@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveOptions } from "../../src/config/options.js";
 import { jsonAdapter } from "../../src/parsing/adapters/json.js";
 import { markdownAdapter } from "../../src/parsing/adapters/markdown.js";
+import * as mdxRules from "../../src/parsing/mdx-rules.js";
 import * as registry from "../../src/parsing/registry.js";
 import { runTranslationPass } from "../../src/translation/run.js";
 import type { Logger, Translator } from "@cloudflare/polystella-core";
@@ -1167,6 +1168,76 @@ describe("runTranslationPass — cancellation", () => {
     // (the first pair completes before the abort lands).
     expect(calls).toBeLessThan(3);
   });
+
+  describe("while a source is being prepared", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+
+    async function runAbortingOnAdapterLookup(opts: { dryRun: boolean; abortOnLookup: number }) {
+      const { rootDir, stagingDir } = await makeProjectFixture({
+        files: { "content/publications/sample.md": SAMPLE_MD },
+      });
+      const resolved = resolveOptions(
+        { sourceDir: "./content", include: ["**/*.md"], dryRun: opts.dryRun },
+        { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+      );
+      resolved.provider = {
+        kind: "workers-ai",
+        accountId: "fake",
+        apiToken: "fake",
+        model: "stub/m1",
+        maxTokens: 8192,
+        batchInputTokenBudget: 4000,
+      };
+      const controller = new AbortController();
+      const reason = new Error("cancelled by test");
+      // The adapter lookup is the last step before the source is read, so aborting here lands inside it.
+      const realGetAdapter = registry.getAdapter;
+      let lookups = 0;
+      vi.spyOn(registry, "getAdapter").mockImplementation((extension) => {
+        if (++lookups === opts.abortOnLookup) controller.abort(reason);
+        return realGetAdapter(extension);
+      });
+      const parse = vi.spyOn(markdownAdapter, "parse");
+      const r2 = makeInMemoryR2();
+      const translator = makeStubTranslator("stub/m1");
+
+      const run = runTranslationPass({
+        resolved,
+        rootDir,
+        stagingDir,
+        logger: NULL_LOGGER,
+        polystellaVersion: "0.2.0",
+        r2Override: r2.client,
+        translatorOverrides: new Map([["pt-BR", translator]]),
+        signal: controller.signal,
+      });
+      return { run, parse, r2, translator, stagingDir, reason };
+    }
+
+    it("stops a live run before parsing, translating or staging", async () => {
+      const { run, parse, r2, translator, stagingDir, reason } = await runAbortingOnAdapterLookup({ dryRun: false, abortOnLookup: 1 });
+
+      await expect(run).rejects.toBe(reason);
+      expect(parse).not.toHaveBeenCalled();
+      expect(translator.calls).toBe(0);
+      expect(r2.calls.put).toBe(0);
+      await expect(readFile(path.join(stagingDir, "pt-BR", "publications/sample.md"), "utf8")).rejects.toThrow();
+    });
+
+    it("stops a debug dry run before parsing", async () => {
+      vi.stubEnv("LOG_LEVEL", "debug");
+      // Lookup 1 counts planned pairs; lookup 2 starts preparing the source for the key trace.
+      const { run, parse, r2, translator, reason } = await runAbortingOnAdapterLookup({ dryRun: true, abortOnLookup: 2 });
+
+      await expect(run).rejects.toBe(reason);
+      expect(parse).not.toHaveBeenCalled();
+      expect(translator.calls).toBe(0);
+      expect(r2.calls).toEqual({ get: 0, put: 0, list: 0, del: 0, exists: 0 });
+    });
+  });
 });
 
 describe("runTranslationPass — bulk pre-list optimisation", () => {
@@ -1700,13 +1771,14 @@ describe("runTranslationPass — debug dry-run and live cache keys", () => {
     vi.restoreAllMocks();
   });
 
-  function makeResolved(opts: { dryRun: boolean; mdx?: Record<string, unknown> }) {
+  function makeResolved(opts: { dryRun: boolean; mdx?: Record<string, unknown>; extra?: Record<string, unknown> | undefined }) {
     const resolved = resolveOptions(
       {
         sourceDir: "./content",
         include: ["**/*.md", "**/*.mdx"],
         dryRun: opts.dryRun,
         markdown: { keys: { "docs/**": ["title"] }, mdx: opts.mdx ?? MDX_POLICY },
+        ...opts.extra,
       },
       { defaultLocale: "en-US", locales: ["en-US", ...TARGET_LOCALES] },
     );
@@ -1731,13 +1803,18 @@ describe("runTranslationPass — debug dry-run and live cache keys", () => {
     });
   }
 
-  async function debugDryRunKeys(args: { rootDir: string; stagingDir: string; mdx?: Record<string, unknown> }): Promise<string[]> {
+  async function debugDryRunKeys(args: {
+    rootDir: string;
+    stagingDir: string;
+    mdx?: Record<string, unknown>;
+    extra?: Record<string, unknown> | undefined;
+  }): Promise<string[]> {
     vi.stubEnv("LOG_LEVEL", "debug");
     const debug: string[] = [];
     const r2 = makeInMemoryR2();
     const translators = makeTranslators();
     const result = await runTranslationPass({
-      resolved: makeResolved({ dryRun: true, ...(args.mdx !== undefined ? { mdx: args.mdx } : {}) }),
+      resolved: makeResolved({ dryRun: true, ...(args.mdx !== undefined ? { mdx: args.mdx } : {}), extra: args.extra }),
       rootDir: args.rootDir,
       stagingDir: args.stagingDir,
       logger: { ...NULL_LOGGER, debug: (message) => debug.push(message) },
@@ -1760,11 +1837,12 @@ describe("runTranslationPass — debug dry-run and live cache keys", () => {
     rootDir: string;
     stagingDir: string;
     mdx?: Record<string, unknown>;
+    extra?: Record<string, unknown> | undefined;
     r2?: ReturnType<typeof makeInMemoryR2>;
   }) {
     const r2 = args.r2 ?? makeInMemoryR2();
     const result = await runTranslationPass({
-      resolved: makeResolved({ dryRun: false, ...(args.mdx !== undefined ? { mdx: args.mdx } : {}) }),
+      resolved: makeResolved({ dryRun: false, ...(args.mdx !== undefined ? { mdx: args.mdx } : {}), extra: args.extra }),
       rootDir: args.rootDir,
       stagingDir: args.stagingDir,
       logger: NULL_LOGGER,
@@ -1817,6 +1895,83 @@ describe("runTranslationPass — debug dry-run and live cache keys", () => {
 
     expect(result.entries).toHaveLength(SOURCE_PATHS.length * TARGET_LOCALES.length);
     expect(parse.mock.calls.map(([, sourcePath]) => sourcePath).sort()).toEqual(SOURCE_PATHS);
+  });
+
+  it("gives noTranslate and override report entries the same R2 keys the debug dry run plans", async () => {
+    const fixture = await makeProjectFixture({
+      files: {
+        "content/docs/guide.md": SAMPLE_MD,
+        "content/docs/skip.md": "---\ntitle: Skip\nnoTranslate: true\n---\n\nKeep me.\n",
+        "content/docs/hand.md": SAMPLE_MD.replace("Hello", "Hand"),
+        "content/docs/hand-skip.md": "---\ntitle: Both\nnoTranslate: true\n---\n\nKeep me too.\n",
+        "i18n/overrides/ja/docs/hand.md": "---\ntitle: Hand JA\n---\n\nTexto.\n",
+        "i18n/overrides/ja/docs/hand-skip.md": "---\ntitle: Both JA\n---\n\nTexto.\n",
+      },
+    });
+
+    const plannedKeys = await debugDryRunKeys(fixture);
+    const { result, r2 } = await liveRun(fixture);
+
+    const outcomeOf = (sourcePath: string, locale: string) =>
+      result.entries.find((e) => e.sourcePath === sourcePath && e.locale === locale);
+    expect(outcomeOf("docs/skip.md", "ja")?.outcome).toBe("skipped-no-translate");
+    expect(outcomeOf("docs/skip.md", "pt-BR")?.outcome).toBe("skipped-no-translate");
+    expect(outcomeOf("docs/hand.md", "ja")?.outcome).toBe("override");
+    expect(outcomeOf("docs/hand.md", "pt-BR")?.outcome).toBe("ai-translated");
+    expect(outcomeOf("docs/hand-skip.md", "ja")?.outcome).toBe("override");
+    expect(outcomeOf("docs/hand-skip.md", "pt-BR")?.outcome).toBe("skipped-no-translate");
+
+    expect(plannedKeys).toHaveLength(4 * TARGET_LOCALES.length);
+    expect(result.entries.map((entry) => entry.r2Key).sort()).toEqual(plannedKeys);
+    for (const entry of result.entries) expect(entry.r2Key).toContain(entry.sourceHash);
+    // Only AI output is cached; skipped and override pairs report a key but never write it.
+    expect([...r2.store.keys()].sort()).toEqual(
+      result.entries
+        .filter((entry) => entry.outcome === "ai-translated")
+        .map((entry) => entry.r2Key)
+        .sort(),
+    );
+  });
+
+  it("reads selected hash values once per source in a live multi-locale run", async () => {
+    const fixture = await makeFixture();
+    const selectedValues = vi.spyOn(markdownAdapter, "selectedValuesForHash");
+
+    const { result } = await liveRun(fixture);
+
+    expect(result.entries).toHaveLength(SOURCE_PATHS.length * TARGET_LOCALES.length);
+    expect(selectedValues).toHaveBeenCalledTimes(SOURCE_PATHS.length);
+  });
+
+  it("normalizes MDX rules once per MDX source for both extraction and the policy hash", async () => {
+    const fixture = await makeFixture();
+    const normalize = vi.spyOn(mdxRules, "normalizeMdxRulesForSource");
+
+    await liveRun(fixture);
+
+    expect(normalize.mock.calls.map(([, sourcePath]) => sourcePath)).toEqual(["docs/widget.mdx"]);
+  });
+
+  it("plans the same R2 keys in a debug dry run and the live run for JSON and YAML sources", async () => {
+    const fixture = await makeProjectFixture({
+      files: {
+        "content/docs/data.json": '{"label":"Hello","other":"Untouched"}\n',
+        "content/docs/data.yaml": "label: Hello\nother: Untouched\n",
+      },
+    });
+    const extra = {
+      include: ["**/*.json", "**/*.yaml"],
+      json: { keys: { "docs/**": ["label"] } },
+      yaml: { keys: { "docs/**": ["label"] } },
+    };
+
+    const plannedKeys = await debugDryRunKeys({ ...fixture, extra });
+    const { result, r2 } = await liveRun({ ...fixture, extra });
+
+    expect(plannedKeys).toHaveLength(2 * TARGET_LOCALES.length);
+    expect(result.counts).toMatchObject({ miss: plannedKeys.length, failed: 0 });
+    expect(result.entries.map((entry) => entry.r2Key).sort()).toEqual(plannedKeys);
+    expect([...r2.store.keys()].sort()).toEqual(plannedKeys);
   });
 
   it("keeps a default dry run quiet: no key trace, no parsing, no provider or storage calls", async () => {
