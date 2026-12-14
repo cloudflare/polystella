@@ -1,5 +1,5 @@
 import type { ModelPrice } from "@cloudflare/polystella-core";
-import { fetchWorkersAIModels, workersAIModelPrice } from "@cloudflare/polystella-core/providers/workers-ai";
+import { fetchWorkersAIModels, workersAIModelPrice, type WorkersAICatalogSource } from "@cloudflare/polystella-core/providers/workers-ai";
 
 import type { PolystellaEmdashOptions } from "./options.js";
 import { environmentCredential, type PluginRouteDependencies } from "./routes/provider.js";
@@ -84,10 +84,8 @@ async function catalogEntries(
   const provider = options.provider;
   if (provider.kind === "workers-ai-binding") {
     const binding = env?.[provider.binding];
-    if (!isRecord(binding) || typeof binding.models !== "function") throw new Error("the Workers AI binding cannot list models");
-    const result: unknown = await binding.models({ search: modelId });
-    if (!Array.isArray(result)) throw new Error("the Workers AI binding returned an unexpected model list");
-    return result;
+    if (!isModelCatalogBinding(binding)) throw new Error("the Workers AI binding cannot list models");
+    return await fetchWorkersAIModels(modelId, { binding });
   }
   // The token may belong to a gateway or another host, so it is never sent to the Cloudflare API.
   if (provider.endpoint !== undefined) return [];
@@ -132,6 +130,10 @@ function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
     signal.addEventListener("abort", () => reject(new Error("the Workers AI model catalog timed out")), { once: true });
     promise.then(resolve, reject);
   });
+}
+
+function isModelCatalogBinding(value: unknown): value is Extract<WorkersAICatalogSource, { binding: unknown }>["binding"] {
+  return isRecord(value) && typeof value.models === "function";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
