@@ -1,0 +1,204 @@
+# PolyStella threat model
+
+This is PolyStella's intended security design: who can do what, which layer
+owns each policy, and how the design is checked. It uses three labels:
+
+- **Tested:** enforced in this repository and covered by the linked tests.
+- **Code only:** visible in this repository's code, with no dedicated test.
+- **Assumption:** depends on a host, a deployment or maintainer intent, and is
+  not proven by this repository.
+
+To report a vulnerability, follow [`SECURITY.md`](../SECURITY.md).
+
+## Scope and ownership
+
+Hosts own policy. Core implements the choices a host configures, such as the
+provider, credentials, locales and per-locale model resolution (including in
+the shared CLI). See
+[package boundaries](../ARCHITECTURE.md#package-boundaries).
+
+| Package                                               | Runs                                    | Owns                                                                                             |
+| :---------------------------------------------------- | :-------------------------------------- | :----------------------------------------------------------------------------------------------- |
+| [Core](../packages/core/)                             | Inside the other hosts and Node.js CLIs | Prompts, parsing and validation of model replies, format adapters, provider transports           |
+| [Astro](../packages/astro/)                           | Site builds and the `polystella` CLI    | Build config, R2 cache reads and writes, overrides, routing and runtime lookup                   |
+| [EmDash](../packages/emdash/)                         | Plugin inside a deployed EmDash site    | Provider, model allowlist, locales, collection policy, agent switches, drafts, catalog overrides |
+| [Constellation](../packages/constellation/) (private) | Worker or Node.js app                   | Shared glossary drafts, publish grants, approvals, releases, site bundle tokens                  |
+
+The internet-reachable surfaces are EmDash plugin routes and MCP tools, and the
+Constellation app. Build-time code runs on machines the site developer
+controls.
+
+## Assets and actors
+
+Assets: AI, R2 and site credentials; published translations, the production
+cache and Constellation releases; unpublished drafts and source text; host
+policy; and AI spend.
+
+| Actor                                       | Intended scope                                                                                                                                        |
+| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                           |
+| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                       |
+| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                       |
+| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                           |
+| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                    |
+| Constellation signed-in people              | Read state and edit the shared draft; publish only where a grant covers every change.                                                                 |
+| Constellation admins                        | Named by the deployment; publish everywhere and manage grants.                                                                                        |
+| Site builds                                 | One bearer token per site, for that site's bundles.                                                                                                   |
+| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation bundle paths, which need a site token. |
+
+## Tested guarantees
+
+### AI output (Core, all hosts)
+
+- Replies must contain every requested segment; missing or empty segments fail.
+- Protected placeholders and `{{tokens}}` must survive, and ICU messages must
+  stay valid, or the translation is rejected.
+- Values written into MDX attributes or JS strings are escaped for their quote
+  style. Key paths refuse `__proto__`, `prototype` and `constructor`.
+- EmDash replaces only the text fields it located.
+
+These checks cover structure only. They do not make translated text safe to
+render; see assumption 7.
+
+Tests: [prompt](../packages/core/tests/prompt.test.ts),
+[catalog tokens](../packages/core/tests/catalog-translate.test.ts),
+[MDX](../packages/core/tests/adapters/mdx.test.ts),
+[key paths](../packages/astro/tests/parsing/key-paths.test.ts),
+[EmDash content](../packages/emdash/tests/translate-content.test.ts).
+
+### Build cache and glossaries (Astro, Core CLI)
+
+- `r2.readOnly` builds do not write to R2. A fallback-prefix hit is not copied
+  into the primary prefix ([R2 layout](../ARCHITECTURE.md#r2-dispatch)).
+- Remote glossaries must use HTTPS, are size-capped, refuse redirects and
+  redact URL queries in errors.
+
+Tests: [cache](../packages/astro/tests/storage/cache.test.ts),
+[glossary](../packages/core/tests/cli/glossary.test.ts).
+
+### Server-owned policy (EmDash)
+
+- The provider is set in server code: a Workers AI binding name, or the names
+  of environment variables holding HTTP credentials. No route accepts a
+  provider or credential, and credential values are not serialized into
+  options or client responses.
+- Models must be in `models.allowed`. Fields must be enabled by collection
+  policy and marked translatable in the live schema; invalid stored policy
+  fails closed.
+- MCP tools cannot change settings, collection policy, models, providers or
+  locales.
+- Each REST route declares its own permission. Batch routes declare
+  `plugins:manage` and accept `publish`, `updateExisting` and job settings
+  directly, without the agent switches or `confirm`.
+
+Tests: [routes](../packages/emdash/tests/routes.test.ts),
+[options](../packages/emdash/tests/index.test.ts),
+[runtime](../packages/emdash/tests/runtime.test.ts),
+[MCP tools](../packages/emdash/tests/mcp-tools.test.ts).
+
+### Agent confirmation (EmDash MCP)
+
+The switches `agentsMayPublish` and `agentsMayUpdateExisting` are off by
+default.
+
+| MCP action                                                                           | Needs                                                                                             |
+| :----------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
+| New batch job that publishes or updates                                              | The matching switch and a `confirm` value from a plan for the same user and arguments             |
+| Retry of such a job                                                                  | The switches re-checked against the original job's flags; no new `confirm`                        |
+| `translate_entry` with `updateDraft` or `publish`                                    | The matching switch and a `confirm` bound to the user, arguments, target revision and source text |
+| `translate_entry` with SEO text                                                      | `agentsMayPublish`, because EmDash applies SEO text at once                                       |
+| Batch job without publish or update; `translate_entry` with `createDraft` or `check` | Neither                                                                                           |
+
+`confirm` prevents mistakes; it does not stop a hostile caller, which can
+request its own plan ([agent API](../ARCHITECTURE.md#agent-api)).
+
+Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
+[translate entry](../packages/emdash/tests/translate-entry.test.ts).
+
+### Drafts and publishing
+
+- **EmDash:** translation creates drafts and skips existing translations
+  unless asked. Saves are revision-guarded, so a concurrent human edit is kept
+  and the row is skipped.
+- **Constellation:** everyone shares one draft. A publish that includes any
+  change outside the publisher's grants writes nothing; a lost release race
+  writes nothing.
+
+Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
+[EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
+[Constellation server](../packages/constellation/tests/server.test.ts).
+
+### Identity and tokens (Constellation)
+
+- `/api/` requests without an identity get 401. The Access adapter checks the
+  JWT signature, issuer, audience and expiry.
+- `POST` bodies must be JSON.
+- State responses show only whether a site has a token. A bundle token works
+  for one site, and deleting the site revokes it.
+
+Tests: [server](../packages/constellation/tests/server.test.ts),
+[Access](../packages/constellation/tests/cloudflare.test.ts),
+[grants](../packages/constellation/tests/merge.test.ts).
+
+## Code-only observations
+
+- Astro's runtime virtual module carries locale and routing settings, not
+  credentials ([`index.ts`](../packages/astro/src/index.ts)).
+- Astro overrides replace AI output and are not written to R2.
+- Constellation releases and snapshots are only inserted; no code path updates
+  or deletes them. Site tokens are stored as a SHA-256 hash and returned once.
+
+## Data handling
+
+Observed behaviour, not retention guarantees:
+
+- Source text, glossary terms and instructions are sent to the configured AI
+  provider.
+- EmDash tries to delete batch jobs older than 30 days, a few at a time, when
+  the jobs list loads (tested). Debug traces are returned only to
+  administrators (tested) and are not stored server-side (code only).
+- Astro prunes old variants only for the source and locale pairs a build
+  touched, and only on writing builds with `r2.keepLastN` enabled (code only).
+- Constellation has no deletion path for releases, snapshots, requests,
+  activity or people (code only).
+
+## Assumptions
+
+1. **EmDash roles.** EmDash maps plugin permissions such as `plugins:manage`
+   and `content:edit_any` to roles and authenticates tokens. This repository
+   does not define that mapping.
+2. **Local builds are read-only.** This depends on consumer config:
+   `r2.readOnly` defaults to `false`, and the `polystella translate` CLI writes
+   to its branch's prefix.
+3. **Constellation sign-in.** Cloudflare Access policy, the `admins` list, the
+   `/glossaries/*` bypass and the `DEV_EMAIL` localhost rule are deployment
+   settings, shown in the [template](../packages/constellation/template/).
+4. **Constellation CSRF** relies on the JSON content type and Access cookie
+   behaviour; there is no `Origin` check.
+5. **Constellation collaboration.** Full read access for signed-in people, a
+   shared draft and self-approval are intended.
+6. **Release integrity** relies on storage access control; snapshots carry no
+   hash or signature.
+7. **Rendering.** PolyStella does not sanitize translated text as HTML. Astro
+   or EmDash render it the same way as source text.
+8. **Build report.** `dist/i18n-r2-report.json` holds paths, keys, models and
+   errors, and is public on a static deploy unless excluded.
+
+## Offline checks
+
+After `pnpm install`, package tests use fakes, fixtures and local SQLite:
+
+```sh
+pnpm test
+pnpm typecheck
+```
+
+For one package, run `pnpm --filter <package> exec vitest run <file>` after
+building Core (and `build:lib` for Constellation). `pnpm check:packages`,
+`pnpm audit:prod` and the [Semgrep](../.github/workflows/semgrep.yml) workflow
+need registry access. Do not contact real AI providers, R2 buckets, Access
+teams or deployed sites to demonstrate a finding.
+
+## Reporting
+
+Follow [`SECURITY.md`](../SECURITY.md).
