@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-check
 
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -134,8 +135,12 @@ const packages = [
     requiredFiles: [
       "LICENSE",
       "dist/node/cli.js",
-      "template/package.json",
-      "template/gitignore",
+      "template/common/src/example-format.ts",
+      "template/workers/package.json",
+      "template/workers/gitignore",
+      "template/node/package.json",
+      "template/node/gitignore",
+      "template/node/src/server.ts",
       "README.md",
       "dist/index.d.ts",
       "dist/index.js",
@@ -278,6 +283,24 @@ async function main() {
     for (const file of [".gitignore", "package.json", "wrangler.jsonc", "src/worker.ts"]) {
       if (!existsSync(path.join(consumerDirectory, "constellation-app", file))) throw new Error(`Constellation init didn't write ${file}`);
     }
+    await runCommand(
+      process.execPath,
+      [
+        path.join("node_modules", "@cloudflare", "polystella-constellation", "dist", "node", "cli.js"),
+        "init",
+        "--target",
+        "node",
+        "constellation-node-app",
+      ],
+      { cwd: consumerDirectory },
+    );
+    for (const file of [".gitignore", "env.example", "package.json", "src/server.ts", "src/example-format.ts"]) {
+      if (!existsSync(path.join(consumerDirectory, "constellation-node-app", file))) {
+        throw new Error(`Constellation init --target node didn't write ${file}`);
+      }
+    }
+    await checkConstellationNodeApp(path.join(consumerDirectory, "constellation-node-app"));
+    await checkConstellationRecover(consumerDirectory);
     await runCommand(pnpm, ["exec", "astro", "build"], {
       cwd: consumerDirectory,
       env: { ...process.env, CI: "true" },
@@ -298,6 +321,73 @@ async function main() {
     );
   } finally {
     await cleanup();
+  }
+}
+
+// runCommand's output is piped, so recover must refuse to make a link and only answer --help.
+async function checkConstellationRecover(consumerDirectory) {
+  const cli = path.join(consumerDirectory, "node_modules", "@cloudflare", "polystella-constellation", "dist", "node", "cli.js");
+  const cwd = path.join(consumerDirectory, "constellation-node-app");
+  const help = await runCommand(process.execPath, [cli, "recover", "--help"], { cwd });
+  if (!help.stdout.startsWith("Usage: polystella-constellation recover")) throw new Error("Constellation recover --help printed no usage");
+  const refusal = await runCommand(process.execPath, [cli, "recover", "a@example.com"], { cwd }).then(
+    () => "",
+    (error) => String(error),
+  );
+  if (!refusal.includes("interactive terminal")) throw new Error(`Constellation recover ran without a terminal\n${refusal}`);
+}
+
+// The generated app resolves the packed package from the consumer's node_modules one level up.
+async function checkConstellationNodeApp(directory) {
+  // Every variable the app reads is set here, so a HOST, ORIGIN or DATA_DIR in the caller's shell can't leak in.
+  const appVariables = ["ORIGIN", "HOST", "PORT", "ADMINS", "DATA_DIR", "SIGN_IN", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD"];
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !appVariables.includes(name)));
+  const dataDirectory = await mkdtemp(path.join(directory, "smoke-data-"));
+  const child = spawn(process.execPath, ["src/server.ts"], {
+    cwd: directory,
+    env: {
+      ...inherited,
+      ORIGIN: "http://localhost",
+      HOST: "127.0.0.1",
+      PORT: "0",
+      ADMINS: "a@example.com",
+      DATA_DIR: dataDirectory,
+      SIGN_IN: "passkeys",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  const exited = new Promise((resolve) => {
+    child.once("exit", resolve);
+    child.once("error", resolve);
+  });
+  try {
+    const port = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Constellation Node app didn't start\n${output}`)), 30_000);
+      const read = (chunk) => {
+        output += chunk;
+        const match = /listening on \S+:(\d+)\./.exec(output);
+        if (match) resolve(Number(match[1]));
+      };
+      child.stdout.on("data", read);
+      child.stderr.on("data", read);
+      void exited.then((code) => reject(new Error(`Constellation Node app exited with ${code}\n${output}`)));
+      void exited.finally(() => clearTimeout(timer));
+    });
+    const page = await fetch(`http://127.0.0.1:${port}/`);
+    if (!page.ok || !/<div id="root">/.test(await page.text()))
+      throw new Error(`Constellation Node app didn't serve the UI (${page.status})`);
+    const status = await fetch(`http://127.0.0.1:${port}/api/auth/status`);
+    if (!status.ok || !status.headers.get("content-type")?.startsWith("application/json")) {
+      throw new Error(`Constellation Node app /api/auth/status answered ${status.status}`);
+    }
+    if (!existsSync(path.join(dataDirectory, "constellation.sqlite"))) {
+      throw new Error(`Constellation Node app didn't keep its data in DATA_DIR (${dataDirectory})`);
+    }
+  } finally {
+    child.kill();
+    await exited;
+    await rm(dataDirectory, { recursive: true, force: true });
   }
 }
 

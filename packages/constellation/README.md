@@ -25,32 +25,55 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 
 ## Packages and subpaths
 
-| Subpath       | Contents                                                                                                                   |
-| :------------ | :------------------------------------------------------------------------------------------------------------------------- |
-| root          | Types and pure logic: layers, merging, drafts, releases, bundles, export and import formats. Web APIs only.                |
-| `/server`     | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. |
-| `/cloudflare` | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                     |
-| `/node`       | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters.                                                         |
-| `dist/ui`     | The prebuilt web app. Serve it as static files next to the handler.                                                        |
-| `template/`   | The app `polystella-constellation init` writes.                                                                            |
+| Subpath       | Contents                                                                                                                                                   |
+| :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| root          | Types and pure logic: layers, merging, drafts, releases, bundles, export and import formats. Web APIs only.                                                |
+| `/server`     | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in. |
+| `/cloudflare` | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                     |
+| `/node`       | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`.                 |
+| `dist/ui`     | The prebuilt web app. Serve it as static files next to the handler.                                                                                        |
+| `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
 
 The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`.
 
 ## Running it
 
-The quickest start is a generated app for Cloudflare Workers (D1, R2 and Access), with a README that walks through setup and an example format to adapt:
+The quickest start is a generated app with a README that walks through setup and an example format to adapt. Pick where it runs:
 
 ```sh
+# Cloudflare Workers: D1, R2 and Cloudflare Access
 npx @cloudflare/polystella-constellation init my-glossary
+
+# Any server with Node 24: a SQLite file, files on disk, and passkey sign-in
+npx @cloudflare/polystella-constellation init my-glossary --target node
 ```
 
-The package isn't on npm yet. Until it is, run `node packages/constellation/dist/node/cli.js init my-glossary` from a built PolyStella checkout, then point the app's `@cloudflare/polystella-constellation` dependency at `packages/constellation` (for example with `link:`).
+### Before it's on npm
+
+The package isn't published yet, so `npx` and `npm install` can't fetch it. Until it is, build it from a PolyStella checkout and install it from a tarball:
+
+```sh
+# In the PolyStella checkout: build the package and pack it
+pnpm install
+pnpm --filter @cloudflare/polystella-constellation build
+pnpm --filter @cloudflare/polystella-constellation pack --pack-destination /tmp
+
+# Generate the app: Workers by default, or add --target node
+node packages/constellation/dist/node/cli.js init ~/my-glossary --target node
+
+# In the app: keep the tarball inside it, so the app can be copied to a server as is
+cd ~/my-glossary
+mkdir vendor && cp /tmp/cloudflare-polystella-constellation-*.tgz vendor/
+npm install ./vendor/cloudflare-polystella-constellation-*.tgz
+```
+
+`npm install` replaces the dependency with `file:vendor/…tgz`, so later installs (including `npm install --omit=dev` on the server) use the tarball and don't need the checkout. The same steps work for a Workers app: leave out `--target node`.
 
 To wire it up yourself, `createConstellation` needs four things:
 
 - `db`: a SQL database (SQLite dialect). The schema migrates itself on the first request.
 - `snapshots`: where release bundles are stored. Keys never change once a release points at them.
-- `identity`: who sent a request. Constellation stores people and their publish grants itself.
+- `identity`: who sent a request: an external sign-in, or `passkeys()` (see [Sign-in](#sign-in)). Constellation stores people and their publish grants itself.
 - `admins`: emails that can publish everywhere and manage people.
 
 ### On Cloudflare Workers
@@ -94,9 +117,50 @@ export default {
 }
 ```
 
+### On Node
+
+```ts
+import { createServer } from "node:http";
+import { fileSnapshots, nodeHandler, sqlite } from "@cloudflare/polystella-constellation/node";
+import { createConstellation, passkeys } from "@cloudflare/polystella-constellation/server";
+
+const origin = "https://glossary.example.com";
+const app = createConstellation({
+  db: sqlite("data/constellation.sqlite"),
+  snapshots: fileSnapshots("data/snapshots"),
+  identity: passkeys({ origin }),
+  admins: ["lead@example.com"],
+});
+createServer(nodeHandler({ app, origin })).listen(8787, "127.0.0.1");
+```
+
+`nodeHandler` answers `/api/*` and `/glossaries/*` with the app, serves `dist/ui` for everything else, and builds request URLs from `origin`, not from the `Host` header. Put a server that handles HTTPS, such as Caddy, in front of it.
+
 ### Elsewhere
 
-Any host that speaks `Request`/`Response` works. On Node, use `sqlite(path)` and `fileSnapshots(directory)` from `/node`. For identity, `trustedHeader("x-forwarded-email")` reads a header set by a sign-in proxy; only use it when nothing can reach the app around the proxy.
+Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outside `/api/*` and `/glossaries/*`, with `index.html` for unknown paths.
+
+## Sign-in
+
+| `identity`                           | Use it when                                                                                                                                  |
+| :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| `passkeys({ origin })`               | Nothing signs people in for you, such as on your own server. Constellation does it with passkeys.                                            |
+| `access({ teamDomain, audience })`   | The app is behind Cloudflare Access, on Workers or behind Cloudflare Tunnel. Checks Access's signed token.                                   |
+| `trustedHeader("x-forwarded-email")` | A sign-in proxy sets the header. Only safe when nothing can reach the app around the proxy, and the proxy replaces the header on every path. |
+
+### Passkeys
+
+Passkeys use the device's fingerprint, face or PIN, or a password manager. There are no passwords to leak, and a passkey only works on the site it was made for.
+
+- **First admin.** Until anyone has a passkey, the app asks for an email and a name. The email must be one of `admins`, but it isn't verified, so anyone who can reach the app and knows an admin email can finish setup first. Finish setup as soon as the app is reachable, and don't publish `admins`. Setup closes once anyone has a passkey.
+- **Everyone else** joins through a sign-in link. An admin makes one in **People** and sends it however they like; there is no email sending. A link works once and expires after 7 days. Opening it doesn't use it up; creating a passkey does.
+- **A lost passkey or a new device** needs a new sign-in link. Anyone still signed in can make one for themselves from the menu under their name; admins can make one for anyone. If no admin can sign in any more, the operator recovers one on the server (Node only, below).
+- **Operator recovery (Node).** `polystella-constellation recover <admin-email>`, run on the server in an interactive terminal, prints a recovery link for an email in `admins`. The link works once, for 1 hour, and a new one cancels any earlier unused one for that admin. Using it replaces that admin's passkeys, ends their sessions and cancels their other sign-in links; nothing changes until then, and nobody else's access changes. The activity feed records the link being made and used, never the link. There is no web route for it, and it never reopens setup. Deleting passkeys from the database to start over does reopen setup, to anyone who knows an admin email.
+- **Remove access** in **People** deletes a person's passkeys, sessions and links, and clears their publish rights. Their name and history stay. A race between two admins can't remove the last passkey.
+- Sessions last 30 days, in an `HttpOnly` cookie (`__Host-` on HTTPS). Sign-in links and session tokens are stored only as hashes.
+- Constellation doesn't track callers, so it caps open sign-in attempts instead of limiting each address. On the open internet, also rate-limit `/api/auth/*` in front of the app (a WAF rule on Workers, the reverse proxy on Node), so one script can't keep sign-ins busy.
+
+Passkeys need HTTPS, except on `localhost`. Set `origin` to the exact address people open: a passkey made at one address doesn't work at another.
 
 ## Bundles
 
@@ -145,7 +209,9 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-All endpoints except bundles need a signed-in user. `POST` bodies must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Write endpoints answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries. Token rotation is the exception: it answers `{ "token": "…" }`, the only time the token is shown.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the bundle paths in [Bundles](#bundles), which take a site token instead of a sign-in.
+
+The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with two exceptions: token rotation answers `{ "token": "…" }`, the only time the token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
 | Endpoint                                                | Does                                                                                                          |
 | :------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------ |
@@ -158,10 +224,21 @@ All endpoints except bundles need a signed-in user. `POST` bodies must be JSON w
 | `POST /api/people`                                      | Set a person's name and publish grants (admins).                                                              |
 | `GET /api/export`, `POST /api/import`                   | Run a format.                                                                                                 |
 
+With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
+
+| Endpoint                                              | Does                                                                                                                                             |
+| :---------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/auth/status`                                | `{ "setup": true }` until someone has a passkey.                                                                                                 |
+| `POST /api/auth/register/options`, `/register/verify` | Create a passkey: the first admin's (`{ email, name }`), with a sign-in link (`{ token }`) or with an operator's recovery link (`{ recovery }`). |
+| `POST /api/auth/sign-in/options`, `/sign-in/verify`   | Sign in with a passkey.                                                                                                                          |
+| `POST /api/auth/sign-out`                             | End the session.                                                                                                                                 |
+| `POST /api/auth/links`                                | Make a sign-in link (signed in; admins for anyone, others for themselves).                                                                       |
+| `POST /api/auth/revoke`                               | Remove someone's access (admins).                                                                                                                |
+
 ## Local development
 
 ```sh
 pnpm --filter @cloudflare/polystella-constellation dev
 ```
 
-This runs the app with the real API on a SQLite file in `packages/constellation/.data/`, seeded with sample data. Delete the folder to start over. You're signed in as `inger@example.com` (admin); set `CONSTELLATION_USER=roberta@example.com` to try the approval flow as someone else.
+This runs the app with the real API on a SQLite file in `packages/constellation/.data/`, seeded with sample data. Delete the folder to start over. You're signed in as `inger@example.com` (admin); set `CONSTELLATION_USER=roberta@example.com` to try the approval flow as someone else, or `CONSTELLATION_PASSKEYS=1` to try passkey sign-in (set up as `inger@example.com`).

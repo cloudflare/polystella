@@ -4,6 +4,7 @@ import { type ReactNode, createContext, useCallback, useContext, useEffect, useM
 import { ALL_LOCALES, type Entity, SHARED, type Scope, type Workspace, applyChanges } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { scopeLabel } from "./describe";
+import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
 export type { DraftItem };
@@ -51,7 +52,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [tab, setTab] = useState<Tab>("rules");
   const [view, setView] = useState<Scope>({ site: SHARED, locale: ALL_LOCALES });
   const [publishOpen, setPublishOpen] = useState(false);
-  const [sync] = useState(() => createSync({ fetch: (path, init) => fetch(path, init), show: setServer, fail: setError }));
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [token, setToken] = useState(() => linkToken(location.hash));
+  const [sync] = useState(() =>
+    createSync({
+      fetch: (path, init) => fetch(path, init),
+      show: (state) => {
+        setAuth(null);
+        setServer(state);
+      },
+      // Only a 401 with built-in sign-in turned on means "sign in"; anything else stays an error.
+      fail: (message, status) => {
+        if (status === 401) void authStatus().then((found) => (found ? setAuth(found) : setError(message)));
+        else setError(message);
+      },
+    }),
+  );
+
+  // The token stays in memory only, so leaving the page doesn't keep a usable link in history or session restore.
+  useEffect(() => {
+    if (token) history.replaceState(null, "", location.pathname + location.search);
+  }, [token]);
+
+  useEffect(() => {
+    const readHash = () => setToken(linkToken(location.hash));
+    window.addEventListener("hashchange", readHash);
+    return () => window.removeEventListener("hashchange", readHash);
+  }, []);
 
   useEffect(() => {
     void sync.load();
@@ -89,6 +116,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const draft = useMemo(() => server && applyChanges(server.workspace, server.drafts), [server]);
+
+  // A link is shown even to someone signed in: they may be adding a passkey on another device.
+  if (token || (auth && !server))
+    return (
+      <SignIn
+        link={token}
+        status={auth}
+        onDone={() => {
+          history.replaceState(null, "", location.pathname + location.search);
+          setToken(null);
+          setError(null);
+          void sync.load();
+        }}
+      />
+    );
 
   if (!server || !draft) {
     return (

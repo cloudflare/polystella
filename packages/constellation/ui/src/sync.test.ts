@@ -24,6 +24,7 @@ const state = (...drafts: string[]): ConstellationState => ({
   requests: [],
   events: [],
   formats: [],
+  signIn: "external",
 });
 
 const saveRule = (id: string): DraftItem[] => [{ after: { kind: "rule", value: rule(id, id, GLOBAL, id) } }];
@@ -133,5 +134,34 @@ describe("sync", () => {
     await server.answer(ok(state("a")));
     expect(await Promise.all(reloads)).toEqual([true, true]);
     expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "GET /api/state"]);
+  });
+
+  it("reports the HTTP status when loading the state fails, and none for a network error", async () => {
+    const server = stubServer();
+    const failures: [string, number | undefined][] = [];
+    const sync = createSync({ fetch: server.fetch, show: () => {}, fail: (m, status) => failures.push([m, status]) });
+    const signedOut = sync.load();
+    await server.answer(failure(401, "Sign in first"));
+    expect(await signedOut).toBe(false);
+    const offline = sync.load();
+    await server.answer(new TypeError("Failed to fetch"));
+    expect(await offline).toBe(false);
+    const quiet = sync.load(true);
+    await server.answer(failure(401, "Sign in first"));
+    await quiet;
+    expect(failures).toEqual([
+      ["Sign in first", 401],
+      ["Failed to fetch", undefined],
+    ]);
+  });
+
+  it("gives a failed write's error no status", async () => {
+    const server = stubServer();
+    const failures: [string, number | undefined][] = [];
+    const sync = createSync({ fetch: server.fetch, show: () => {}, fail: (m, status) => failures.push([m, status]) });
+    const saved = sync.write("/api/drafts", {});
+    await server.answer(failure(401, "Sign in first"));
+    expect(await saved).toBeNull();
+    expect(failures).toEqual([["Sign in first", undefined]]);
   });
 });

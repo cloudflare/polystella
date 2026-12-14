@@ -1,4 +1,4 @@
-import { Badge, Button, DropdownMenu, Text } from "@cloudflare/kumo";
+import { Badge, Button, ClipboardText, Dialog, DropdownMenu, Text } from "@cloudflare/kumo";
 import { DownloadSimpleIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { ALL_LOCALES, SHARED, type Scope } from "../../src/index.js";
@@ -104,6 +104,29 @@ export function ExportMenu({ site, locale }: { site: string; locale: string }) {
         </DropdownMenu.Group>
       </DropdownMenu.Content>
     </DropdownMenu>
+  );
+}
+
+export interface SignInLink {
+  title: string;
+  url: string;
+}
+
+/** Shows a sign-in link from POST /api/auth/links, for an invite, a lost passkey or another device. */
+export function LinkDialog({ link, onClose }: { link: SignInLink | null; onClose: () => void }) {
+  return (
+    <Dialog.Root open={link !== null} onOpenChange={(open) => !open && onClose()}>
+      <Dialog className="p-6" size="lg">
+        <Dialog.Title className="text-lg font-semibold">{link?.title}</Dialog.Title>
+        <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
+          Whoever opens it can create a passkey and sign in, so only send it to that person. It works once and expires in 7 days.
+        </Dialog.Description>
+        <div className="mt-4">{link ? <ClipboardText size="sm" text={link.url} /> : null}</div>
+        <div className="mt-6 flex justify-end">
+          <Dialog.Close render={<Button variant="primary">Done</Button>} />
+        </div>
+      </Dialog>
+    </Dialog.Root>
   );
 }
 

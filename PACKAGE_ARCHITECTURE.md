@@ -203,14 +203,20 @@ not depend on the other packages. Its root holds the model and pure logic
 [`releases.ts`](./packages/constellation/src/releases.ts),
 [`formats.ts`](./packages/constellation/src/formats.ts)). `/server` is the HTTP
 API behind ports for SQL, snapshot storage and identity
-([`server/handler.ts`](./packages/constellation/src/server/handler.ts)).
+([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
+built-in passkey sign-in in
+[`server/passkeys.ts`](./packages/constellation/src/server/passkeys.ts).
 `/cloudflare` adapts D1, R2 and Access; `/node` (the only Node-only directory)
-adapts `node:sqlite` and the filesystem. The web UI lives in
+adapts `node:sqlite`, the filesystem and `node:http`
+([`node/http.ts`](./packages/constellation/src/node/http.ts)). The web UI lives in
 [`packages/constellation/ui/`](./packages/constellation/ui/) and ships prebuilt
 in `dist/ui`. Deployment-specific wiring and formats belong to the host, not
 this package. The `polystella-constellation init` bin
 ([`node/init.ts`](./packages/constellation/src/node/init.ts)) copies
-[`template/`](./packages/constellation/template/), a Workers host to adapt.
+[`template/`](./packages/constellation/template/): `common/` plus `workers/`
+or `node/`, a host to adapt. Its `recover` command
+([`node/recover.ts`](./packages/constellation/src/node/recover.ts)) is the
+operator's way to let an admin back into a Node app with passkey sign-in.
 
 ## Astro Build Flow
 

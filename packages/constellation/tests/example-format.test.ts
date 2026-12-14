@@ -3,7 +3,7 @@ import type { Entity } from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, workspace } from "./fixtures.js";
 
 // The template imports the package by name, which resolves to dist: run the library build first.
-import { plainTextDoNotTranslate as format } from "../template/src/example-format.js";
+import { plainTextDoNotTranslate as format } from "../template/common/src/example-format.js";
 
 const terms = (entities: Entity[]) => entities.map((e) => (e.kind === "dnt" ? e.value.term : "not-dnt"));
 
@@ -48,6 +48,15 @@ describe("plainTextDoNotTranslate", () => {
       expect(ids.get(term)).toBeTruthy();
       expect(["other-locale", "other-site", "global", "removal"]).not.toContain(ids.get(term));
     }
+  });
+
+  it("keeps an existing entry's match case and plurals on re-import", () => {
+    const ws = workspace({ dnt: [dnt("mine", BLOG_DE, "Worker", { matchCase: true, plurals: true })] });
+    const [entity] = importInto("worker\nR2", ws);
+    expect(entity).toEqual({
+      kind: "dnt",
+      value: { id: "mine", scope: BLOG_DE, term: "worker", matchCase: true, plurals: true, action: "add" },
+    });
   });
 
   it("exports the effective terms for a site and locale, one per line", () => {

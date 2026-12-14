@@ -1,6 +1,6 @@
-import { Badge, Banner, Button, Empty, Popover, Select, Tabs } from "@cloudflare/kumo";
-import { InfoIcon, PlusIcon, SparkleIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
-import { useEffect } from "react";
+import { Badge, Banner, Button, DropdownMenu, Empty, Popover, Select, Tabs } from "@cloudflare/kumo";
+import { CaretDownIcon, InfoIcon, LinkIcon, PlusIcon, SignOutIcon, SparkleIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
   type ListKind,
@@ -22,7 +22,7 @@ import { Rules } from "./screens/Rules";
 import { Sites } from "./screens/Sites";
 import { Terminology } from "./screens/Terminology";
 import { type Tab, useStore } from "./state";
-import { Avatar, Card, ScopeBadge, plural } from "./ui";
+import { Avatar, Card, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
 
 const TABS: { value: Tab; label: string }[] = [
   { value: "rules", label: "Rules" },
@@ -73,13 +73,7 @@ export function App() {
         <Tabs variant="segmented" size="sm" tabs={tabs} value={tab} onValueChange={(v) => setTab(v as Tab)} />
         <span className="flex-1" />
         {scoped ? <WhatWins /> : null}
-        <span className="flex items-center gap-1.5 text-sm">
-          <Avatar email={me.email} name={me.name} />
-          <span className="min-w-0">
-            <span className="block font-medium">{me.name}</span>
-            <span className="block text-xs text-kumo-subtle">{me.admin ? "Admin" : me.email}</span>
-          </span>
-        </span>
+        <Me />
       </header>
 
       {error ? (
@@ -150,6 +144,52 @@ export function App() {
 
       <PublishDialog />
     </div>
+  );
+}
+
+function Me() {
+  const { server, post } = useStore();
+  const [link, setLink] = useState<SignInLink | null>(null);
+  const me = server.me;
+  const who = (
+    <span className="flex items-center gap-1.5 text-left text-sm">
+      <Avatar email={me.email} name={me.name} />
+      <span className="min-w-0">
+        <span className="block font-medium">{me.name}</span>
+        <span className="block text-xs text-kumo-subtle">{me.admin ? "Admin" : me.email}</span>
+      </span>
+    </span>
+  );
+  if (server.signIn !== "passkeys") return who;
+
+  const linkForMe = async () => {
+    const answer = await post<{ url: string }>("/api/auth/links", { email: me.email });
+    if (answer) setLink({ title: "Sign-in link for another device", url: answer.url });
+  };
+  const signOut = async () => {
+    if (await post("/api/auth/sign-out", {})) location.reload();
+  };
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenu.Trigger
+          render={<button type="button" className="flex cursor-pointer items-center gap-1 rounded-lg p-1 hover:bg-kumo-tint" />}
+        >
+          {who}
+          <CaretDownIcon size={12} className="text-kumo-subtle" />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Content>
+          <DropdownMenu.Item icon={<LinkIcon />} onClick={() => void linkForMe()}>
+            Sign-in link for another device
+          </DropdownMenu.Item>
+          <DropdownMenu.Item icon={<SignOutIcon />} onClick={() => void signOut()}>
+            Sign out
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu>
+      <LinkDialog link={link} onClose={() => setLink(null)} />
+    </>
   );
 }
 

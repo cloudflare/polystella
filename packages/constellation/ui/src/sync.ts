@@ -6,6 +6,15 @@ export type DraftItem = { after: Entity } | { ref: string; after: null };
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function errorMessage(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
   return typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
@@ -34,7 +43,8 @@ export interface SyncOptions {
   fetch: (path: string, init?: RequestInit) => Promise<Response>;
   /** Gets the state to draw: the server's latest answer with edits still on their way on top. */
   show: (state: ConstellationState) => void;
-  fail: (message: string) => void;
+  /** `status` is set when loading the state got an HTTP error, such as 401 before signing in. */
+  fail: (message: string, status?: number) => void;
 }
 
 export interface Sync {
@@ -67,7 +77,7 @@ export function createSync({ fetch, show, fail }: SyncOptions): Sync {
         ? { signal }
         : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal };
     const response = await fetch(path, init);
-    if (!response.ok) throw new Error(await errorMessage(response));
+    if (!response.ok) throw new HttpError(await errorMessage(response), response.status);
     return (await response.json()) as T;
   }
 
@@ -96,7 +106,7 @@ export function createSync({ fetch, show, fail }: SyncOptions): Sync {
       draw();
       return true;
     }).catch((e: unknown) => {
-      if (!quiet) fail(messageOf(e));
+      if (!quiet) fail(messageOf(e), e instanceof HttpError ? e.status : undefined);
       return false;
     });
     waitingLoad = result;

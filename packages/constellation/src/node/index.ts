@@ -5,15 +5,19 @@ import { DatabaseSync } from "node:sqlite";
 import type { SnapshotStore } from "../server/ports.js";
 import type { SqlDatabase, SqlRow } from "../server/sql.js";
 
+export { type NodeHandlerOptions, nodeHandler, send, toRequest } from "./http.js";
+
 /** A SQLite file (or ":memory:") through Node's built-in driver. */
 export function sqlite(path = ":memory:"): SqlDatabase {
-  const db = new DatabaseSync(path);
+  // Waits for another process's write (such as the recover command beside a running app) instead of failing at once.
+  const db = new DatabaseSync(path, { timeout: 5_000 });
   return {
     async all(sql, params = []) {
       return db.prepare(sql).all(...params) as SqlRow[];
     },
     async batch(statements) {
-      db.exec("BEGIN");
+      // IMMEDIATE takes the write lock up front, where the busy timeout applies, rather than failing mid-transaction.
+      db.exec("BEGIN IMMEDIATE");
       try {
         for (const s of statements) db.prepare(s.sql).run(...(s.params ?? []));
         db.exec("COMMIT");

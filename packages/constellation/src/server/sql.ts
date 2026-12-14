@@ -32,6 +32,19 @@ const MIGRATIONS: string[][] = [
     `CREATE TRIGGER IF NOT EXISTS requests_settle_once BEFORE UPDATE OF status ON requests WHEN OLD.status <> 'pending'
      BEGIN SELECT RAISE(ABORT, '${SETTLED}'); END`,
   ],
+  [
+    // Built-in sign-in. Sessions, links and challenges store only hashes or single-use values, never reusable secrets.
+    `CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, email TEXT NOT NULL, public_key TEXT NOT NULL, algorithm INTEGER NOT NULL, counter INTEGER NOT NULL, created_at TEXT NOT NULL, used_at TEXT)`,
+    `CREATE INDEX IF NOT EXISTS passkeys_email ON passkeys (email)`,
+    `CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at TEXT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS sessions_email ON sessions (email)`,
+    `CREATE TABLE IF NOT EXISTS sign_in_links (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at TEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS challenges (challenge TEXT PRIMARY KEY, purpose TEXT NOT NULL, email TEXT, name TEXT, link TEXT, expires_at TEXT NOT NULL)`,
+  ],
+  [
+    // Made only by the operator's recover command. Kept apart from sign_in_links so neither kind can stand in for the other.
+    `CREATE TABLE IF NOT EXISTS recovery_links (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at TEXT NOT NULL)`,
+  ],
 ];
 
 // shortcut: two isolates can run the same migration at once; fine while every statement is idempotent, add a lock before the first ALTER.

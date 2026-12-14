@@ -22,7 +22,9 @@ import {
   scopeKey,
 } from "../model.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
+import { json, newToken, readJson, sha256 } from "./http.js";
 import { HttpError, id, locale, object, parseEntity, scope, string } from "./parse.js";
+import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { SETTLED, type SqlDatabase, type SqlStatement, migrate } from "./sql.js";
 import {
@@ -46,7 +48,8 @@ import {
 export interface ConstellationOptions {
   db: SqlDatabase;
   snapshots: SnapshotStore;
-  identity: Identity;
+  /** Who sent a request: an external sign-in such as `access()`, or `passkeys()` for Constellation's own sign-in. */
+  identity: Identity | PasskeySignIn;
   /** Emails that can publish everywhere and manage people. */
   admins: string[];
   /** Export and import formats. Defaults to the built-ins. */
@@ -56,6 +59,8 @@ export interface ConstellationOptions {
 /** What GET /api/state and every write route answer. `workspace` is the published state. */
 export interface ConstellationState {
   me: Person & { admin: boolean };
+  /** "passkeys" when Constellation signs people in itself, so the app shows invites and sign-out. */
+  signIn: "passkeys" | "external";
   workspace: Workspace;
   drafts: Change[];
   releases: Release[];
@@ -74,33 +79,6 @@ export interface Constellation {
 
 const EVERYWHERE: PublishGrant = { site: "*", locale: "*" };
 
-const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-  });
-
-async function readJson(request: Request): Promise<Record<string, unknown>> {
-  // A JSON content type forces a CORS preflight, so other sites can't post with the user's sign-in cookie.
-  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new HttpError(415, "Send JSON");
-  try {
-    return object(await request.json(), "body");
-  } catch (error) {
-    throw error instanceof HttpError ? error : new HttpError(400, "The body is not valid JSON");
-  }
-}
-
-const sha256 = async (value: string): Promise<string> =>
-  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-
-const newToken = (): string =>
-  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-
 const now = (): string => new Date().toISOString();
 
 const refsOf = (body: Record<string, unknown>): Set<string> =>
@@ -116,7 +94,9 @@ const SITE_PATH = /^\/api\/sites\/([A-Za-z0-9_-]+)\/(token|pin)$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)\/(approve|return|withdraw)$/;
 
 export function createConstellation(options: ConstellationOptions): Constellation {
-  const { db, snapshots, identity } = options;
+  const { db, snapshots } = options;
+  const passkeys = typeof options.identity === "function" ? null : options.identity;
+  const identity = typeof options.identity === "function" ? options.identity : sessionIdentity(db, options.identity);
   const formats = options.formats ?? builtInFormats;
   const admins = new Set(options.admins.map((email) => email.toLowerCase()));
   let ready: Promise<void> | undefined;
@@ -154,6 +134,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     ]);
     return {
       me: { ...me, admin: admins.has(me.email) },
+      signIn: passkeys ? "passkeys" : "external",
       workspace,
       drafts,
       releases: releases.map(({ snapshot: _, ...release }) => release),
@@ -490,6 +471,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const bundle = BUNDLE_PATH.exec(pathname);
     if (bundle?.[1] && request.method === "GET") return bundleRoute(request, bundle[1], bundle[2]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
+    if (passkeys && pathname.startsWith("/api/auth/")) {
+      return authRoute(request, pathname, {
+        db,
+        config: passkeys,
+        admins,
+        signedIn,
+        event,
+        answer: async (me, statements) => {
+          await commit(statements);
+          return json(await state(me));
+        },
+      });
+    }
 
     const me = await signedIn(request);
     if (request.method === "GET" && pathname === "/api/state") return json(await state(me));
