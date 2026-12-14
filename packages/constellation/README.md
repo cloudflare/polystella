@@ -133,9 +133,9 @@ Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outsi
 
 Passkeys use the device's fingerprint, face or PIN, or a password manager. There are no passwords to leak, and a passkey only works on the site it was made for.
 
-- **First admin.** Until anyone has a passkey, the app asks for an email and a name. The email must be one of `admins`. Whoever finishes first becomes the first admin, so finish setup as soon as the app is reachable.
+- **First admin.** Until anyone has a passkey, the app asks for an email and a name. The email must be one of `admins`, but it isn't verified, so anyone who can reach the app and knows an admin email can finish setup first. Finish setup as soon as the app is reachable, and don't publish `admins`. Setup closes once anyone has a passkey.
 - **Everyone else** joins through a sign-in link. An admin makes one in **People** and sends it however they like; there is no email sending. A link works once and expires after 7 days. Opening it doesn't use it up; creating a passkey does.
-- **A lost passkey or a new device** needs a new sign-in link. Anyone can make one for themselves from the menu under their name; admins can make one for anyone.
+- **A lost passkey or a new device** needs a new sign-in link. Anyone still signed in can make one for themselves from the menu under their name; admins can make one for anyone. If no admin can sign in any more, there is no recovery path yet, so keep at least two admins with synced or backed-up passkeys. Deleting passkeys from the database to start over reopens setup to anyone who knows an admin email.
 - **Remove access** in **People** deletes a person's passkeys, sessions and links, and clears their publish rights. Their name and history stay. A race between two admins can't remove the last passkey.
 - Sessions last 30 days, in an `HttpOnly` cookie (`__Host-` on HTTPS). Sign-in links and session tokens are stored only as hashes.
 - Constellation doesn't track callers, so it caps open sign-in attempts instead of limiting each address. On the open internet, also rate-limit `/api/auth/*` in front of the app (a WAF rule on Workers, the reverse proxy on Node), so one script can't keep sign-ins busy.

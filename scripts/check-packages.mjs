@@ -337,13 +337,28 @@ async function main() {
 
 // The generated app resolves the packed package from the consumer's node_modules one level up.
 async function checkConstellationNodeApp(directory) {
+  // Every variable the app reads is set here, so a HOST, ORIGIN or DATA_DIR in the caller's shell can't leak in.
+  const appVariables = ["ORIGIN", "HOST", "PORT", "ADMINS", "DATA_DIR", "SIGN_IN", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD"];
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !appVariables.includes(name)));
+  const dataDirectory = await mkdtemp(path.join(directory, "smoke-data-"));
   const child = spawn(process.execPath, ["src/server.ts"], {
     cwd: directory,
-    env: { ...process.env, PORT: "0", ADMINS: "a@example.com", SIGN_IN: "passkeys" },
+    env: {
+      ...inherited,
+      ORIGIN: "http://localhost",
+      HOST: "127.0.0.1",
+      PORT: "0",
+      ADMINS: "a@example.com",
+      DATA_DIR: dataDirectory,
+      SIGN_IN: "passkeys",
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
-  const exited = new Promise((resolve) => child.once("exit", resolve));
+  const exited = new Promise((resolve) => {
+    child.once("exit", resolve);
+    child.once("error", resolve);
+  });
   try {
     const port = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Constellation Node app didn't start\n${output}`)), 30_000);
@@ -364,9 +379,13 @@ async function checkConstellationNodeApp(directory) {
     if (!status.ok || !status.headers.get("content-type")?.startsWith("application/json")) {
       throw new Error(`Constellation Node app /api/auth/status answered ${status.status}`);
     }
+    if (!existsSync(path.join(dataDirectory, "constellation.sqlite"))) {
+      throw new Error(`Constellation Node app didn't keep its data in DATA_DIR (${dataDirectory})`);
+    }
   } finally {
     child.kill();
     await exited;
+    await rm(dataDirectory, { recursive: true, force: true });
   }
 }
 
