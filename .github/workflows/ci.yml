@@ -58,8 +58,13 @@ jobs:
         with:
           node-version: 24.x
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - id: install
+        run: pnpm install --frozen-lockfile
       - run: pnpm exec prettier --check .
+      - name: Oxlint
+        # Run even when Prettier fails; the job still fails on either.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm lint --format=github
 
   changeset-validate:
     name: Changeset validation
