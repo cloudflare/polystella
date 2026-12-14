@@ -124,6 +124,30 @@ const packages = [
     ],
     executable: "dist/cli.js",
   },
+  {
+    directory: path.join(repositoryRoot, "packages", "constellation"),
+    name: "@cloudflare/polystella-constellation",
+    exports: [".", "./server", "./cloudflare", "./node"],
+    internalDependencies: [],
+    allowedTopLevel: ["CHANGELOG.md", "LICENSE", "README.md", "dist", "package.json", "src", "template"],
+    requiredFiles: [
+      "LICENSE",
+      "dist/node/cli.js",
+      "template/package.json",
+      "template/gitignore",
+      "README.md",
+      "dist/index.d.ts",
+      "dist/index.js",
+      "dist/server/index.js",
+      "dist/cloudflare.js",
+      "dist/node/index.js",
+      "dist/ui/index.html",
+      "src/index.ts",
+    ],
+    // The UI is a Vite bundle of third-party code; its maps would point outside the package.
+    prebuiltDirectory: "dist/ui/",
+    executable: "dist/node/cli.js",
+  },
 ];
 const lowerPackageEntries = [
   "@cloudflare/polystella-core",
@@ -150,6 +174,10 @@ const lowerPackageEntries = [
   "@cloudflare/polystella-emdash/content",
   "@cloudflare/polystella-emdash/openapi",
   "@cloudflare/polystella-emdash/queue",
+  "@cloudflare/polystella-constellation",
+  "@cloudflare/polystella-constellation/server",
+  "@cloudflare/polystella-constellation/cloudflare",
+  "@cloudflare/polystella-constellation/node",
 ];
 const nodeSafeAstroEntries = [
   "@cloudflare/polystella-astro",
@@ -253,6 +281,14 @@ async function main() {
       if (!catalogCli.stdout.includes("polystella check-ui")) {
         throw new Error(`${host} CLI does not dispatch catalog commands`);
       }
+    }
+    await runCommand(
+      process.execPath,
+      [path.join("node_modules", "@cloudflare", "polystella-constellation", "dist", "node", "cli.js"), "init", "constellation-app"],
+      { cwd: consumerDirectory },
+    );
+    for (const file of [".gitignore", "package.json", "wrangler.jsonc", "src/worker.ts"]) {
+      if (!existsSync(path.join(consumerDirectory, "constellation-app", file))) throw new Error(`Constellation init didn't write ${file}`);
     }
     await runCommand(pnpm, ["exec", "astro", "build"], {
       cwd: consumerDirectory,
@@ -525,7 +561,10 @@ function assertTarball(packageInfo, files) {
 
 function assertSourceMaps(packageInfo, files) {
   const emittedFiles = [...files.keys()].filter(
-    (file) => file.startsWith("package/dist/") && (file.endsWith(".js") || file.endsWith(".d.ts")),
+    (file) =>
+      file.startsWith("package/dist/") &&
+      (file.endsWith(".js") || file.endsWith(".d.ts")) &&
+      (packageInfo.prebuiltDirectory === undefined || !file.startsWith(`package/${packageInfo.prebuiltDirectory}`)),
   );
   for (const emittedFile of emittedFiles) {
     const mapFile = `${emittedFile}.map`;

@@ -1,0 +1,103 @@
+import { ALL_LOCALES, type DntEntry, type Readme, type Rule, type Scope, type Site, type Term, type Workspace, scopeKey } from "./model.js";
+
+export type Entity =
+  | { kind: "rule"; value: Rule }
+  | { kind: "dnt"; value: DntEntry }
+  | { kind: "term"; value: Term }
+  | { kind: "readme"; value: Readme }
+  | { kind: "site"; value: Site };
+
+export type EntityKind = Entity["kind"];
+
+/** A pending edit. `before` null creates the entity, `after` null deletes it. */
+export interface Change {
+  id: string;
+  /** One pending change per entity, see entityRef. */
+  ref: string;
+  /** The layer the entity lives in: decides who can publish it and which sites it reaches. */
+  scope: Scope;
+  before: Entity | null;
+  after: Entity | null;
+  by: string;
+  /** ISO 8601. */
+  at: string;
+}
+
+const entityId = (e: Entity): string => (e.kind === "readme" ? scopeKey(e.value.scope) : e.value.id);
+
+export const entityRef = (e: Entity): string => `${e.kind}:${entityId(e)}`;
+
+export const entityScope = (e: Entity): Scope => (e.kind === "site" ? { site: e.value.id, locale: ALL_LOCALES } : e.value.scope);
+
+// Key order is stable for values built the same way, which is all drafts need to spot an undo.
+const sameEntity = (a: Entity | null, b: Entity | null): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Adds an edit to the pending list. A second edit to the same entity keeps the first `before`,
+ * and an edit that ends where it started (including create-then-delete) leaves nothing pending.
+ */
+export function recordChange(pending: Change[], change: Change): Change[] {
+  const existing = pending.find((c) => c.ref === change.ref);
+  const merged: Change = existing ? { ...change, id: existing.id, before: existing.before } : change;
+  const rest = pending.filter((c) => c.ref !== change.ref);
+  return sameEntity(merged.before, merged.after) ? rest : [...rest, merged];
+}
+
+/** Every entity in `ws`, sites first, then rules, DNT, terms and READMEs, each in list order. */
+export const toEntities = (ws: Workspace): Entity[] => [
+  ...Object.values(ws.sites).map((value): Entity => ({ kind: "site", value })),
+  ...ws.rules.map((value): Entity => ({ kind: "rule", value })),
+  ...ws.dnt.map((value): Entity => ({ kind: "dnt", value })),
+  ...ws.terms.map((value): Entity => ({ kind: "term", value })),
+  ...ws.readmes.map((value): Entity => ({ kind: "readme", value })),
+];
+
+export function toWorkspace(entities: Entity[]): Workspace {
+  const ws: Workspace = { sites: {}, rules: [], dnt: [], terms: [], readmes: [] };
+  for (const e of entities) {
+    if (e.kind === "site") ws.sites[e.value.id] = e.value;
+    else if (e.kind === "rule") ws.rules.push(e.value);
+    else if (e.kind === "dnt") ws.dnt.push(e.value);
+    else if (e.kind === "term") ws.terms.push(e.value);
+    else ws.readmes.push(e.value);
+  }
+  return ws;
+}
+
+/** The entity a change would overwrite, as it is in `ws` now. */
+export const currentEntity = (ws: Workspace, ref: string): Entity | null => toEntities(ws).find((e) => entityRef(e) === ref) ?? null;
+
+const byRef = (ws: Workspace): Map<string, Entity> => new Map(toEntities(ws).map((e) => [entityRef(e), e]));
+
+/** Applies changes in order. Edits keep the entity's position, so rule order survives. */
+export function applyChanges(ws: Workspace, changes: Change[]): Workspace {
+  // A Map keeps insertion order: replacing a value keeps its place, new refs go last.
+  const entities = byRef(ws);
+  for (const change of changes) {
+    if (change.after === null) entities.delete(change.ref);
+    else entities.set(change.ref, change.after);
+  }
+  return toWorkspace([...entities.values()]);
+}
+
+/** Changes whose `before` no longer matches the published state: someone published over them. */
+export function findConflicts(published: Workspace, changes: Change[]): Change[] {
+  const entities = byRef(published);
+  return changes.filter((c) => !sameEntity(entities.get(c.ref) ?? null, c.before));
+}
+
+export type RequestStatus = "pending" | "approved" | "changes" | "withdrawn";
+
+/** Changes someone without publish rights asked a publisher to publish. They leave the draft while pending. */
+export interface ApprovalRequest {
+  id: string;
+  by: string;
+  at: string;
+  note: string;
+  changes: Change[];
+  status: RequestStatus;
+  settledBy: string | null;
+  settledAt: string | null;
+  /** The publisher's reply when asking for changes. */
+  comment: string;
+}

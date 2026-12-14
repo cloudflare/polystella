@@ -1,0 +1,18 @@
+{
+  "name": "{{name}}",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cloudflare/polystella-constellation": "^{{version}}"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.0",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.170.0"
+  }
+}

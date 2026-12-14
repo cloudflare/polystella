@@ -7,14 +7,15 @@ pipeline behavior and hard correctness contracts, use
 
 ## Package Graph
 
-PolyStella publishes three packages, each versioned independently. Arrows mean
-"depends on."
+PolyStella publishes three packages, each versioned independently, and develops
+a fourth, Constellation, privately until it is ready. Arrows mean "depends on."
 
 ```mermaid
 flowchart TD
   astro["@cloudflare/polystella-astro<br/>Astro integration"]
   astro --> core["@cloudflare/polystella-core<br/>translation, catalogs, adapters, providers, CLI"]
   emdash["@cloudflare/polystella-emdash<br/>native EmDash plugin"] --> core
+  constellation["@cloudflare/polystella-constellation<br/>central glossary manager (private)"]
 ```
 
 Dependencies point toward reusable code. Core never imports Astro or
@@ -22,11 +23,12 @@ EmDash. Published dependencies between packages use compatible caret ranges.
 The legacy `@cloudflare/polystella` package is retired and deprecated on npm in
 favor of `@cloudflare/polystella-astro`.
 
-| Directory                                | Published package               | Responsibility                                                                                                                                                        |
-| :--------------------------------------- | :------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`packages/core/`](./packages/core/)     | `@cloudflare/polystella-core`   | Translation contracts, catalogs, prompts, batching, retries, response parsing, portable format adapters, AI provider transports, and shared Node.js catalog commands. |
-| [`packages/emdash/`](./packages/emdash/) | `@cloudflare/polystella-emdash` | Native EmDash translation, administrator policy, admin UI, overrides, and Astro runtime.                                                                              |
-| [`packages/astro/`](./packages/astro/)   | `@cloudflare/polystella-astro`  | Canonical Astro integration, host policy, storage, routing, runtime APIs, and CLI.                                                                                    |
+| Directory                                              | Published package                                | Responsibility                                                                                                                                                        |
+| :----------------------------------------------------- | :----------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`packages/core/`](./packages/core/)                   | `@cloudflare/polystella-core`                    | Translation contracts, catalogs, prompts, batching, retries, response parsing, portable format adapters, AI provider transports, and shared Node.js catalog commands. |
+| [`packages/emdash/`](./packages/emdash/)               | `@cloudflare/polystella-emdash`                  | Native EmDash translation, administrator policy, admin UI, overrides, and Astro runtime.                                                                              |
+| [`packages/astro/`](./packages/astro/)                 | `@cloudflare/polystella-astro`                   | Canonical Astro integration, host policy, storage, routing, runtime APIs, and CLI.                                                                                    |
+| [`packages/constellation/`](./packages/constellation/) | `@cloudflare/polystella-constellation` (private) | Central glossary manager: layered rules, drafts, approvals, releases, and one glossary bundle per site, with a prebuilt web UI.                                       |
 
 ## Core Subpaths
 
@@ -190,6 +192,26 @@ Its public export map is declared in
 `polystella` executable is emitted from `src/cli.ts`. The `./client` export is
 types-only and comes from [`packages/astro/client.d.ts`](./packages/astro/client.d.ts).
 
+### Constellation
+
+[`@cloudflare/polystella-constellation`](./packages/constellation/) is a
+standalone app that produces the glossaries PolyStella sites consume. It does
+not depend on the other packages. Its root holds the model and pure logic
+([`model.ts`](./packages/constellation/src/model.ts),
+[`merge.ts`](./packages/constellation/src/merge.ts),
+[`changes.ts`](./packages/constellation/src/changes.ts),
+[`releases.ts`](./packages/constellation/src/releases.ts),
+[`formats.ts`](./packages/constellation/src/formats.ts)). `/server` is the HTTP
+API behind ports for SQL, snapshot storage and identity
+([`server/handler.ts`](./packages/constellation/src/server/handler.ts)).
+`/cloudflare` adapts D1, R2 and Access; `/node` (the only Node-only directory)
+adapts `node:sqlite` and the filesystem. The web UI lives in
+[`packages/constellation/ui/`](./packages/constellation/ui/) and ships prebuilt
+in `dist/ui`. Deployment-specific wiring and formats belong to the host, not
+this package. The `polystella-constellation init` bin
+([`node/init.ts`](./packages/constellation/src/node/init.ts)) copies
+[`template/`](./packages/constellation/template/), a Workers host to adapt.
+
 ## Astro Build Flow
 
 The integration and standalone CLI share
@@ -229,6 +251,7 @@ before `build:start`. See [`ARCHITECTURE.md#hook-timing`](./ARCHITECTURE.md#hook
 | Add or change a shared catalog CLI command                            | Core `/cli`           |
 | Change Astro options, files, R2, routing, middleware, content, or CLI | Astro                 |
 | Change EmDash options, storage, routes, or native admin UI            | EmDash                |
+| Change central glossary management, releases, or the bundle it serves | Constellation         |
 | Mirror a canonical Astro export under the old package name            | Compatibility package |
 
 If a change requires Node, Astro, filesystem, or R2 APIs, it does not belong in
@@ -240,14 +263,14 @@ instead.
 
 The boundaries are executable, not only documented:
 
-| Contract                                                                            | Enforcement                                                                                                                 |
-| :---------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
-| Package dependency graph, exports, tarball contents, CLIs, and compatibility parity | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
-| Core's portable entrypoints avoid Node and host imports                             | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
-| Core's portable entrypoints execute under Workerd without `nodejs_compat`           | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
-| End-to-end extraction behavior remains stable                                       | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
-| Public export documentation matches manifests                                       | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
-| All packages version together                                                       | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
+| Contract                                                                                      | Enforcement                                                                                                                 |
+| :-------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
+| Package dependency graph, exports, tarball contents, CLIs, and compatibility parity           | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
+| Core's and Constellation's portable entrypoints avoid Node and host imports                   | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
+| Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat` | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
+| End-to-end extraction behavior remains stable                                                 | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
+| Public export documentation matches manifests                                                 | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
+| All packages version together                                                                 | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
 
 The root [`package.json`](./package.json) builds in dependency order: core,
 canonical Astro, then compatibility forwarding.

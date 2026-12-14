@@ -1,0 +1,59 @@
+import type { Entity } from "./changes.js";
+import type { Scope, Workspace } from "./model.js";
+import { type Release, buildBundle } from "./releases.js";
+
+export interface ExportFile {
+  name: string;
+  contentType: string;
+  content: string;
+}
+
+/** A file format the team can export to or import from. Deployments add their own next to the built-ins. */
+export interface GlossaryFormat {
+  id: string;
+  label: string;
+  /** One site and locale as published. */
+  export?: ((input: { workspace: Workspace; releases: Release[]; site: string; locale: string }) => ExportFile) | undefined;
+  /**
+   * Entities to add to the draft. `target` is the layer the user picked; formats that carry their own layers may ignore it.
+   * `workspace` is the draft view, so matching existing entries makes a re-import update them instead of duplicating.
+   */
+  import?: ((input: { content: string; target: Scope; workspace: Workspace }) => Entity[]) | undefined;
+}
+
+type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+
+// YAML treats these as non-printable or as line breaks, while JSON leaves them raw.
+const yamlScalar = (value: string | number | boolean | null): string =>
+  JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029\ufffe\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+// JSON strings are valid YAML double-quoted scalars, so quoting every string sidesteps YAML's implicit typing.
+function toYaml(value: Json, indent = ""): string {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return " []";
+    return value.map((item) => `\n${indent}-${toYaml(item, `${indent}  `).replace(/^\n\s*/, " ")}`).join("");
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value);
+    if (entries.length === 0) return " {}";
+    return entries.map(([key, item]) => `\n${indent}${yamlScalar(key)}:${toYaml(item, `${indent}  `)}`).join("");
+  }
+  return ` ${yamlScalar(value)}`;
+}
+
+export const polystellaYaml: GlossaryFormat = {
+  id: "polystella-yaml",
+  label: "PolyStella glossary (YAML)",
+  export({ workspace, releases, site, locale }) {
+    const release = Math.max(0, ...releases.filter((r) => r.site === site).map((r) => r.number));
+    const glossary = buildBundle(workspace, releases, site, release).locales[locale];
+    if (!glossary) throw new Error(`${site} doesn't use ${locale}`);
+    return {
+      name: `${site}-${locale}.yaml`,
+      contentType: "application/yaml",
+      content: `# ${site} release ${release}, ${locale}\n${toYaml(glossary as unknown as Json).trimStart()}\n`,
+    };
+  },
+};
+
+export const builtInFormats: GlossaryFormat[] = [polystellaYaml];

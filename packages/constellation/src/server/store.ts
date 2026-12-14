@@ -1,0 +1,147 @@
+import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
+import type { ActivityEvent, Person, SiteDelivery, Workspace } from "../model.js";
+import type { Release } from "../releases.js";
+import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
+
+// Every JSON column holds values this module wrote, so parsing trusts their shape.
+const json = <T>(value: SqlValue | undefined): T => JSON.parse(String(value)) as T;
+const jsonOrNull = <T>(value: SqlValue | undefined): T | null => (value === null || value === undefined ? null : json<T>(value));
+const text = (value: SqlValue | undefined): string => String(value ?? "");
+const textOrNull = (value: SqlValue | undefined): string | null => (value === null || value === undefined ? null : String(value));
+const numberOrNull = (value: SqlValue | undefined): number | null => (value === null || value === undefined ? null : Number(value));
+
+export interface StoredRelease extends Release {
+  /** Snapshot store key of the release's bundle. */
+  snapshot: string;
+}
+
+export async function loadWorkspace(db: SqlDatabase): Promise<Workspace> {
+  const rows = await db.all("SELECT entity FROM entities ORDER BY position");
+  return toWorkspace(rows.map((r) => json<Entity>(r.entity)));
+}
+
+const toChange = (r: SqlRow): Change => ({
+  id: text(r.id),
+  ref: text(r.ref),
+  scope: json(r.scope),
+  before: jsonOrNull(r.before),
+  after: jsonOrNull(r.after),
+  by: text(r.by),
+  at: text(r.at),
+});
+
+export const loadDrafts = async (db: SqlDatabase, ref?: string): Promise<Change[]> =>
+  (ref === undefined
+    ? // rowid keeps the order items arrived in one request, so new rules publish in the order they were written.
+      await db.all("SELECT * FROM drafts ORDER BY at, rowid")
+    : await db.all("SELECT * FROM drafts WHERE ref = ?", [ref])
+  ).map(toChange);
+
+export const saveDraft = (c: Change): SqlStatement => ({
+  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,
+  params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
+});
+
+/** Writes a published change. New entities go last, so they keep the order they were published in. */
+export const publishEntity = (c: Change): SqlStatement =>
+  c.after === null
+    ? { sql: "DELETE FROM entities WHERE ref = ?", params: [c.ref] }
+    : {
+        sql: `INSERT INTO entities (ref, position, entity) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM entities), ?)
+              ON CONFLICT(ref) DO UPDATE SET entity = excluded.entity`,
+        params: [c.ref, JSON.stringify(c.after)],
+      };
+
+export async function loadReleases(db: SqlDatabase, site?: string): Promise<StoredRelease[]> {
+  const rows =
+    site === undefined
+      ? await db.all("SELECT * FROM releases ORDER BY site, number")
+      : await db.all("SELECT * FROM releases WHERE site = ? ORDER BY number", [site]);
+  return rows.map((r) => ({
+    site: text(r.site),
+    number: Number(r.number),
+    locales: json<string[]>(r.locales),
+    note: text(r.note),
+    by: text(r.by),
+    at: text(r.at),
+    snapshot: text(r.snapshot),
+  }));
+}
+
+export const insertRelease = (r: StoredRelease): SqlStatement => ({
+  sql: "INSERT INTO releases (site, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  params: [r.site, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
+});
+
+const toPerson = (r: SqlRow): Person => ({ email: text(r.email), name: text(r.name), grants: json(r.grants) });
+
+export const loadPeople = async (db: SqlDatabase): Promise<Person[]> => (await db.all("SELECT * FROM people ORDER BY name")).map(toPerson);
+
+export async function loadPerson(db: SqlDatabase, email: string): Promise<Person | null> {
+  const [row] = await db.all("SELECT * FROM people WHERE email = ?", [email]);
+  return row ? toPerson(row) : null;
+}
+
+export const savePerson = (p: Person): SqlStatement => ({
+  sql: "INSERT INTO people (email, name, grants) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET name = excluded.name, grants = excluded.grants",
+  params: [p.email, p.name, JSON.stringify(p.grants)],
+});
+
+export interface DeliveryRow extends SiteDelivery {
+  tokenHash: string | null;
+}
+
+export async function loadDelivery(db: SqlDatabase, site?: string): Promise<DeliveryRow[]> {
+  const rows = site === undefined ? await db.all("SELECT * FROM delivery") : await db.all("SELECT * FROM delivery WHERE site = ?", [site]);
+  return rows.map((r) => ({
+    site: text(r.site),
+    pin: numberOrNull(r.pin),
+    hasToken: r.token_hash !== null,
+    tokenHash: textOrNull(r.token_hash),
+    fetchedAt: textOrNull(r.fetched_at),
+    fetchedRelease: numberOrNull(r.fetched_release),
+  }));
+}
+
+const toRequest = (r: SqlRow): ApprovalRequest => ({
+  id: text(r.id),
+  by: text(r.by),
+  at: text(r.at),
+  note: text(r.note),
+  changes: json(r.changes),
+  status: text(r.status) as ApprovalRequest["status"],
+  settledBy: textOrNull(r.settled_by),
+  settledAt: textOrNull(r.settled_at),
+  comment: text(r.comment),
+});
+
+export const loadRequests = async (db: SqlDatabase, id?: string): Promise<ApprovalRequest[]> =>
+  (id === undefined
+    ? await db.all(
+        "SELECT * FROM requests WHERE status = 'pending' OR id IN (SELECT id FROM requests ORDER BY at DESC LIMIT 200) ORDER BY at DESC",
+      )
+    : await db.all("SELECT * FROM requests WHERE id = ?", [id])
+  ).map(toRequest);
+
+export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
+  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET status = excluded.status, settled_by = excluded.settled_by, settled_at = excluded.settled_at, comment = excluded.comment`,
+  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment],
+});
+
+export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>
+  (await db.all("SELECT * FROM events ORDER BY at DESC, rowid DESC LIMIT 200")).map((r) => ({
+    id: text(r.id),
+    at: text(r.at),
+    by: text(r.by),
+    type: text(r.type) as ActivityEvent["type"],
+    title: text(r.title),
+    detail: text(r.detail),
+    requestId: textOrNull(r.request_id),
+  }));
+
+export const insertEvent = (e: ActivityEvent): SqlStatement => ({
+  sql: "INSERT INTO events (id, at, by, type, title, detail, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId],
+});

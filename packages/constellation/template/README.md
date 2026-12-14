@@ -1,0 +1,58 @@
+# {{name}}
+
+A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/constellation) glossary manager on Cloudflare Workers: D1 holds the glossary, R2 holds one bundle per release, and Cloudflare Access signs people in.
+
+## Set up
+
+1. Install dependencies:
+
+   ```sh
+   npm install
+   ```
+
+2. Create the database and the bucket, then paste the database ID into `database_id` in `wrangler.jsonc`:
+
+   ```sh
+   npx wrangler d1 create {{name}}
+   npx wrangler r2 bucket create {{name}}-snapshots
+   ```
+
+3. Deploy:
+
+   ```sh
+   npm run deploy
+   ```
+
+   Until steps 4 and 5 are done, the app refuses every sign-in and shows an error.
+
+4. Put the Worker behind Cloudflare Access:
+   1. In the dashboard, open the Worker, go to **Settings** → **Domains & Routes**, and turn on **Cloudflare Access** for `workers.dev`. This creates an Access application.
+   2. In **Zero Trust** → **Access controls** → **Applications**, edit that application. Under **Destinations** → **Public path overrides**, add `/glossaries/*` and save. Site builds fetch bundles there with their own token, without signing in.
+   3. Copy your team domain and the application's **Application Audience (AUD) tag** into `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.jsonc`.
+
+5. Put your email in `ADMINS` (comma-separated). Admins can publish everywhere and give other people publish rights in the app. Then deploy again.
+
+The schema creates itself on the first request, and updates itself after you upgrade the package.
+
+## Connect a site
+
+In the app, add the site and its locales, then use **Rotate token** to get its access token. The site's build fetches its glossary with that token:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" https://{{name}}.<your-subdomain>.workers.dev/glossaries/<site>.json
+```
+
+## Develop locally
+
+Create `.dev.vars` to be signed in as yourself; it only applies on `localhost`:
+
+```sh
+echo "DEV_EMAIL=you@example.com" > .dev.vars
+npm run dev
+```
+
+Use an email from `ADMINS` to publish. Anyone who can reach the dev server is signed in as that email, so don't use `DEV_EMAIL` with `wrangler dev --ip`, a tunnel or a service binding.
+
+## Add your own formats
+
+Formats import files into the draft and export a site's glossary for one locale. `src/example-format.ts` reads and writes a Do not translate list as plain text. Copy it for your own files and add yours to `formats` in `src/worker.ts`.

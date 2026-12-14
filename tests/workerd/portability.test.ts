@@ -11,7 +11,9 @@ import {
 import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/catalog";
 import { extractTokens, translateCatalogEntries } from "@cloudflare/polystella-core/catalog/translate";
 import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator } from "@cloudflare/polystella-core/providers/workers-ai";
-import { SELF } from "cloudflare:test";
+import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
+import { type Constellation, createConstellation } from "@cloudflare/polystella-constellation/server";
+import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const segment: Segment = { id: "body:0", text: "Hello" };
@@ -177,5 +179,58 @@ it("executes the no-compat Worker fixture", async () => {
     tokens: ["name"],
     title: "Ola",
     translation: "Ola",
+    constellation: 401,
+  });
+});
+
+describe("constellation in workerd", () => {
+  const post = (app: Constellation, path: string, body: unknown) =>
+    app.fetch(
+      new Request(`https://example.test${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  it("publishes on D1 and serves the bundle from R2", async () => {
+    const app = createConstellation({
+      db: d1(env.DB),
+      snapshots: r2(env.SNAPSHOTS),
+      identity: async () => ({ email: "admin@example.com" }),
+      admins: ["admin@example.com"],
+    });
+    const items = [
+      {
+        after: {
+          kind: "site",
+          value: { id: "blog", name: "Blog", locales: ["de-DE"], useShared: { rules: true, dnt: true, terms: true } },
+        },
+      },
+      {
+        after: {
+          kind: "dnt",
+          value: { id: "d1", scope: { site: "shared", locale: "global" }, term: "Workers", matchCase: false, action: "add" },
+        },
+      },
+    ];
+    const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
+    expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
+    const { token } = (await (await post(app, "/api/sites/blog/token", {})).json()) as { token: string };
+
+    const bundle = await app.fetch(
+      new Request("https://example.test/glossaries/blog.json", { headers: { authorization: `Bearer ${token}` } }),
+    );
+    expect(await bundle.json()).toEqual({
+      site: "blog",
+      release: 1,
+      locales: { "de-DE": { version: "1", doNotTranslate: ["Workers"], preferredTranslations: {}, styleRules: [] } },
+    });
+    const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
+    expect(state.events.map((e) => e.title)).toEqual([
+      "blog build fetched release 1",
+      "admin@example.com rotated the Blog access token",
+      "admin@example.com published Blog 1",
+    ]);
   });
 });

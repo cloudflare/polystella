@@ -1,0 +1,149 @@
+import { Banner, Button, Loader } from "@cloudflare/kumo";
+import { WarningCircleIcon } from "@phosphor-icons/react";
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { ALL_LOCALES, type Entity, SHARED, type Scope, type Workspace, applyChanges } from "../../src/index.js";
+import type { ConstellationState } from "../../src/server/index.js";
+import { scopeLabel } from "./describe";
+import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
+
+export type { DraftItem };
+
+export type Tab = "rules" | "humans" | "dnt" | "terms" | "sites" | "activity";
+
+interface Store {
+  server: ConstellationState;
+  /** The published workspace with every draft applied. Screens show and edit this. */
+  draft: Workspace;
+  label: (scope: Scope) => string;
+  tab: Tab;
+  setTab: (tab: Tab) => void;
+  view: Scope;
+  setView: (view: Scope) => void;
+  publishOpen: boolean;
+  setPublishOpen: (open: boolean) => void;
+  error: string | null;
+  setError: (error: string | null) => void;
+  /** Shows edits in the draft right away, then saves them. Resolves false after showing the error and undoing them. */
+  edit: (items: DraftItem[]) => Promise<boolean>;
+  save: (...entities: Entity[]) => Promise<boolean>;
+  remove: (...refs: string[]) => Promise<boolean>;
+  /** POSTs to a route that answers with the full state. Resolves null after showing the error. */
+  act: <Extra extends object = object>(path: string, body?: object) => Promise<(ConstellationState & Extra) | null>;
+  /** POSTs to a route that answers with something else, then reloads the state. */
+  post: <T>(path: string, body: object) => Promise<T | null>;
+  download: (url: string) => Promise<void>;
+}
+
+export const newId = (): string => crypto.randomUUID();
+
+/** Clicks a link to an object URL, freeing it once the browser has started the download. */
+export function saveFile(blob: Blob, name: string): void {
+  const href = URL.createObjectURL(blob);
+  Object.assign(document.createElement("a"), { href, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 0);
+}
+
+const StoreContext = createContext<Store | null>(null);
+
+export function StoreProvider({ children }: { children: ReactNode }) {
+  const [server, setServer] = useState<ConstellationState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("rules");
+  const [view, setView] = useState<Scope>({ site: SHARED, locale: ALL_LOCALES });
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [sync] = useState(() => createSync({ fetch: (path, init) => fetch(path, init), show: setServer, fail: setError }));
+
+  useEffect(() => {
+    void sync.load();
+    // Someone else may have published or edited while this tab was in the background.
+    const refresh = () => {
+      if (document.visibilityState === "visible") void sync.load(true);
+    };
+    const warnUnsaved = (event: BeforeUnloadEvent) => {
+      if (sync.pending()) event.preventDefault();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("beforeunload", warnUnsaved);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("beforeunload", warnUnsaved);
+    };
+  }, [sync]);
+
+  const edit = useCallback(
+    async (items: DraftItem[]) => items.length === 0 || (await sync.write("/api/drafts", { items }, items)) !== null,
+    [sync],
+  );
+
+  const download = useCallback(async (url: string) => {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(await errorMessage(response));
+      const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "export";
+      saveFile(await response.blob(), name);
+    } catch (e) {
+      setError(messageOf(e));
+    }
+  }, []);
+
+  const draft = useMemo(() => server && applyChanges(server.workspace, server.drafts), [server]);
+
+  if (!server || !draft) {
+    return (
+      <div className="grid min-h-screen place-items-center p-4">
+        {error ? (
+          <Banner
+            className="max-w-md"
+            variant="error"
+            icon={<WarningCircleIcon />}
+            title="Couldn't load Constellation"
+            description={error}
+            action={
+              <Button
+                onClick={() => {
+                  setError(null);
+                  void sync.load();
+                }}
+              >
+                Try again
+              </Button>
+            }
+          />
+        ) : (
+          <Loader />
+        )}
+      </div>
+    );
+  }
+
+  const store: Store = {
+    server,
+    draft,
+    label: (scope) => scopeLabel(scope, draft.sites),
+    tab,
+    setTab,
+    view,
+    setView,
+    publishOpen,
+    setPublishOpen,
+    error,
+    setError,
+    edit,
+    save: (...entities) => edit(entities.map((after) => ({ after }))),
+    remove: (...refs) => edit(refs.map((ref) => ({ ref, after: null }))),
+    act: <Extra extends object = object>(path: string, body: object = {}) => sync.write<ConstellationState & Extra>(path, body),
+    post: (path, body) => sync.send(path, body),
+    download,
+  };
+  return <StoreContext value={store}>{children}</StoreContext>;
+}
+
+export function useStore(): Store {
+  const store = useContext(StoreContext);
+  if (!store) throw new Error("useStore must be used inside StoreProvider");
+  return store;
+}
+
+export const personName = (s: ConstellationState, email: string): string => s.people.find((p) => p.email === email)?.name ?? email;
