@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { applyCliOverrides, parseSubcommand, parseTranslateArgs, resolveCliBranch } from "../src/cli.js";
+import { CATALOG_CLI_USAGE } from "@cloudflare/polystella-core/cli/run-command";
+import { TOP_LEVEL_USAGE, applyCliOverrides, parseSubcommand, parseTranslateArgs, resolveCliBranch } from "../src/cli.js";
 import { resolveOptions } from "../src/config/options.js";
 
 /**
@@ -24,6 +25,12 @@ import { resolveOptions } from "../src/config/options.js";
 const parseCliArgs = parseTranslateArgs; // alias for the existing-test argv set
 
 describe("parseSubcommand — top-level dispatch", () => {
+  it("embeds Core's catalog help once next to the Astro-only commands", () => {
+    expect(TOP_LEVEL_USAGE.split(CATALOG_CLI_USAGE)).toHaveLength(2);
+    expect(TOP_LEVEL_USAGE).toMatch(/^\s*translate\s+/m);
+    expect(TOP_LEVEL_USAGE).toMatch(/^\s*audit-mdx\s+/m);
+  });
+
   it("returns help when argv is empty", () => {
     expect(parseSubcommand([])).toEqual({ name: "help", rest: [] });
   });
