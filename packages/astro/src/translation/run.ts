@@ -141,71 +141,31 @@ async function writeStagedTranslation(args: {
   await writeFile(target, bytes, "utf8");
 }
 
-/**
- * Per-glob → translatable-keys map for an adapter. Unknown
- * extensions return `{}` — segments empty, source passes through.
- */
-function pickTranslatableKeysForAdapter(adapter: FileTypeAdapter, resolved: PolyStellaResolvedOptions): Record<string, string[]> {
-  for (const ext of adapter.extensions) {
-    switch (ext) {
-      case ".md":
-      case ".mdx":
-        return resolved.markdown.keys;
-      case ".toml":
-        return resolved.toml.keys;
-      case ".json":
-        return resolved.json.keys;
-      case ".yaml":
-      case ".yml":
-        return resolved.yaml.keys;
-    }
-  }
-  return {};
+interface AdapterSettings {
+  keys: Record<string, string[]>;
+  /** Markdown URLs are frontmatter-only; body links are rewritten at the bytes level. */
+  urls: Record<string, string[]>;
+  /** Only markdown exposes document-context keys. */
+  contextKeys: Record<string, string[]>;
 }
 
-/**
- * Per-glob → URL-path map for an adapter. Markdown URLs are
- * frontmatter-only; body inline links are rewritten separately at
- * the bytes level.
- */
-function pickUrlKeysForAdapter(adapter: FileTypeAdapter, resolved: PolyStellaResolvedOptions): Record<string, string[]> {
+/** Per-glob settings for an adapter's format. Unknown extensions pass through untouched. */
+function pickSettingsForAdapter(adapter: FileTypeAdapter, resolved: PolyStellaResolvedOptions): AdapterSettings {
   for (const ext of adapter.extensions) {
     switch (ext) {
       case ".md":
       case ".mdx":
-        return resolved.markdown.urls;
+        return { keys: resolved.markdown.keys, urls: resolved.markdown.urls, contextKeys: resolved.markdown.contextKeys };
       case ".toml":
-        return resolved.toml.urls;
+        return { keys: resolved.toml.keys, urls: resolved.toml.urls, contextKeys: {} };
       case ".json":
-        return resolved.json.urls;
+        return { keys: resolved.json.keys, urls: resolved.json.urls, contextKeys: {} };
       case ".yaml":
       case ".yml":
-        return resolved.yaml.urls;
+        return { keys: resolved.yaml.keys, urls: resolved.yaml.urls, contextKeys: {} };
     }
   }
-  return {};
-}
-
-/**
- * Per-glob → document-context key-path map for an adapter. Only
- * markdown exposes context keys today; other adapters return `{}`
- * (no doc-context block — same as omitting `documentContext` on
- * the adapter). See ARCHITECTURE.md §17.
- */
-function pickContextKeysForAdapter(adapter: FileTypeAdapter, resolved: PolyStellaResolvedOptions): Record<string, string[]> {
-  for (const ext of adapter.extensions) {
-    switch (ext) {
-      case ".md":
-      case ".mdx":
-        return resolved.markdown.contextKeys;
-      case ".toml":
-      case ".json":
-      case ".yaml":
-      case ".yml":
-        return {};
-    }
-  }
-  return {};
+  return { keys: {}, urls: {}, contextKeys: {} };
 }
 
 function extractionPolicyHashForSource(relativePath: string, resolved: PolyStellaResolvedOptions): string | undefined {
@@ -445,7 +405,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
           const parsed = adapter.parse(body, source.relativePath, { markdownParser: resolved.markdown.parser });
           const adapterOpts: AdapterExtractOptions = {
             sourcePath: source.relativePath,
-            translatableKeys: pickTranslatableKeysForAdapter(adapter, resolved),
+            translatableKeys: pickSettingsForAdapter(adapter, resolved).keys,
             ...(source.relativePath.toLowerCase().endsWith(".mdx")
               ? { mdxRules: normalizeMdxRulesForSource(resolved.markdown.mdx, source.relativePath) }
               : {}),
@@ -651,15 +611,16 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     const mdxRulesForSource = source.relativePath.toLowerCase().endsWith(".mdx")
       ? normalizeMdxRulesForSource(resolved.markdown.mdx, source.relativePath)
       : undefined;
+    const adapterSettings = pickSettingsForAdapter(adapter, resolved);
     const adapterOpts: AdapterExtractOptions = {
       sourcePath: source.relativePath,
-      translatableKeys: pickTranslatableKeysForAdapter(adapter, resolved),
+      translatableKeys: adapterSettings.keys,
       ...(mdxRulesForSource !== undefined ? { mdxRules: mdxRulesForSource } : {}),
     };
     // URL key paths apply per-source via the configured globs.
     // Resolved once per source so the adapter's `applyTranslations`
     // closure can re-use the same list across the per-locale loop.
-    const urlPathsForSource = resolveUrlPathsForSource(pickUrlKeysForAdapter(adapter, resolved), source.relativePath);
+    const urlPathsForSource = resolveUrlPathsForSource(adapterSettings.urls, source.relativePath);
 
     // Computed once per source so all branches (noTranslate, override,
     // translate, error) push consistent report entries.
@@ -754,7 +715,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     const groups = adapter.groupSegments?.(parsed, segments);
     const documentContext = adapter.documentContext?.(parsed, {
       sourcePath: source.relativePath,
-      contextKeys: pickContextKeysForAdapter(adapter, resolved),
+      contextKeys: adapterSettings.contextKeys,
     });
 
     for (const locale of resolved.locales) {

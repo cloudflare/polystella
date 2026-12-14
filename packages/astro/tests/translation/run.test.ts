@@ -4,7 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveOptions } from "../../src/config/options.js";
+import { jsonAdapter } from "../../src/parsing/adapters/json.js";
 import { markdownAdapter } from "../../src/parsing/adapters/markdown.js";
+import * as registry from "../../src/parsing/registry.js";
 import { runTranslationPass } from "../../src/translation/run.js";
 import type { Logger, Translator } from "@cloudflare/polystella-core";
 import type { R2Client, R2GetResult } from "../../src/storage/r2.js";
@@ -1842,5 +1844,153 @@ describe("runTranslationPass — debug dry-run and live cache keys", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(r2.calls).toEqual({ get: 0, put: 0, list: 0, del: 0, exists: 0 });
     expect([...translators.values()].map((t) => t.calls)).toEqual([0, 0]);
+  });
+});
+
+describe("runTranslationPass — per-format adapter settings", () => {
+  // Every file carries all four text fields and all three URL fields; each format's settings
+  // pick a different subset, so a format reading another format's settings shows up.
+  const FORMAT_FILES: Record<string, string> = {
+    "content/docs/page.md": "---\nt1: Md\nt2: Md\nt3: Md\nt4: Md\na: /a\nb: /b\nc: /c\n---\n\nBody.\n",
+    "content/docs/page.mdx": "---\nt1: Mdx\nt2: Mdx\nt3: Mdx\nt4: Mdx\na: /a\nb: /b\nc: /c\n---\n\nBody.\n",
+    "content/docs/data.toml": 't1 = "Toml"\nt2 = "Toml"\nt3 = "Toml"\nt4 = "Toml"\na = "/a"\nb = "/b"\nc = "/c"\n',
+    "content/docs/data.json": '{"t1":"Json","t2":"Json","t3":"Json","t4":"Json","a":"/a","b":"/b","c":"/c"}\n',
+    "content/docs/data.yaml": "t1: Yaml\nt2: Yaml\nt3: Yaml\nt4: Yaml\na: /a\nb: /b\nc: /c\n",
+    "content/docs/data.yml": "t1: Yml\nt2: Yml\nt3: Yml\nt4: Yml\na: /a\nb: /b\nc: /c\n",
+  };
+  const settings = (key: string, urls: string[]) => ({ keys: { "docs/**": [key] }, urls: { "docs/**": urls } });
+  const FORMAT_SETTINGS = {
+    markdown: settings("t1", ["a"]),
+    toml: settings("t2", ["b"]),
+    json: settings("t3", ["c"]),
+    yaml: settings("t4", ["a", "b"]),
+  };
+
+  const fieldsOf = (body: string) => ({
+    translated: ["t1", "t2", "t3", "t4"].filter((key) => new RegExp(`${key}["']?\\s*[:=]\\s*["']?TR:`).test(body)),
+    prefixed: ["a", "b", "c"].filter((key) => new RegExp(`\\b${key}["']?\\s*[:=]\\s*["']?/pt-BR/${key}`).test(body)),
+  });
+
+  function makeResolved(options: Record<string, unknown>) {
+    const resolved = resolveOptions({ sourceDir: "./content", ...options }, { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] });
+    resolved.provider = {
+      kind: "workers-ai",
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/formats-1",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+    return resolved;
+  }
+
+  async function run(resolved: ReturnType<typeof makeResolved>, files: Record<string, string>) {
+    const { rootDir, stagingDir } = await makeProjectFixture({ files });
+    await runTranslationPass({
+      resolved,
+      rootDir,
+      stagingDir,
+      logger: NULL_LOGGER,
+      polystellaVersion: "0.2.0",
+      r2Override: makeInMemoryR2().client,
+      translatorOverrides: new Map([["pt-BR", makeStubTranslator("stub/formats-1")]]),
+    });
+    return (relativePath: string) => readFile(path.join(stagingDir, "pt-BR", relativePath), "utf8");
+  }
+
+  it("applies each format's own keys and URLs, across md, mdx, toml, json, yaml and yml files", async () => {
+    const staged = await run(makeResolved({ include: ["**/*"], ...FORMAT_SETTINGS }), FORMAT_FILES);
+
+    expect(fieldsOf(await staged("docs/page.md"))).toEqual({ translated: ["t1"], prefixed: ["a"] });
+    expect(fieldsOf(await staged("docs/page.mdx"))).toEqual({ translated: ["t1"], prefixed: ["a"] });
+    expect(fieldsOf(await staged("docs/data.toml"))).toEqual({ translated: ["t2"], prefixed: ["b"] });
+    expect(fieldsOf(await staged("docs/data.json"))).toEqual({ translated: ["t3"], prefixed: ["c"] });
+    expect(fieldsOf(await staged("docs/data.yaml"))).toEqual({ translated: ["t4"], prefixed: ["a", "b"] });
+    expect(fieldsOf(await staged("docs/data.yml"))).toEqual({ translated: ["t4"], prefixed: ["a", "b"] });
+  });
+
+  it("leaves formats without their own settings untouched", async () => {
+    const staged = await run(makeResolved({ include: ["**/*"], yaml: FORMAT_SETTINGS.yaml }), FORMAT_FILES);
+
+    expect(fieldsOf(await staged("docs/data.yml"))).toEqual({ translated: ["t4"], prefixed: ["a", "b"] });
+    for (const file of ["data.toml", "data.json"]) {
+      await expect(staged(`docs/${file}`), file).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const file of ["page.md", "page.mdx"]) {
+      expect(fieldsOf(await staged(`docs/${file}`)), file).toEqual({ translated: [], prefixed: [] });
+    }
+  });
+
+  describe("with scoped adapter lookups", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function lookUpAdapters(adaptersByExtension: Record<string, ReturnType<typeof registry.getAdapter>>) {
+      const realGetAdapter = registry.getAdapter;
+      vi.spyOn(registry, "getAdapter").mockImplementation((extension) => adaptersByExtension[extension] ?? realGetAdapter(extension));
+    }
+
+    it("gives adapters with an unknown extension empty keys and URLs, and no document context", async () => {
+      const seen: { keys: unknown[]; context: unknown[]; urls: unknown[] } = { keys: [], context: [], urls: [] };
+      const unknownAdapter: typeof markdownAdapter = {
+        ...markdownAdapter,
+        extensions: [".formats-unknown"],
+        extractSegments(parsed, source, options) {
+          seen.keys.push(options.translatableKeys);
+          return markdownAdapter.extractSegments(parsed, source, options);
+        },
+        documentContext(parsed, options) {
+          seen.context.push(options.contextKeys);
+          return markdownAdapter.documentContext?.(parsed, options);
+        },
+        rewriteUrls(bytes, options) {
+          seen.urls.push(options.paths);
+          return bytes;
+        },
+      };
+      lookUpAdapters({ ".formats-unknown": unknownAdapter });
+
+      await run(
+        makeResolved({
+          include: ["**/*.formats-unknown"],
+          markdown: { ...FORMAT_SETTINGS.markdown, contextKeys: { "docs/**": ["t1"] } },
+        }),
+        { "content/docs/page.formats-unknown": FORMAT_FILES["content/docs/page.md"] as string },
+      );
+
+      expect(seen.keys).toEqual([{}]);
+      expect(seen.context).toEqual([{}]);
+      expect(seen.urls).toEqual([]);
+    });
+
+    it("passes context keys to markdown only", async () => {
+      const seen: { format: string; contextKeys: Record<string, string[]> }[] = [];
+      const probe = (format: string) => (_parsed: unknown, options: { contextKeys: Record<string, string[]> }) => {
+        seen.push({ format, contextKeys: options.contextKeys });
+        return undefined;
+      };
+      // The built-in JSON adapter has no documentContext; this copy adds a probe so a leak of markdown's keys would show.
+      lookUpAdapters({
+        ".md": { ...markdownAdapter, documentContext: probe("markdown") },
+        ".mdx": { ...markdownAdapter, documentContext: probe("markdown") },
+        ".json": { ...jsonAdapter, documentContext: probe("json") },
+      });
+
+      await run(
+        makeResolved({
+          include: ["**/*"],
+          markdown: { ...FORMAT_SETTINGS.markdown, contextKeys: { "docs/**": ["t1"] } },
+          json: FORMAT_SETTINGS.json,
+        }),
+        FORMAT_FILES,
+      );
+
+      expect(seen.sort((a, b) => a.format.localeCompare(b.format))).toEqual([
+        { format: "json", contextKeys: {} },
+        { format: "markdown", contextKeys: { "docs/**": ["t1"] } },
+        { format: "markdown", contextKeys: { "docs/**": ["t1"] } },
+      ]);
+    });
   });
 });
