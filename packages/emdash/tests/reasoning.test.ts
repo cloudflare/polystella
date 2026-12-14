@@ -227,6 +227,54 @@ describe("modelPrice", () => {
     expect(models).toHaveBeenCalledOnce();
   });
 
+  it("calls the binding's models as a method with the model as the search term", async () => {
+    const binding = {
+      seen: undefined as unknown,
+      async models(this: unknown, params: unknown) {
+        binding.seen = this;
+        expect(params).toEqual({ search: "glm" });
+        return [priced("glm")];
+      },
+    };
+    await expect(modelPrice(bindingOptions(), { AI: binding }, "glm", dependencies)).resolves.toEqual({
+      inputPerMillion: 0.152,
+      outputPerMillion: 0.5,
+    });
+    expect(binding.seen).toBe(binding);
+  });
+
+  it("reads the price from the HTTP catalog with the injected fetch and the env token", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ result: [priced("glm")] }));
+    const deps = { ...dependencies, fetchImpl: fetchImpl as unknown as typeof fetch };
+    await expect(modelPrice(httpOptions(), { ACCOUNT: "acct", TOKEN: "secret" }, "glm", deps)).resolves.toEqual({
+      inputPerMillion: 0.152,
+      outputPerMillion: 0.5,
+    });
+    expect(fetchImpl).toHaveBeenCalledWith("https://api.cloudflare.com/client/v4/accounts/acct/ai/models/search?search=glm", {
+      headers: { Authorization: "Bearer secret" },
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("is undefined when the catalog is slower than the 1 s budget", async () => {
+    const timeouts = new Map<number, AbortController>();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
+      const controller = new AbortController();
+      timeouts.set(milliseconds, controller);
+      return controller.signal;
+    });
+    try {
+      const models = vi.fn(() => new Promise<unknown[]>(() => {}));
+      const price = modelPrice(bindingOptions(), { AI: { models } }, "glm", dependencies);
+      expect(models).toHaveBeenCalledWith({ search: "glm" });
+      expect(timeout).toHaveBeenCalledWith(1000);
+      timeouts.get(1000)?.abort();
+      await expect(price).resolves.toBeUndefined();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("is undefined for an unknown model, an unpriced entry, or a catalog that fails", async () => {
     const env = { AI: { models: async () => [glm] } };
     await expect(modelPrice(bindingOptions(), env, "glm", dependencies)).resolves.toBeUndefined();

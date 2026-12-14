@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CatalogProviderConfig } from "../../src/cli/config.js";
-import { createPriceLookup } from "../../src/cli/provider.js";
+import { createPriceLookup, createTranslator } from "../../src/cli/provider.js";
 
 const catalogEntry = {
   name: "@cf/test/model",
@@ -85,5 +85,52 @@ describe("createPriceLookup", () => {
       "@cf/test/model",
       expect.objectContaining({ message: "the Workers AI model catalog returned HTTP 500" }),
     );
+  });
+});
+
+describe("createTranslator", () => {
+  const ok = () => Response.json({ result: { response: "ok" } });
+
+  it("sends the locale's model, per-model params and its enable_thinking to the default Workers AI URL", async () => {
+    const fetchMock = stubFetch(ok);
+    const provider: CatalogProviderConfig = {
+      ...workers,
+      model: { default: "@cf/a", "ja-JP": { model: "@cf/b", enable_thinking: false } },
+      params: { "@cf/b": { temperature: 0.2 } },
+    };
+    await expect(createTranslator(provider, "ja-JP").translate("sys", "user")).resolves.toBe("ok");
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/b");
+    expect(init?.headers).toEqual({ Authorization: "Bearer SECRET", "Content-Type": "application/json" });
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      temperature: 0.2,
+      chat_template_kwargs: { enable_thinking: false },
+      max_tokens: 8192,
+    });
+    await createTranslator(provider, "pt-BR").translate("sys", "user");
+    expect(fetchMock.mock.calls[1]![0]).toBe("https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/a");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).not.toHaveProperty("chat_template_kwargs");
+  });
+
+  it("posts to a custom endpoint verbatim", async () => {
+    const fetchMock = stubFetch(ok);
+    await createTranslator({ ...workers, endpoint: "https://gateway.test/workers-ai" }, "pt-BR").translate("sys", "user");
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://gateway.test/workers-ai");
+  });
+
+  it("calls Anthropic with the API key and the locale's model", async () => {
+    const fetchMock = stubFetch(() => Response.json({ content: [{ type: "text", text: "ok" }] }));
+    const anthropic: CatalogProviderConfig = {
+      kind: "anthropic",
+      apiKey: "k",
+      model: { default: "claude-a", "pt-BR": "claude-b" },
+      maxTokens: 1024,
+      batchInputTokenBudget: 4000,
+    };
+    await expect(createTranslator(anthropic, "pt-BR").translate("sys", "user")).resolves.toBe("ok");
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.anthropic.com/v1/messages");
+    expect(init?.headers).toMatchObject({ "x-api-key": "k" });
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model: "claude-b", max_tokens: 1024 });
   });
 });
