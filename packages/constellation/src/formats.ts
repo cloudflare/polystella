@@ -1,5 +1,5 @@
 import type { Entity } from "./changes.js";
-import { ALL_LOCALES, SHARED, type Scope, type Workspace } from "./model.js";
+import type { Scope, Workspace } from "./model.js";
 import { type Release, buildBundle } from "./releases.js";
 
 export interface ExportFile {
@@ -56,53 +56,4 @@ export const polystellaYaml: GlossaryFormat = {
   },
 };
 
-interface TerminologyFile {
-  locale: string;
-  terms: { source: string; translation: string; matchCase?: boolean; warning?: string }[];
-}
-
-/** One layer's terms. Importing matches existing terms in the layer, so a re-import updates instead of duplicating. */
-export const terminologyJson: GlossaryFormat = {
-  id: "terminology-json",
-  label: "Terminology (JSON)",
-  export({ workspace, site, locale }) {
-    if (site !== SHARED && !workspace.sites[site]) throw new Error(`No site called ${site}`);
-    const terms = workspace.terms.filter((t) => t.scope.site === site && t.scope.locale === locale);
-    const file: TerminologyFile = {
-      locale,
-      terms: terms.map((t) => ({
-        source: t.source,
-        translation: t.translation,
-        matchCase: t.matchCase,
-        ...(t.warning ? { warning: t.warning } : {}),
-      })),
-    };
-    return { name: `${site}-${locale}-terminology.json`, contentType: "application/json", content: `${JSON.stringify(file, null, 2)}\n` };
-  },
-  import({ content, target, workspace }) {
-    if (target.locale === ALL_LOCALES) throw new Error("Pick a locale to import terminology into");
-    const file = JSON.parse(content) as Partial<TerminologyFile>;
-    if (!Array.isArray(file.terms)) throw new Error('Expected { "locale": "…", "terms": [{ "source": "…", "translation": "…" }] }');
-    if (file.locale !== undefined && file.locale !== target.locale)
-      throw new Error(`This file is for ${file.locale}, not ${target.locale}`);
-    const existing = workspace.terms.filter((t) => t.scope.site === target.site && t.scope.locale === target.locale);
-    return file.terms.map((t, i): Entity => {
-      if (typeof t?.source !== "string" || typeof t.translation !== "string")
-        throw new Error(`Term ${i + 1} needs a source and a translation`);
-      const match = existing.find((e) => e.source.toLowerCase() === t.source.toLowerCase());
-      return {
-        kind: "term",
-        value: {
-          id: match?.id ?? crypto.randomUUID(),
-          scope: target,
-          source: t.source,
-          translation: t.translation,
-          matchCase: t.matchCase === true,
-          warning: typeof t.warning === "string" && t.warning !== "" ? t.warning : undefined,
-        },
-      };
-    });
-  },
-};
-
-export const builtInFormats: GlossaryFormat[] = [polystellaYaml, terminologyJson];
+export const builtInFormats: GlossaryFormat[] = [polystellaYaml];

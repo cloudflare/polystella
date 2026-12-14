@@ -1,6 +1,6 @@
 # @cloudflare/polystella-constellation
 
-Constellation is a central place where a localization team manages the glossaries of many PolyStella sites: style rules, Do not translate lists, terminology, and notes for people. The team edits shared drafts, publishes them as numbered releases, and each site's build fetches **one bundle with every locale** in a single request.
+Constellation is a central place where teams manage the glossaries of many PolyStella sites: style rules, Do not translate lists, terminology, and notes for people. They edit shared drafts, publishes them as numbered releases, and each site's build fetches **one bundle with every locale** in a single request.
 
 > **Status:** private and in development. Not published to npm yet.
 
@@ -15,8 +15,8 @@ Every entry lives in a **layer**. A view of a site and locale merges four layers
 | Shared · locale    | Shared · de-DE | Every site, one language   |
 | Global             | Global         | Every site, every language |
 
-- **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are checked as JavaScript regular expressions with the `i` and `u` flags, so they compile in any Unicode-aware consumer.
-- **Do not translate** lists add up from Global upwards. A higher layer can remove an inherited term.
+- **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
+- **Do not translate** lists add up from Global upwards. A higher layer can remove an inherited term. Adding the same term again with other settings keeps both entries, so to turn off Match case or Plurals, remove the term and add it back.
 - **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate.
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A site can switch off any shared list and start from nothing.
@@ -114,17 +114,19 @@ Send the token as `Authorization: Bearer <token>`. The response:
   "locales": {
     "de-DE": {
       "version": "3",
-      "doNotTranslate": ["Workers", { "term": "API", "matchCase": true }],
-      "preferredTranslations": { "data center": "Rechenzentrum" },
+      "doNotTranslate": ["Workers", { "term": "API", "matchCase": true }, { "term": "Worker", "plurals": true }],
+      "preferredTranslations": { "data center": "Rechenzentrum", "zone": { "translation": "Zone", "plurals": false } },
       "styleRules": [{ "category": "Numbers", "instruction": "Use a comma as the decimal separator.", "when": { "pattern": "\\d" } }]
     }
   }
 }
 ```
 
+An entry switches to its object form only when it sets **Match case** or a **Plurals** value that differs from PolyStella's default: plurals are matched for terminology and not for Do not translate.
+
 ## Formats
 
-Formats export one site and locale, or import entries into the draft. The built-ins are `polystellaYaml` (export) and `terminologyJson` (export and import). Add your own with the `formats` option:
+Formats export one site and locale, or import entries into the draft. The built-in is `polystellaYaml` (export only). Add your own, for example to import from another tool, with the `formats` option:
 
 ```ts
 import { type GlossaryFormat, builtInFormats } from "@cloudflare/polystella-constellation";

@@ -54,6 +54,8 @@ export interface DntEntry {
   scope: Scope;
   term: string;
   matchCase: boolean;
+  /** Also match plural forms. Unset takes `PLURALS_BY_DEFAULT.dnt`. */
+  plurals?: boolean | undefined;
   /** "remove" drops a term inherited from a lower layer. */
   action: "add" | "remove";
 }
@@ -65,8 +67,16 @@ export interface Term {
   source: string;
   translation: string;
   matchCase: boolean;
+  /** Also match plural forms. Unset takes `PLURALS_BY_DEFAULT.term`. */
+  plurals?: boolean | undefined;
   warning?: string | undefined;
 }
+
+/** PolyStella's plural matching when an entry leaves `plurals` unset: on for terminology, off for Do not translate. */
+export const PLURALS_BY_DEFAULT = { dnt: false, term: true } as const;
+
+export const pluralsOn = (entry: DntEntry | Term): boolean =>
+  entry.plurals ?? ("source" in entry ? PLURALS_BY_DEFAULT.term : PLURALS_BY_DEFAULT.dnt);
 
 /** Notes for people. Never sent to the model. */
 export interface Readme {

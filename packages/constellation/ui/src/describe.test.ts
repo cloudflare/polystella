@@ -123,6 +123,20 @@ describe("describeChange for every entity kind", () => {
     expect(describeChange(change({ kind: "term", value: base }, null), ws).kind).toBe("Removed term");
   });
 
+  it("mentions plurals only when they differ from the default", () => {
+    const entry = dnt("d", BLOG, "Worker");
+    expect(describeChange(change(null, { kind: "dnt", value: { ...entry, plurals: true } }), ws).diff).toEqual([
+      { sign: "+", text: "Worker (any case, plurals)" },
+    ]);
+    expect(describeChange(change(null, { kind: "dnt", value: { ...entry, plurals: false } }), ws).diff).toEqual([
+      { sign: "+", text: "Worker (any case)" },
+    ]);
+    const base = term("t", BLOG_DE, "zone", "Zone", { matchCase: true, plurals: false });
+    expect(describeChange(change(null, { kind: "term", value: base }), ws).diff).toEqual([
+      { sign: "+", text: "zone → Zone (match case, no plurals)" },
+    ]);
+  });
+
   it("labels READMEs by file name and diffs by line", () => {
     const readme = (body: string, scope = BLOG_DE): Entity => ({ kind: "readme", value: { scope, body } });
     expect(describeChange(change(null, readme("One\nTwo")), ws)).toEqual({

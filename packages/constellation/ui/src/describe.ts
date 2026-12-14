@@ -11,6 +11,7 @@ import {
   type Term,
   type Workspace,
   layersFor,
+  pluralsOn,
   sameScope,
   termsOverlap,
 } from "../../src/index.js";
@@ -69,8 +70,12 @@ export function readmeFile(s: Scope): string {
   return s.site === SHARED ? base : `sites/${s.site}/${base}`;
 }
 
-const caseText = (e: DntEntry): string => `${e.term} (${e.matchCase ? "match case" : "any case"})`;
-const termText = (t: Term): string => `${t.source} → ${t.translation}${t.matchCase ? " (match case)" : ""}`;
+// Plurals are mentioned only when they differ from the default: on for terminology, off for Do not translate.
+const caseText = (e: DntEntry): string => `${e.term} (${e.matchCase ? "match case" : "any case"}${pluralsOn(e) ? ", plurals" : ""})`;
+const termText = (t: Term): string => {
+  const flags = [...(t.matchCase ? ["match case"] : []), ...(pluralsOn(t) ? [] : ["no plurals"])];
+  return `${t.source} → ${t.translation}${flags.length > 0 ? ` (${flags.join(", ")})` : ""}`;
+};
 const onOff = (on: boolean): string => (on ? "on" : "off");
 
 function linesOf(e: Entity): string[] {

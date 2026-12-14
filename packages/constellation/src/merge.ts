@@ -53,6 +53,7 @@ export function effectiveRules(rules: Rule[], view: Scope, sites: Sites): Effect
 }
 
 /** Two entries can match the same text unless both match case and differ. */
+// shortcut: plural forms ("Worker" vs "workers") don't count as overlap; compare core's plural forms if conflicts show up.
 export const termsOverlap = (a: string, aCase: boolean, b: string, bCase: boolean): boolean =>
   aCase && bCase ? a === b : lower(a) === lower(b);
 

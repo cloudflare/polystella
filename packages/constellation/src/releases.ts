@@ -1,8 +1,21 @@
 import type { Change } from "./changes.js";
 import { effectiveDnt, effectiveRules, effectiveTerms } from "./merge.js";
-import { ALL_LOCALES, SHARED, type Workspace } from "./model.js";
+import { ALL_LOCALES, type DntEntry, PLURALS_BY_DEFAULT, SHARED, type Term, type Workspace } from "./model.js";
 
-export type DoNotTranslateEntry = string | { term: string; matchCase: true };
+/** Only flags that differ from PolyStella's defaults, so entries without any stay plain strings. */
+export interface EntryFlags {
+  matchCase?: true;
+  plurals?: boolean;
+}
+export type DoNotTranslateEntry = string | ({ term: string } & EntryFlags);
+export type PreferredTranslation = string | ({ translation: string } & EntryFlags);
+
+function flagsOf(entry: DntEntry | Term): EntryFlags | undefined {
+  const byDefault = "source" in entry ? PLURALS_BY_DEFAULT.term : PLURALS_BY_DEFAULT.dnt;
+  const plurals = entry.plurals !== undefined && entry.plurals !== byDefault;
+  if (!entry.matchCase && !plurals) return undefined;
+  return { ...(entry.matchCase ? { matchCase: true } : {}), ...(plurals ? { plurals: !byDefault } : {}) };
+}
 
 export interface BundleStyleRule {
   category: string;
@@ -13,7 +26,7 @@ export interface BundleStyleRule {
 /** What the model sees for one site and locale. */
 export interface LocaleGlossary {
   doNotTranslate: DoNotTranslateEntry[];
-  preferredTranslations: Record<string, string>;
+  preferredTranslations: Record<string, PreferredTranslation>;
   styleRules: BundleStyleRule[];
 }
 
@@ -48,8 +61,16 @@ export function localeGlossary(ws: Workspace, site: string, locale: string): Loc
   return {
     doNotTranslate: effectiveDnt(ws.dnt, ws.terms, view, ws.sites)
       .filter((d) => !d.removedBy && !d.beatenBy)
-      .map(({ entry }) => (entry.matchCase ? { term: entry.term, matchCase: true } : entry.term)),
-    preferredTranslations: Object.fromEntries(effectiveTerms(ws.terms, view, ws.sites).map(({ term }) => [term.source, term.translation])),
+      .map(({ entry }) => {
+        const flags = flagsOf(entry);
+        return flags ? { term: entry.term, ...flags } : entry.term;
+      }),
+    preferredTranslations: Object.fromEntries(
+      effectiveTerms(ws.terms, view, ws.sites).map(({ term }) => {
+        const flags = flagsOf(term);
+        return [term.source, flags ? { translation: term.translation, ...flags } : term.translation];
+      }),
+    ),
     styleRules: effectiveRules(ws.rules, view, ws.sites).map(({ rule }) => ({
       category: rule.category,
       instruction: rule.instruction,

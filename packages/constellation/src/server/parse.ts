@@ -23,6 +23,7 @@ export const string = (value: unknown, at: string, max = 50_000): string =>
   typeof value === "string" && value.length <= max ? value : fail(`${at} must be a string of at most ${max} characters`);
 
 const boolean = (value: unknown, at: string): boolean => (typeof value === "boolean" ? value : fail(`${at} must be true or false`));
+const optionalBoolean = (value: unknown, at: string): boolean | undefined => (value === undefined ? undefined : boolean(value, at));
 
 const strings = (value: unknown, at: string): string[] =>
   Array.isArray(value) && value.length <= 1000
@@ -97,6 +98,7 @@ export function parseEntity(value: unknown): Entity {
           scope: scope(v.scope, "dnt.scope"),
           term: nonEmpty(v.term, "dnt.term", 500),
           matchCase: boolean(v.matchCase, "dnt.matchCase"),
+          plurals: optionalBoolean(v.plurals, "dnt.plurals"),
           action: v.action === "remove" ? "remove" : v.action === "add" ? "add" : fail("dnt.action must be add or remove"),
         },
       };
@@ -111,6 +113,7 @@ export function parseEntity(value: unknown): Entity {
           source: nonEmpty(v.source, "term.source", 500),
           translation: string(v.translation, "term.translation", 500),
           matchCase: boolean(v.matchCase, "term.matchCase"),
+          plurals: optionalBoolean(v.plurals, "term.plurals"),
           warning: optional(v.warning, "term.warning"),
         },
       };

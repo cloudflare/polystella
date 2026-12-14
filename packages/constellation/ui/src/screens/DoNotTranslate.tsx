@@ -16,6 +16,7 @@ import {
   type Entity,
   effectiveDnt,
   entityRef,
+  pluralsOn,
   sameScope,
   scopeKey,
 } from "../../../src/index.js";
@@ -69,8 +70,8 @@ export function DoNotTranslate() {
   });
   const exists = (term: string) => rows.some((r) => !r.removedBy && r.entry.term.toLowerCase() === term.trim().toLowerCase());
 
-  const addTerms = (terms: string[], matchCase: boolean): Promise<boolean> =>
-    save(...terms.map((term): Entity => ({ kind: "dnt", value: { id: newId(), scope: view, term, matchCase, action: "add" } })));
+  const addTerms = (terms: string[], matchCase: boolean, plurals: boolean): Promise<boolean> =>
+    save(...terms.map((term): Entity => ({ kind: "dnt", value: { id: newId(), scope: view, term, matchCase, plurals, action: "add" } })));
 
   const removeHere = (entry: DntEntry) =>
     save({ kind: "dnt", value: { id: newId(), scope: view, term: entry.term, matchCase: false, action: "remove" } });
@@ -82,6 +83,7 @@ export function DoNotTranslate() {
     const terms = parsed.filter((t): t is string => typeof t === "string" && t.trim() !== "").map((t) => t.trim());
     await addTerms(
       terms.filter((t, i) => !exists(t) && terms.findIndex((o) => o.toLowerCase() === t.toLowerCase()) === i),
+      false,
       false,
     );
   };
@@ -178,6 +180,7 @@ export function DoNotTranslate() {
               <Table.Head>Term</Table.Head>
               <Table.Head>From</Table.Head>
               <Table.Head title="Match case">Match case</Table.Head>
+              <Table.Head title="Also match plural forms">Plurals</Table.Head>
               <Table.Head />
             </Table.Row>
           </Table.Header>
@@ -202,6 +205,15 @@ export function DoNotTranslate() {
                     checked={r.entry.matchCase}
                     disabled={!isOwn(r)}
                     onCheckedChange={() => save({ kind: "dnt", value: { ...r.entry, matchCase: !r.entry.matchCase } })}
+                  />
+                </Table.Cell>
+                <Table.Cell>
+                  <Switch
+                    size="sm"
+                    aria-label={`Match plurals for ${r.entry.term}`}
+                    checked={pluralsOn(r.entry)}
+                    disabled={!isOwn(r)}
+                    onCheckedChange={() => save({ kind: "dnt", value: { ...r.entry, plurals: !pluralsOn(r.entry) } })}
                   />
                 </Table.Cell>
                 <Table.Cell className="text-right">
@@ -258,12 +270,13 @@ function AddTermsDialog({
 }: {
   label: string;
   exists: (term: string) => boolean;
-  onAdd: (terms: string[], matchCase: boolean) => Promise<boolean>;
+  onAdd: (terms: string[], matchCase: boolean, plurals: boolean) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
   const [matchCase, setMatchCase] = useState(false);
+  const [plurals, setPlurals] = useState(false);
   const lines = text
     .split("\n")
     .map((t) => t.trim())
@@ -275,6 +288,7 @@ function AddTermsDialog({
     setOpen(false);
     setText("");
     setMatchCase(false);
+    setPlurals(false);
   };
 
   return (
@@ -306,8 +320,9 @@ function AddTermsDialog({
           value={text}
           onValueChange={setText}
         />
-        <div className="mt-3">
+        <div className="mt-3 flex flex-wrap gap-4">
           <Checkbox label="Match case for all of these" checked={matchCase} onCheckedChange={(c) => setMatchCase(c)} />
+          <Checkbox label="Also match plurals" checked={plurals} onCheckedChange={(c) => setPlurals(c)} />
         </div>
         {terms.length > 0 ? (
           <div className="mt-3 flex flex-wrap gap-1.5">
@@ -332,7 +347,7 @@ function AddTermsDialog({
             loading={busy}
             onClick={async () => {
               setBusy(true);
-              const added = await onAdd(fresh, matchCase);
+              const added = await onAdd(fresh, matchCase, plurals);
               setBusy(false);
               if (added) close();
             }}

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { Entity, GlossaryFormat } from "../src/index.js";
+import { ALL_LOCALES, type Entity, type GlossaryFormat, builtInFormats, sameScope } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, rule, site, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, site, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -11,6 +11,21 @@ const EDITOR = { email: "roberta@example.com", name: "Roberta" };
 let user: SignedInUser | null;
 let db: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
+
+/** Imports `{ "terms": [{ "source", "translation" }] }` into one locale layer, updating terms it already has. */
+const termsImport: GlossaryFormat = {
+  id: "terms",
+  label: "Terms",
+  import({ content, target, workspace }) {
+    if (target.locale === ALL_LOCALES) throw new Error("Pick a locale to import terms into");
+    const { terms } = JSON.parse(content) as { terms: { source: string; translation: string }[] };
+    const existing = workspace.terms.filter((t) => sameScope(t.scope, target));
+    return terms.map(({ source, translation }): Entity => {
+      const id = existing.find((t) => t.source.toLowerCase() === source.toLowerCase())?.id ?? crypto.randomUUID();
+      return { kind: "term", value: { id, scope: target, source, translation, matchCase: false } };
+    });
+  },
+};
 
 const brokenFormats: GlossaryFormat[] = [
   { id: "not-a-list", label: "Not a list", import: () => ({}) as unknown as Entity[] },
@@ -24,7 +39,13 @@ const brokenFormats: GlossaryFormat[] = [
 beforeEach(() => {
   user = ADMIN;
   db = sqlite();
-  app = createConstellation({ db, snapshots: memorySnapshots(), identity: async () => user, admins: ["Inger@example.com"] });
+  app = createConstellation({
+    db,
+    snapshots: memorySnapshots(),
+    identity: async () => user,
+    admins: ["Inger@example.com"],
+    formats: [...builtInFormats, termsImport],
+  });
 });
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
@@ -128,9 +149,51 @@ describe("server", () => {
     // PolyStella compiles patterns without flags, so this is valid there.
     expect((await draft({ kind: "rule", value: rule("r", "r", GLOBAL, "x", { send: "matches", pattern: "\\-" }) })).status).toBe(200);
     expect((await draft({ kind: "term", value: term("t", GLOBAL, "a", "b") })).status).toBe(400);
+    const plurals = await draft({ kind: "term", value: { ...term("p", SHARED_DE, "a", "b"), plurals: "yes" as unknown as boolean } });
+    expect(plurals.body.error).toMatch(/term.plurals/);
+    const dntPlurals = await draft({ kind: "dnt", value: { ...dnt("d", GLOBAL, "x"), plurals: null as unknown as boolean } });
+    expect(dntPlurals.status).toBe(400);
+    expect(dntPlurals.body.error).toMatch(/dnt.plurals/);
     expect((await draft({ kind: "site", value: site("shared", ["de-DE"]) })).status).toBe(400);
     await seedBlog();
     expect((await draft({ kind: "rule", value: rule("g-voice", "voice", BLOG, "Moved") })).status).toBe(400);
+  });
+
+  it("keeps plurals true, false and absent on dnt and terms from draft to bundle", async () => {
+    const token = await seedBlog();
+    const entries: Entity[] = [
+      { kind: "dnt", value: { ...dnt("d1", GLOBAL, "Worker"), plurals: true } },
+      { kind: "dnt", value: { ...dnt("d2", GLOBAL, "Page"), plurals: false } },
+      { kind: "dnt", value: dnt("d3", GLOBAL, "Queue") },
+      { kind: "term", value: { ...term("t1", SHARED_DE, "zone", "Zone"), plurals: false } },
+      { kind: "term", value: { ...term("t2", SHARED_DE, "edge", "Rand"), plurals: true } },
+      { kind: "term", value: term("t3", SHARED_DE, "bot", "Bot", { matchCase: true }) },
+    ];
+    for (const entry of entries) expect((await draft(entry)).status).toBe(200);
+    await publishAll("plurals");
+
+    const { workspace } = (await call("GET", "/api/state")).body as { workspace: { dnt: { id: string }[]; terms: { id: string }[] } };
+    const plurals = [...workspace.dnt, ...workspace.terms].map((e) => [e.id, (e as { plurals?: boolean }).plurals]);
+    expect(plurals).toEqual([
+      ["d1", true],
+      ["d2", false],
+      ["d3", undefined],
+      ["t1", false],
+      ["t2", true],
+      ["t3", undefined],
+    ]);
+
+    const bundle = await fetchBundle("/glossaries/blog.json", token);
+    expect(bundle.body.locales).toMatchObject({
+      "de-DE": {
+        doNotTranslate: [{ term: "Worker", plurals: true }, "Page", "Queue"],
+        preferredTranslations: {
+          bot: { translation: "Bot", matchCase: true },
+          edge: "Rand",
+          zone: { translation: "Zone", plurals: false },
+        },
+      },
+    });
   });
 
   it("lets editors draft everywhere but publish only where they have a grant", async () => {
@@ -189,18 +252,18 @@ describe("server", () => {
 
   it("imports and exports through formats", async () => {
     await seedBlog();
-    const content = JSON.stringify({ locale: "de-DE", terms: [{ source: "data center", translation: "Rechenzentrum" }] });
-    const imported = await call("POST", "/api/import", { format: "terminology-json", scope: SHARED_DE, content });
+    const content = JSON.stringify({ terms: [{ source: "data center", translation: "Rechenzentrum" }] });
+    const imported = await call("POST", "/api/import", { format: "terms", scope: SHARED_DE, content });
     expect(imported.body).toMatchObject({
       imported: 1,
       drafts: [{ scope: SHARED_DE, after: { kind: "term", value: { source: "data center" } } }],
     });
     // Imports match against the draft, so importing again before publishing updates instead of duplicating.
-    const again = JSON.stringify({ locale: "de-DE", terms: [{ source: "Data Center", translation: "Datacenter" }] });
-    const reimported = await call("POST", "/api/import", { format: "terminology-json", scope: SHARED_DE, content: again });
+    const again = JSON.stringify({ terms: [{ source: "Data Center", translation: "Datacenter" }] });
+    const reimported = await call("POST", "/api/import", { format: "terms", scope: SHARED_DE, content: again });
     expect(reimported.body.drafts).toMatchObject([{ after: { value: { translation: "Datacenter" } } }]);
-    await call("POST", "/api/import", { format: "terminology-json", scope: SHARED_DE, content });
-    expect((await call("POST", "/api/import", { format: "terminology-json", scope: GLOBAL, content })).body.error).toMatch(/locale/);
+    await call("POST", "/api/import", { format: "terms", scope: SHARED_DE, content });
+    expect((await call("POST", "/api/import", { format: "terms", scope: GLOBAL, content })).body.error).toMatch(/locale/);
     expect((await call("POST", "/api/import", { format: "nope", scope: SHARED_DE, content })).status).toBe(400);
     await publishAll();
 
@@ -210,7 +273,7 @@ describe("server", () => {
     const { body } = await call("GET", "/api/state");
     expect(body.formats).toEqual([
       { id: "polystella-yaml", label: "PolyStella glossary (YAML)", import: false, export: true },
-      { id: "terminology-json", label: "Terminology (JSON)", import: true, export: true },
+      { id: "terms", label: "Terms", import: true, export: false },
     ]);
   });
 
@@ -435,7 +498,6 @@ describe("server edge cases", () => {
     expect(ok.headers.get("content-disposition")).toContain("blog-de-DE.yaml");
     for (const query of [
       "format=polystella-yaml&site=ghost&locale=de-DE",
-      "format=terminology-json&site=ghost&locale=de-DE",
       "format=polystella-yaml&site=blog&locale=ja-JP",
       "format=polystella-yaml&site=shared&locale=de-DE",
       "format=polystella-yaml&site=blog",

@@ -290,7 +290,7 @@ function RuleEditor({
           <Input
             label="Pattern"
             className="font-mono"
-            description="A regular expression. Matching ignores case."
+            description="A regular expression. Matching is case-sensitive."
             value={form.pattern}
             onChange={(e) => set({ pattern: e.target.value })}
             {...(patternError ? { error: "This pattern isn't valid." } : {})}

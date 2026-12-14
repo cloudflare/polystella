@@ -1,7 +1,8 @@
+import { validateGlossary } from "@cloudflare/polystella-core";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-import { buildBundle, polystellaYaml, terminologyJson } from "../src/index.js";
+import { buildBundle, polystellaYaml } from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, term, workspace } from "./fixtures.js";
 
 const ws = workspace({
@@ -22,38 +23,35 @@ describe("polystellaYaml", () => {
     expect(file?.content.startsWith("# blog release 4, de-DE\n")).toBe(true);
   });
 
+  it("writes the object forms for non-default match case and plurals, and core accepts them", () => {
+    const flagged = workspace({
+      dnt: [
+        dnt("d1", GLOBAL, "Worker", { plurals: true }),
+        dnt("d2", GLOBAL, "API", { matchCase: true, plurals: true }),
+        dnt("d3", GLOBAL, "Pages"),
+      ],
+      terms: [
+        term("t1", SHARED_DE, "zone", "Zone", { plurals: false }),
+        term("t2", SHARED_DE, "Bot", "Bot", { matchCase: true }),
+        term("t3", SHARED_DE, "edge", "Rand"),
+      ],
+    });
+    const file = polystellaYaml.export?.({ workspace: flagged, releases, site: "blog", locale: "de-DE" });
+    const parsed = parse(file?.content ?? "");
+    expect(parsed.doNotTranslate).toEqual([{ term: "Worker", plurals: true }, { term: "API", matchCase: true, plurals: true }, "Pages"]);
+    expect(parsed.preferredTranslations).toEqual({
+      zone: { translation: "Zone", plurals: false },
+      Bot: { translation: "Bot", matchCase: true },
+      edge: "Rand",
+    });
+    const glossary = validateGlossary(parsed, "export");
+    expect(glossary.doNotTranslate).toEqual(expect.arrayContaining(parsed.doNotTranslate));
+    expect(glossary.preferredTranslations).toEqual(parsed.preferredTranslations);
+  });
+
   it("writes empty lists inline", () => {
     const file = polystellaYaml.export?.({ workspace: workspace(), releases: [], site: "www", locale: "de-DE" });
     expect(parse(file?.content ?? "")).toEqual({ version: "0", doNotTranslate: [], preferredTranslations: {}, styleRules: [] });
-  });
-});
-
-describe("terminologyJson", () => {
-  it("exports one layer and imports it back onto the same ids", () => {
-    const file = terminologyJson.export?.({ workspace: ws, releases, site: "blog", locale: "de-DE" });
-    const parsed = JSON.parse(file?.content ?? "");
-    expect(parsed).toEqual({
-      locale: "de-DE",
-      terms: [{ source: "data center", translation: "Rechenzentrum", matchCase: false, warning: "Not RZ" }],
-    });
-    parsed.terms[0].translation = "Datacenter";
-    parsed.terms.push({ source: "edge", translation: "Edge" });
-    const entities = terminologyJson.import?.({ content: JSON.stringify(parsed), target: BLOG_DE, workspace: ws }) ?? [];
-    expect(entities.map((e) => e.kind === "term" && [e.value.id === "t2", e.value.translation, e.value.scope])).toEqual([
-      [true, "Datacenter", BLOG_DE],
-      [false, "Edge", BLOG_DE],
-    ]);
-  });
-
-  it("rejects files for another locale, layers without a locale and malformed terms", () => {
-    const run =
-      (content: unknown, target = BLOG_DE) =>
-      () =>
-        terminologyJson.import?.({ content: JSON.stringify(content), target, workspace: ws });
-    expect(run({ locale: "fr-FR", terms: [] })).toThrow(/fr-FR/);
-    expect(run({ terms: [] }, BLOG)).toThrow(/locale/);
-    expect(run({ terms: [{ source: "x" }] })).toThrow(/Term 1/);
-    expect(run([])).toThrow(/Expected/);
   });
 });
 

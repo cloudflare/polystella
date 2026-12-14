@@ -10,6 +10,7 @@ import {
   effectiveDnt,
   effectiveTerms,
   entityRef,
+  pluralsOn,
   sameScope,
   termsOverlap,
 } from "../../../src/index.js";
@@ -68,9 +69,9 @@ function LocaleTerms() {
   const ownMatch = (source: string) => draft.terms.find((t) => own(t) && t.source.toLowerCase() === source.trim().toLowerCase());
 
   /** Updates this layer's entry for `source`, or adds one (an override when a lower layer has the term). */
-  const termEntity = (source: string, translation: string, matchCase: boolean): Entity => {
+  const termEntity = (source: string, translation: string, matchCase: boolean, plurals?: boolean | undefined): Entity => {
     const existing = ownMatch(source);
-    if (!existing) return { kind: "term", value: { id: newId(), scope: view, source, translation, matchCase } };
+    if (!existing) return { kind: "term", value: { id: newId(), scope: view, source, translation, matchCase, plurals } };
     const { warning: _warning, ...rest } = existing;
     return { kind: "term", value: { ...rest, translation } };
   };
@@ -82,7 +83,13 @@ function LocaleTerms() {
       ...(listed
         ? []
         : [
-            { after: { kind: "dnt", value: { id: newId(), scope: view, term: t.source, matchCase: t.matchCase, action: "add" } } } as const,
+            {
+              after: {
+                kind: "dnt",
+                // Keeps how the term matched: terminology matches plurals unless turned off, Do not translate doesn't.
+                value: { id: newId(), scope: view, term: t.source, matchCase: t.matchCase, plurals: pluralsOn(t), action: "add" },
+              },
+            } as const,
           ]),
     ]);
   };
@@ -105,7 +112,7 @@ function LocaleTerms() {
     setEditing(null);
     if (!translation || translation === t.translation) return;
     // Reopen with what was typed, so a failed save doesn't lose it.
-    if (!(await save(termEntity(t.source, translation, t.matchCase)))) {
+    if (!(await save(termEntity(t.source, translation, t.matchCase, t.plurals)))) {
       setEditing(t.id);
       setText(translation);
     }
@@ -203,6 +210,7 @@ function LocaleTerms() {
               <Table.Head>Source</Table.Head>
               <Table.Head>{languageName(view.locale)}</Table.Head>
               <Table.Head>Match case</Table.Head>
+              <Table.Head title="Also match plural forms">Plurals</Table.Head>
               <Table.Head>From</Table.Head>
               <Table.Head />
             </Table.Row>
@@ -252,6 +260,15 @@ function LocaleTerms() {
                     checked={t.matchCase}
                     disabled={!own(t)}
                     onCheckedChange={() => save({ kind: "term", value: { ...t, matchCase: !t.matchCase } })}
+                  />
+                </Table.Cell>
+                <Table.Cell>
+                  <Switch
+                    size="sm"
+                    aria-label={`Match plurals for ${t.source}`}
+                    checked={pluralsOn(t)}
+                    disabled={!own(t)}
+                    onCheckedChange={() => save({ kind: "term", value: { ...t, plurals: !pluralsOn(t) } })}
                   />
                 </Table.Cell>
                 <Table.Cell>

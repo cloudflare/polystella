@@ -1,10 +1,11 @@
-import { parseGlossaryBundle } from "@cloudflare/polystella-core";
+import { GLOSSARY_ENTRY_FLAG_DEFAULTS, parseGlossaryBundle, selectGlossaryForText } from "@cloudflare/polystella-core";
 import { describe, expect, it } from "vitest";
 
 import {
   type Change,
   type Entity,
   type Release,
+  PLURALS_BY_DEFAULT,
   applyChanges,
   buildBundle,
   entityRef,
@@ -214,5 +215,117 @@ describe("localeVersion edge cases", () => {
     expect(localeVersion(releases, "blog", "de-DE", 0)).toBe(0);
     expect(localeVersion(releases, "www", "de-DE")).toBe(1);
     expect(localeVersion(releases, "blog", "de-DE", 1)).toBe(1);
+  });
+
+  it("sends match case and plurals only where they differ from PolyStella's defaults", () => {
+    expect(PLURALS_BY_DEFAULT).toEqual({
+      dnt: GLOSSARY_ENTRY_FLAG_DEFAULTS.term.plurals,
+      term: GLOSSARY_ENTRY_FLAG_DEFAULTS.translation.plurals,
+    });
+    const ws = workspace({
+      dnt: [
+        dnt("d1", GLOBAL, "Worker", { plurals: true }),
+        dnt("d2", GLOBAL, "Pages", { plurals: false }),
+        dnt("d3", GLOBAL, "API", { matchCase: true, plurals: true }),
+      ],
+      terms: [
+        term("t1", SHARED_DE, "zone", "Zone", { plurals: false }),
+        term("t2", SHARED_DE, "edge", "Edge", { plurals: true }),
+        term("t3", SHARED_DE, "Bot", "Bot", { matchCase: true }),
+      ],
+    });
+    const glossary = buildBundle(ws, releases, "blog", 3).locales["de-DE"];
+    expect(glossary?.doNotTranslate).toEqual([{ term: "Worker", plurals: true }, "Pages", { term: "API", matchCase: true, plurals: true }]);
+    expect(glossary?.preferredTranslations).toEqual({
+      zone: { translation: "Zone", plurals: false },
+      edge: "Edge",
+      Bot: { translation: "Bot", matchCase: true },
+    });
+    const parsed = parseGlossaryBundle(JSON.parse(JSON.stringify({ locales: { "de-DE": glossary } })), "bundle").locales["de-DE"];
+    expect(parsed?.preferredTranslations).toEqual(glossary?.preferredTranslations);
+    expect(parsed?.doNotTranslate).toEqual(expect.arrayContaining(glossary?.doNotTranslate ?? []));
+  });
+});
+
+describe("plurals and match case in releases", () => {
+  const everywhere = [
+    { site: "blog", locales: ["de-DE", "ja-JP"] },
+    { site: "www", locales: ["de-DE"] },
+  ];
+  const edit = (before: Entity, after: Entity) =>
+    publish(
+      workspace({
+        ...(before.kind === "dnt" ? { dnt: [before.value] } : {}),
+        ...(before.kind === "term" ? { terms: [before.value] } : {}),
+      }),
+      [change(before, after)],
+    );
+  const dntEntity = (extra = {}): Entity => ({ kind: "dnt", value: dnt("d", GLOBAL, "Worker", extra) });
+  const termEntity = (extra = {}): Entity => ({ kind: "term", value: term("t", SHARED_DE, "zone", "Zone", extra) });
+
+  it("bumps a locale when plurals moves off its default, and not when it is set to the default", () => {
+    expect(edit(dntEntity(), dntEntity({ plurals: true }))).toEqual(everywhere);
+    expect(edit(dntEntity(), dntEntity({ plurals: false }))).toEqual([]);
+    expect(edit(dntEntity({ plurals: true }), dntEntity())).toEqual(everywhere);
+    expect(edit(termEntity(), termEntity({ plurals: false }))).toEqual([
+      { site: "blog", locales: ["de-DE"] },
+      { site: "www", locales: ["de-DE"] },
+    ]);
+    expect(edit(termEntity(), termEntity({ plurals: true }))).toEqual([]);
+  });
+
+  it("bumps a locale when match case is turned on for a term", () => {
+    expect(edit(termEntity(), termEntity({ matchCase: true }))).toEqual([
+      { site: "blog", locales: ["de-DE"] },
+      { site: "www", locales: ["de-DE"] },
+    ]);
+  });
+
+  it("gives a layered term its own plurals, never the lower layer's", () => {
+    const glossary = (terms: ReturnType<typeof term>[]) =>
+      buildBundle(workspace({ terms }), [], "blog", 1).locales["de-DE"]?.preferredTranslations;
+    expect(glossary([term("a", SHARED_DE, "zone", "Zone", { plurals: false }), term("b", BLOG_DE, "zone", "Zone")])).toEqual({
+      zone: "Zone",
+    });
+    expect(glossary([term("a", SHARED_DE, "zone", "Zone"), term("b", BLOG_DE, "zone", "Zone", { plurals: false })])).toEqual({
+      zone: { translation: "Zone", plurals: false },
+    });
+    expect(
+      glossary([
+        term("a", SHARED_DE, "zone", "Zone", { matchCase: true, plurals: false }),
+        term("b", BLOG_DE, "zone", "Zona", { matchCase: true }),
+      ]),
+    ).toEqual({
+      zone: { translation: "Zona", matchCase: true },
+    });
+  });
+
+  it("ignores plurals on a Do not translate entry that removes an inherited one", () => {
+    const withRemove = (plurals?: boolean) =>
+      buildBundle(
+        workspace({ dnt: [dnt("g", GLOBAL, "Worker", { plurals: true }), dnt("r", BLOG, "Worker", { action: "remove", plurals })] }),
+        [],
+        "blog",
+        1,
+      ).locales["de-DE"]?.doNotTranslate;
+    for (const plurals of [undefined, true, false]) expect(withRemove(plurals)).toEqual([]);
+  });
+
+  it("selects entries by plural form in PolyStella, from the bundle as it is sent", () => {
+    const ws = workspace({
+      dnt: [dnt("d1", GLOBAL, "Worker", { plurals: true }), dnt("d2", GLOBAL, "Page"), dnt("d3", GLOBAL, "Queue", { plurals: false })],
+      terms: [term("t1", SHARED_DE, "zone", "Zone", { plurals: false }), term("t2", SHARED_DE, "edge", "Rand")],
+    });
+    const sent = JSON.parse(JSON.stringify(buildBundle(ws, [], "blog", 1)));
+    const glossary = parseGlossaryBundle(sent, "bundle").locales["de-DE"];
+    if (!glossary) throw new Error("no glossary");
+    const picked = (text: string, sourceLocale?: string) => {
+      const { glossary: g } = selectGlossaryForText(glossary, text, { sourceLocale });
+      return [...g.doNotTranslate.map((e) => (typeof e === "string" ? e : e.term)), ...Object.keys(g.preferredTranslations)].sort();
+    };
+    expect(picked("Workers, Pages, Queues, zones and edges", "en")).toEqual(["Worker", "edge"]);
+    expect(picked("Worker, Page, Queue, zone and edge", "en")).toEqual(["Page", "Queue", "Worker", "edge", "zone"]);
+    // Without a source language there are no plural rules, so plurals never match.
+    expect(picked("Workers and edges", undefined)).toEqual([]);
   });
 });
