@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveOptions } from "../../src/config/options.js";
+import { markdownAdapter } from "../../src/parsing/adapters/markdown.js";
 import { runTranslationPass } from "../../src/translation/run.js";
 import type { Logger, Translator } from "@cloudflare/polystella-core";
 import type { R2Client, R2GetResult } from "../../src/storage/r2.js";
@@ -1663,5 +1664,183 @@ describe("runTranslationPass — token usage and cost", () => {
     expect(result.counts.failed).toBe(0);
     expect(result.entries[0]).not.toHaveProperty("estimatedCostUsd");
     expect(warnings).toEqual(["estimated cost: could not read the price of stub/m1: the Workers AI model catalog returned HTTP 500"]);
+  });
+});
+
+describe("runTranslationPass — debug dry-run and live cache keys", () => {
+  const TARGET_LOCALES = ["pt-BR", "ja"];
+  const SOURCE_PATHS = ["docs/guide.md", "docs/widget.mdx"];
+  const MDX_SOURCE = [
+    "---",
+    "title: Widget",
+    "---",
+    "",
+    'export const features = [{ title: "Fast setup" }];',
+    "",
+    "Intro with <Badge>new</Badge> text.",
+    "",
+    '<Callout title="Beta notice" />',
+    "",
+  ].join("\n");
+  const MDX_POLICY = { components: { Callout: { props: ["title"] } }, data: { "docs/**": { features: ["[].title"] } } };
+
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn(() => {
+      throw new Error("unexpected fetch");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  function makeResolved(opts: { dryRun: boolean; mdx?: Record<string, unknown> }) {
+    const resolved = resolveOptions(
+      {
+        sourceDir: "./content",
+        include: ["**/*.md", "**/*.mdx"],
+        dryRun: opts.dryRun,
+        markdown: { keys: { "docs/**": ["title"] }, mdx: opts.mdx ?? MDX_POLICY },
+      },
+      { defaultLocale: "en-US", locales: ["en-US", ...TARGET_LOCALES] },
+    );
+    resolved.provider = {
+      kind: "workers-ai",
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/parity-1",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+    return resolved;
+  }
+
+  function makeTranslators() {
+    return new Map(TARGET_LOCALES.map((locale) => [locale, makeStubTranslator("stub/parity-1")]));
+  }
+
+  async function makeFixture() {
+    return makeProjectFixture({
+      files: { "content/docs/guide.md": SAMPLE_MD, "content/docs/widget.mdx": MDX_SOURCE },
+    });
+  }
+
+  async function debugDryRunKeys(args: { rootDir: string; stagingDir: string; mdx?: Record<string, unknown> }): Promise<string[]> {
+    vi.stubEnv("LOG_LEVEL", "debug");
+    const debug: string[] = [];
+    const r2 = makeInMemoryR2();
+    const translators = makeTranslators();
+    const result = await runTranslationPass({
+      resolved: makeResolved({ dryRun: true, ...(args.mdx !== undefined ? { mdx: args.mdx } : {}) }),
+      rootDir: args.rootDir,
+      stagingDir: args.stagingDir,
+      logger: { ...NULL_LOGGER, debug: (message) => debug.push(message) },
+      polystellaVersion: "0.2.0",
+      r2Override: r2.client,
+      translatorOverrides: translators,
+    });
+    expect(result.liveRan).toBe(false);
+    expect(r2.calls).toEqual({ get: 0, put: 0, list: 0, del: 0, exists: 0 });
+    expect([...translators.values()].map((t) => t.calls)).toEqual([0, 0]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const prefix = "would check cache for ";
+    return debug
+      .filter((message) => message.startsWith(prefix))
+      .map((message) => message.slice(prefix.length))
+      .sort();
+  }
+
+  async function liveRun(args: {
+    rootDir: string;
+    stagingDir: string;
+    mdx?: Record<string, unknown>;
+    r2?: ReturnType<typeof makeInMemoryR2>;
+  }) {
+    const r2 = args.r2 ?? makeInMemoryR2();
+    const result = await runTranslationPass({
+      resolved: makeResolved({ dryRun: false, ...(args.mdx !== undefined ? { mdx: args.mdx } : {}) }),
+      rootDir: args.rootDir,
+      stagingDir: args.stagingDir,
+      logger: NULL_LOGGER,
+      polystellaVersion: "0.2.0",
+      r2Override: r2.client,
+      translatorOverrides: makeTranslators(),
+    });
+    return { result, r2 };
+  }
+
+  const keysFor = (keys: string[], sourcePath: string) => keys.filter((key) => key.includes(`/${sourcePath}#`));
+
+  it("plans the same R2 keys in a debug dry run that the live run writes, for MD and MDX", async () => {
+    const fixture = await makeFixture();
+
+    const plannedKeys = await debugDryRunKeys(fixture);
+    const { result, r2 } = await liveRun(fixture);
+
+    expect(plannedKeys).toHaveLength(SOURCE_PATHS.length * TARGET_LOCALES.length);
+    expect(result.counts).toMatchObject({ miss: plannedKeys.length, failed: 0 });
+    expect(result.entries.map((entry) => entry.r2Key).sort()).toEqual(plannedKeys);
+    expect([...r2.store.keys()].sort()).toEqual(plannedKeys);
+
+    const rerun = await liveRun({ ...fixture, stagingDir: path.join(fixture.rootDir, "fresh-staging"), r2 });
+    expect(rerun.result.counts).toMatchObject({ hit: plannedKeys.length, miss: 0 });
+    expect(rerun.result.entries.map((entry) => entry.r2Key).sort()).toEqual(plannedKeys);
+  });
+
+  it("keys MDX sources by their extraction policy in both the debug dry run and the live run", async () => {
+    const fixture = await makeFixture();
+    const otherPolicy = { components: { Callout: { props: [] } } };
+
+    const plannedKeys = await debugDryRunKeys(fixture);
+    const plannedOtherKeys = await debugDryRunKeys({ ...fixture, mdx: otherPolicy });
+    const { r2 } = await liveRun({ ...fixture, mdx: otherPolicy });
+
+    expect(keysFor(plannedOtherKeys, "docs/guide.md")).toEqual(keysFor(plannedKeys, "docs/guide.md"));
+    expect(keysFor(plannedOtherKeys, "docs/widget.mdx")).toHaveLength(TARGET_LOCALES.length);
+    for (const key of keysFor(plannedOtherKeys, "docs/widget.mdx")) {
+      expect(keysFor(plannedKeys, "docs/widget.mdx")).not.toContain(key);
+    }
+    expect([...r2.store.keys()].sort()).toEqual(plannedOtherKeys);
+  });
+
+  it("parses each source once during a live multi-locale run", async () => {
+    const fixture = await makeFixture();
+    const parse = vi.spyOn(markdownAdapter, "parse");
+
+    const { result } = await liveRun(fixture);
+
+    expect(result.entries).toHaveLength(SOURCE_PATHS.length * TARGET_LOCALES.length);
+    expect(parse.mock.calls.map(([, sourcePath]) => sourcePath).sort()).toEqual(SOURCE_PATHS);
+  });
+
+  it("keeps a default dry run quiet: no key trace, no parsing, no provider or storage calls", async () => {
+    vi.stubEnv("LOG_LEVEL", undefined);
+    const fixture = await makeFixture();
+    const parse = vi.spyOn(markdownAdapter, "parse");
+    const r2 = makeInMemoryR2();
+    const translators = makeTranslators();
+    const info: string[] = [];
+    const debug: string[] = [];
+
+    const result = await runTranslationPass({
+      resolved: makeResolved({ dryRun: true }),
+      ...fixture,
+      logger: { ...NULL_LOGGER, info: (message) => info.push(message), debug: (message) => debug.push(message) },
+      polystellaVersion: "0.2.0",
+      r2Override: r2.client,
+      translatorOverrides: translators,
+    });
+
+    expect(result).toMatchObject({ liveRan: false, entries: [] });
+    expect(info).toContain("dry-run: 4 R2 keys across 2 source files × 2 locales");
+    expect(debug.filter((message) => message.startsWith("would check cache for "))).toEqual([]);
+    expect(parse).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(r2.calls).toEqual({ get: 0, put: 0, list: 0, del: 0, exists: 0 });
+    expect([...translators.values()].map((t) => t.calls)).toEqual([0, 0]);
   });
 });
