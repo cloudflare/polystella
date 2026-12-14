@@ -38,6 +38,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "oxlint",
+    "lint:types": "pnpm build:internal && pnpm --filter @cloudflare/polystella-constellation build:lib && pnpm lint:types:prebuilt",
+    "lint:types:prebuilt": "node scripts/lint-types.mjs",
     "prepare": "node scripts/configure-git-hooks.mjs",
     "release:version": "changeset version && pnpm install --no-frozen-lockfile",
     "release:publish": "changeset publish"
@@ -50,6 +52,7 @@
     "@cloudflare/polystella-emdash": "workspace:*",
     "@cloudflare/polystella-astro": "workspace:*",
     "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
     "pkg-pr-new": "^0.0.95",
     "prettier": "3.10.2",
     "typescript": "^6.0.3",

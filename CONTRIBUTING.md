@@ -48,6 +48,7 @@ Required:
 | `pnpm typecheck`                      | Build and typecheck all three public packages.                  |
 | `pnpm build`                          | Build all three public packages.                                |
 | `pnpm lint`                           | Run Oxlint over the workspace.                                  |
+| `pnpm lint:types`                     | Run type-aware Oxlint on the five package TypeScript projects.  |
 | `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.           |
 | `pnpm --filter polystella-docs dev`   | Run the Nimbus docs site locally.                               |
 | `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference). |
@@ -56,10 +57,20 @@ Required:
 Standalone test commands without `:prebuilt` (for example `pnpm test` or
 `pnpm test:node`) build their prerequisites first. CI builds once per job
 instead: `pnpm build:test-deps` (Core, EmDash, Constellation library)
-covers the `:prebuilt` test scripts (for example `pnpm test:prebuilt`) and
-`pnpm typecheck:packages`; `pnpm check:packages --skip-build` and
-`pnpm check:baseline --skip-build` need a full `pnpm build` first. Use them
-only right after that build in the same checkout.
+covers the `:prebuilt` test scripts (for example `pnpm test:prebuilt`),
+`pnpm typecheck:packages` and `pnpm lint:types:prebuilt`;
+`pnpm check:packages --skip-build` and `pnpm check:baseline --skip-build`
+need a full `pnpm build` first. Use them only right after that build in the
+same checkout.
+
+`pnpm lint` checks every JavaScript, TypeScript and Astro file without type
+information; its unused-variable rule skips `.astro` and `.d.ts` files.
+`pnpm lint:types` adds the type-aware rules and Oxlint's type check, but only
+for files the Core, EmDash, Astro, Constellation and Constellation UI
+`tsconfig.json` files include. It does not cover `.astro` files, docs,
+playgrounds, root scripts, the root `tests/` directory, or the Constellation
+template. A `default:` does not make a switch over a finite union exhaustive:
+list the remaining cases instead.
 
 ## Pull request workflow
 

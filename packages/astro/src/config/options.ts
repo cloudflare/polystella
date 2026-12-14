@@ -697,7 +697,15 @@ export function resolveOptions(raw: unknown, astroI18n: AstroI18nLike | undefine
       ? checkLocaleTags(astroI18n.locales as string[], parsed.data.localeTags)
       : [];
 
-  if (optionIssues.length > 0 || overlapIssues.length > 0 || i18nIssues.length > 0 || localeTagIssues.length > 0) {
+  // `!parsed.success` and a missing `astroI18n` always add an issue above; listing them narrows both below.
+  if (
+    !parsed.success ||
+    astroI18n === undefined ||
+    optionIssues.length > 0 ||
+    overlapIssues.length > 0 ||
+    i18nIssues.length > 0 ||
+    localeTagIssues.length > 0
+  ) {
     const sections: string[] = [];
     if (optionIssues.length > 0) {
       sections.push(`Invalid PolyStella options:\n${optionIssues.join("\n")}`);
@@ -724,11 +732,10 @@ export function resolveOptions(raw: unknown, astroI18n: AstroI18nLike | undefine
   }
 
   // Both checks passed: derive the locale fields and merge.
-  const i18n = astroI18n!;
-  const defaultLocale = i18n.defaultLocale;
-  const locales = (i18n.locales as string[]).filter((locale) => locale !== defaultLocale);
+  const defaultLocale = astroI18n.defaultLocale;
+  const locales = (astroI18n.locales as string[]).filter((locale) => locale !== defaultLocale);
   return {
-    ...parsed.data!,
+    ...parsed.data,
     defaultLocale,
     locales,
   };

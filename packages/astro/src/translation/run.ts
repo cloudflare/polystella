@@ -32,7 +32,7 @@ import { getAdapter, listRegisteredExtensions } from "../parsing/registry.js";
 import { readOverride } from "../source/overrides.js";
 import { runWithConcurrency } from "../source/pool.js";
 import { walkSources, type SourceFile } from "../source/walk.js";
-import { buildCacheMetadata, translateOrLoadFromCache, type CacheOutcome } from "../storage/cache.js";
+import { buildCacheMetadata, translateOrLoadFromCache } from "../storage/cache.js";
 import { computeSourceHash } from "../storage/hash.js";
 import {
   localCacheKey,
@@ -74,10 +74,9 @@ export interface RunTranslationOptions {
   /** Per-locale Translator overrides. Used by tests + debug-mode callers. */
   translatorOverrides?: Map<string, Translator>;
   /**
-   * Cancellation signal. Threaded into per-pair workers, the cache
-   * layer, the translator's HTTP fetch, and the retry loop. On
-   * abort, in-flight work cleans up and `runTranslationPass` rejects
-   * with an `AbortError`. Already-staged files survive.
+   * Cancellation signal for glossary loading, source reads (including debug dry runs), the cache and the provider.
+   * A checkpoint that sees an abort rejects with `signal.reason` (default `AbortError`). An abort inside a pair's
+   * cache or provider call fails that pair, and the run rejects only at a later checkpoint. Staged files stay on disk.
    */
   signal?: AbortSignal;
 }
@@ -1026,9 +1025,8 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
       const escapedPrefix = prunePrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const localeRe = new RegExp(`^${escapedPrefix}([^/]+)/`);
       for (const k of pruneResult.deletedKeys) {
-        const localeMatch = localeRe.exec(k);
-        if (!localeMatch) continue;
-        const locale = localeMatch[1]!;
+        const locale = localeRe.exec(k)?.[1];
+        if (locale === undefined) continue;
         pruning.byLocale[locale] = (pruning.byLocale[locale] ?? 0) + 1;
       }
       if (pruneResult.deleted > 0) {

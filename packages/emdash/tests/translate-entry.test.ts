@@ -341,6 +341,17 @@ describe("translate-entry (REST)", () => {
     ).rejects.toMatchObject({ status: 409 });
   });
 
+  it("maps a failed create with an unknown error code to a 500 that keeps the runtime message", async () => {
+    const h = harness({
+      entries: [{ id: "src-1", slug: "a", status: "published", locale: "en-US", data: { title: "Hi" }, rev: "r1" }],
+      onCreate: async () => ({ success: false, error: { code: "WEIRD", message: "boom" } }),
+    });
+    await h.enable();
+    await expect(
+      h.callRest({ collection: "posts", sourceEntryId: "src-1", targetLocale: "fr-FR", fields: ["title"] }),
+    ).rejects.toMatchObject({ status: 500, message: "boom" });
+  });
+
   it("keeps the saved draft and returns a warning when recording the AI-translated flag fails", async () => {
     const h = harness({
       failAiFlagStorage: true,

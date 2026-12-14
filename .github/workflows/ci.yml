@@ -44,6 +44,9 @@ jobs:
         run: pnpm test:boundaries:prebuilt
       - name: Typecheck all public packages
         run: pnpm typecheck:packages
+      - name: Type-aware Oxlint
+        # Reuses the prerequisites built above; `--type-check` fails if one is missing.
+        run: pnpm lint:types:prebuilt --format=github
 
   format:
     name: Prettier check

@@ -91,6 +91,7 @@ describe("server", () => {
     expect(state.drafts).toEqual([]);
     expect(state.releases).toMatchObject([{ site: "blog", number: 1, locales: ["de-DE"], note: "Initial import", by: ADMIN.email }]);
     expect(state.me).toMatchObject({ email: ADMIN.email, admin: true });
+    expect((state.releases as object[])[0]).not.toHaveProperty("snapshot");
 
     expect((await fetchBundle("/glossaries/blog.json")).status).toBe(401);
     expect((await fetchBundle("/glossaries/blog.json", "wrong")).status).toBe(401);

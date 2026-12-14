@@ -11,7 +11,7 @@ import {
   type LocalizedEntry,
   type SourceEntryShape,
 } from "./get-localized-entry.js";
-import { resolveLocalizedHref, type LocalizedHrefDeps } from "./localized-href.js";
+import { resolveLocalizedHref } from "./localized-href.js";
 
 /**
  * Locale-aware content fetcher; drop-in for Astro's `getEntry`.
