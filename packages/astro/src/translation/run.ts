@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import picomatch from "picomatch";
-import type { MarkdownAdapterExtractOptions as AdapterExtractOptions } from "@cloudflare/polystella-core/adapters";
+import type { MarkdownAdapterExtractOptions as AdapterExtractOptions, NormalizedMdxRules } from "@cloudflare/polystella-core/adapters";
 import {
   addTokenUsage,
   createModelPriceLookup,
@@ -31,7 +31,7 @@ import { rewriteMdxRelativeImportsForStaging } from "../parsing/rewrite-mdx-impo
 import { getAdapter, listRegisteredExtensions } from "../parsing/registry.js";
 import { readOverride } from "../source/overrides.js";
 import { runWithConcurrency } from "../source/pool.js";
-import { walkSources } from "../source/walk.js";
+import { walkSources, type SourceFile } from "../source/walk.js";
 import { buildCacheMetadata, translateOrLoadFromCache, type CacheOutcome } from "../storage/cache.js";
 import { computeSourceHash } from "../storage/hash.js";
 import {
@@ -168,14 +168,64 @@ function pickSettingsForAdapter(adapter: FileTypeAdapter, resolved: PolyStellaRe
   return { keys: {}, urls: {}, contextKeys: {} };
 }
 
-function extractionPolicyHashForSource(relativePath: string, resolved: PolyStellaResolvedOptions): string | undefined {
+/** `mdxRules` must be the source's normalized rules when it is `.mdx`, and `undefined` otherwise. */
+function extractionPolicyHashForSource(
+  relativePath: string,
+  resolved: PolyStellaResolvedOptions,
+  mdxRules: NormalizedMdxRules | undefined,
+): string | undefined {
   const lower = relativePath.toLowerCase();
   if (!lower.endsWith(".md") && !lower.endsWith(".mdx")) return undefined;
   const parts = [`markdown-parser:${resolved.markdown.parser}`];
-  if (lower.endsWith(".mdx")) {
-    parts.push(`mdx-rules:${computeMdxRulesPolicyHash(normalizeMdxRulesForSource(resolved.markdown.mdx, relativePath))}`);
+  if (mdxRules !== undefined) {
+    parts.push(`mdx-rules:${computeMdxRulesPolicyHash(mdxRules)}`);
   }
   return createHash("sha256").update(parts.join("\n"), "utf8").digest("hex");
+}
+
+/** Everything about one source that is locale-independent: the parse and the cache-key inputs. */
+interface PreparedSource {
+  body: string;
+  parsed: unknown;
+  adapterSettings: AdapterSettings;
+  adapterOpts: AdapterExtractOptions;
+  selectedValues: Record<string, unknown>;
+  policyHash: string | undefined;
+}
+
+/** Reads and parses a source once; shared by the debug dry run and the live worker. */
+async function prepareSource(
+  source: SourceFile,
+  adapter: FileTypeAdapter,
+  resolved: PolyStellaResolvedOptions,
+  signal: AbortSignal | undefined,
+): Promise<PreparedSource> {
+  // Surface the signal's own reason, like every other abort point, instead of Node's generic AbortError.
+  const body = await readFile(source.absolutePath, { encoding: "utf8", signal }).catch((error: unknown) => {
+    signal?.throwIfAborted();
+    throw error;
+  });
+  signal?.throwIfAborted();
+  const parsed = adapter.parse(body, source.relativePath, { markdownParser: resolved.markdown.parser });
+  const adapterSettings = pickSettingsForAdapter(adapter, resolved);
+  const mdxRules = source.relativePath.toLowerCase().endsWith(".mdx")
+    ? normalizeMdxRulesForSource(resolved.markdown.mdx, source.relativePath)
+    : undefined;
+  // Hash the rules before any adapter call can see them.
+  const policyHash = extractionPolicyHashForSource(source.relativePath, resolved, mdxRules);
+  const adapterOpts: AdapterExtractOptions = {
+    sourcePath: source.relativePath,
+    translatableKeys: adapterSettings.keys,
+    ...(mdxRules !== undefined ? { mdxRules } : {}),
+  };
+  return {
+    body,
+    parsed,
+    adapterSettings,
+    adapterOpts,
+    selectedValues: adapter.selectedValuesForHash(parsed, body, adapterOpts),
+    policyHash,
+  };
 }
 
 /** Per-pattern compiled-matcher cache. Bounded by config size. */
@@ -293,6 +343,25 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     }
   }
 
+  // Single cache-key formula for the debug dry run, report entries and live cache lookups.
+  const cacheKeysFor = (relativePath: string, prepared: PreparedSource, locale: string) => {
+    const modelId = translatorByLocale.get(locale)?.modelId ?? "";
+    const sourceHash = computeSourceHash({
+      body: prepared.body,
+      frontmatter: prepared.selectedValues,
+      glossaryHash: glossaryHashByLocale.get(locale) ?? EMPTY_GLOSSARY_HASH,
+      modelId,
+      policyHash: prepared.policyHash,
+    });
+    const r2Key = buildR2Key({
+      locale,
+      sourcePath: relativePath,
+      hash: sourceHash,
+      prefix: resolved.r2?.prefix,
+    });
+    return { modelId, sourceHash, r2Key };
+  };
+
   const onPriceError = (modelId: string, error: unknown) =>
     logger.warn(`estimated cost: could not read the price of ${modelId}: ${error instanceof Error ? error.message : String(error)}`);
   const priceLookup = resolved.provider ? createPriceLookup(resolved.provider, onPriceError) : createModelPriceLookup({});
@@ -401,31 +470,9 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
           const ext = path.extname(source.relativePath).toLowerCase();
           const adapter = getAdapter(ext);
           if (!adapter) return;
-          const body = await readFile(source.absolutePath, "utf8");
-          const parsed = adapter.parse(body, source.relativePath, { markdownParser: resolved.markdown.parser });
-          const adapterOpts: AdapterExtractOptions = {
-            sourcePath: source.relativePath,
-            translatableKeys: pickSettingsForAdapter(adapter, resolved).keys,
-            ...(source.relativePath.toLowerCase().endsWith(".mdx")
-              ? { mdxRules: normalizeMdxRulesForSource(resolved.markdown.mdx, source.relativePath) }
-              : {}),
-          };
-          const selectedValues = adapter.selectedValuesForHash(parsed, body, adapterOpts);
+          const prepared = await prepareSource(source, adapter, resolved, signal);
           for (const locale of resolved.locales) {
-            const hash = computeSourceHash({
-              body,
-              frontmatter: selectedValues,
-              glossaryHash: glossaryHashByLocale.get(locale) ?? EMPTY_GLOSSARY_HASH,
-              modelId: translatorByLocale.get(locale)?.modelId ?? "",
-              policyHash: extractionPolicyHashForSource(source.relativePath, resolved),
-            });
-            const key = buildR2Key({
-              locale,
-              sourcePath: source.relativePath,
-              hash,
-              prefix: resolved.r2?.prefix,
-            });
-            logger.debug(`would check cache for ${key}`);
+            logger.debug(`would check cache for ${cacheKeysFor(source.relativePath, prepared, locale).r2Key}`);
           }
         }),
       );
@@ -606,43 +653,15 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
       maybeEmitProgress();
       return;
     }
-    const body = await readFile(source.absolutePath, "utf8");
-    const parsed = adapter.parse(body, source.relativePath, { markdownParser: resolved.markdown.parser });
-    const mdxRulesForSource = source.relativePath.toLowerCase().endsWith(".mdx")
-      ? normalizeMdxRulesForSource(resolved.markdown.mdx, source.relativePath)
-      : undefined;
-    const adapterSettings = pickSettingsForAdapter(adapter, resolved);
-    const adapterOpts: AdapterExtractOptions = {
-      sourcePath: source.relativePath,
-      translatableKeys: adapterSettings.keys,
-      ...(mdxRulesForSource !== undefined ? { mdxRules: mdxRulesForSource } : {}),
-    };
+    // Prepared once per source so all branches (noTranslate, override,
+    // translate, error) push consistent report entries and share one parse.
+    const prepared = await prepareSource(source, adapter, resolved, signal);
+    const { body, parsed, adapterSettings, adapterOpts } = prepared;
     // URL key paths apply per-source via the configured globs.
     // Resolved once per source so the adapter's `applyTranslations`
     // closure can re-use the same list across the per-locale loop.
     const urlPathsForSource = resolveUrlPathsForSource(adapterSettings.urls, source.relativePath);
-
-    // Computed once per source so all branches (noTranslate, override,
-    // translate, error) push consistent report entries.
-    const selectedValuesForReport = adapter.selectedValuesForHash(parsed, body, adapterOpts);
-    const policyHashForSource = extractionPolicyHashForSource(source.relativePath, resolved);
-    const reportKeysFor = (locale: string) => {
-      const modelId = translatorByLocale.get(locale)?.modelId ?? "";
-      const sourceHash = computeSourceHash({
-        body,
-        frontmatter: selectedValuesForReport,
-        glossaryHash: glossaryHashByLocale.get(locale) ?? EMPTY_GLOSSARY_HASH,
-        modelId,
-        policyHash: policyHashForSource,
-      });
-      const r2Key = buildR2Key({
-        locale,
-        sourcePath: source.relativePath,
-        hash: sourceHash,
-        prefix: resolved.r2?.prefix,
-      });
-      return { modelId, sourceHash, r2Key };
-    };
+    const keysFor = (locale: string) => cacheKeysFor(source.relativePath, prepared, locale);
 
     // `noTranslate: true` skips translation entirely; overrides
     // still apply (per-locale opt-back-in).
@@ -651,7 +670,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
       for (const locale of resolved.locales) {
         const pairStart = Date.now();
         try {
-          const { modelId, sourceHash, r2Key } = reportKeysFor(locale);
+          const { modelId, sourceHash, r2Key } = keysFor(locale);
           const override = await readOverride({
             rootDir,
             overridesDir: resolved.overridesDir,
@@ -705,7 +724,6 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     }
 
     const segments = adapter.extractSegments(parsed, body, adapterOpts);
-    const selectedValues = adapter.selectedValuesForHash(parsed, body, adapterOpts);
 
     // Grouping + document-context resolved once per source; both
     // are locale-independent (the doc-context block is source-
@@ -745,7 +763,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
           counts.override++;
           touchedPairs.add(encodeTouchedPair(locale, source.relativePath));
           {
-            const { modelId, sourceHash, r2Key } = reportKeysFor(locale);
+            const { modelId, sourceHash, r2Key } = keysFor(locale);
             entries.push({
               sourcePath: source.relativePath,
               locale,
@@ -773,19 +791,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
         if (!translator) continue;
         const glossary = glossaries.get(locale) ?? EMPTY_GLOSSARY;
         const glossaryHash = glossaryHashByLocale.get(locale) ?? EMPTY_GLOSSARY_HASH;
-        const sourceHash = computeSourceHash({
-          body,
-          frontmatter: selectedValues,
-          glossaryHash,
-          modelId: translator.modelId,
-          policyHash: policyHashForSource,
-        });
-        const key = buildR2Key({
-          locale,
-          sourcePath: source.relativePath,
-          hash: sourceHash,
-          prefix: resolved.r2?.prefix,
-        });
+        const { sourceHash, r2Key: key } = keysFor(locale);
 
         // Local-cache skip: hash match + staged file present means
         // we can skip the R2 GET and staging write. Still record
@@ -960,7 +966,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
         counts.failed++;
         const message = (err as Error).message;
         logger.error(`✗ ${source.relativePath} → ${locale}: ${message}`);
-        const { modelId, sourceHash, r2Key } = reportKeysFor(locale);
+        const { modelId, sourceHash, r2Key } = keysFor(locale);
         entries.push({
           sourcePath: source.relativePath,
           locale,
