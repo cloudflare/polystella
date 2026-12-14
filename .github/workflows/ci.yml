@@ -32,16 +32,18 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Audit production dependencies
         run: pnpm audit:prod
+      - name: Build test prerequisites
+        run: pnpm build:test-deps
       - name: Test reusable packages under Node
-        run: pnpm test:packages
+        run: pnpm test:packages:prebuilt
       - name: Test Astro package under Node
-        run: pnpm test:node
+        run: pnpm test:node:prebuilt
       - name: Test reusable packages under workerd
-        run: pnpm test:workerd
+        run: pnpm test:workerd:prebuilt
       - name: Check package boundaries
-        run: pnpm test:boundaries
+        run: pnpm test:boundaries:prebuilt
       - name: Typecheck all public packages
-        run: pnpm typecheck
+        run: pnpm typecheck:packages
 
   format:
     name: Prettier check
@@ -100,7 +102,7 @@ jobs:
       - name: Build all public packages in dependency order
         run: pnpm build
       - name: Check packed packages in a clean consumer
-        run: pnpm check:packages
+        run: pnpm check:packages --skip-build
       - name: Verify dist tree
         # Smoke-check every exports entry resolves to an emitted file.
         run: |

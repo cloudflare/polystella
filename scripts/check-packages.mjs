@@ -210,7 +210,8 @@ async function main() {
     for (const { name } of packages) {
       assertEqual(`workspace root dependency ${name}`, rootManifest.devDependencies?.[name], "workspace:*");
     }
-    await runCommand(pnpm, ["build"], { cwd: repositoryRoot, timeoutMs: 300_000 });
+    // --skip-build reuses a `pnpm build` that already ran earlier in the same CI job.
+    if (!process.argv.includes("--skip-build")) await runCommand(pnpm, ["build"], { cwd: repositoryRoot, timeoutMs: 300_000 });
     await mkdir(packDirectory, { recursive: true });
     await mkdir(consumerDirectory, { recursive: true });
 

@@ -52,6 +52,14 @@ Required:
 | `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference). |
 | `pnpm --filter polystella-docs check` | Astro check over docs content.                                  |
 
+Standalone test commands without `:prebuilt` (for example `pnpm test` or
+`pnpm test:node`) build their prerequisites first. CI builds once per job
+instead: `pnpm build:test-deps` (Core, EmDash, Constellation library)
+covers the `:prebuilt` test scripts (for example `pnpm test:prebuilt`) and
+`pnpm typecheck:packages`; `pnpm check:packages --skip-build` and
+`pnpm check:baseline --skip-build` need a full `pnpm build` first. Use them
+only right after that build in the same checkout.
+
 ## Pull request workflow
 
 1. **Open a Discussion first** for features, refactors, and
