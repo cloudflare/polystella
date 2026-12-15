@@ -432,11 +432,11 @@ When a translation is wrong:
 
 1. Run `LOG_LEVEL=debug polystella translate --dry-run --file '<source-path>'` to parse the file and print the planned R2 key (plain `--dry-run` prints summary counts rather than individual R2 keys). Verify the key is what you expect.
 2. Inspect the staged file at `<root>/.astro/i18n-staging/<locale>/<source-path>`. Did the AI output land there? Is the marker (`aiTranslated: true`) in the frontmatter?
-3. Check the build report (`dist/i18n-r2-report.json`) — was it a hit, miss, override, or error?
+3. Check the build report (`dist/i18n-r2-report.json`) — check `outcome` (`cache-hit`, `ai-translated`, `override`, `skipped-no-translate`, `local-skipped`, or `error`).
 4. If a glossary entry should have applied: open the configured `glossary` source for that locale (for example `i18n/glossary/<locale>.yaml`, or the bundle's `locales.<locale>`) and confirm the term is listed. `polystella translate --dry-run` logs which source each locale loaded from.
 5. If an override should have applied: confirm the path `i18n/overrides/<locale>/<exact-mirror-of-source>` exists.
 6. Re-run with `LOG_LEVEL=debug polystella translate --file '...'` for batch-level detail (segment count, batch count, oversize warnings).
-7. To force re-translation: bump the source file (any edit changes its hash), or delete the R2 object directly, or delete the local cache index entry at `<root>/.astro/i18n-staging/.polystella-cache.json`.
+7. To force a fresh translation safely, reproduce in an isolated temporary fixture with a fresh staging directory, translation cache disabled (omit `r2`, or use an isolated disposable `r2.prefix` with no `readFallbackPrefixes`), no matching override file or `noTranslate: true`, and a fake provider for tests. For real content updates, changing a [cache-key input](../../ARCHITECTURE.md#cache-key) misses both caches automatically. Clearing only `<root>/.astro/i18n-staging/.polystella-index.json` still hits R2 (including any `r2.readFallbackPrefixes`), and clearing only one cache layer leaves the other layers in play; never delete shared or fallback R2 objects.
 
 ## What never to do
 

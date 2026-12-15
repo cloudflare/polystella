@@ -367,7 +367,7 @@ Trade-offs:
 
 <a id="local-staging-index"></a>
 
-`<stagingDir>/.polystella-cache.json` tracks the source hash of every
+`<stagingDir>/.polystella-index.json` tracks the source hash of every
 (file, locale) pair last staged. Subsequent runs use it to
 short-circuit unchanged pairs entirely — no R2 GET, no staging write.
 
@@ -894,13 +894,20 @@ The MCP tools are deliberately narrower than REST, because a model chooses
 their arguments:
 
 - Tools run as `POST` only. EmDash rejects a tool whose route doesn't accept
-  `POST`, so the five read routes accept `GET` and `POST`.
+  `POST`, so the five `GET`-capable read routes (`batch/jobs`, `batch/results`,
+  `catalog`, `catalog/export`, `policy`) accept both `GET` and `POST`
+  (`batch/check` takes a JSON body and is `POST`-only).
 - Tools that start, retry, or save single-entry work go through
-  `server/routes/agent.ts`. `publish` and `updateExisting` (and single-entry
-  `updateDraft`) need two things there: the administrator switches
-  `agentsMayPublish` / `agentsMayUpdateExisting` (Translation settings, off by
-  default), and a `confirm` value that only the plan for the same arguments
-  and user returns. The REST routes stay admin-equivalent.
+  `server/routes/agent.ts`. Starting a new batch job with `publish` or
+  `updateExisting`, or calling `translate_entry` with `publish` or
+  `updateDraft`, needs two things there: the matching administrator switch
+  (`agentsMayPublish` / `agentsMayUpdateExisting`, Translation settings, off by
+  default) and a `confirm` value bound to the same user and arguments (for
+  `translate_entry`, also to the current target revision and source text).
+  Retrying a batch job (`batch_retry` → `agent/batch-retry`) re-checks those
+  switches against the original job's `publish` and `updateExisting` flags and
+  needs no new `confirm`. The corresponding REST routes need neither control.
+  See the [threat model](./.oss-scanner/threat_model.md#agent-confirmation-emdash-mcp).
 - Single-entry translation (`translate-entry` over REST, `agent/translate-entry`
   for MCP `polystella__translate_entry`) runs synchronously across up to 4 parts
   (`MAX_SYNC_TRANSLATE_PARTS`) under a 120 s deadline (`SYNC_TRANSLATE_TIMEOUT_MS`),
@@ -910,12 +917,14 @@ their arguments:
   migrated translations do not accumulate duplicate text. SEO text goes to the
   SEO panel (`seo`, not `data`) and is refused on published or scheduled targets
   because EmDash applies it immediately; MCP `publish` and SEO both need
-  `agentsMayPublish`, and every publish or update needs a `confirm`.
+  `agentsMayPublish`.
 - The `confirm` value guards against mistakes, not a hostile agent: the same
   caller can ask for its own plan. The switches and the destructive tool flag
   are the controls. Per-call human approval is not built.
-- Settings, collection policy, models, providers and locales are not
-  reachable from a tool.
+- MCP tools cannot change settings, collection policy, the model allowlist,
+  providers or locales. `collection_policy` reads whether a collection is
+  enabled, its translatable fields and target locales. `translate_text` can
+  select a deployment-allowed model for that call.
 - EmDash enables a plugin's tools against a snapshot of their names,
   descriptions, routes and schemas. Changing any of them hides the tools on
   every site until an administrator enables them again; say so in the

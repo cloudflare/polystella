@@ -13,14 +13,16 @@ easier to evaluate when maintainer time is available.
 PolyStella is a pnpm workspace with three public packages and one private
 package under `packages/`:
 
-- `packages/astro/` — `@cloudflare/polystella-astro`.
+- `packages/astro/` — `@cloudflare/polystella-astro` ([guide](./packages/astro/AGENTS.md)).
 - `packages/core/` — platform-neutral translation orchestration, portable
   format adapters (`src/adapters/`), AI provider transports
-  (`src/providers/`), and shared catalog CLI commands (`src/cli/`).
-- `packages/emdash/` — native EmDash integration and catalog override policy.
+  (`src/providers/`), and shared catalog CLI commands (`src/cli/`)
+  ([guide](./packages/core/AGENTS.md)).
+- `packages/emdash/` — native EmDash integration and catalog override policy
+  ([guide](./packages/emdash/AGENTS.md)).
 - `packages/constellation/` — `@cloudflare/polystella-constellation` (private),
   central glossary manager with portable server, Workers/Node adapters, and
-  prebuilt web UI.
+  prebuilt web UI ([guide](./packages/constellation/AGENTS.md)).
 
 The private root coordinates those packages, the `docs/` site, and the
 `playgrounds/` fixtures.
