@@ -13,8 +13,10 @@ STOP and load `polystella-consumer` instead.
 
 Read first:
 
-- [`AGENTS.md`](../../AGENTS.md) — orientation, invariants, boundaries.
+- [`AGENTS.md`](../../AGENTS.md) — ownership map, invariants, boundaries, checks.
+- [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md) — package graph, subpaths, boundary enforcement.
 - [`ARCHITECTURE.md`](../../ARCHITECTURE.md) — subsystem reference.
+- [`.oss-scanner/threat_model.md`](../../.oss-scanner/threat_model.md) — security design and policy ownership.
 
 Then come back here for step-by-step task recipes.
 
@@ -59,8 +61,8 @@ for low-level imports that moved out of the Astro package.
 1. Implement the portable adapter at `packages/core/src/adapters/<name>.ts`:
 
    ```ts
-   import type { Segment } from "@cloudflare/polystella-core";
-   import type { FileAdapter, AdapterExtractOptions, AdapterApplyOptions } from "../adapter.js";
+   import type { Segment } from "../segment.js";
+   import type { FileAdapter, AdapterExtractOptions, AdapterApplyOptions } from "./adapter.js";
 
    export const myFormatAdapter: FileAdapter<MyParsedShape> = {
      extensions: [".myext"],
@@ -113,8 +115,9 @@ for low-level imports that moved out of the Astro package.
 5. Verify:
 
    ```sh
-   pnpm test
-   pnpm typecheck
+   pnpm verify core
+   pnpm verify astro
+   pnpm verify   # before pushing
    ```
 
 6. Update the package README and any per-format docs.
@@ -131,7 +134,7 @@ for low-level imports that moved out of the Astro package.
 
 **Steps:**
 
-1. Create `packages/core/src/cli/<name>.ts` for a shared catalog command. Keep an Astro-only command under `packages/astro/src/cli/`:
+1. Create `packages/core/src/cli/<name>.ts` for a shared catalog command. Use [`check-ui.ts`](../../packages/core/src/cli/check-ui.ts) as the reference: expose usage, a parser that rejects unknown flags and missing values, and an async handler returning an exit code. Keep required dependencies compatible with `CatalogCommandDependencies` (`cwd`, `log`, `warn`, `err`, optional `signal`). Keep Astro-only handlers under `packages/astro/src/cli/`.
 
    ```ts
    export interface MySubcommandArgs {
@@ -165,8 +168,10 @@ for low-level imports that moved out of the Astro package.
    export interface MySubcommandDeps {
      cwd: string;
      log: (msg: string) => void;
+     warn: (msg: string) => void;
      err: (msg: string) => void;
-     // Add fakeable I/O / clock / etc. for tests.
+     signal?: AbortSignal | undefined;
+     // Add optional fakeable I/O / clock / etc. for tests while staying compatible with CatalogCommandDependencies.
    }
 
    export async function runMySubcommand(args: MySubcommandArgs, deps: MySubcommandDeps): Promise<number> {
@@ -174,24 +179,25 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-2. Register a shared catalog command once, in the `CATALOG_COMMANDS` table in `packages/core/src/cli/run-command.ts` (name, summary, lazy handler loader). Both host CLIs take the guard, help block (`CATALOG_CLI_USAGE`) and dispatch from it; do not edit their lists. For an Astro-only command, wire `packages/astro/src/cli.ts`:
+2. Register a shared catalog command once, in the `CATALOG_COMMANDS` table in `packages/core/src/cli/run-command.ts` (name, summary, lazy handler loader). Both host CLIs (`packages/astro/src/cli.ts` and `packages/emdash/src/cli.ts`) take the guard, help block (`CATALOG_CLI_USAGE`), and dispatch from it; do not edit their command lists. By convention, existing shared catalog commands are also re-exported from `packages/core/src/cli/index.ts` and exposed as `./cli/<name>` in `packages/core/package.json` — if you add a subpath export, also update `scripts/check-packages.mjs` and `docs/src/content/docs/reference/exports.md`.
+
+   For an Astro-only command, wire `packages/astro/src/cli.ts`:
    - Add to the `Subcommand` union type.
-   - Add the literal to `parseSubcommand`'s `if (first === "translate" || ...)` check.
+   - Add the literal to `parseSubcommand`'s `if (first === "translate" || first === "audit-mdx" || isCatalogCommand(first))` check.
    - Add a case to `main()`'s switch statement.
    - Update `TOP_LEVEL_USAGE` to mention the new verb.
 
 3. Add tests:
-   - `packages/core/tests/cli/<name>.test.ts` for a shared parser + handler, or `packages/astro/tests/cli/<name>.test.ts` for an Astro-only command.
-   - Extend `packages/astro/tests/cli.test.ts` if the top-level dispatch needs new coverage (it usually does — add at least one "dispatches `my-subcommand` to the right handler" case).
+   - `packages/core/tests/cli/<name>.test.ts` and `packages/core/tests/cli/run-command.test.ts` for a shared command, plus add the verb to `CATALOG_COMMANDS` in `scripts/check-cli-hosts.mjs` (packed CLI parity across Astro and EmDash).
+   - `packages/astro/tests/cli/<name>.test.ts` and `packages/astro/tests/cli.test.ts` for an Astro-only command, plus `packages/astro/tests/docs.test.ts` (`parseSubcommand` documented subcommands).
 
 4. If consumers typically wrap the subcommand in a `pnpm` script (e.g. `pnpm i18n:sync`), document the pattern in the docs site's CLI section. Don't add the wrapper to this package — consumer projects own their own scripts.
 
 5. Verify:
 
    ```sh
-   pnpm test
-   pnpm typecheck
-   pnpm build
+   pnpm verify core   # or `pnpm verify astro` for Astro-only
+   pnpm verify        # runs check:packages including check-cli-hosts.mjs
    node packages/astro/dist/cli.js my-subcommand --help    # Astro host
    node packages/emdash/dist/cli.js my-subcommand --help   # shared catalog command
    ```
@@ -249,7 +255,7 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-3. Export the factory from `packages/core/src/providers/index.ts`, then map the validated config in Astro's `createTranslator`:
+3. Export the factory from `packages/core/src/providers/index.ts`, then map the validated config in Astro's `createTranslator` (`packages/astro/src/translation/provider.ts`) and, if `translate-ui` should support it, in `packages/core/src/cli/config.ts` and `packages/core/src/cli/provider.ts`:
 
    ```ts
    if (provider.kind === "new-provider") {
@@ -257,6 +263,7 @@ for low-level imports that moved out of the Astro package.
        apiKey: provider.apiKey,
        modelId: resolveModelId(provider.model, locale),
        maxTokens: provider.maxTokens,
+       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
      });
    }
    ```
@@ -291,21 +298,20 @@ for low-level imports that moved out of the Astro package.
    hash = sha256(body + selectedFrontmatterValues + glossaryHash + modelId + optionalExtractionPolicyHash)
    ```
 
-2. **Stop.** Coordinate with the owner before merging. This is **Invariant 1** in `AGENTS.md`. The change needs to be in a major version bump and called out in CHANGELOG.
+2. **Stop.** Coordinate with the owner before merging. This is **Invariant 1** in `AGENTS.md`. The change needs a Changesets breaking-change bump (major, or minor pre-1.0).
 
 3. If you're confident this is the right change:
    - Edit `packages/astro/src/storage/hash.ts` (the `computeSourceHash` function).
    - Update the formula description in `ARCHITECTURE.md#cache-key`.
    - Update `AGENTS.md` Invariant #1.
    - Update the hash test pin in `packages/astro/tests/storage/hash.test.ts` — it pins a literal hash to catch accidental formula drift. Compute the new literal and replace it.
-   - Add a CHANGELOG entry under a "Breaking changes" heading.
-   - Bump the major version (or 0.x minor pre-1.0).
+   - Add a Changesets entry (`pnpm changeset`) calling out the cache-wide invalidation as a breaking change (major bump, or minor pre-1.0); do not manually edit package manifests or `CHANGELOG.md`.
 
 4. Verify:
 
    ```sh
-   pnpm test
-   pnpm typecheck
+   pnpm verify astro
+   pnpm verify   # before pushing
    ```
 
    The pinned-hash test will catch drift if you missed the test update.
@@ -324,13 +330,17 @@ for low-level imports that moved out of the Astro package.
 
 2. **Inspect what the cache layer planned:**
 
+   Plain `--dry-run` skips provider calls, R2 writes, and source parsing, printing summary counts rather than individual R2 keys (configured remote glossaries still load). Set `LOG_LEVEL=debug` to parse sources and print each planned R2 key (`would check cache for <r2Key>`):
+
    ```sh
-   polystella translate --dry-run --file 'path/to/source.md'
-   # or in a consumer repo:
-   pnpm translate --dry-run --file 'path/to/source.md'
+   # In this repo (against the MDX/JSX playground fixture):
+   LOG_LEVEL=debug pnpm playground:mdx-jsx:translate:dry-run
+
+   # In a downstream Astro consumer repo:
+   LOG_LEVEL=debug polystella translate --dry-run --file 'path/to/source.md'
    ```
 
-   Output includes the planned R2 key. If the key is wrong, the bug is in `computeSourceHash` or `buildR2Key`.
+   If the printed key is wrong, check both the key construction (`computeSourceHash` / `buildR2Key`) and the hash inputs feeding it (source bytes, selected frontmatter/translatable keys, loaded glossary hash, resolved `modelId`, parser/MDX extraction policy, and `r2.prefix`).
 
 3. **Inspect the staged output:**
 
@@ -342,13 +352,15 @@ for low-level imports that moved out of the Astro package.
 
 4. **Inspect the build report:**
 
+   `astro build` writes `dist/i18n-r2-report.json`; standalone `polystella translate` defaults to `./i18n-r2-report.json` (override with `--report <path>`):
+
    ```sh
    cat dist/i18n-r2-report.json | jq '.entries[] | select(.sourcePath == "<path>")'
    ```
 
    Outcome will be `hit`, `miss`, `override`, `error`, or `localSkipped`. Read the corresponding code path in `packages/astro/src/storage/cache.ts` or `packages/astro/src/source/overrides.ts`.
 
-5. **Crank up verbosity:**
+5. **Crank up verbosity on a live run:**
 
    ```sh
    LOG_LEVEL=debug polystella translate --file 'path/to/source.md'
@@ -427,7 +439,7 @@ for low-level imports that moved out of the Astro package.
 **Key contracts:**
 
 - **Three drift failure modes** — missing keys, extra keys, **empty-placeholder values** (a non-default locale has `""` where the source has a non-empty string). The build's `astro:config:setup` drift check and the `check-ui` CLI use the SAME predicate. If you add a fourth failure mode, update both.
-- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs.
+- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs. Running `prettier --write` on a synced file collapses those blank-line breaks; keep pre-commit hooks on `prettier --check`.
 - **`{{token}}` validator runs OUTSIDE `translateBatch`** — the orchestrator's retry wrapper sets `maxRetries: 0` on `translateBatch`. Don't add a second retry layer.
 - **Queued locales catch errors internally** — `translate-ui` pre-scans locale JSONs, skips complete catalogs before provider setup, then runs queued locales in parallel via `runWithConcurrency` with a hard cap of 3. Each locale is split into small sequential request batches. Workers MUST catch every error and record it on the per-locale outcome — never re-throw. Re-throwing kills the whole run.
 - **Catalog-only middleware scope** — `polystella/catalog/middleware` binds `Astro.locals.t` and `Astro.locals.lhref` only. Do not add localized collection APIs to that surface.
@@ -517,17 +529,18 @@ if (typeof data !== "object" || data === null) throw new Error(`unexpected: ${x}
 
 <a id="testing"></a>
 
-- Astro tests live under `packages/astro/tests/<src-dir>/<basename>.test.ts`. Top-level exceptions: `packages/astro/tests/cli.test.ts` (top-level dispatch + translate-subcommand parsing), `packages/astro/tests/cli/` (per-subcommand handlers), `packages/astro/tests/smoke.test.ts` (end-to-end integration smoke).
+- Package tests live under `packages/{core,astro,emdash,constellation}/tests/`, plus cross-package boundary and Workerd suites under `tests/`. Astro tests mirror `packages/astro/src/` with top-level exceptions: `packages/astro/tests/cli.test.ts` (top-level dispatch + translate-subcommand parsing), `packages/astro/tests/cli/` (per-subcommand handlers), `packages/astro/tests/smoke.test.ts` (end-to-end integration smoke), and `packages/astro/tests/docs.test.ts` (doc-claim invariants).
 - Astro Vitest config is `packages/astro/vitest.config.ts`. `singleThread: true` — faster than multi-worker at this scale.
 - Fakeable boundaries: each subsystem accepts a `deps`-shaped object so tests can inject stubs. The CLI's `runCheckUi(args, deps)` shape is the canonical example.
 - For tests that need a clean adapter registry: call `resetRegistry()` before re-registering.
 - For tests that exercise R2: follow the inline in-memory client in `packages/astro/tests/storage/cache.test.ts`.
 - For tests that exercise the translator: pass `translatorOverrides` to `runTranslationPass` with a fake `Translator`.
 - For smoke tests: drive `polystella(options)` with stubbed Astro context against a real temp project. `packages/astro/tests/smoke.test.ts` is the template.
-- For the doc-claims test (`packages/astro/tests/docs.test.ts`): pins file paths and command names referenced in `AGENTS.md` / `ARCHITECTURE.md`. If you move a file or rename a subcommand, update both the docs AND this test.
+- For the doc-claims test (`packages/astro/tests/docs.test.ts`): pins file paths, links, anchors, and command names referenced in `AGENTS.md` / `ARCHITECTURE.md`. If you move a file or rename a subcommand, update both the docs AND this test.
 
-Verify before pushing:
+Iterate on one package, then verify everything before pushing:
 
 ```sh
+pnpm verify core   # or emdash | astro | constellation
 pnpm verify
 ```

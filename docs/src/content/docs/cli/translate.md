@@ -19,15 +19,15 @@ is the common pattern.
 
 ## Flags
 
-| Flag                | Purpose                                                                   |
-| ------------------- | ------------------------------------------------------------------------- |
-| `--locale <code>`   | Run for one locale only. Errors if the locale isn't in `i18n.locales`.    |
-| `--file <glob>`     | Run for one file (or glob pattern). Saves a full sweep on edits.          |
-| `--dry-run`         | Log the planned R2 keys; write nothing.                                   |
-| `--branch <name>`   | Target a specific branch's R2 prefix. Defaults to current git branch.     |
-| `--prefix <prefix>` | Override the resolved `r2.prefix` directly. Must end with `/`.            |
-| `--report <path>`   | Write the build report to a custom path (default: `i18n-r2-report.json`). |
-| `--help`            | Show flag help.                                                           |
+| Flag                | Purpose                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--locale <code>`   | Run for one locale only. Errors if the locale isn't in `i18n.locales`.                                                        |
+| `--file <glob>`     | Run for one file (or glob pattern). Saves a full sweep on edits.                                                              |
+| `--dry-run`         | Skip provider calls and R2 writes; log summary counts (set `LOG_LEVEL=debug` to parse sources and print each planned R2 key). |
+| `--branch <name>`   | Target a specific branch's R2 prefix. Defaults to current git branch.                                                         |
+| `--prefix <prefix>` | Override the resolved `r2.prefix` directly. Must end with `/`.                                                                |
+| `--report <path>`   | Write the build report to a custom path (default: `i18n-r2-report.json`).                                                     |
+| `--help`            | Show flag help.                                                                                                               |
 
 ## Examples
 
@@ -35,7 +35,8 @@ is the common pattern.
 pnpm translate                          # full run for the current git branch
 pnpm translate --locale pt-BR           # only pt-BR translations
 pnpm translate --file "blog/hello.md"   # one file
-pnpm translate --dry-run                # plan; don't write
+pnpm translate --dry-run                # plan summary (skip provider calls and R2 writes)
+LOG_LEVEL=debug pnpm translate --dry-run --file "blog/hello.md" # parse and print planned R2 keys
 pnpm translate --branch main            # target main's R2 prefix
 ```
 

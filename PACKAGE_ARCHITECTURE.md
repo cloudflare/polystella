@@ -145,10 +145,14 @@ deployment validation, plugin declarations, storage policy, routes, and native
 admin UI. Git-owned catalog normalization, formatting, lookup, and translation
 remain in core; EmDash layers server overrides on the normalized dictionaries.
 
-Start at [`packages/emdash/src/index.ts`](./packages/emdash/src/index.ts). The
-route boundary lives in
-[`packages/emdash/src/server/routes/routes.ts`](./packages/emdash/src/server/routes/routes.ts),
-the native UI in [`packages/emdash/src/admin.tsx`](./packages/emdash/src/admin.tsx),
+Start at [`packages/emdash/src/index.ts`](./packages/emdash/src/index.ts). Route
+registration lives in
+[`packages/emdash/src/server/routes/routes.ts`](./packages/emdash/src/server/routes/routes.ts)
+and composes feature route modules under
+[`packages/emdash/src/server/routes/`](./packages/emdash/src/server/routes/)
+(`batch-jobs.ts`, `batch-results.ts`, `catalog.ts`, `settings.ts`, `agent.ts`,
+`translate-entry.ts`). The native UI lives in
+[`packages/emdash/src/admin.tsx`](./packages/emdash/src/admin.tsx),
 the catalog override model in
 [`packages/emdash/src/catalog.ts`](./packages/emdash/src/catalog.ts), and the
 companion Astro integration in
@@ -158,6 +162,13 @@ and the Astro runtime under
 [`packages/emdash/src/runtime/`](./packages/emdash/src/runtime/). EmDash depends
 on core's providers for Workers AI and core's CLI for the catalog commands
 exposed by its binary.
+
+When the tested `emdash` devDependency in `packages/emdash/package.json`
+changes, re-check `EMDASH_BLOCK_FIELDS` and `EMDASH_UNTRANSLATED_BLOCK_TYPES` in
+`packages/emdash/src/server/translate-content.ts` against EmDash's
+`src/content/converters` and `src/components` for new or changed block types. A
+test in `packages/emdash/tests/translate-content.test.ts` fails until you update
+the version it was checked against.
 
 ### Astro
 
@@ -249,16 +260,15 @@ before `build:start`. See [`ARCHITECTURE.md#hook-timing`](./ARCHITECTURE.md#hook
 
 ## Where Changes Belong
 
-| Change                                                                | Package / subpath     |
-| :-------------------------------------------------------------------- | :-------------------- |
-| Change prompts, batching, retry behavior, or translator contracts     | Core root             |
-| Parse or reconstruct a portable content format                        | Core `/adapters`      |
-| Add or change an external AI transport                                | Core `/providers`     |
-| Add or change a shared catalog CLI command                            | Core `/cli`           |
-| Change Astro options, files, R2, routing, middleware, content, or CLI | Astro                 |
-| Change EmDash options, storage, routes, or native admin UI            | EmDash                |
-| Change central glossary management, releases, or the bundle it serves | Constellation         |
-| Mirror a canonical Astro export under the old package name            | Compatibility package |
+| Change                                                                | Package / subpath |
+| :-------------------------------------------------------------------- | :---------------- |
+| Change prompts, batching, retry behavior, or translator contracts     | Core root         |
+| Parse or reconstruct a portable content format                        | Core `/adapters`  |
+| Add or change an external AI transport                                | Core `/providers` |
+| Add or change a shared catalog CLI command                            | Core `/cli`       |
+| Change Astro options, files, R2, routing, middleware, content, or CLI | Astro             |
+| Change EmDash options, storage, routes, or native admin UI            | EmDash            |
+| Change central glossary management, releases, or the bundle it serves | Constellation     |
 
 If a change requires Node, Astro, filesystem, or R2 APIs, it does not belong in
 the core root, `/adapters`, or `/providers`. If a provider implementation starts
@@ -271,15 +281,15 @@ The boundaries are executable, not only documented:
 
 | Contract                                                                                      | Enforcement                                                                                                                 |
 | :-------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
-| Package dependency graph, exports, tarball contents, CLIs, and compatibility parity           | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
+| Package dependency graph, exports, tarball contents, and shared CLI host parity               | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
 | Core's and Constellation's portable entrypoints avoid Node and host imports                   | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
 | Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat` | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
 | End-to-end extraction behavior remains stable                                                 | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
 | Public export documentation matches manifests                                                 | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
-| All packages version together                                                                 | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
+| Public packages version independently (Constellation is private)                              | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
 
 The root [`package.json`](./package.json) builds in dependency order: core,
-canonical Astro, then compatibility forwarding.
+EmDash, Astro, then Constellation.
 
 ## Contributor Checklist
 
@@ -291,8 +301,8 @@ Before opening a package-affecting change:
    public API source of truth.
 3. Add or update the smallest boundary or behavior test that protects the
    contract.
-4. Add a Changesets entry and run `pnpm test`, `pnpm typecheck`, and
-   `pnpm check:packages`.
+4. Add a Changesets entry, regenerate `llms-full.txt` (`pnpm build:llms`) if
+   agent docs changed, and run `pnpm verify`.
 
 ## Deeper Design References
 

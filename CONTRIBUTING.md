@@ -10,21 +10,26 @@ easier to evaluate when maintainer time is available.
 
 ## Repository overview
 
-PolyStella is a pnpm workspace with three public packages under `packages/`:
+PolyStella is a pnpm workspace with three public packages and one private
+package under `packages/`:
 
 - `packages/astro/` — `@cloudflare/polystella-astro`.
 - `packages/core/` — platform-neutral translation orchestration, portable
   format adapters (`src/adapters/`), AI provider transports
   (`src/providers/`), and shared catalog CLI commands (`src/cli/`).
 - `packages/emdash/` — native EmDash integration and catalog override policy.
+- `packages/constellation/` — `@cloudflare/polystella-constellation` (private),
+  central glossary manager with portable server, Workers/Node adapters, and
+  prebuilt web UI.
 
 The private root coordinates those packages, the `docs/` site, and the
 `playgrounds/` fixtures.
 
 The agent-facing context lives in [`AGENTS.md`](./AGENTS.md). The
-post-migration package map lives in
-[`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md), and the system-level
-design rationale lives in [`ARCHITECTURE.md`](./ARCHITECTURE.md). Read those
+package map lives in [`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md), the
+system-level design rationale lives in [`ARCHITECTURE.md`](./ARCHITECTURE.md),
+and the security design lives in
+[`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md). Read those
 before working on anything non-trivial; they save a lot of back-and-forth.
 
 ## Development setup
@@ -42,20 +47,20 @@ Required:
 
 ## Commands
 
-| Command                               | Purpose                                                          |
-| ------------------------------------- | ---------------------------------------------------------------- |
-| `pnpm verify`                         | Run every pre-push check with one build (see below).             |
-| `pnpm verify <package>`               | Focused checks for `core`, `emdash`, `astro` or `constellation`. |
-| `pnpm test`                           | Run package, Astro, workerd, and boundary tests.                 |
-| `pnpm typecheck`                      | Build and typecheck all three public packages.                   |
-| `pnpm build`                          | Build all three public packages.                                 |
-| `pnpm lint`                           | Run Oxlint over the workspace.                                   |
-| `pnpm lint:types`                     | Run type-aware Oxlint on the five package TypeScript projects.   |
-| `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.            |
-| `pnpm check:context`                  | Fail if `llms-full.txt` is stale, without writing it.            |
-| `pnpm --filter polystella-docs dev`   | Run the Nimbus docs site locally.                                |
-| `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference).  |
-| `pnpm --filter polystella-docs check` | Astro check over docs content.                                   |
+| Command                               | Purpose                                                                       |
+| ------------------------------------- | ----------------------------------------------------------------------------- |
+| `pnpm verify`                         | Run every pre-push check with one build (see below).                          |
+| `pnpm verify <package>`               | Focused checks for `core`, `emdash`, `astro` or `constellation`.              |
+| `pnpm test`                           | Run package, Astro, workerd, and boundary tests.                              |
+| `pnpm typecheck`                      | Build and typecheck all four packages (three public + private Constellation). |
+| `pnpm build`                          | Build all four packages (three public + private Constellation).               |
+| `pnpm lint`                           | Run Oxlint over the workspace.                                                |
+| `pnpm lint:types`                     | Run type-aware Oxlint on the five package TypeScript projects.                |
+| `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.                         |
+| `pnpm check:context`                  | Fail if `llms-full.txt` is stale, without writing it.                         |
+| `pnpm --filter polystella-docs dev`   | Run the Nimbus docs site locally.                                             |
+| `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference).               |
+| `pnpm --filter polystella-docs check` | Astro check over docs content.                                                |
 
 `pnpm verify` runs Prettier, `pnpm lint`, `pnpm check:context`, one
 full `pnpm build`, every `:prebuilt` test suite, `pnpm typecheck:packages`,
@@ -94,9 +99,12 @@ list the remaining cases instead.
    a PR if the scope is clear.
 2. **Branch from `main`**. Branch names like
    `<type>/<short-slug>` are nice but not enforced.
-3. **Add a changeset** for any user-visible change. Run
-   `pnpm changeset` from the repo root and follow the prompts.
-   The Changesets bot will pick this up at release time.
+3. **Add a changeset** for any change affecting published packages, documented
+   behaviour, or release-facing contributor guidance. Run `pnpm changeset` from
+   the repo root and follow the prompts (use `pnpm changeset add --empty` only
+   when the change intentionally does not require a package release, such as
+   docs-only or CI-only maintenance). Let Changesets version `core`, `emdash`,
+   and `astro` independently; never bump manifests by hand.
 4. **Run `pnpm verify`** locally before pushing, plus the docs build if
    docs or public APIs changed. CI runs the same steps but local-first
    saves round-trips.

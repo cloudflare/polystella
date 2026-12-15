@@ -116,6 +116,11 @@ missing:
 
 ## Still stuck?
 
-Set `verbose: true` in `polystella.config.mjs` and run
-`pnpm translate --dry-run` (or `pnpm build` with the integration).
-The output shows, per file, exactly what the pipeline decided.
+To inspect planned R2 keys without calling the AI provider or writing to R2,
+run `LOG_LEVEL=debug polystella translate --dry-run` (or with `--file '<path>'`;
+plain `--dry-run` skips source parsing and prints summary counts only, while
+configured remote glossaries still load).
+
+For per-file live decisions (cache hits, misses, overrides, skips), set
+`verbose: true` in `polystella.config.mjs` and run `polystella translate` or
+`astro build`, or inspect `dist/i18n-r2-report.json`.

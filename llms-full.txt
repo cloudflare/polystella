@@ -17,218 +17,64 @@ Constituent files (in order):
 
 # AGENTS.md
 
-PolyStella — an Astro integration that translates content into
-additional locales at build time using AI, caches translations in
-Cloudflare R2, and injects locale-prefixed routes.
+Start here when changing PolyStella. For a downstream Astro project, use
+[`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md);
+for a running EmDash site, use
+[`skills/polystella-emdash-agent/SKILL.md`](./skills/polystella-emdash-agent/SKILL.md).
+All cross-references use stable slug anchors (`#cache-key`), never section
+numbers.
 
-This file is the entry point for coding agents working **on the
-PolyStella package itself**. Five companion docs:
+## Package ownership
 
-- [`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md) — post-migration
-  package ownership, dependency direction, key files, and boundary checks.
+The workspace root is private. Dependencies point inward: `astro -> core`,
+`emdash -> core`, and `constellation` stands alone. Each package's
+`package.json` `exports` field and the source/tests behind it are authoritative.
 
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design, invariants,
-  glossary, per-subsystem reference. The "why" answers.
-- [`skills/polystella-contributor/SKILL.md`](./skills/polystella-contributor/SKILL.md)
-  — step-by-step recipes for common contributor tasks (add an
-  adapter, add a CLI subcommand, debug a translation, etc.).
-- [`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md)
-  — for agents working in a **downstream Astro project** that
-  depends on this package.
-- [`skills/polystella-emdash-agent/SKILL.md`](./skills/polystella-emdash-agent/SKILL.md)
-  — for agents driving a **running EmDash site** through the MCP tools
-  or REST API. The EmDash build copies it into `dist/skills/`.
+- **Core** ([`packages/core/`](./packages/core/), [details](./PACKAGE_ARCHITECTURE.md#core)) — translation contracts, prompts, batching, catalogs, portable adapters, AI transports, and shared catalog CLI commands. Start at [`index.ts`](./packages/core/src/index.ts), [`translator.ts`](./packages/core/src/translator.ts), [`adapters/adapter.ts`](./packages/core/src/adapters/adapter.ts), and [`cli/run-command.ts`](./packages/core/src/cli/run-command.ts). Standard Web APIs only (workerd without `nodejs_compat`); Node imports allowed only under `src/cli/`.
+- **Astro** ([`packages/astro/`](./packages/astro/), [details](./PACKAGE_ARCHITECTURE.md#astro)) — Astro integration, option schema, translation orchestration, R2/local cache, format policy wrappers, content collections, runtime bridge, route shims, catalog-only surface, and standalone CLI. Start at [`index.ts`](./packages/astro/src/index.ts), [`translation/run.ts`](./packages/astro/src/translation/run.ts), [`storage/cache.ts`](./packages/astro/src/storage/cache.ts), and [`cli.ts`](./packages/astro/src/cli.ts). Node/Astro host; no compatibility shims for APIs owned by Core.
+- **EmDash** ([`packages/emdash/`](./packages/emdash/), [details](./PACKAGE_ARCHITECTURE.md#emdash)) — native EmDash plugin, admin UI, server-owned collection/model policy, content translation, catalog overrides, MCP/REST agent API, and catalog-only CLI host. Start at [`index.ts`](./packages/emdash/src/index.ts), [`server/routes/routes.ts`](./packages/emdash/src/server/routes/routes.ts), [`operations.ts`](./packages/emdash/src/operations.ts), and [`cli.ts`](./packages/emdash/src/cli.ts). Host owns provider, locales, model allowlist, and collection policy.
+- **Constellation (private)** ([`packages/constellation/`](./packages/constellation/), [README](./packages/constellation/README.md)) — standalone central glossary manager: layered model, drafts, approvals, releases, site bundles, portable HTTP API/passkeys, deployment adapters, and prebuilt web UI. Start at [`index.ts`](./packages/constellation/src/index.ts), [`releases.ts`](./packages/constellation/src/releases.ts), [`server/handler.ts`](./packages/constellation/src/server/handler.ts), and [`node/cli.ts`](./packages/constellation/src/node/cli.ts). Root, `/server`, and `/cloudflare` run in workerd without `nodejs_compat`; Node imports allowed only under `src/node/`. Keep private.
 
-All cross-references use stable slug anchors (`#cache-key`), not
-section numbers. Inserting new sections never breaks links.
+## Authoritative docs
 
----
-
-## Commands
-
-| Command               | What it does                                                                                                                                           |
-| :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm verify`         | Run every pre-push check after one build; stops at the first failing step and names it. See [Verification](#verification).                             |
-| `pnpm test`           | Run all package, Astro, workerd, and boundary tests.                                                                                                   |
-| `pnpm test:watch`     | Run the Astro package tests in watch mode.                                                                                                             |
-| `pnpm build`          | Build all three public packages. Astro and EmDash emit standalone CLI entries.                                                                         |
-| `pnpm typecheck`      | Build all three packages, then typecheck every public package against its package-local `tsconfig.json`.                                               |
-| `pnpm check:packages` | Pack all three public packages and exercise every export from a clean temporary consumer.                                                              |
-| `pnpm lint`           | Run Oxlint without types: blocks explicit `any`, unused variables and imports, `!` outside tests, and blanket disables. Prettier owns formatting.      |
-| `pnpm lint:types`     | Build Core and the Constellation library, then run type-aware Oxlint (floating promises, exhaustive switches) on the five package TypeScript projects. |
-| `pnpm changeset`      | Add a Changesets entry for package-affecting work. Use `pnpm changeset add --empty` only for changes that intentionally do not need a package release. |
-
-> Test counts age. The authoritative count is `pnpm test`'s output;
-> the number here is a snapshot pinned by [`packages/astro/tests/docs.test.ts`](./packages/astro/tests/docs.test.ts).
-
----
-
-## Where do I make changes?
-
-Task → entry-point file(s) → key contract → deep-dive link.
-
-| Task                                                   | Entry point                                                                                                          | Contract                                                                                                              | See                                                                                                                                                 |
-| :----------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Add a file-format adapter                              | `packages/core/src/adapters/<name>.ts`; wrap/register in `packages/astro/src/parsing/`                               | `FileAdapter` in `packages/core/src/adapters/adapter.ts`                                                              | [#adapter-contract](./ARCHITECTURE.md#adapter-contract); recipe in [contributor SKILL](./skills/polystella-contributor/SKILL.md#add-adapter)        |
-| Add a shared catalog CLI subcommand                    | Handler in `packages/core/src/cli/<name>.ts`; register in `packages/core/src/cli/run-command.ts`                     | Argv parser + `run<Name>(args, deps)`                                                                                 | Recipe in [contributor SKILL](./skills/polystella-contributor/SKILL.md#add-cli-subcommand)                                                          |
-| Add a translation provider                             | Factory in `packages/core/src/providers/`; map config in `packages/astro/src/translation/provider.ts`                | `Translator` in `packages/core/src/translator.ts`                                                                     | [#translator-contract](./ARCHITECTURE.md#translator-contract); recipe in [contributor SKILL](./skills/polystella-contributor/SKILL.md#add-provider) |
-| Change cache key formula                               | `packages/astro/src/storage/hash.ts`                                                                                 | **Invariant 1** — cache-wide invalidation                                                                             | [#cache-key](./ARCHITECTURE.md#cache-key)                                                                                                           |
-| Edit translation batching                              | `packages/core/src/{batch,translate-segments}.ts`                                                                    | **Invariant 2** — `flat(groups) === segments`                                                                         | [#translation-batching](./ARCHITECTURE.md#translation-batching)                                                                                     |
-| Modify cache/storage behaviour                         | `packages/astro/src/storage/{cache,r2,prune,local-cache,report}.ts`                                                  | Apply-before-PUT (**Invariant 3**); index isolation (**Invariant 4**)                                                 | [#cache-write-order](./ARCHITECTURE.md#cache-write-order), [#local-staging-index](./ARCHITECTURE.md#local-staging-index)                            |
-| Modify runtime APIs (entry/collection/href/middleware) | `packages/astro/src/runtime/*`                                                                                       | Bridge timing (**Invariant 5**); per-locale closures                                                                  | [#runtime-bridge](./ARCHITECTURE.md#runtime-bridge)                                                                                                 |
-| Modify routing shims                                   | `packages/astro/src/routing/{shim,expand-routes,walk-pages}.ts`                                                      | Stale shims nuked per build; CSS via `routesImports`                                                                  | [#routing-shims](./ARCHITECTURE.md#routing-shims)                                                                                                   |
-| Edit UI-string handling                                | `packages/core/src/catalog/{message,locale-tags,translate}.ts`, `packages/core/src/cli/{drift,sync,translate-ui}.ts` | Three drift modes; layout-aware writer; ICU message validation; `localeTags`                                          | [#ui-strings](./ARCHITECTURE.md#ui-strings), [#catalog-messages](./ARCHITECTURE.md#catalog-messages)                                                |
-| Edit catalog-only adoption                             | `packages/core/src/catalog/index.ts`, `packages/astro/src/catalog/*`                                                 | Pure imports; middleware binds only `t` + `lhref`                                                                     | [#ui-strings](./ARCHITECTURE.md#ui-strings); [consumer SKILL](./skills/polystella-consumer/SKILL.md#catalog-only-adoption)                          |
-| Modify the EmDash plugin                               | `packages/emdash/src/*`                                                                                              | Provider/locale/model bounds stay server-owned; collection policy is administrator-owned; Git catalogs stay canonical | [#package-boundaries](./ARCHITECTURE.md#package-boundaries)                                                                                         |
-| Modify the agent API (MCP tools, REST client, OpenAPI) | `packages/emdash/src/{operations,mcp-tools,api,openapi}.ts`; `packages/emdash/src/server/routes/agent.ts`            | Tools narrower than REST; publish/overwrite need admin switches + `confirm`                                           | [#agent-api](./ARCHITECTURE.md#agent-api)                                                                                                           |
-| Modify Constellation (central glossary manager)        | `packages/constellation/src/*`; web UI in `packages/constellation/ui/`                                               | Root, `/server` and `/cloudflare` stay portable; only `src/node/` may use Node. Release versions move per language    | [PACKAGE_ARCHITECTURE](./PACKAGE_ARCHITECTURE.md); [package README](./packages/constellation/README.md)                                             |
-| Edit content-collection wiring                         | `packages/astro/src/content/*`                                                                                       | Sibling collections; custom-loader wrapper; bridge timing                                                             | [#runtime-bridge](./ARCHITECTURE.md#runtime-bridge)                                                                                                 |
-| Debug a translation that's wrong                       | Start: `pnpm translate --dry-run` to inspect planned R2 keys; `LOG_LEVEL=debug` for batch detail                     | —                                                                                                                     | Recipe in [contributor SKILL](./skills/polystella-contributor/SKILL.md#debug-translation)                                                           |
-| Tune cold-cache build performance                      | `r2.bulkListOnStart`, `concurrency`, `batchInputTokenBudget` knobs                                                   | —                                                                                                                     | [#bulk-prelist](./ARCHITECTURE.md#bulk-prelist), [#translation-batching](./ARCHITECTURE.md#translation-batching)                                    |
-
-If your task isn't on this list, the answer is in `packages/astro/src/<area>/`
-matching one of the subsystem sections in
-[ARCHITECTURE.md](./ARCHITECTURE.md).
-
-The root is private. Reusable package code uses standard Web APIs and must
-work without `nodejs_compat`, although consumers may enable it. Import
-low-level contracts from core, formats from the `@cloudflare/polystella-core/adapters`
-subpath, and transports from the `@cloudflare/polystella-core/providers`
-subpaths; do not add compatibility shims to the Astro package.
-
----
+- [`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md) — package graph, subpaths, task-to-package map, executable boundary checks.
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design, glossary, per-subsystem contracts and footguns (`.mdx` vs `.md`, Workers AI `maxTokens: 8192`, single-layer `{{token}}` retry outside `translateBatch`, `translate-ui` workers catching errors internally, UI sync writer vs `prettier --write`, overrides, bulk pre-list, `unref()`'d heartbeat).
+- [`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md) — security design, policy ownership, assumptions, linked tests; report vulnerabilities via [`SECURITY.md`](./SECURITY.md).
+- [`skills/polystella-contributor/SKILL.md`](./skills/polystella-contributor/SKILL.md) — step-by-step recipes (add adapter, CLI verb, provider, change cache contract, debug translation, UI strings, runtime API, testing).
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — setup, commands, PR/changeset workflow, docs/schema checks. Retrieval index: [`llms.txt`](./llms.txt).
 
 ## Invariants
 
-Hard contracts. Don't violate without thinking carefully — link back
-to the explanatory section when adding code that touches one.
+Hard contracts — link back to `ARCHITECTURE.md` whenever code touches one.
 
-1. **Cache key formula** — `sha256(body + selectedFrontmatterValues + glossaryHash + modelId + optionalExtractionPolicyHash)`. Changing any input is a cache-wide invalidation. [→ #cache-key](./ARCHITECTURE.md#cache-key)
-2. **Group flattening** — `flat(adapter.groupSegments(...)) === segments` (reference-equal, order-preserved). Asserted at runtime. [→ #translation-batching](./ARCHITECTURE.md#translation-batching)
-3. **Apply before PUT** — `applyTranslations` produces the exact bytes PUT to R2; markers woven inside `apply`, never after. [→ #cache-write-order](./ARCHITECTURE.md#cache-write-order)
-4. **Local cache index write isolation** — workers write to `nextLocalCacheIndex` only; read only from `localCacheIndex`. [→ #local-staging-index](./ARCHITECTURE.md#local-staging-index)
-5. **Bridge timing** — translation runs in `astro:config:setup`, NOT `build:start`. [→ #hook-timing](./ARCHITECTURE.md#hook-timing)
-6. **URL-rewrite idempotence** — both layers safe to apply twice. [→ #url-rewriting](./ARCHITECTURE.md#url-rewriting)
-7. **Path separators** — R2 keys use `/`, local paths use `path.sep`.
-8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits the retry loop. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
-9. **Strict tsconfig** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`.
+1. **Cache key formula** — `sha256(body + selectedFrontmatterValues + glossaryHash + modelId + optionalExtractionPolicyHash)`. Any change is a cache-wide invalidation. [→ #cache-key](./ARCHITECTURE.md#cache-key)
+2. **Group flattening** — `flat(adapter.groupSegments(...)) === segments` (reference-equal, order-preserved), asserted at runtime. [→ #translation-batching](./ARCHITECTURE.md#translation-batching)
+3. **Apply before PUT** — `applyTranslations` produces the exact bytes PUT to R2; AI markers are woven inside `apply`, never after. [→ #cache-write-order](./ARCHITECTURE.md#cache-write-order)
+4. **Local cache index write isolation** — workers read `localCacheIndex` only and write `nextLocalCacheIndex` only. [→ #local-staging-index](./ARCHITECTURE.md#local-staging-index)
+5. **Bridge timing** — translation runs in `astro:config:setup`, not `build:start`. [→ #hook-timing](./ARCHITECTURE.md#hook-timing)
+6. **URL-rewrite idempotence** — both layers are safe to apply twice. [→ #url-rewriting](./ARCHITECTURE.md#url-rewriting)
+7. **Path separators** — R2 keys use `/`; local filesystem paths use `path.sep`.
+8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
+9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`.
 
----
+## Boundaries & operational rules
 
-## Boundaries
+- **Ask first** before adding a runtime dependency, adding a file-format adapter (new extension), widening `PermanentProviderError` statuses (`400`, `401`, `403`, `404`, `422`), changing any hard invariant, adding a public entrypoint, or changing EmDash MCP tool definitions (which hides tools on sites until an admin re-enables them; [#agent-api](./ARCHITECTURE.md#agent-api)).
+- **Markers & cache:** Never widen the AI-translation marker contract without bumping the cache key formula — cache hits return cached bytes verbatim ([#cache-write-order](./ARCHITECTURE.md#cache-write-order), [#cache-key](./ARCHITECTURE.md#cache-key)).
+- **Host vs Core:** Hosts own policy. Never push host policy into Core, require `nodejs_compat` in portable entrypoints (consumers may still enable it), or add Astro compatibility shims for moved Core exports.
+- **Secrets:** Never commit live R2 credentials or AI API keys to fixtures, logs or docs ([`SECURITY.md`](./SECURITY.md)).
+- **Versioning & releases:** Let Changesets version `core`, `emdash`, and `astro` independently; never bump manifests by hand (`POLYSTELLA_VERSION` in `packages/astro/src/version.ts` reads the Astro manifest at load time; [#version-constant](./ARCHITECTURE.md#version-constant)). Add a Changesets entry (`pnpm changeset`) for changes affecting published packages, documented behaviour, or release-facing contributor guidance; use `pnpm changeset add --empty` only when deliberately no package release is needed.
+- **EmDash upgrades:** Whenever the `emdash` devDependency in `packages/emdash/package.json` changes, follow the block-type audit checklist in [`PACKAGE_ARCHITECTURE.md#emdash`](./PACKAGE_ARCHITECTURE.md#emdash) (enforced by `packages/emdash/tests/translate-content.test.ts`).
+- **Cancellation & comments:** Forward `signal: AbortSignal` and call `signal?.throwIfAborted()` at unbounded hot-path awaits ([#abortsignal](./ARCHITECTURE.md#abortsignal)). Keep inline comments tight ("why" only); long-form design belongs in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+- **No unsolicited publishing:** Do not commit, push, publish, open a PR, change remote settings or delete user work without explicit permission.
 
-### Always
+## Fast checks & completion contract
 
-- Run `pnpm verify` before pushing. Every check must stay green.
-- Add a Changesets entry for every change that affects the published
-  package, its documented behaviour, or release-facing contributor
-  guidance. Use `pnpm changeset` for release notes; use
-  `pnpm changeset add --empty` only when the change deliberately does
-  not require a package release (for example, docs-site-only or CI-only
-  maintenance).
-- When the tested EmDash version changes (the `emdash` devDependency in
-  `packages/emdash/package.json`), re-check `EMDASH_BLOCK_FIELDS` and
-  `EMDASH_UNTRANSLATED_BLOCK_TYPES` in
-  `packages/emdash/src/server/translate-content.ts` against EmDash's
-  `src/content/converters` and `src/components` for new or changed block
-  types. A test in `packages/emdash/tests/translate-content.test.ts` fails
-  until you update the version it was checked against.
-- Let Changesets version core, EmDash, and Astro independently; do not
-  manually bump individual manifests. `POLYSTELLA_VERSION` in
-  `packages/astro/src/version.ts` reads the Astro manifest at module-load time
-  and flows to `packages/astro/dist/version.js` after `pnpm build`.
-  [→ #version-constant](./ARCHITECTURE.md#version-constant)
-- Mirror filesystem path semantics across OS: forward slashes for R2
-  keys, `path.sep` for local I/O.
-- Forward `signal: AbortSignal` when adding a new async function on
-  the hot path; `signal?.throwIfAborted()` at await boundaries that
-  could otherwise run indefinitely. [→ #abortsignal](./ARCHITECTURE.md#abortsignal)
-
-### Ask first
-
-- Adding a new runtime dependency.
-- Adding a new adapter (introduces a new file extension).
-- Widening the permanent-provider-error set (HTTP status → `PermanentProviderError`).
-
-### Never
-
-- Re-introduce long-form design comments that were removed; they
-  live in [`ARCHITECTURE.md`](./ARCHITECTURE.md) now. In-code
-  comments stay tight ("why" only).
-- Commit R2 credentials or live API keys to fixtures.
-- Widen the AI-translation marker contract without bumping the cache
-  key formula. Cache hits return the marker verbatim, so an existing
-  cache must remain interpretable.
-- Use `any`. Use `unknown` and narrow with type guards.
-- Use `!` non-null assertions outside test code.
-
----
-
-## Footguns by severity
-
-Tiered so you can scan the ones that matter for your change.
-
-### Will break production data or correctness
-
-- **Cache-key formula stability** ([#cache-key](./ARCHITECTURE.md#cache-key)). Any change is a cache-wide invalidation; coordinate via changelog.
-- **Apply-before-PUT** ([#cache-write-order](./ARCHITECTURE.md#cache-write-order)). The marker MUST be woven inside `apply`. Doing it after the PUT lets cache hits return marker-less bytes.
-- **Bridge timing** ([#hook-timing](./ARCHITECTURE.md#hook-timing)). Moving translation to `build:start` makes sibling collections see empty staging dirs at content-sync time.
-- **Workers AI default `maxTokens` is too low** ([#translator-contract](./ARCHITECTURE.md#translator-contract)). Default in our schema is `8192`. Lowering it truncates multi-segment translations into invalid JSON.
-- **`{{token}}` validation runs outside `translateBatch`** ([#ui-strings](./ARCHITECTURE.md#ui-strings)). The orchestrator's retry wrapper sets `maxRetries: 0` on `translateBatch` so the retry loop is single-layer. Don't add a second retry layer.
-
-### Will produce confusing failures
-
-- **Override files at `i18n/overrides/{locale}/<path>`** win over AI output verbatim. They run through the URL rewriter (idempotent) but are NOT written to R2. Cache key changes don't affect overrides.
-- **MDX vs MD** — `.mdx` uses MDX syntax rules (imports/exports, JSX, expressions); `.md` stays plain Markdown. Route by extension; never apply MDX rules to `.md`.
-- **Drift check fails on empty placeholders** ([#ui-strings](./ARCHITECTURE.md#ui-strings)). `pnpm i18n:sync` alone leaves the tree non-shippable until `pnpm i18n:translate` (or a hand-edit) fills the placeholders. Intentionally-blank labels are supported via matching `""` in the source dict.
-- **UI-string sync writer is layout-aware** ([#ui-strings](./ARCHITECTURE.md#ui-strings)). Running `prettier --write` on a synced file collapses the blank-line section breaks. The pre-commit hook only runs `prettier --check`, so it doesn't trip — but a manual `pnpm format` will churn diffs.
-- **`translate-ui` pre-scans, then runs queued locales in parallel** ([#ui-strings](./ARCHITECTURE.md#ui-strings)). Complete locale JSONs are skipped before provider setup. Queued locales are capped at 3 concurrent workers; each locale is internally split into small sequential request batches. Workers MUST catch every error internally and record it on the per-locale outcome — never re-throw. Re-throwing kills the rest of the run.
-- **`adapter.parse` is called once per source per live run** ([#dry-run-vs-live](./ARCHITECTURE.md#dry-run-vs-live)). Adapter `parse` should still be idempotent — calling it twice during debugging or in tests must not produce different output.
-
-### Performance tuning, not correctness
-
-- **R2 bulk pre-list** ([#bulk-prelist](./ARCHITECTURE.md#bulk-prelist)). Disable via `r2.bulkListOnStart: false` for caches with >10k keys per locale.
-- **Vitest `singleThread: true`** is faster than multi-worker at current scale (~1.5s vs ~1.6s; per-worker startup dominates). Revisit when the suite outgrows the overhead.
-- **Heartbeat `setInterval` is `unref()`'d** ([#heartbeat](./ARCHITECTURE.md#heartbeat)) so a stalled pool doesn't block process exit. Don't remove the unref.
-
----
-
-## Verification
-
-Before pushing, `pnpm verify` must pass. It runs the same root scripts
-CI runs, in order: Prettier, `pnpm lint` and `pnpm check:context`
-(`llms-full.txt` matches its sources; never writes), then one full
-build, every test suite, `pnpm typecheck:packages`,
-`pnpm lint:types:prebuilt` and `pnpm check:packages --skip-build`. It
-fails if a tracked or untracked file that Git sees changes during a
-step; ignored outputs such as `dist/` are not checked. Network checks (`pnpm audit:prod`), changeset
-validation, `pnpm check:baseline` and the docs site build stay in their own CI and
-release jobs.
-
-While iterating on one package, `pnpm verify core|emdash|astro|constellation`
-runs Prettier, Oxlint, the context check, that package's build
-prerequisites, its tests and its typecheck. It skips the workerd,
-boundary, type-aware lint and packed-consumer checks, so run the full
-`pnpm verify` before pushing.
-
-Also, for specific changes:
-
-- For changes to the translation pipeline, run end-to-end against a
-  real consumer's fixtures: `polystella translate --dry-run` walks
-  the full pipeline without hitting AI/R2.
-- For changes to UI-string sync / translate: `polystella check-ui`
-  (read-only), `polystella sync-ui --check` (read-only),
-  `polystella translate-ui --sync-only` (offline, mutates JSONs).
-
----
-
-## Resources
-
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design and rationale.
-- [`README.md`](./README.md) — user-facing introduction.
-- [`skills/polystella-contributor/SKILL.md`](./skills/polystella-contributor/SKILL.md) — recipes for contributor tasks.
-- [`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md) — for agents in downstream consumer repos.
-- [`llms.txt`](./llms.txt) — index for retrieval-time discovery.
+- **Fast package loop:** `pnpm verify core|emdash|astro|constellation` (Prettier, Oxlint, `pnpm check:context`, build prerequisites, package tests, typecheck; skips workerd, boundaries, typed lint and packed consumer).
+- **Pre-push gate:** `pnpm verify` (Prettier, `pnpm lint`, `pnpm check:context`, one full `pnpm build` across all four packages, Node/workerd/boundary tests, `pnpm typecheck:packages` across all four packages, `pnpm lint:types:prebuilt`, and `pnpm check:packages --skip-build` across all four packages — three public + private Constellation; fails if any Git-visible file mutates). See [`CONTRIBUTING.md#commands`](./CONTRIBUTING.md#commands).
+- **Docs checks** (when docs, config options, or public `exports` change): `pnpm --filter polystella-docs build`, `check-exports`, and `check-examples`. Network/release checks (`pnpm audit:prod`, changeset validation, `pnpm check:baseline`) run in dedicated CI jobs.
+- **Dry-run & CLI checks** (use fixtures/fakes, never live AI or R2 writes): in a consumer repo, `polystella translate --dry-run` skips provider calls and R2 writes and prints summary counts (configured remote glossaries still load); add `LOG_LEVEL=debug` (e.g. `LOG_LEVEL=debug polystella translate --dry-run --file '<path>'`) to parse sources and print planned R2 keys. In this repo's local fixture: `LOG_LEVEL=debug pnpm playground:mdx-jsx:translate:dry-run`. Offline UI catalog checks: `polystella check-ui` (read-only), `polystella sync-ui --check` (read-only), `polystella translate-ui --sync-only` (mutates JSONs).
+- **Handoff contract:** Keep changes in the lowest owning package with `exports` parity; update affected docs and run `pnpm build:llms` when any `llms-full.txt` source changes; add the appropriate changeset; format and run `pnpm verify` (plus docs checks when relevant); run independent review (and focused tests for non-trivial logic); report changed files, compatibility, checks run or skipped, and remaining risk.
 
 <!-- END AGENTS.md -->
 
@@ -383,10 +229,14 @@ deployment validation, plugin declarations, storage policy, routes, and native
 admin UI. Git-owned catalog normalization, formatting, lookup, and translation
 remain in core; EmDash layers server overrides on the normalized dictionaries.
 
-Start at [`packages/emdash/src/index.ts`](./packages/emdash/src/index.ts). The
-route boundary lives in
-[`packages/emdash/src/server/routes/routes.ts`](./packages/emdash/src/server/routes/routes.ts),
-the native UI in [`packages/emdash/src/admin.tsx`](./packages/emdash/src/admin.tsx),
+Start at [`packages/emdash/src/index.ts`](./packages/emdash/src/index.ts). Route
+registration lives in
+[`packages/emdash/src/server/routes/routes.ts`](./packages/emdash/src/server/routes/routes.ts)
+and composes feature route modules under
+[`packages/emdash/src/server/routes/`](./packages/emdash/src/server/routes/)
+(`batch-jobs.ts`, `batch-results.ts`, `catalog.ts`, `settings.ts`, `agent.ts`,
+`translate-entry.ts`). The native UI lives in
+[`packages/emdash/src/admin.tsx`](./packages/emdash/src/admin.tsx),
 the catalog override model in
 [`packages/emdash/src/catalog.ts`](./packages/emdash/src/catalog.ts), and the
 companion Astro integration in
@@ -396,6 +246,13 @@ and the Astro runtime under
 [`packages/emdash/src/runtime/`](./packages/emdash/src/runtime/). EmDash depends
 on core's providers for Workers AI and core's CLI for the catalog commands
 exposed by its binary.
+
+When the tested `emdash` devDependency in `packages/emdash/package.json`
+changes, re-check `EMDASH_BLOCK_FIELDS` and `EMDASH_UNTRANSLATED_BLOCK_TYPES` in
+`packages/emdash/src/server/translate-content.ts` against EmDash's
+`src/content/converters` and `src/components` for new or changed block types. A
+test in `packages/emdash/tests/translate-content.test.ts` fails until you update
+the version it was checked against.
 
 ### Astro
 
@@ -487,16 +344,15 @@ before `build:start`. See [`ARCHITECTURE.md#hook-timing`](./ARCHITECTURE.md#hook
 
 ## Where Changes Belong
 
-| Change                                                                | Package / subpath     |
-| :-------------------------------------------------------------------- | :-------------------- |
-| Change prompts, batching, retry behavior, or translator contracts     | Core root             |
-| Parse or reconstruct a portable content format                        | Core `/adapters`      |
-| Add or change an external AI transport                                | Core `/providers`     |
-| Add or change a shared catalog CLI command                            | Core `/cli`           |
-| Change Astro options, files, R2, routing, middleware, content, or CLI | Astro                 |
-| Change EmDash options, storage, routes, or native admin UI            | EmDash                |
-| Change central glossary management, releases, or the bundle it serves | Constellation         |
-| Mirror a canonical Astro export under the old package name            | Compatibility package |
+| Change                                                                | Package / subpath |
+| :-------------------------------------------------------------------- | :---------------- |
+| Change prompts, batching, retry behavior, or translator contracts     | Core root         |
+| Parse or reconstruct a portable content format                        | Core `/adapters`  |
+| Add or change an external AI transport                                | Core `/providers` |
+| Add or change a shared catalog CLI command                            | Core `/cli`       |
+| Change Astro options, files, R2, routing, middleware, content, or CLI | Astro             |
+| Change EmDash options, storage, routes, or native admin UI            | EmDash            |
+| Change central glossary management, releases, or the bundle it serves | Constellation     |
 
 If a change requires Node, Astro, filesystem, or R2 APIs, it does not belong in
 the core root, `/adapters`, or `/providers`. If a provider implementation starts
@@ -509,15 +365,15 @@ The boundaries are executable, not only documented:
 
 | Contract                                                                                      | Enforcement                                                                                                                 |
 | :-------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
-| Package dependency graph, exports, tarball contents, CLIs, and compatibility parity           | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
+| Package dependency graph, exports, tarball contents, and shared CLI host parity               | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
 | Core's and Constellation's portable entrypoints avoid Node and host imports                   | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
 | Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat` | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
 | End-to-end extraction behavior remains stable                                                 | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
 | Public export documentation matches manifests                                                 | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
-| All packages version together                                                                 | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
+| Public packages version independently (Constellation is private)                              | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
 
 The root [`package.json`](./package.json) builds in dependency order: core,
-canonical Astro, then compatibility forwarding.
+EmDash, Astro, then Constellation.
 
 ## Contributor Checklist
 
@@ -529,8 +385,8 @@ Before opening a package-affecting change:
    public API source of truth.
 3. Add or update the smallest boundary or behavior test that protects the
    contract.
-4. Add a Changesets entry and run `pnpm test`, `pnpm typecheck`, and
-   `pnpm check:packages`.
+4. Add a Changesets entry, regenerate `llms-full.txt` (`pnpm build:llms`) if
+   agent docs changed, and run `pnpm verify`.
 
 ## Deeper Design References
 
@@ -560,11 +416,15 @@ System-level design, hard invariants, domain glossary, and per-subsystem
 reference. In-code comments stay tight ("why" only); this file is the
 canonical home for the longer-form context.
 
-For task recipes ("I want to add an adapter / a provider / a CLI
-subcommand"), see [`AGENTS.md`](./AGENTS.md). For consumer-side wiring,
-see [`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md).
-For the post-migration package graph and file map, see
-[`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md).
+For orientation, package ownership, and rules, see [`AGENTS.md`](./AGENTS.md).
+For step-by-step contributor recipes ("add an adapter / a provider / a CLI
+subcommand"), see
+[`skills/polystella-contributor/SKILL.md`](./skills/polystella-contributor/SKILL.md).
+For consumer-side wiring, see
+[`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md).
+For the package graph and file map, see
+[`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md). For security design and
+policy ownership, see [`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md).
 
 All cross-references in this doc and in `AGENTS.md` use **stable slug
 anchors** (e.g. `#cache-key`), not section numbers. Inserting a new
@@ -668,6 +528,14 @@ Two entry points share `runTranslationPass` in `packages/astro/src/translation/r
   companion Astro runtime for catalog overrides.
 - `@cloudflare/polystella-astro` owns Astro hooks, filesystem and R2 access,
   cache/marker/URL policy, routing, runtime APIs, catalog loading, and its CLI.
+- `@cloudflare/polystella-constellation` (private) is a standalone central
+  glossary manager with no dependency on the other packages: portable model,
+  merge, releases, and HTTP API (`src/`, `src/server/`, `src/cloudflare.ts`),
+  Node-only adapters and CLI (`src/node/`), and a prebuilt web UI (`ui/`).
+
+Hosts own policy; Core implements what a host configures. See
+[`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md) for the
+security ownership boundaries and linked tests.
 
 Core's root, catalog, adapters, and providers entrypoints depend only on
 standard Web APIs at runtime. They execute in Workers without
@@ -864,12 +732,12 @@ invalidation. Treat its stability as part of the public contract.
 
 Three logical writers, distinguished by env-var signals:
 
-| Mode             | Detection                                 | `r2.prefix`                         | `r2.readFallbackPrefixes` | `r2.readOnly` | Behaviour                                                                                                                                    |
-| :--------------- | :---------------------------------------- | :---------------------------------- | :------------------------ | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local build      | neither env var set                       | `i18n/`                             | _(none)_                  | `true`        | Reads main's cache; on miss, translates locally and stages without writing to R2. A developer's machine can never overwrite production data. |
-| CI build (main)  | `WORKERS_CI_BRANCH=main`                  | `i18n/`                             | _(none)_                  | `false`       | Production cache; the sole writer of `i18n/`.                                                                                                |
-| CI build (other) | `WORKERS_CI_BRANCH=<other>`               | `previews/<sanitized-branch>/i18n/` | `["i18n/"]`               | `false`       | Preview cache; reads main's translations on miss, only writes its own variants under `previews/`.                                            |
-| Explicit CLI     | `POLYSTELLA_CLI=1` + branch-from-anywhere | as above (per resolved branch)      | as above                  | `false`       | `pnpm translate` writes to R2 per the branch's prefix. Branch resolution: `--branch` flag → `WORKERS_CI_BRANCH` env → `git rev-parse HEAD`.  |
+| Mode             | Detection                                 | `r2.prefix`                         | `r2.readFallbackPrefixes` | `r2.readOnly` | Behaviour                                                                                                                                                                                               |
+| :--------------- | :---------------------------------------- | :---------------------------------- | :------------------------ | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Local build      | neither env var set                       | `i18n/`                             | _(none)_                  | `true`        | Reads main's cache; on miss, translates locally and stages without writing to R2. A developer's machine can never overwrite production data.                                                            |
+| CI build (main)  | `WORKERS_CI_BRANCH=main`                  | `i18n/`                             | _(none)_                  | `false`       | Production cache; the sole writer of `i18n/`.                                                                                                                                                           |
+| CI build (other) | `WORKERS_CI_BRANCH=<other>`               | `previews/<sanitized-branch>/i18n/` | `["i18n/"]`               | `false`       | Preview cache; reads main's translations on miss, only writes its own variants under `previews/`.                                                                                                       |
+| Explicit CLI     | `POLYSTELLA_CLI=1` + branch-from-anywhere | as above (per resolved branch)      | as above                  | `false`       | `polystella translate` (often wrapped as `pnpm translate` in consumer repos) writes to R2 per the branch's prefix. Branch resolution: `--branch` flag → `WORKERS_CI_BRANCH` env → `git rev-parse HEAD`. |
 
 `readFallbackPrefixes` is the read-only consult list for cache misses
 against the primary `prefix`. First hit wins; bytes are returned
@@ -963,7 +831,10 @@ it:
 Any AI-translation marker (e.g. `aiTranslated: true` baked into
 frontmatter) is the caller's responsibility — it must be woven into
 `apply` **before** the PUT so later cache hits return the marker
-verbatim and timestamps stay truthful. This is **Invariant 3**.
+verbatim and timestamps stay truthful. This is **Invariant 3**. Never widen
+the AI-translation marker contract without also bumping the cache key
+formula ([#cache-key](#cache-key)), because cache hits return the cached
+bytes verbatim and existing caches must remain interpretable.
 
 `readOnly: true` skips the PUT but still returns the translated bytes:
 the translator was already paid for; `readOnly` governs cache writes,
@@ -1036,6 +907,10 @@ declared translatable paths.
 registrations for the same extension. Tests that need a clean slate
 call `resetRegistry()` before registering.
 
+**MDX vs MD routing.** `.mdx` uses MDX syntax rules (imports/exports, JSX,
+expressions); `.md` stays plain Markdown. Route strictly by file extension
+and never apply MDX rules to `.md`.
+
 ---
 
 ## Translator contract
@@ -1085,6 +960,10 @@ Permanent vs retriable (**Invariant 8**):
 string `spec` directly or `spec[locale] ?? spec.default`. The result
 folds into the cache key — switching models for a locale invalidates
 that locale only.
+
+**Workers AI `maxTokens` default.** Workers AI's own default output limit is
+too low for multi-segment JSON responses. Our schema defaults `maxTokens` to
+`8192`; lowering it truncates multi-segment translations into invalid JSON.
 
 ---
 
@@ -1310,7 +1189,9 @@ parses the source file's text (not just its JSON) to recover top-level
 key order AND which keys start a new "section" (blank line
 immediately before). The output then mirrors that layout for every
 locale. Without this, every sync run would churn diffs by reordering
-keys alphabetically.
+keys alphabetically. Note that running `prettier --write` on a synced
+file collapses those blank-line section breaks; keep pre-commit hooks on
+`prettier --check`.
 
 **Ignored keys.** `catalog.ignoreKeys` in `polystella.config.mjs` lists
 regex strings, each compiled as `^(?:pattern)$` against the dotted key
@@ -1950,7 +1831,7 @@ polystella translate                          # translate for current git branch
 polystella translate --branch main            # target main's R2 prefix explicitly
 polystella translate --locale pt-BR           # one locale only
 polystella translate --file 'foo.md'          # one file
-polystella translate --dry-run                # plan only, no provider/R2 calls
+polystella translate --dry-run                # plan summary (skip provider calls and R2 writes); add LOG_LEVEL=debug to print planned R2 keys
 polystella translate --prefix 'custom/i18n/'  # direct r2.prefix override
 
 polystella check-ui                           # drift detection (offline)
@@ -1981,7 +1862,7 @@ Typical host-project package.json wrappers:
 
 When a translation is wrong:
 
-1. Run `polystella translate --dry-run --file '<source-path>'` to see the planned R2 key. Verify the key is what you expect.
+1. Run `LOG_LEVEL=debug polystella translate --dry-run --file '<source-path>'` to parse the file and print the planned R2 key (plain `--dry-run` prints summary counts rather than individual R2 keys). Verify the key is what you expect.
 2. Inspect the staged file at `<root>/.astro/i18n-staging/<locale>/<source-path>`. Did the AI output land there? Is the marker (`aiTranslated: true`) in the frontmatter?
 3. Check the build report (`dist/i18n-r2-report.json`) — was it a hit, miss, override, or error?
 4. If a glossary entry should have applied: open the configured `glossary` source for that locale (for example `i18n/glossary/<locale>.yaml`, or the bundle's `locales.<locale>`) and confirm the term is listed. `polystella translate --dry-run` logs which source each locale loaded from.
@@ -2029,8 +1910,10 @@ STOP and load `polystella-consumer` instead.
 
 Read first:
 
-- [`AGENTS.md`](../../AGENTS.md) — orientation, invariants, boundaries.
+- [`AGENTS.md`](../../AGENTS.md) — ownership map, invariants, boundaries, checks.
+- [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md) — package graph, subpaths, boundary enforcement.
 - [`ARCHITECTURE.md`](../../ARCHITECTURE.md) — subsystem reference.
+- [`.oss-scanner/threat_model.md`](../../.oss-scanner/threat_model.md) — security design and policy ownership.
 
 Then come back here for step-by-step task recipes.
 
@@ -2075,8 +1958,8 @@ for low-level imports that moved out of the Astro package.
 1. Implement the portable adapter at `packages/core/src/adapters/<name>.ts`:
 
    ```ts
-   import type { Segment } from "@cloudflare/polystella-core";
-   import type { FileAdapter, AdapterExtractOptions, AdapterApplyOptions } from "../adapter.js";
+   import type { Segment } from "../segment.js";
+   import type { FileAdapter, AdapterExtractOptions, AdapterApplyOptions } from "./adapter.js";
 
    export const myFormatAdapter: FileAdapter<MyParsedShape> = {
      extensions: [".myext"],
@@ -2129,8 +2012,9 @@ for low-level imports that moved out of the Astro package.
 5. Verify:
 
    ```sh
-   pnpm test
-   pnpm typecheck
+   pnpm verify core
+   pnpm verify astro
+   pnpm verify   # before pushing
    ```
 
 6. Update the package README and any per-format docs.
@@ -2147,7 +2031,7 @@ for low-level imports that moved out of the Astro package.
 
 **Steps:**
 
-1. Create `packages/core/src/cli/<name>.ts` for a shared catalog command. Keep an Astro-only command under `packages/astro/src/cli/`:
+1. Create `packages/core/src/cli/<name>.ts` for a shared catalog command. Use [`check-ui.ts`](../../packages/core/src/cli/check-ui.ts) as the reference: expose usage, a parser that rejects unknown flags and missing values, and an async handler returning an exit code. Keep required dependencies compatible with `CatalogCommandDependencies` (`cwd`, `log`, `warn`, `err`, optional `signal`). Keep Astro-only handlers under `packages/astro/src/cli/`.
 
    ```ts
    export interface MySubcommandArgs {
@@ -2181,8 +2065,10 @@ for low-level imports that moved out of the Astro package.
    export interface MySubcommandDeps {
      cwd: string;
      log: (msg: string) => void;
+     warn: (msg: string) => void;
      err: (msg: string) => void;
-     // Add fakeable I/O / clock / etc. for tests.
+     signal?: AbortSignal | undefined;
+     // Add optional fakeable I/O / clock / etc. for tests while staying compatible with CatalogCommandDependencies.
    }
 
    export async function runMySubcommand(args: MySubcommandArgs, deps: MySubcommandDeps): Promise<number> {
@@ -2190,24 +2076,25 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-2. Register a shared catalog command once, in the `CATALOG_COMMANDS` table in `packages/core/src/cli/run-command.ts` (name, summary, lazy handler loader). Both host CLIs take the guard, help block (`CATALOG_CLI_USAGE`) and dispatch from it; do not edit their lists. For an Astro-only command, wire `packages/astro/src/cli.ts`:
+2. Register a shared catalog command once, in the `CATALOG_COMMANDS` table in `packages/core/src/cli/run-command.ts` (name, summary, lazy handler loader). Both host CLIs (`packages/astro/src/cli.ts` and `packages/emdash/src/cli.ts`) take the guard, help block (`CATALOG_CLI_USAGE`), and dispatch from it; do not edit their command lists. By convention, existing shared catalog commands are also re-exported from `packages/core/src/cli/index.ts` and exposed as `./cli/<name>` in `packages/core/package.json` — if you add a subpath export, also update `scripts/check-packages.mjs` and `docs/src/content/docs/reference/exports.md`.
+
+   For an Astro-only command, wire `packages/astro/src/cli.ts`:
    - Add to the `Subcommand` union type.
-   - Add the literal to `parseSubcommand`'s `if (first === "translate" || ...)` check.
+   - Add the literal to `parseSubcommand`'s `if (first === "translate" || first === "audit-mdx" || isCatalogCommand(first))` check.
    - Add a case to `main()`'s switch statement.
    - Update `TOP_LEVEL_USAGE` to mention the new verb.
 
 3. Add tests:
-   - `packages/core/tests/cli/<name>.test.ts` for a shared parser + handler, or `packages/astro/tests/cli/<name>.test.ts` for an Astro-only command.
-   - Extend `packages/astro/tests/cli.test.ts` if the top-level dispatch needs new coverage (it usually does — add at least one "dispatches `my-subcommand` to the right handler" case).
+   - `packages/core/tests/cli/<name>.test.ts` and `packages/core/tests/cli/run-command.test.ts` for a shared command, plus add the verb to `CATALOG_COMMANDS` in `scripts/check-cli-hosts.mjs` (packed CLI parity across Astro and EmDash).
+   - `packages/astro/tests/cli/<name>.test.ts` and `packages/astro/tests/cli.test.ts` for an Astro-only command, plus `packages/astro/tests/docs.test.ts` (`parseSubcommand` documented subcommands).
 
 4. If consumers typically wrap the subcommand in a `pnpm` script (e.g. `pnpm i18n:sync`), document the pattern in the docs site's CLI section. Don't add the wrapper to this package — consumer projects own their own scripts.
 
 5. Verify:
 
    ```sh
-   pnpm test
-   pnpm typecheck
-   pnpm build
+   pnpm verify core   # or `pnpm verify astro` for Astro-only
+   pnpm verify        # runs check:packages including check-cli-hosts.mjs
    node packages/astro/dist/cli.js my-subcommand --help    # Astro host
    node packages/emdash/dist/cli.js my-subcommand --help   # shared catalog command
    ```
@@ -2265,7 +2152,7 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-3. Export the factory from `packages/core/src/providers/index.ts`, then map the validated config in Astro's `createTranslator`:
+3. Export the factory from `packages/core/src/providers/index.ts`, then map the validated config in Astro's `createTranslator` (`packages/astro/src/translation/provider.ts`) and, if `translate-ui` should support it, in `packages/core/src/cli/config.ts` and `packages/core/src/cli/provider.ts`:
 
    ```ts
    if (provider.kind === "new-provider") {
@@ -2273,6 +2160,7 @@ for low-level imports that moved out of the Astro package.
        apiKey: provider.apiKey,
        modelId: resolveModelId(provider.model, locale),
        maxTokens: provider.maxTokens,
+       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
      });
    }
    ```
@@ -2307,21 +2195,20 @@ for low-level imports that moved out of the Astro package.
    hash = sha256(body + selectedFrontmatterValues + glossaryHash + modelId + optionalExtractionPolicyHash)
    ```
 
-2. **Stop.** Coordinate with the owner before merging. This is **Invariant 1** in `AGENTS.md`. The change needs to be in a major version bump and called out in CHANGELOG.
+2. **Stop.** Coordinate with the owner before merging. This is **Invariant 1** in `AGENTS.md`. The change needs a Changesets breaking-change bump (major, or minor pre-1.0).
 
 3. If you're confident this is the right change:
    - Edit `packages/astro/src/storage/hash.ts` (the `computeSourceHash` function).
    - Update the formula description in `ARCHITECTURE.md#cache-key`.
    - Update `AGENTS.md` Invariant #1.
    - Update the hash test pin in `packages/astro/tests/storage/hash.test.ts` — it pins a literal hash to catch accidental formula drift. Compute the new literal and replace it.
-   - Add a CHANGELOG entry under a "Breaking changes" heading.
-   - Bump the major version (or 0.x minor pre-1.0).
+   - Add a Changesets entry (`pnpm changeset`) calling out the cache-wide invalidation as a breaking change (major bump, or minor pre-1.0); do not manually edit package manifests or `CHANGELOG.md`.
 
 4. Verify:
 
    ```sh
-   pnpm test
-   pnpm typecheck
+   pnpm verify astro
+   pnpm verify   # before pushing
    ```
 
    The pinned-hash test will catch drift if you missed the test update.
@@ -2340,13 +2227,17 @@ for low-level imports that moved out of the Astro package.
 
 2. **Inspect what the cache layer planned:**
 
+   Plain `--dry-run` skips provider calls, R2 writes, and source parsing, printing summary counts rather than individual R2 keys (configured remote glossaries still load). Set `LOG_LEVEL=debug` to parse sources and print each planned R2 key (`would check cache for <r2Key>`):
+
    ```sh
-   polystella translate --dry-run --file 'path/to/source.md'
-   # or in a consumer repo:
-   pnpm translate --dry-run --file 'path/to/source.md'
+   # In this repo (against the MDX/JSX playground fixture):
+   LOG_LEVEL=debug pnpm playground:mdx-jsx:translate:dry-run
+
+   # In a downstream Astro consumer repo:
+   LOG_LEVEL=debug polystella translate --dry-run --file 'path/to/source.md'
    ```
 
-   Output includes the planned R2 key. If the key is wrong, the bug is in `computeSourceHash` or `buildR2Key`.
+   If the printed key is wrong, check both the key construction (`computeSourceHash` / `buildR2Key`) and the hash inputs feeding it (source bytes, selected frontmatter/translatable keys, loaded glossary hash, resolved `modelId`, parser/MDX extraction policy, and `r2.prefix`).
 
 3. **Inspect the staged output:**
 
@@ -2358,13 +2249,15 @@ for low-level imports that moved out of the Astro package.
 
 4. **Inspect the build report:**
 
+   `astro build` writes `dist/i18n-r2-report.json`; standalone `polystella translate` defaults to `./i18n-r2-report.json` (override with `--report <path>`):
+
    ```sh
    cat dist/i18n-r2-report.json | jq '.entries[] | select(.sourcePath == "<path>")'
    ```
 
    Outcome will be `hit`, `miss`, `override`, `error`, or `localSkipped`. Read the corresponding code path in `packages/astro/src/storage/cache.ts` or `packages/astro/src/source/overrides.ts`.
 
-5. **Crank up verbosity:**
+5. **Crank up verbosity on a live run:**
 
    ```sh
    LOG_LEVEL=debug polystella translate --file 'path/to/source.md'
@@ -2443,7 +2336,7 @@ for low-level imports that moved out of the Astro package.
 **Key contracts:**
 
 - **Three drift failure modes** — missing keys, extra keys, **empty-placeholder values** (a non-default locale has `""` where the source has a non-empty string). The build's `astro:config:setup` drift check and the `check-ui` CLI use the SAME predicate. If you add a fourth failure mode, update both.
-- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs.
+- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs. Running `prettier --write` on a synced file collapses those blank-line breaks; keep pre-commit hooks on `prettier --check`.
 - **`{{token}}` validator runs OUTSIDE `translateBatch`** — the orchestrator's retry wrapper sets `maxRetries: 0` on `translateBatch`. Don't add a second retry layer.
 - **Queued locales catch errors internally** — `translate-ui` pre-scans locale JSONs, skips complete catalogs before provider setup, then runs queued locales in parallel via `runWithConcurrency` with a hard cap of 3. Each locale is split into small sequential request batches. Workers MUST catch every error and record it on the per-locale outcome — never re-throw. Re-throwing kills the whole run.
 - **Catalog-only middleware scope** — `polystella/catalog/middleware` binds `Astro.locals.t` and `Astro.locals.lhref` only. Do not add localized collection APIs to that surface.
@@ -2533,18 +2426,19 @@ if (typeof data !== "object" || data === null) throw new Error(`unexpected: ${x}
 
 <a id="testing"></a>
 
-- Astro tests live under `packages/astro/tests/<src-dir>/<basename>.test.ts`. Top-level exceptions: `packages/astro/tests/cli.test.ts` (top-level dispatch + translate-subcommand parsing), `packages/astro/tests/cli/` (per-subcommand handlers), `packages/astro/tests/smoke.test.ts` (end-to-end integration smoke).
+- Package tests live under `packages/{core,astro,emdash,constellation}/tests/`, plus cross-package boundary and Workerd suites under `tests/`. Astro tests mirror `packages/astro/src/` with top-level exceptions: `packages/astro/tests/cli.test.ts` (top-level dispatch + translate-subcommand parsing), `packages/astro/tests/cli/` (per-subcommand handlers), `packages/astro/tests/smoke.test.ts` (end-to-end integration smoke), and `packages/astro/tests/docs.test.ts` (doc-claim invariants).
 - Astro Vitest config is `packages/astro/vitest.config.ts`. `singleThread: true` — faster than multi-worker at this scale.
 - Fakeable boundaries: each subsystem accepts a `deps`-shaped object so tests can inject stubs. The CLI's `runCheckUi(args, deps)` shape is the canonical example.
 - For tests that need a clean adapter registry: call `resetRegistry()` before re-registering.
 - For tests that exercise R2: follow the inline in-memory client in `packages/astro/tests/storage/cache.test.ts`.
 - For tests that exercise the translator: pass `translatorOverrides` to `runTranslationPass` with a fake `Translator`.
 - For smoke tests: drive `polystella(options)` with stubbed Astro context against a real temp project. `packages/astro/tests/smoke.test.ts` is the template.
-- For the doc-claims test (`packages/astro/tests/docs.test.ts`): pins file paths and command names referenced in `AGENTS.md` / `ARCHITECTURE.md`. If you move a file or rename a subcommand, update both the docs AND this test.
+- For the doc-claims test (`packages/astro/tests/docs.test.ts`): pins file paths, links, anchors, and command names referenced in `AGENTS.md` / `ARCHITECTURE.md`. If you move a file or rename a subcommand, update both the docs AND this test.
 
-Verify before pushing:
+Iterate on one package, then verify everything before pushing:
 
 ```sh
+pnpm verify core   # or emdash | astro | constellation
 pnpm verify
 ```
 

@@ -4,11 +4,15 @@ System-level design, hard invariants, domain glossary, and per-subsystem
 reference. In-code comments stay tight ("why" only); this file is the
 canonical home for the longer-form context.
 
-For task recipes ("I want to add an adapter / a provider / a CLI
-subcommand"), see [`AGENTS.md`](./AGENTS.md). For consumer-side wiring,
-see [`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md).
-For the post-migration package graph and file map, see
-[`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md).
+For orientation, package ownership, and rules, see [`AGENTS.md`](./AGENTS.md).
+For step-by-step contributor recipes ("add an adapter / a provider / a CLI
+subcommand"), see
+[`skills/polystella-contributor/SKILL.md`](./skills/polystella-contributor/SKILL.md).
+For consumer-side wiring, see
+[`skills/polystella-consumer/SKILL.md`](./skills/polystella-consumer/SKILL.md).
+For the package graph and file map, see
+[`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md). For security design and
+policy ownership, see [`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md).
 
 All cross-references in this doc and in `AGENTS.md` use **stable slug
 anchors** (e.g. `#cache-key`), not section numbers. Inserting a new
@@ -112,6 +116,14 @@ Two entry points share `runTranslationPass` in `packages/astro/src/translation/r
   companion Astro runtime for catalog overrides.
 - `@cloudflare/polystella-astro` owns Astro hooks, filesystem and R2 access,
   cache/marker/URL policy, routing, runtime APIs, catalog loading, and its CLI.
+- `@cloudflare/polystella-constellation` (private) is a standalone central
+  glossary manager with no dependency on the other packages: portable model,
+  merge, releases, and HTTP API (`src/`, `src/server/`, `src/cloudflare.ts`),
+  Node-only adapters and CLI (`src/node/`), and a prebuilt web UI (`ui/`).
+
+Hosts own policy; Core implements what a host configures. See
+[`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md) for the
+security ownership boundaries and linked tests.
 
 Core's root, catalog, adapters, and providers entrypoints depend only on
 standard Web APIs at runtime. They execute in Workers without
@@ -308,12 +320,12 @@ invalidation. Treat its stability as part of the public contract.
 
 Three logical writers, distinguished by env-var signals:
 
-| Mode             | Detection                                 | `r2.prefix`                         | `r2.readFallbackPrefixes` | `r2.readOnly` | Behaviour                                                                                                                                    |
-| :--------------- | :---------------------------------------- | :---------------------------------- | :------------------------ | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local build      | neither env var set                       | `i18n/`                             | _(none)_                  | `true`        | Reads main's cache; on miss, translates locally and stages without writing to R2. A developer's machine can never overwrite production data. |
-| CI build (main)  | `WORKERS_CI_BRANCH=main`                  | `i18n/`                             | _(none)_                  | `false`       | Production cache; the sole writer of `i18n/`.                                                                                                |
-| CI build (other) | `WORKERS_CI_BRANCH=<other>`               | `previews/<sanitized-branch>/i18n/` | `["i18n/"]`               | `false`       | Preview cache; reads main's translations on miss, only writes its own variants under `previews/`.                                            |
-| Explicit CLI     | `POLYSTELLA_CLI=1` + branch-from-anywhere | as above (per resolved branch)      | as above                  | `false`       | `pnpm translate` writes to R2 per the branch's prefix. Branch resolution: `--branch` flag → `WORKERS_CI_BRANCH` env → `git rev-parse HEAD`.  |
+| Mode             | Detection                                 | `r2.prefix`                         | `r2.readFallbackPrefixes` | `r2.readOnly` | Behaviour                                                                                                                                                                                               |
+| :--------------- | :---------------------------------------- | :---------------------------------- | :------------------------ | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Local build      | neither env var set                       | `i18n/`                             | _(none)_                  | `true`        | Reads main's cache; on miss, translates locally and stages without writing to R2. A developer's machine can never overwrite production data.                                                            |
+| CI build (main)  | `WORKERS_CI_BRANCH=main`                  | `i18n/`                             | _(none)_                  | `false`       | Production cache; the sole writer of `i18n/`.                                                                                                                                                           |
+| CI build (other) | `WORKERS_CI_BRANCH=<other>`               | `previews/<sanitized-branch>/i18n/` | `["i18n/"]`               | `false`       | Preview cache; reads main's translations on miss, only writes its own variants under `previews/`.                                                                                                       |
+| Explicit CLI     | `POLYSTELLA_CLI=1` + branch-from-anywhere | as above (per resolved branch)      | as above                  | `false`       | `polystella translate` (often wrapped as `pnpm translate` in consumer repos) writes to R2 per the branch's prefix. Branch resolution: `--branch` flag → `WORKERS_CI_BRANCH` env → `git rev-parse HEAD`. |
 
 `readFallbackPrefixes` is the read-only consult list for cache misses
 against the primary `prefix`. First hit wins; bytes are returned
@@ -407,7 +419,10 @@ it:
 Any AI-translation marker (e.g. `aiTranslated: true` baked into
 frontmatter) is the caller's responsibility — it must be woven into
 `apply` **before** the PUT so later cache hits return the marker
-verbatim and timestamps stay truthful. This is **Invariant 3**.
+verbatim and timestamps stay truthful. This is **Invariant 3**. Never widen
+the AI-translation marker contract without also bumping the cache key
+formula ([#cache-key](#cache-key)), because cache hits return the cached
+bytes verbatim and existing caches must remain interpretable.
 
 `readOnly: true` skips the PUT but still returns the translated bytes:
 the translator was already paid for; `readOnly` governs cache writes,
@@ -480,6 +495,10 @@ declared translatable paths.
 registrations for the same extension. Tests that need a clean slate
 call `resetRegistry()` before registering.
 
+**MDX vs MD routing.** `.mdx` uses MDX syntax rules (imports/exports, JSX,
+expressions); `.md` stays plain Markdown. Route strictly by file extension
+and never apply MDX rules to `.md`.
+
 ---
 
 ## Translator contract
@@ -529,6 +548,10 @@ Permanent vs retriable (**Invariant 8**):
 string `spec` directly or `spec[locale] ?? spec.default`. The result
 folds into the cache key — switching models for a locale invalidates
 that locale only.
+
+**Workers AI `maxTokens` default.** Workers AI's own default output limit is
+too low for multi-segment JSON responses. Our schema defaults `maxTokens` to
+`8192`; lowering it truncates multi-segment translations into invalid JSON.
 
 ---
 
@@ -754,7 +777,9 @@ parses the source file's text (not just its JSON) to recover top-level
 key order AND which keys start a new "section" (blank line
 immediately before). The output then mirrors that layout for every
 locale. Without this, every sync run would churn diffs by reordering
-keys alphabetically.
+keys alphabetically. Note that running `prettier --write` on a synced
+file collapses those blank-line section breaks; keep pre-commit hooks on
+`prettier --check`.
 
 **Ignored keys.** `catalog.ignoreKeys` in `polystella.config.mjs` lists
 regex strings, each compiled as `^(?:pattern)$` against the dotted key
