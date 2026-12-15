@@ -9,6 +9,7 @@ import {
   createCustomLoaderSibling,
   getRuntimeBridge,
   setRuntimeBridge,
+  summarizeOutcomes,
   type PolystellaRuntimeBridge,
 } from "../../src/runtime/custom-loader-runtime.js";
 import type { CapturedEntry, PolystellaCustomLoaderMarker } from "../../src/content/custom-loader.js";
@@ -196,6 +197,22 @@ describe("runtime bridge — set/get/clear", () => {
     setRuntimeBridge(makeBridge());
     setRuntimeBridge(null);
     expect(getRuntimeBridge()).toBeNull();
+  });
+});
+
+describe("summarizeOutcomes", () => {
+  it("counts outcomes in first-seen order", () => {
+    const record = (outcome: "cache-hit" | "error" | "staged") => ({
+      loaderName: "l",
+      entryId: "e",
+      locale: "pt-BR",
+      outcome,
+      sourcePath: "l/e.json",
+    });
+    expect(summarizeOutcomes([record("staged"), record("cache-hit"), record("staged"), record("error")])).toBe(
+      "2 staged, 1 cache-hit, 1 error",
+    );
+    expect(summarizeOutcomes([])).toBe("");
   });
 });
 

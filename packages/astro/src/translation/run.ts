@@ -42,7 +42,7 @@ import {
   type LocalCacheEntry,
 } from "../storage/local-cache.js";
 import { encodeTouchedPair, pruneCacheByPair } from "../storage/prune.js";
-import { buildR2Key, createR2Client, DEFAULT_R2_KEY_PREFIX, type R2Client } from "../storage/r2.js";
+import { buildR2Key, createConfiguredR2Client, DEFAULT_R2_KEY_PREFIX, type R2Client } from "../storage/r2.js";
 import type { BuildReportEntry, BuildReportPruning } from "../storage/report.js";
 import { createPriceLookup, createTranslator } from "./provider.js";
 
@@ -314,6 +314,19 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
       };
     }
   }
+
+  const runResult = (liveRan: boolean): RunTranslationResult => ({
+    entries,
+    pruning,
+    glossariesForReport,
+    touchedPairs,
+    counts,
+    noTranslateSources,
+    liveRan,
+    glossariesByLocale: glossaries,
+    glossaryHashByLocale,
+  });
+
   if (glossaries.size > 0) {
     logger.info(`loaded glossaries for: ${[...glossaries.keys()].sort().join(", ")}`);
     if (resolved.dryRun && resolved.glossary) {
@@ -382,18 +395,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
 
   // `null` = caching opted out; orchestrator skips lookup + write.
   // `r2Override` wins when supplied (tests, local fixtures).
-  const r2: R2Client | null =
-    r2Override !== undefined
-      ? r2Override
-      : resolved.r2
-        ? createR2Client({
-            accountId: resolved.r2.accountId,
-            bucket: resolved.r2.bucket,
-            accessKeyId: resolved.r2.accessKeyId,
-            secretAccessKey: resolved.r2.secretAccessKey,
-            ...(resolved.r2.endpoint ? { endpoint: resolved.r2.endpoint } : {}),
-          })
-        : null;
+  const r2: R2Client | null = r2Override !== undefined ? r2Override : createConfiguredR2Client(resolved.r2);
   if (r2) {
     if (resolved.r2) {
       const fallbackSummary =
@@ -421,17 +423,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
 
   if (sources.length === 0) {
     logger.warn(`no source files matched include=${JSON.stringify(resolved.include)} under ${resolved.sourceDir}`);
-    return {
-      entries,
-      pruning,
-      glossariesForReport,
-      touchedPairs,
-      counts,
-      noTranslateSources,
-      liveRan: false,
-      glossariesByLocale: glossaries,
-      glossaryHashByLocale,
-    };
+    return runResult(false);
   }
 
   // Live mode requires a provider AND dryRun off. Skip live work
@@ -483,17 +475,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
       } × ${resolved.locales.length} locale${resolved.locales.length === 1 ? "" : "s"}`,
     );
 
-    return {
-      entries,
-      pruning,
-      glossariesForReport,
-      touchedPairs,
-      counts,
-      noTranslateSources,
-      liveRan: false,
-      glossariesByLocale: glossaries,
-      glossaryHashByLocale,
-    };
+    return runResult(false);
   }
 
   const totalPairs = sources.length * resolved.locales.length;
@@ -541,7 +523,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
   }
 
   // Heartbeat keeps the build feed alive on cold-cache runs.
-  // See ARCHITECTURE.md §10 for the timing rationale.
+  // See ARCHITECTURE.md#heartbeat for the timing rationale.
   const heartbeatThreshold = 10;
   const heartbeatIntervalMs = 15_000;
   const heartbeatPctStep = 5;
@@ -590,7 +572,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
   // last run AND whose staged file is still present (no R2 GET, no
   // staging write). Read map is immutable during the run; workers
   // write to a separate `nextLocalCacheIndex` for deterministic
-  // skip decisions. See ARCHITECTURE.md §8.
+  // skip decisions. See ARCHITECTURE.md#local-staging-index.
   const localCacheIndex = await readLocalCacheIndex(stagingDir);
   const nextLocalCacheIndex = new Map<string, LocalCacheEntry>();
   if (localCacheIndex.size > 0) {
@@ -611,7 +593,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     markdownParser: resolved.markdown.parser,
     ...(resolved.noPrefixUrls.length > 0 ? { noPrefixUrls: resolved.noPrefixUrls } : {}),
   });
-  /** Apply post-cache URL rewrites to staged bytes. See ARCHITECTURE.md §12. */
+  /** Apply post-cache URL rewrites to staged bytes. See ARCHITECTURE.md#url-rewriting. */
   const maybeRewrite = (bytes: string, locale: string, adapter: FileTypeAdapter, urlPathsForSource: string[]): string => {
     if (!resolved.rewriteInternalLinks) return bytes;
     const rewriteOpts = buildRewriteOpts(locale);
@@ -828,7 +810,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
         // marker so cache/staged-file diffs stay consistent.
         const translatedAt = new Date().toISOString();
         // AI-translation marker baked in pre-PUT so cache hits return
-        // a truthful `aiTranslatedAt`. See ARCHITECTURE.md §11.
+        // a truthful `aiTranslatedAt`. See ARCHITECTURE.md#cache-write-order.
         const topLevelAdditions: Record<string, unknown> = {
           aiTranslated: true,
           aiTranslationModel: translator.modelId,
@@ -1058,15 +1040,5 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     `live: ${counts.hit} hit, ${counts.miss} miss, ${counts.override} override, ${counts.failed} failed${localSkipSummary}${noTranslateSummary}`,
   );
 
-  return {
-    entries,
-    pruning,
-    glossariesForReport,
-    touchedPairs,
-    counts,
-    noTranslateSources,
-    liveRan: true,
-    glossariesByLocale: glossaries,
-    glossaryHashByLocale,
-  };
+  return runResult(true);
 }

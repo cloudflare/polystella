@@ -2,6 +2,8 @@ import type { GLOSSARY_ENTRY_FLAGS } from "@cloudflare/polystella-core";
 import { checkLocaleTags, formatLocaleTagIssues } from "@cloudflare/polystella-core/catalog";
 import { z } from "astro/zod";
 
+import { DEFAULT_R2_KEY_PREFIX } from "../storage/paths.js";
+
 /**
  * PolyStella options schema. `defaultLocale` / `locales` are derived
  * from Astro's `config.i18n` (single source of truth, see
@@ -15,7 +17,7 @@ const r2OptionsSchema = z.object({
   bucket: z.string().min(1, "r2.bucket is required").describe("R2 bucket name where cached translations are stored."),
   prefix: z
     .string()
-    .default("i18n/")
+    .default(DEFAULT_R2_KEY_PREFIX)
     .describe("Key prefix inside the bucket. Must end with `/`. Used to isolate branches via `previews/<branch>/i18n/`."),
   accessKeyId: z.string().min(1, "r2.accessKeyId is required").describe("R2 access key id (S3-compatible credential)."),
   secretAccessKey: z.string().min(1, "r2.secretAccessKey is required").describe("R2 secret access key (S3-compatible credential)."),
@@ -127,7 +129,7 @@ const workersAiProviderSchema = z.object({
    * into batches that fit under this budget; sequential batches
    * within a single file each get their own retry budget and their
    * own document-context block. Provider-agnostic — sits here for
-   * proximity to `maxTokens`. See ARCHITECTURE.md §17.
+   * proximity to `maxTokens`. See ARCHITECTURE.md#translation-batching.
    */
   batchInputTokenBudget: z
     .number()
@@ -394,8 +396,8 @@ export const polystellaOptionsSchema = z
          * NOT included in the cache-key hash: changing `contextKeys`
          * does not bust the cache. Existing cached translations
          * reuse their original context (or no context) until natural
-         * body-edit turnover re-translates them. See ARCHITECTURE.md
-         * §17 for the rationale.
+         * body-edit turnover re-translates them. See
+         * ARCHITECTURE.md#translation-batching for the rationale.
          */
         contextKeys: z
           .record(z.string(), z.array(z.string()))

@@ -19,8 +19,8 @@ import { createStructuredAstroAdapter } from "../adapter.js";
  * hash composition as the markdown / TOML / JSON adapters today;
  * whitespace and comment edits in source files DO bust the cache.
  * The structured-data variant (drop `rawBody`, hash only canonical
- * selected values) is documented as future work in the design doc
- * §3.1.
+ * selected values) is documented as future work in
+ * ARCHITECTURE.md#adapter-contract.
  *
  * **noTranslate opt-out.** Top-level `noTranslate` accepts both
  * boolean `true` and the string aliases `"true"` / `"yes"` (matching

@@ -8,10 +8,16 @@ import { loadCatalogOptions, type CatalogOptions } from "@cloudflare/polystella-
 import { resolveOptions, type PolyStellaOptions, type PolyStellaResolvedOptions } from "./config/options.js";
 import { EMPTY_GLOSSARY_HASH, hashGlossary, loadGlossaries } from "./glossary/glossary.js";
 import { formatDriftIssues, formatMessageIssues, loadAndCheckDrift } from "./i18n/drift.js";
-import { setRuntimeBridge, type CustomLoaderTranslateRecord, type PolystellaRuntimeBridge } from "./runtime/custom-loader-runtime.js";
-import { computeBuildReportTotals, emitBuildReport, type BuildReport } from "./storage/report.js";
+import { DEFAULT_CATALOG_BASE } from "./catalog/constants.js";
+import {
+  setRuntimeBridge,
+  summarizeOutcomes,
+  type CustomLoaderTranslateRecord,
+  type PolystellaRuntimeBridge,
+} from "./runtime/custom-loader-runtime.js";
+import { createBuildReport, emitBuildReport } from "./storage/report.js";
 import { DEFAULT_STAGING_DIR } from "./storage/paths.js";
-import { createR2Client, type R2Client } from "./storage/r2.js";
+import { createConfiguredR2Client } from "./storage/r2.js";
 import { expandRoutes } from "./routing/expand-routes.js";
 import { deriveUrlPattern, generateShimSource } from "./routing/shim.js";
 import { walkPages } from "./routing/walk-pages.js";
@@ -78,7 +84,8 @@ export { astroSitemapI18n, type AstroSitemapI18nInput, type AstroSitemapI18nOpti
  * stage translations, register virtual module + middleware, inject
  * shims, drift-check); `astro:build:done` emits the build report.
  * Orchestration lives in `translation/run.ts` so the same code path
- * powers the standalone CLI. See ARCHITECTURE.md §1, §2.
+ * powers the standalone CLI. See ARCHITECTURE.md#pipeline and
+ * ARCHITECTURE.md#hook-timing.
  */
 export default function polystella(options: PolyStellaOptions): AstroIntegration {
   let resolved: PolyStellaResolvedOptions | undefined;
@@ -110,7 +117,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
 
         // Staging lives under the project root, not `config.cacheDir`,
         // so `polystellaCollections` reads from the same place. See
-        // ARCHITECTURE.md §3.
+        // ARCHITECTURE.md#staging-vs-cache.
         const cacheDirPath = fileURLToPath(config.cacheDir);
         const rootDirPath = fileURLToPath(config.root);
         const stagingDir = path.resolve(rootDirPath, DEFAULT_STAGING_DIR);
@@ -186,7 +193,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
 
         // For each resolved route, write a shim that imports the
         // source page and re-exports `getStaticPaths` expanded over
-        // non-default locales. See `routing/shim.ts` + ARCHITECTURE.md §14.
+        // non-default locales. See `routing/shim.ts` + ARCHITECTURE.md#routing-shims.
         if (expandedRoutes.length > 0) {
           await mkdir(shimDir, { recursive: true });
 
@@ -247,7 +254,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
         // locale JSON doesn't exist (incremental onboarding).
         const driftResult = await loadAndCheckDrift({
           rootDir: rootDirPath,
-          baseDir: "./src/content/i18n",
+          baseDir: DEFAULT_CATALOG_BASE,
           locales: allLocalesIncludingDefault,
           defaultLocale: resolved.defaultLocale,
           localeTags: resolved.localeTags,
@@ -273,7 +280,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
         reportState.bridgeReportSink = bridgeReportSink;
 
         // Translation runs HERE (config:setup), not in `build:start`.
-        // See ARCHITECTURE.md §2 — this is the single most surprising
+        // See ARCHITECTURE.md#hook-timing — this is the single most surprising
         // ordering constraint in the integration.
         //
         // Explicit `command` narrowing — Astro can pass `"sync"`,
@@ -294,7 +301,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
         // run later, at content-sync time) can translate captured
         // entries inline. Reuses glossaries the translation pass
         // already loaded (when it ran); falls back to a fresh load
-        // otherwise. See ARCHITECTURE.md §4.
+        // otherwise. See ARCHITECTURE.md#runtime-bridge.
         await publishRuntimeBridge({
           resolved,
           rootDirPath,
@@ -313,17 +320,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
         // sibling-loader outcomes.
         const sink = reportState.bridgeReportSink;
         if (sink.length > 0) {
-          const counts = sink.reduce(
-            (acc, rec) => {
-              acc[rec.outcome] = (acc[rec.outcome] ?? 0) + 1;
-              return acc;
-            },
-            {} as Record<string, number>,
-          );
-          const summary = Object.entries(counts)
-            .map(([outcome, n]) => `${n} ${outcome}`)
-            .join(", ");
-          logger.info(`i18n custom-loader summary: ${sink.length} entry/locale pair(s) — ${summary}`);
+          logger.info(`i18n custom-loader summary: ${sink.length} entry/locale pair(s) — ${summarizeOutcomes(sink)}`);
         }
 
         // Emit `dist/i18n-r2-report.json`. No-op when nothing ran
@@ -331,20 +328,13 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
         const runResult = reportState.runResult;
         if (!runResult || runResult.entries.length === 0) return;
 
-        const report: BuildReport = {
-          build: {
-            startedAt: reportState.startedAt,
-            durationMs: Date.now() - reportState.startedAtMs,
-            mode: resolved.mode === "starlight" ? "starlight" : "standalone",
-            polystellaVersion: POLYSTELLA_VERSION,
-          },
-          locales: [resolved.defaultLocale, ...resolved.locales],
-          defaultLocale: resolved.defaultLocale,
-          glossaries: runResult.glossariesForReport,
-          entries: runResult.entries,
-          totals: computeBuildReportTotals(runResult.entries),
-          pruning: runResult.pruning,
-        };
+        const report = createBuildReport({
+          resolved,
+          run: runResult,
+          startedAt: reportState.startedAt,
+          durationMs: Date.now() - reportState.startedAtMs,
+          polystellaVersion: POLYSTELLA_VERSION,
+        });
 
         try {
           const outDir = fileURLToPath(dir);
@@ -368,7 +358,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
  * wrapped sources. Reuses glossaries from a prior `runTranslationPass` when supplied
  * (saves one FS read per locale). Falls back to fresh loads when
  * the translation pass didn't run (e.g. `runOn: ["build"]` + dev
- * command). See ARCHITECTURE.md §4.
+ * command). See ARCHITECTURE.md#runtime-bridge.
  *
  * Empty translator map ⇒ sibling loader degrades to passthrough so
  * routes still render with source content.
@@ -408,15 +398,7 @@ async function publishRuntimeBridge(opts: {
 
   // `readOnly` is preserved so preview builds don't write back to
   // the primary cache.
-  const r2: R2Client | null = resolved.r2
-    ? createR2Client({
-        accountId: resolved.r2.accountId,
-        bucket: resolved.r2.bucket,
-        accessKeyId: resolved.r2.accessKeyId,
-        secretAccessKey: resolved.r2.secretAccessKey,
-        ...(resolved.r2.endpoint ? { endpoint: resolved.r2.endpoint } : {}),
-      })
-    : null;
+  const r2 = createConfiguredR2Client(resolved.r2);
 
   const bridge: PolystellaRuntimeBridge = {
     defaultLocale: resolved.defaultLocale,

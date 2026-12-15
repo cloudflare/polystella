@@ -37,8 +37,8 @@ import type { MarkdownParser } from "./parse.js";
  * (every byte is potentially translatable inline content). For
  * structured-data adapters, we may revisit this in v0.1.x — comments
  * and non-translatable fields shouldn't bust the cache when the
- * structure has explicit translatable key paths. See the design doc
- * §3.1 for the planned variant.
+ * structure has explicit translatable key paths. See
+ * ARCHITECTURE.md#adapter-contract for the planned variant.
  */
 export interface FileTypeAdapter<TParsed = unknown> {
   /**
@@ -139,7 +139,7 @@ export interface FileTypeAdapter<TParsed = unknown> {
    *   - The translation layer treats absent return values as
    *     "no grouping hints"; behaviour is identical to today.
    *
-   * See ARCHITECTURE.md §17 for the grouping algorithm.
+   * See ARCHITECTURE.md#translation-batching for the grouping algorithm.
    */
   groupSegments?(parsed: TParsed, segments: Segment[]): Segment[][];
 

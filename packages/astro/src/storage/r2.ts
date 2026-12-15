@@ -1,5 +1,8 @@
 import { S3mini } from "s3mini";
 
+import type { PolyStellaResolvedOptions } from "../config/options.js";
+import { DEFAULT_R2_KEY_PREFIX } from "./paths.js";
+
 /**
  * Thin wrapper over `s3mini`. Normalises return shapes into
  * `R2Client`, builds bucket-scoped endpoints from `(accountId,
@@ -59,14 +62,7 @@ export interface R2ConnectionOptions {
   fetch?: typeof fetch;
 }
 
-/**
- * Default key prefix when the operator hasn't customised
- * `r2.prefix`. Co-located with `buildR2Key` because the two values
- * (default config + the format helper) must agree byte-for-byte —
- * pulling them apart has historically caused silent cache misses
- * (e.g. a new prefix in config + a hardcoded `"i18n/"` here).
- */
-export const DEFAULT_R2_KEY_PREFIX = "i18n/";
+export { DEFAULT_R2_KEY_PREFIX };
 
 /**
  * Format: `{prefix}{locale}/{relative-source-path}#{hash}.md`.
@@ -181,6 +177,18 @@ export function createR2Client(opts: R2ConnectionOptions): R2Client {
       await s3.deleteObject(key);
     },
   };
+}
+
+/** Client for the resolved `r2` options; `null` when caching is not configured. */
+export function createConfiguredR2Client(r2: PolyStellaResolvedOptions["r2"]): R2Client | null {
+  if (!r2) return null;
+  return createR2Client({
+    accountId: r2.accountId,
+    bucket: r2.bucket,
+    accessKeyId: r2.accessKeyId,
+    secretAccessKey: r2.secretAccessKey,
+    ...(r2.endpoint ? { endpoint: r2.endpoint } : {}),
+  });
 }
 
 /**

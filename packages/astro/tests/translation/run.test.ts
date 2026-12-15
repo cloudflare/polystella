@@ -886,6 +886,84 @@ describe("runTranslationPass — early returns", () => {
     expect(result.entries).toHaveLength(0);
   });
 
+  it("returns the same zeroed result shape on both early returns", async () => {
+    const provider = {
+      kind: "workers-ai" as const,
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/m1",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+    const zeroCounts = { hit: 0, miss: 0, override: 0, failed: 0, localSkipped: 0 };
+    const noSources = await makeProjectFixture({ files: { "content/other.txt": "x" } });
+    const dryRun = await makeProjectFixture({
+      files: { "content/a.md": "---\ntitle: Skip\nnoTranslate: true\n---\n\nKeep.\n" },
+    });
+
+    for (const [fixture, dryRunOption] of [
+      [noSources, false],
+      [dryRun, true],
+    ] as const) {
+      const resolved = resolveOptions(
+        { sourceDir: "./content", include: ["**/*.md"], dryRun: dryRunOption },
+        { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+      );
+      resolved.provider = provider;
+      const result = await runTranslationPass({
+        resolved,
+        rootDir: fixture.rootDir,
+        stagingDir: fixture.stagingDir,
+        logger: NULL_LOGGER,
+        polystellaVersion: "0.2.0",
+      });
+      expect(result).toMatchObject({ liveRan: false, noTranslateSources: 0, counts: zeroCounts, entries: [], glossariesForReport: {} });
+      expect(result.touchedPairs.size).toBe(0);
+      expect(result.glossariesByLocale).toBeInstanceOf(Map);
+      expect(result.glossaryHashByLocale.get("pt-BR")).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+
+  it("reports liveRan and the noTranslate source count on a live run", async () => {
+    const { rootDir, stagingDir } = await makeProjectFixture({
+      files: {
+        "content/keep.md": SAMPLE_MD,
+        "content/skip.md": "---\ntitle: Skip\nnoTranslate: true\n---\n\nKeep me.\n",
+      },
+    });
+    const resolved = resolveOptions(
+      { sourceDir: "./content", include: ["**/*.md"] },
+      { defaultLocale: "en-US", locales: ["en-US", "pt-BR", "ja-JP"] },
+    );
+    resolved.provider = {
+      kind: "workers-ai",
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/default",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+
+    const result = await runTranslationPass({
+      resolved,
+      rootDir,
+      stagingDir,
+      logger: NULL_LOGGER,
+      polystellaVersion: "0.2.0",
+      r2Override: makeInMemoryR2().client,
+      translatorOverrides: new Map([
+        ["pt-BR", makeStubTranslator()],
+        ["ja-JP", makeStubTranslator()],
+      ]),
+    });
+
+    // One source is skipped once (not once per locale); the other is translated into both locales.
+    expect(result).toMatchObject({ liveRan: true, noTranslateSources: 1 });
+    expect(result.counts.miss).toBe(2);
+    expect(result.entries).toHaveLength(4);
+    expect(result.touchedPairs.size).toBeGreaterThan(0);
+  });
+
   it("logs redacted glossary sources during dry runs", async () => {
     const { rootDir, stagingDir } = await makeProjectFixture({
       files: { "content/publications/sample.md": SAMPLE_MD },

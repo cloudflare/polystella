@@ -19,12 +19,11 @@
 import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 
+import type { PolyStellaResolvedOptions } from "../config/options.js";
+
 /**
  * Outcome categories. Precedence: `override` > `skipped-no-translate`
  * (when no override) > `cache-hit` / `ai-translated` > `error`.
- */
-/**
- * Outcome categories.
  *
  * `local-skipped` records that the on-disk staging index already had
  * a matching source-hash entry and the staged file was present, so
@@ -167,6 +166,33 @@ export function computeBuildReportTotals(entries: ReadonlyArray<BuildReportEntry
   return totals;
 }
 
+/** Report for one translation run; the integration and the CLI differ only in timing. */
+export function createBuildReport(args: {
+  resolved: Pick<PolyStellaResolvedOptions, "mode" | "defaultLocale" | "locales">;
+  run: Pick<BuildReport, "entries" | "pruning"> & { glossariesForReport: BuildReport["glossaries"] };
+  startedAt: string;
+  durationMs: number;
+  polystellaVersion: string;
+}): BuildReport {
+  const { resolved, run } = args;
+  return {
+    build: {
+      startedAt: args.startedAt,
+      durationMs: args.durationMs,
+      mode: resolved.mode === "starlight" ? "starlight" : "standalone",
+      polystellaVersion: args.polystellaVersion,
+    },
+    locales: [resolved.defaultLocale, ...resolved.locales],
+    defaultLocale: resolved.defaultLocale,
+    glossaries: run.glossariesForReport,
+    entries: run.entries,
+    totals: computeBuildReportTotals(run.entries),
+    pruning: run.pruning,
+  };
+}
+
+export const DEFAULT_BUILD_REPORT_FILENAME = "i18n-r2-report.json";
+
 export interface EmitBuildReportOptions {
   /** Astro project's `dist/` (or equivalent) output directory. */
   outDir: string;
@@ -181,7 +207,7 @@ export interface EmitBuildReportOptions {
  * defensively in case the output directory hasn't been created yet.
  */
 export async function emitBuildReport(opts: EmitBuildReportOptions): Promise<string> {
-  const filename = opts.filename ?? "i18n-r2-report.json";
+  const filename = opts.filename ?? DEFAULT_BUILD_REPORT_FILENAME;
   const target = path.resolve(opts.outDir, filename);
   await mkdir(path.dirname(target), { recursive: true });
   const json = `${JSON.stringify(opts.report, null, 2)}\n`;

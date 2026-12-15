@@ -137,4 +137,24 @@ describe("normalizeMdxRulesForSource", () => {
     expect(baseHash).toMatch(/^[0-9a-f]{64}$/);
     expect(changedHash).not.toBe(baseHash);
   });
+
+  it("pins the exact policy hash bytes", () => {
+    // The policy hash feeds every MDX cache key (Invariant 1).
+    const resolved = resolveOptions(
+      {
+        markdown: {
+          mdx: {
+            recipes: [{ include: ["docs/**"], use: { components: { Callout: { children: true, props: ["title"] } } } }],
+            htmlAttributes: { img: ["alt"] },
+            data: { "docs/**": { features: ["[].title"] } },
+          },
+        },
+      },
+      I18N,
+    );
+
+    expect(computeMdxRulesPolicyHash(normalizeMdxRulesForSource(resolved.markdown.mdx, "docs/page.mdx"))).toBe(
+      "f0484b879337aa1746f601386cf65418147692caa57afafe040973841207fa83",
+    );
+  });
 });

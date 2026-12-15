@@ -13,6 +13,13 @@
 export const DEFAULT_STAGING_DIR = ".astro/i18n-staging";
 
 /**
+ * Default R2 key prefix, shared by the `r2.prefix` schema default and
+ * `buildR2Key`. The two must agree byte-for-byte, or keys built
+ * without `r2` stop matching cached objects.
+ */
+export const DEFAULT_R2_KEY_PREFIX = "i18n/";
+
+/**
  * Default sibling-loader glob pattern. Co-located with the staging
  * dir so a future change here matches what the integration writes.
  */

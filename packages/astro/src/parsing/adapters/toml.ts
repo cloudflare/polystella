@@ -15,10 +15,10 @@ import { createStructuredAstroAdapter } from "../adapter.js";
  *
  * **Cache key.** Today the runtime feeds raw body bytes + selected
  * values into `computeSourceHash`. For TOML that means whitespace
- * and comment edits in source files DO bust the cache; design doc
- * §3.1 calls out a structured-data variant that drops `rawBody` and
- * hashes `canonicalSelectedValues + glossary + model`. Implementing
- * that variant is M3.5 follow-up work — for v0.1.x ship, the
+ * and comment edits in source files DO bust the cache.
+ * ARCHITECTURE.md#adapter-contract calls out a structured-data
+ * variant that drops `rawBody` and hashes
+ * `canonicalSelectedValues + glossary + model`. Until it lands, the
  * conservative current behaviour is fine.
  *
  * **noTranslate opt-out.** Top-level boolean `noTranslate = true`
