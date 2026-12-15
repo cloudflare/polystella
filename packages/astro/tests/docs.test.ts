@@ -46,49 +46,133 @@ function packageFileExists(relPath: string): boolean {
 }
 
 function currentRepositoryPaths(text: string): string[] {
-  return [...text.matchAll(/`(packages\/(?:astro|core)\/(?:src|tests)\/[^`]+)`/g)]
+  return [...text.matchAll(/`(packages\/(?:astro|core|emdash|constellation)\/(?:src|tests)\/[^`]+)`/g)]
     .map((match) => match[1])
     .filter((candidate): candidate is string => candidate !== undefined && !/[<>{}*]/.test(candidate));
 }
 
+function headingSlug(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/ /g, "-");
+}
+
+function stripFencedCodeBlocks(text: string): string {
+  return text.replace(/^```[\s\S]*?^```/gm, "");
+}
+
+function hasMarkdownAnchor(text: string, slug: string): boolean {
+  if (text.includes(`<a id="${slug}"></a>`)) return true;
+  for (const match of stripFencedCodeBlocks(text).matchAll(/^#+\s+(.+)$/gm)) {
+    const heading = match[1];
+    if (heading !== undefined && headingSlug(heading) === slug) return true;
+  }
+  return false;
+}
+
+function findBrokenMarkdownLinks(
+  docPath: string,
+  text: string,
+  deps: { exists: (relPath: string) => boolean; read: (relPath: string) => string },
+): string[] {
+  const broken: string[] = [];
+  const links = [...stripFencedCodeBlocks(text).matchAll(/\[[^\]]+\]\(([^)]+)\)/g)]
+    .map((match) => match[1])
+    .filter((href): href is string => href !== undefined && !/^(?:https?:|mailto:)/.test(href));
+
+  for (const href of links) {
+    const [rawPath, anchor] = href.split("#");
+    const relPath =
+      rawPath === undefined || rawPath === "" ? docPath : path.posix.normalize(path.posix.join(path.posix.dirname(docPath), rawPath));
+    if (!deps.exists(relPath)) {
+      broken.push(`${docPath} links to ${href} but ${relPath} does not exist`);
+      continue;
+    }
+    if (anchor !== undefined && anchor.length > 0 && !hasMarkdownAnchor(deps.read(relPath), anchor)) {
+      broken.push(`${docPath} links to ${href} but no anchor #${anchor} exists in ${relPath}`);
+    }
+  }
+  return broken;
+}
+
 describe("doc-claim invariants", () => {
   describe("AGENTS.md", () => {
-    it("exists", () => {
+    it("exists and links to all four packages and the threat model", () => {
       expect(fileExists("AGENTS.md")).toBe(true);
+      const agents = readDoc("AGENTS.md");
+      for (const required of [
+        "./packages/core/",
+        "./packages/astro/",
+        "./packages/emdash/",
+        "./packages/constellation/",
+        "./.oss-scanner/threat_model.md",
+      ]) {
+        expect(agents, `AGENTS.md should link to ${required}`).toContain(`(${required})`);
+      }
     });
 
-    it("references files that actually exist", () => {
-      // Pinned list of source paths the doc names. If you remove
-      // one from the doc, remove it here. If you rename one, rename
-      // both. New refs from the doc don't need a pin here unless they
-      // matter for navigation.
-      const referenced = [
-        "packages/astro/src/parsing/adapter.ts",
-        "packages/astro/src/parsing/registry.ts",
-        "packages/astro/src/cli.ts",
-        "packages/astro/src/storage/hash.ts",
-        "packages/astro/src/storage/cache.ts",
-        "packages/astro/src/translation/provider.ts",
-        "packages/core/src/batch.ts",
-        "packages/core/src/translate-segments.ts",
-        "packages/astro/src/translation/run.ts",
-        "packages/astro/src/runtime/custom-loader-runtime.ts",
-        "packages/astro/src/version.ts",
-        "packages/astro/src/cli/check-ui.ts",
-        "packages/astro/src/cli/sync-ui.ts",
-        "packages/astro/src/cli/translate-ui.ts",
-      ];
-      for (const p of referenced) {
-        expect(fileExists(p), `AGENTS.md references ${p} which does not exist`).toBe(true);
+    it("detects broken relative links and anchors", () => {
+      const files: Record<string, string> = {
+        "docs/target.md": ["# Target", "", "## Cache key", '<a id="explicit-slug"></a>', "", "## Boundaries & operational rules"].join(
+          "\n",
+        ),
+      };
+      const deps = {
+        exists: (relPath: string) => relPath in files,
+        read: (relPath: string) => files[relPath] ?? "",
+      };
+
+      expect(
+        findBrokenMarkdownLinks(
+          "AGENTS.md",
+          [
+            "[ok file](./docs/target.md)",
+            "[ok heading](./docs/target.md#cache-key)",
+            "[ok explicit](./docs/target.md#explicit-slug)",
+            "[ok ampersand](./docs/target.md#boundaries--operational-rules)",
+            "[missing file](./docs/nope.md)",
+            "[missing anchor](./docs/target.md#does-not-exist)",
+            "[prefix anchor](./docs/target.md#cache)",
+          ].join("\n"),
+          deps,
+        ),
+      ).toEqual([
+        "AGENTS.md links to ./docs/nope.md but docs/nope.md does not exist",
+        "AGENTS.md links to ./docs/target.md#does-not-exist but no anchor #does-not-exist exists in docs/target.md",
+        "AGENTS.md links to ./docs/target.md#cache but no anchor #cache exists in docs/target.md",
+      ]);
+    });
+
+    it("every relative markdown link and anchor resolves across agent and contributor docs", () => {
+      const deps = { exists: fileExists, read: readDoc };
+      for (const doc of [
+        "AGENTS.md",
+        "PACKAGE_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "CONTRIBUTING.md",
+        "skills/polystella-contributor/SKILL.md",
+        "skills/polystella-consumer/SKILL.md",
+        "skills/polystella-emdash-agent/SKILL.md",
+      ]) {
+        const broken = findBrokenMarkdownLinks(doc, readDoc(doc), deps);
+        expect(broken, broken.join("\n")).toEqual([]);
       }
     });
 
     it("companion docs exist", () => {
       expect(fileExists("PACKAGE_ARCHITECTURE.md")).toBe(true);
       expect(fileExists("ARCHITECTURE.md")).toBe(true);
+      expect(fileExists(".oss-scanner/threat_model.md")).toBe(true);
+      expect(fileExists("SECURITY.md")).toBe(true);
+      expect(fileExists("CONTRIBUTING.md")).toBe(true);
       expect(fileExists("README.md")).toBe(true);
       expect(fileExists("skills/polystella-contributor/SKILL.md")).toBe(true);
       expect(fileExists("skills/polystella-consumer/SKILL.md")).toBe(true);
+      expect(fileExists("skills/polystella-emdash-agent/SKILL.md")).toBe(true);
+      expect(fileExists("packages/constellation/README.md")).toBe(true);
     });
   });
 
@@ -109,7 +193,7 @@ describe("doc-claim invariants", () => {
       const architecture = readDoc("ARCHITECTURE.md");
 
       const anchorRefs: string[] = [];
-      for (const match of agents.matchAll(/ARCHITECTURE\.md#([\w-]+)/g)) {
+      for (const match of agents.matchAll(/(?<![A-Za-z0-9_])ARCHITECTURE\.md#([\w-]+)/g)) {
         const slug = match[1];
         if (slug !== undefined) anchorRefs.push(slug);
       }
@@ -118,17 +202,20 @@ describe("doc-claim invariants", () => {
       expect(uniqueRefs.length).toBeGreaterThan(0);
 
       for (const slug of uniqueRefs) {
-        // Slug anchors are written as `<a id="slug"></a>` immediately
-        // after the section heading. Accept either form (matches
-        // GitHub's auto-generated heading anchors too).
-        const hasExplicit = architecture.includes(`<a id="${slug}"></a>`);
-        const hasHeading = new RegExp(`^#+ .*\\b${slug.replace(/-/g, "[\\s-]")}\\b`, "im").test(architecture);
-        expect(hasExplicit || hasHeading, `AGENTS.md links to ARCHITECTURE.md#${slug} but no anchor or matching heading exists`).toBe(true);
+        expect(
+          hasMarkdownAnchor(architecture, slug),
+          `AGENTS.md links to ARCHITECTURE.md#${slug} but no anchor or matching heading exists`,
+        ).toBe(true);
       }
     });
 
     it("declares the same invariant count as AGENTS.md", () => {
-      const agentsInvariants = (readDoc("AGENTS.md").match(/^\d+\. \*\*/gm) ?? []).length;
+      const agentsInvariants = (
+        readDoc("AGENTS.md")
+          .split(/## Invariants/)[1]
+          ?.split(/\n## /)[0]
+          ?.match(/^\d+\. \*\*/gm) ?? []
+      ).length;
       const archInvariants = (
         readDoc("ARCHITECTURE.md")
           .split(/## Invariants/)[1]
@@ -175,7 +262,7 @@ describe("doc-claim invariants", () => {
     });
 
     it("`parseSubcommand` accepts every documented subcommand", () => {
-      // The doc claims these four subcommands exist. The CLI's
+      // The doc claims these five subcommands exist. The CLI's
       // dispatcher must recognise each one as a known subcommand
       // (not "unknown"). This catches rename-doc-without-rename-code
       // and vice versa.

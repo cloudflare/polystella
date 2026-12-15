@@ -399,7 +399,7 @@ polystella translate                          # translate for current git branch
 polystella translate --branch main            # target main's R2 prefix explicitly
 polystella translate --locale pt-BR           # one locale only
 polystella translate --file 'foo.md'          # one file
-polystella translate --dry-run                # plan only, no provider/R2 calls
+polystella translate --dry-run                # plan summary (skip provider calls and R2 writes); add LOG_LEVEL=debug to print planned R2 keys
 polystella translate --prefix 'custom/i18n/'  # direct r2.prefix override
 
 polystella check-ui                           # drift detection (offline)
@@ -430,7 +430,7 @@ Typical host-project package.json wrappers:
 
 When a translation is wrong:
 
-1. Run `polystella translate --dry-run --file '<source-path>'` to see the planned R2 key. Verify the key is what you expect.
+1. Run `LOG_LEVEL=debug polystella translate --dry-run --file '<source-path>'` to parse the file and print the planned R2 key (plain `--dry-run` prints summary counts rather than individual R2 keys). Verify the key is what you expect.
 2. Inspect the staged file at `<root>/.astro/i18n-staging/<locale>/<source-path>`. Did the AI output land there? Is the marker (`aiTranslated: true`) in the frontmatter?
 3. Check the build report (`dist/i18n-r2-report.json`) — was it a hit, miss, override, or error?
 4. If a glossary entry should have applied: open the configured `glossary` source for that locale (for example `i18n/glossary/<locale>.yaml`, or the bundle's `locales.<locale>`) and confirm the term is listed. `polystella translate --dry-run` logs which source each locale loaded from.

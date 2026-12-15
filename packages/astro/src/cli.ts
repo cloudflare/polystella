@@ -113,9 +113,10 @@ Flags:
                       config loads. Escape hatch for one-off targets
                       the branch-dispatch logic doesn't produce. Must
                       end with \`/\`.
-  --dry-run           Skip provider + R2 writes; only log the planned
-                      key set. Same effect as \`dryRun: true\` in
-                      polystella.config.mjs.
+  --dry-run           Skip provider calls and R2 writes; log a summary
+                      count (set LOG_LEVEL=debug to parse sources and
+                      print each planned R2 key). Same effect as
+                      \`dryRun: true\` in polystella.config.mjs.
   --locale <code>     Restrict the run to one target locale. Errors
                       if the locale isn't declared in Astro's i18n.
   --file <glob>       Replace \`include\` with this single glob.
