@@ -1,4 +1,4 @@
-import { PermanentProviderError } from "../index.js";
+import { PermanentProviderError } from "../translator.js";
 
 const PERMANENT_HTTP_STATUSES = new Set([400, 401, 403, 404, 422]);
 

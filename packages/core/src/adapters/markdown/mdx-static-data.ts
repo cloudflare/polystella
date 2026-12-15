@@ -4,7 +4,7 @@ import type { MarkdownCollectedSegment } from "./extract.js";
 import type { NormalizedMdxRules } from "./mdx-rules.js";
 import { getPatternMatcher, readArrayProperty, walkUnknown } from "./mdx-utils.js";
 
-export interface CollectMdxStaticDataOptions {
+interface CollectMdxStaticDataOptions {
   sourcePath: string;
   mdxRules: NormalizedMdxRules;
 }

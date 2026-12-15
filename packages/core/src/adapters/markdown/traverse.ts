@@ -14,7 +14,7 @@ const RECURSE_INTO_TYPES = new Set([
 
 export type TranslatableBlock = Paragraph | Heading | TableCell;
 
-export interface BlockVisit {
+interface BlockVisit {
   block: TranslatableBlock;
   id: string;
 }

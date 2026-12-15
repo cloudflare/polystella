@@ -1,4 +1,4 @@
-import type { Segment } from "../../index.js";
+import type { Segment } from "../../segment.js";
 import type { Root } from "mdast";
 
 import type { AdapterApplyOptions, AdapterExtractOptions, FileAdapter } from "../adapter.js";

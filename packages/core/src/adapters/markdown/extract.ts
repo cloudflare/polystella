@@ -1,4 +1,4 @@
-import type { Segment } from "../../index.js";
+import type { Segment } from "../../segment.js";
 import type { Root, Yaml } from "mdast";
 import { parse as parseYaml } from "yaml";
 

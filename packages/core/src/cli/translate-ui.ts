@@ -2,7 +2,6 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { addTokenUsage, EMPTY_GLOSSARY, formatUsageSummary, summarizeUsage, usageFor, type TokenUsage } from "../index.js";
 import { detectCatalogFormat, flattenCatalog, resolveLocaleTag } from "../catalog/index.js";
 import {
   DEFAULT_UI_STRING_BATCH_SIZE,
@@ -11,6 +10,8 @@ import {
   translateUiStringsForLocale,
   type TokenValidationIssue,
 } from "../catalog/translate.js";
+import { addTokenUsage, formatUsageSummary, summarizeUsage, usageFor, type TokenUsage } from "../cost.js";
+import { EMPTY_GLOSSARY } from "../glossary.js";
 
 import {
   loadAstroI18n,
@@ -21,11 +22,11 @@ import {
   type CatalogOptions,
 } from "./config.js";
 import { loadGlossaries } from "./glossary.js";
+import { DEFAULT_CATALOG_BASE, errorMessage } from "./internal.js";
 import { runWithConcurrency } from "../pool.js";
 import { createPriceLookup, createTranslator } from "./provider.js";
 import { applySyncToDisk, formatLocaleFile, formatNestedLocaleFile, formatSyncSummary, parseSourceLayout, syncLocaleDict } from "./sync.js";
 
-const DEFAULT_CATALOG_BASE = "./src/content/i18n";
 const TRANSLATE_UI_MAX_CONCURRENCY = 3;
 
 export interface TranslateUiArgs {
@@ -324,8 +325,4 @@ function progressLabel(position: number, total: number): string {
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
-}
-
-function errorMessage(error: unknown): string {
-  return asError(error).message;
 }
