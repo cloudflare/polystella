@@ -154,12 +154,17 @@ jobs:
           HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
           EXISTING_COUNT: ${{ steps.dedup.outputs.count }}
           MODEL: ${{ vars.POLYSTELLABOT_MODEL || 'cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214' }}
-          # Declare the Workers AI model under the gateway and use it for session titles too.
+          # Route Workers AI through AI Gateway's /compat endpoint; /ai/v1 returned 402 on this account.
           OPENCODE_CONFIG_CONTENT: >-
             {"share":"disabled",
             "permissions":[{"action":"*","resource":"*","effect":"deny"}],
             "agents":{"title":{"model":"cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214"}},
-            "providers":{"cloudflare-ai-gateway":{"models":{
+            "providers":{"cloudflare-ai-gateway":{
+            "package":"@opencode/ai/providers/openai-compatible",
+            "settings":{"baseURL":"https://gateway.ai.cloudflare.com/v1/{env:CLOUDFLARE_ACCOUNT_ID}/{env:CLOUDFLARE_GATEWAY_ID}/compat",
+            "apiKey":"{env:CLOUDFLARE_API_TOKEN}"},
+            "headers":{"cf-aig-authorization":"Bearer {env:CLOUDFLARE_API_TOKEN}"},
+            "models":{
             "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214":{"name":"DeepSeek V4.1 Flash 1214",
             "capabilities":{"tools":true,"input":["text"],"output":["text"]},
             "compatibility":{"reasoningField":"reasoning_content"},"limit":{"context":1048576,"output":64000},
