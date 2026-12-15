@@ -146,26 +146,24 @@ jobs:
         if: steps.verify-pr.outputs.exists == 'true' && steps.dedup.outputs.skip == 'false'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_GATEWAY_ID: ${{ secrets.CLOUDFLARE_GATEWAY_ID }}
+          CLOUDFLARE_WORKERS_AI_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GH_TOKEN: ${{ steps.polystellabot-token.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr-number.outputs.number }}
           HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
           EXISTING_COUNT: ${{ steps.dedup.outputs.count }}
-          MODEL: ${{ vars.POLYSTELLABOT_MODEL || 'cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214' }}
-          # Route Workers AI through AI Gateway's /compat endpoint; /ai/v1 returned 402 on this account.
+          CONFIGURED_MODEL: ${{ vars.POLYSTELLABOT_MODEL }}
+          # Ignore overrides for other providers so the review always uses Workers AI directly.
+          MODEL: ${{ startsWith(vars.POLYSTELLABOT_MODEL, 'cloudflare-workers-ai/') && vars.POLYSTELLABOT_MODEL || 'cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214' }}
           OPENCODE_CONFIG_CONTENT: >-
             {"share":"disabled",
             "permissions":[{"action":"*","resource":"*","effect":"deny"}],
-            "agents":{"title":{"model":"cloudflare-ai-gateway/workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214"}},
-            "providers":{"cloudflare-ai-gateway":{
-            "package":"@opencode/ai/providers/openai-compatible",
-            "settings":{"baseURL":"https://gateway.ai.cloudflare.com/v1/{env:CLOUDFLARE_ACCOUNT_ID}/{env:CLOUDFLARE_GATEWAY_ID}/compat",
-            "apiKey":"{env:CLOUDFLARE_API_TOKEN}"},
-            "headers":{"cf-aig-authorization":"Bearer {env:CLOUDFLARE_API_TOKEN}"},
+            "agents":{"title":{"model":"{env:MODEL}"}},
+            "providers":{"cloudflare-workers-ai":{
+            "package":"@opencode/ai/providers/cloudflare-workers-ai",
+            "settings":{"accountId":"{env:CLOUDFLARE_ACCOUNT_ID}","apiKey":"{env:CLOUDFLARE_WORKERS_AI_TOKEN}"},
             "models":{
-            "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214":{"name":"DeepSeek V4.1 Flash 1214",
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1214":{"name":"DeepSeek V4.1 Flash 1214",
             "capabilities":{"tools":true,"input":["text"],"output":["text"]},
             "compatibility":{"reasoningField":"reasoning_content"},"limit":{"context":1048576,"output":64000},
             "body":{"parallel_tool_calls":true}}}}}}
@@ -182,6 +180,9 @@ jobs:
             </pr_description>
         shell: bash
         run: |
+          if [[ -n "$CONFIGURED_MODEL" && "$CONFIGURED_MODEL" != "$MODEL" ]]; then
+            echo "::warning::Ignoring POLYSTELLABOT_MODEL (${CONFIGURED_MODEL}); expected cloudflare-workers-ai/<model>."
+          fi
           marker="<!-- polystella-review:${HEAD_SHA} -->"
           filter='[.[] | select(.user.login == "polystella-bot[bot]" and ((.body // "") | contains($m)))] | length'
           review_filter='[.[] | select(.user.login == "polystella-bot[bot]" and (.commit_id == $sha or ((.body // "") | contains($m))))] | length'
