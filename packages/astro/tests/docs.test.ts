@@ -23,6 +23,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { CATALOG_CLI_USAGE, isCatalogCommand } from "@cloudflare/polystella-core/cli/run-command";
+
+import { PACKAGE_GUIDES, SOURCES } from "../../../scripts/build-llms-full.mjs";
 import { parseSubcommand } from "../src/cli.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -148,15 +151,7 @@ describe("doc-claim invariants", () => {
 
     it("every relative markdown link and anchor resolves across agent and contributor docs", () => {
       const deps = { exists: fileExists, read: readDoc };
-      for (const doc of [
-        "AGENTS.md",
-        "PACKAGE_ARCHITECTURE.md",
-        "ARCHITECTURE.md",
-        "CONTRIBUTING.md",
-        "skills/polystella-contributor/SKILL.md",
-        "skills/polystella-consumer/SKILL.md",
-        "skills/polystella-emdash-agent/SKILL.md",
-      ]) {
+      for (const doc of [...SOURCES, "CONTRIBUTING.md", "llms.txt", ".oss-scanner/threat_model.md"]) {
         const broken = findBrokenMarkdownLinks(doc, readDoc(doc), deps);
         expect(broken, broken.join("\n")).toEqual([]);
       }
@@ -261,25 +256,18 @@ describe("doc-claim invariants", () => {
       expect(pkg.bin?.["polystella"]).toBe("dist/cli.js");
     });
 
-    it("`parseSubcommand` accepts every documented subcommand", () => {
-      // The doc claims these five subcommands exist. The CLI's
-      // dispatcher must recognise each one as a known subcommand
-      // (not "unknown"). This catches rename-doc-without-rename-code
-      // and vice versa.
-      const documented = ["translate", "check-ui", "sync-ui", "translate-ui", "audit-mdx"];
-      for (const verb of documented) {
-        const result = parseSubcommand([verb]);
-        expect(result.name, `subcommand "${verb}" not recognised by parseSubcommand`).toBe(verb);
+    it("recognises the documented Core catalog commands and Astro-only commands", () => {
+      const catalogCommands = ["check-ui", "sync-ui", "translate-ui"];
+      const registered = [...CATALOG_CLI_USAGE.matchAll(/^  (\S+) +/gm)].map((match) => match[1]);
+      expect(registered).toEqual(catalogCommands);
+      for (const verb of catalogCommands) {
+        expect(isCatalogCommand(verb)).toBe(true);
+        expect(parseSubcommand([verb]).name).toBe(verb);
       }
-    });
-
-    it("every CLI subcommand has a handler file", () => {
-      // translate is handled inline in src/cli.ts; the rest have
-      // dedicated files under src/cli/.
-      expect(packageFileExists("src/cli/check-ui.ts")).toBe(true);
-      expect(packageFileExists("src/cli/sync-ui.ts")).toBe(true);
-      expect(packageFileExists("src/cli/translate-ui.ts")).toBe(true);
-      expect(packageFileExists("src/cli/audit-mdx.ts")).toBe(true);
+      for (const verb of ["translate", "audit-mdx"]) {
+        expect(isCatalogCommand(verb)).toBe(false);
+        expect(parseSubcommand([verb]).name).toBe(verb);
+      }
     });
   });
 
@@ -373,24 +361,19 @@ describe("doc-claim invariants", () => {
       expect(text.toLowerCase()).toContain("architecture.md");
     });
 
-    it("llms-full.txt bundles the canonical agent docs in order", () => {
-      expect(fileExists("llms-full.txt")).toBe(true);
+    it("links to the package guides from the root guide and retrieval index", () => {
+      const agents = readDoc("AGENTS.md");
+      const index = readDoc("llms.txt");
+      for (const guide of PACKAGE_GUIDES) {
+        expect(agents, `AGENTS.md should link to ${guide}`).toContain(`(./${guide})`);
+        expect(index, `llms.txt should link to ${guide}`).toContain(`(${guide})`);
+      }
+    });
+
+    it("llms-full.txt bundles each canonical agent doc in order", () => {
       const text = readDoc("llms-full.txt");
-      // The build script emits `<!-- BEGIN <path> -->` markers around
-      // each source doc. Use those (rather than freeform body text)
-      // so the ordering check is robust to the header's file-listing
-      // table mentioning the same names earlier in the file.
-      const agentsIdx = text.indexOf("<!-- BEGIN AGENTS.md -->");
-      const packageArchIdx = text.indexOf("<!-- BEGIN PACKAGE_ARCHITECTURE.md -->");
-      const archIdx = text.indexOf("<!-- BEGIN ARCHITECTURE.md -->");
-      const consumerIdx = text.indexOf("<!-- BEGIN skills/polystella-consumer/SKILL.md -->");
-      const contributorIdx = text.indexOf("<!-- BEGIN skills/polystella-contributor/SKILL.md -->");
-      expect(agentsIdx).toBeGreaterThanOrEqual(0);
-      expect(packageArchIdx).toBeGreaterThan(agentsIdx);
-      expect(archIdx).toBeGreaterThan(packageArchIdx);
-      expect(consumerIdx).toBeGreaterThan(archIdx);
-      expect(contributorIdx).toBeGreaterThan(archIdx);
-      expect(text.indexOf("<!-- BEGIN skills/polystella-emdash-agent/SKILL.md -->")).toBeGreaterThan(contributorIdx);
+      expect([...text.matchAll(/^<!-- BEGIN (.+) -->$/gm)].map((match) => match[1])).toEqual(SOURCES);
+      expect([...text.matchAll(/^<!-- END (.+) -->$/gm)].map((match) => match[1])).toEqual(SOURCES);
     });
   });
 });

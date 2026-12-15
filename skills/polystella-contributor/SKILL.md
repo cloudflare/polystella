@@ -15,6 +15,7 @@ Read first:
 
 - [`AGENTS.md`](../../AGENTS.md) — ownership map, invariants, boundaries, checks.
 - [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md) — package graph, subpaths, boundary enforcement.
+- The [guide for the package you're changing](../../AGENTS.md#package-ownership) — reference implementations and focused checks.
 - [`ARCHITECTURE.md`](../../ARCHITECTURE.md) — subsystem reference.
 - [`.oss-scanner/threat_model.md`](../../.oss-scanner/threat_model.md) — security design and policy ownership.
 
@@ -182,14 +183,14 @@ for low-level imports that moved out of the Astro package.
 2. Register a shared catalog command once, in the `CATALOG_COMMANDS` table in `packages/core/src/cli/run-command.ts` (name, summary, lazy handler loader). Both host CLIs (`packages/astro/src/cli.ts` and `packages/emdash/src/cli.ts`) take the guard, help block (`CATALOG_CLI_USAGE`), and dispatch from it; do not edit their command lists. By convention, existing shared catalog commands are also re-exported from `packages/core/src/cli/index.ts` and exposed as `./cli/<name>` in `packages/core/package.json` — if you add a subpath export, also update `scripts/check-packages.mjs` and `docs/src/content/docs/reference/exports.md`.
 
    For an Astro-only command, wire `packages/astro/src/cli.ts`:
-   - Add to the `Subcommand` union type.
-   - Add the literal to `parseSubcommand`'s `if (first === "translate" || first === "audit-mdx" || isCatalogCommand(first))` check.
+   - Add to the `Subcommand` union type and the host-verb check in `parseSubcommand`.
    - Add a case to `main()`'s switch statement.
    - Update `TOP_LEVEL_USAGE` to mention the new verb.
 
 3. Add tests:
    - `packages/core/tests/cli/<name>.test.ts` and `packages/core/tests/cli/run-command.test.ts` for a shared command, plus add the verb to `CATALOG_COMMANDS` in `scripts/check-cli-hosts.mjs` (packed CLI parity across Astro and EmDash).
-   - `packages/astro/tests/cli/<name>.test.ts` and `packages/astro/tests/cli.test.ts` for an Astro-only command, plus `packages/astro/tests/docs.test.ts` (`parseSubcommand` documented subcommands).
+   - `packages/astro/tests/cli/<name>.test.ts` and `packages/astro/tests/cli.test.ts` for an Astro-only command.
+   - Update the documented verb list in `packages/astro/tests/docs.test.ts` for either type of command.
 
 4. If consumers typically wrap the subcommand in a `pnpm` script (e.g. `pnpm i18n:sync`), document the pattern in the docs site's CLI section. Don't add the wrapper to this package — consumer projects own their own scripts.
 
@@ -358,7 +359,7 @@ for low-level imports that moved out of the Astro package.
    cat dist/i18n-r2-report.json | jq '.entries[] | select(.sourcePath == "<path>")'
    ```
 
-   Outcome will be `hit`, `miss`, `override`, `error`, or `localSkipped`. Read the corresponding code path in `packages/astro/src/storage/cache.ts` or `packages/astro/src/source/overrides.ts`.
+   Outcome will be `cache-hit`, `ai-translated`, `override`, `skipped-no-translate`, `local-skipped`, or `error`. Read the corresponding code path in `packages/astro/src/translation/run.ts`, `packages/astro/src/storage/cache.ts`, or `packages/astro/src/source/overrides.ts`.
 
 5. **Crank up verbosity on a live run:**
 
@@ -368,13 +369,9 @@ for low-level imports that moved out of the Astro package.
 
    Emits per-batch detail (segment count, batch count, oversize warnings, retry attempts).
 
-6. **Bypass the cache:** delete the relevant R2 object, or delete the local index entry:
+6. **Force a fresh translation safely:** Prefer an isolated temporary consumer fixture with a fresh staging directory, translation cache disabled (omit `r2`, or use an isolated disposable `r2.prefix` with no `readFallbackPrefixes`), no matching override file or `noTranslate: true`, and a fake provider for tests (for example `pnpm playground:mdx-jsx:translate:local`, or `runTranslationPass` with `r2Override: null` and `translatorOverrides`). Clearing only `<root>/.astro/i18n-staging/.polystella-index.json` still hits R2 (including any `r2.readFallbackPrefixes`), and clearing only one cache layer leaves the other layers in play; never delete shared or fallback R2 objects.
 
-   ```sh
-   rm <root>/.astro/i18n-staging/.polystella-cache.json
-   ```
-
-7. **Bypass R2 entirely** by passing `r2Override: null` to `runTranslationPass` (test-only). Useful for isolating the translator from the cache layer.
+7. **Isolate the translator in tests:** Use a fresh staging directory and pass `r2Override: null` (with `translatorOverrides`) to `runTranslationPass` to bypass R2 without touching shared state.
 
 8. **Common regression causes:**
    - Adapter `parse` not idempotent — calling it twice produces different output. (Asserted by some tests; if you added a new adapter, add this test.)
@@ -431,7 +428,6 @@ for low-level imports that moved out of the Astro package.
 - `packages/core/src/cli/drift.ts` — `checkI18nDrift`, `loadAndCheckDrift`.
 - `packages/core/src/cli/sync.ts` — key reconciliation; **layout-aware** JSON writer (`formatLocaleFile`).
 - `packages/core/src/catalog/translate.ts` — AI-fill orchestrator; `{{token}}` validator + retry wrapper.
-- `packages/astro/src/i18n/ui-translate.ts` — compatibility re-export for Astro's CLI.
 - `packages/astro/src/i18n/loader.ts`, `i18n/index.ts` — content-layer loader, dictionary fetcher.
 - `packages/astro/src/catalog/*` — catalog-only public exports, middleware, and Astro integration. Must stay free of content translation, R2, route shims, and localized collection imports.
 - `packages/core/src/cli/check-ui.ts`, `sync-ui.ts`, `translate-ui.ts` — shared CLI handlers.
