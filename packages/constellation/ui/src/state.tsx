@@ -7,8 +7,6 @@ import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
-export type { DraftItem };
-
 export type Tab = "rules" | "humans" | "dnt" | "terms" | "sites" | "activity";
 
 interface Store {

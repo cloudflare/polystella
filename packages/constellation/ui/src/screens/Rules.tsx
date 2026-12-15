@@ -20,7 +20,7 @@ const SEND_LABEL: Record<SendMode, string> = { always: "Always", contains: "When
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export function ruleApplies(r: Rule, text: string): boolean {
+function ruleApplies(r: Rule, text: string): boolean {
   if (r.send === "always") return true;
   if (r.send === "contains")
     return r.terms.some((t) => t && new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(t)}($|[^\\p{L}\\p{N}])`, "iu").test(text));

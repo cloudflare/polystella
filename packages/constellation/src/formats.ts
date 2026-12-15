@@ -1,6 +1,6 @@
 import type { Entity } from "./changes.js";
 import type { Scope, Workspace } from "./model.js";
-import { type Release, buildBundle } from "./releases.js";
+import { type Release, buildBundle, latestRelease } from "./releases.js";
 
 export interface ExportFile {
   name: string;
@@ -45,7 +45,7 @@ export const polystellaYaml: GlossaryFormat = {
   id: "polystella-yaml",
   label: "PolyStella glossary (YAML)",
   export({ workspace, releases, site, locale }) {
-    const release = Math.max(0, ...releases.filter((r) => r.site === site).map((r) => r.number));
+    const release = latestRelease(releases, site);
     const glossary = buildBundle(workspace, releases, site, release).locales[locale];
     if (!glossary) throw new Error(`${site} doesn't use ${locale}`);
     return {

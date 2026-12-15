@@ -1,9 +1,16 @@
 import { Badge, Button, ClipboardText, Dialog, DropdownMenu, Text } from "@cloudflare/kumo";
 import { DownloadSimpleIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
-import { ALL_LOCALES, SHARED, type Scope } from "../../src/index.js";
+import { ALL_LOCALES, type ListKind, SHARED, type Scope } from "../../src/index.js";
 import type { DiffLine } from "./describe";
 import { useStore } from "./state";
+
+/** Lowest priority first, so the override grid reads top-left to bottom-right like layers stacking up. */
+export const LISTS: { kind: ListKind; label: string }[] = [
+  { kind: "rules", label: "Rules" },
+  { kind: "dnt", label: "Do not translate" },
+  { kind: "terms", label: "Terminology" },
+];
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <section className={`rounded-xl bg-kumo-base p-4 ring ring-kumo-hairline ${className}`}>{children}</section>;
@@ -66,11 +73,10 @@ const AVATAR_COLORS = [
 
 const hash = (s: string): number => [...s].reduce((h, c) => (h * 31 + (c.codePointAt(0) ?? 0)) >>> 0, 0);
 
-export function Avatar({ email, name, size = "base" }: { email: string; name: string; size?: "sm" | "base" }) {
+export function Avatar({ email, name }: { email: string; name: string }) {
   const color = AVATAR_COLORS[hash(email) % AVATAR_COLORS.length];
-  const dimensions = size === "sm" ? "size-4 text-[0.5rem]" : "size-7 text-xs";
   return (
-    <span className={`grid shrink-0 place-items-center rounded-full font-semibold text-white ${color} ${dimensions}`} title={email}>
+    <span className={`grid shrink-0 place-items-center rounded-full font-semibold text-white ${color} size-7 text-xs`} title={email}>
       {name.slice(0, 2).toUpperCase()}
     </span>
   );
