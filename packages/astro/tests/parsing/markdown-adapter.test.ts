@@ -131,14 +131,6 @@ describe("markdownAdapter — rewriteUrls (frontmatter)", () => {
  * silently dropping or reordering segments.
  */
 
-const extractFor = (source: string, opts: { sourcePath: string; translatableKeys?: Record<string, string[]> }): Segment[] => {
-  const parsed = markdownAdapter.parse(source, opts.sourcePath);
-  return markdownAdapter.extractSegments(parsed, source, {
-    sourcePath: opts.sourcePath,
-    translatableKeys: opts.translatableKeys ?? {},
-  });
-};
-
 const groupsFor = (source: string, opts: { sourcePath: string; translatableKeys?: Record<string, string[]> }): Segment[][] => {
   const parsed = markdownAdapter.parse(source, opts.sourcePath);
   const segments = markdownAdapter.extractSegments(parsed, source, {

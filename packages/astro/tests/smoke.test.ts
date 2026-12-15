@@ -22,7 +22,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import polystella, { POLYSTELLA_VERSION } from "../src/index.js";
 import type { Translator } from "@cloudflare/polystella-core";

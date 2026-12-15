@@ -36,7 +36,8 @@ section numbers. Inserting new sections never breaks links.
 | `pnpm build`          | Build all three public packages. Astro and EmDash emit standalone CLI entries.                                                                         |
 | `pnpm typecheck`      | Build all three packages, then typecheck every public package against its package-local `tsconfig.json`.                                               |
 | `pnpm check:packages` | Pack all three public packages and exercise every export from a clean temporary consumer.                                                              |
-| `pnpm lint`           | Run Oxlint. Blocks explicit `any` and blanket disable comments. Prettier still owns formatting.                                                        |
+| `pnpm lint`           | Run Oxlint without types: blocks explicit `any`, unused variables and imports, `!` outside tests, and blanket disables. Prettier owns formatting.      |
+| `pnpm lint:types`     | Build Core and the Constellation library, then run type-aware Oxlint (floating promises, exhaustive switches) on the five package TypeScript projects. |
 | `pnpm changeset`      | Add a Changesets entry for package-affecting work. Use `pnpm changeset add --empty` only for changes that intentionally do not need a package release. |
 
 > Test counts age. The authoritative count is `pnpm test`'s output;
@@ -180,7 +181,7 @@ Before pushing:
 
 - `pnpm test` must pass.
 - `pnpm typecheck` must pass (strict mode).
-- `pnpm lint` must pass.
+- `pnpm lint` and `pnpm lint:types` must pass.
 - `pnpm check:packages` must pass for packaging or export changes.
 - For changes to the translation pipeline, run end-to-end against a
   real consumer's fixtures: `polystella translate --dry-run` walks

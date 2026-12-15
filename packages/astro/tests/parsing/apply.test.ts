@@ -156,7 +156,6 @@ describe("applyTranslations — end-to-end with formatted translations", () => {
   it("preserves the list marker outside the inline span", () => {
     const source = "- first item\n- second item\n";
     const ast = parseMarkdown(source);
-    const segments = extractSegments(ast, noOpts, source);
 
     const output = applyTranslations(ast, new Map([["body:0", "primeiro item"]]), source);
 

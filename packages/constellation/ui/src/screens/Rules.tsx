@@ -247,7 +247,7 @@ function RuleEditor({
             variant="secondary"
             onClick={() => {
               const { review: _kept, ...reviewed } = rule;
-              save({ kind: "rule", value: reviewed });
+              void save({ kind: "rule", value: reviewed });
             }}
           >
             Keep as is

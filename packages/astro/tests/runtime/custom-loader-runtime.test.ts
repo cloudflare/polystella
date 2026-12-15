@@ -9,7 +9,6 @@ import {
   createCustomLoaderSibling,
   getRuntimeBridge,
   setRuntimeBridge,
-  type CustomLoaderTranslateRecord,
   type PolystellaRuntimeBridge,
 } from "../../src/runtime/custom-loader-runtime.js";
 import type { CapturedEntry, PolystellaCustomLoaderMarker } from "../../src/content/custom-loader.js";

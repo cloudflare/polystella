@@ -78,7 +78,7 @@ function LocaleTerms() {
 
   const moveToDnt = (t: Term) => {
     const listed = draft.dnt.some((d) => sameScope(d.scope, view) && d.action === "add" && d.term === t.source);
-    edit([
+    void edit([
       { ref: termRef(t), after: null },
       ...(listed
         ? []

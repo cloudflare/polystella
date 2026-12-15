@@ -13,6 +13,20 @@ import type { Logger, Translator } from "@cloudflare/polystella-core";
 import type { R2Client, R2GetResult } from "../../src/storage/r2.js";
 import { computeBuildReportTotals } from "../../src/storage/report.js";
 
+// Records the options of reads for paths a test registers; every read still goes to the real readFile.
+const recordedReads = vi.hoisted(() => new Map<string, unknown[]>());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) => {
+      const [file, options] = args;
+      if (typeof file === "string") recordedReads.get(file)?.push(options);
+      return actual.readFile(...args);
+    },
+  };
+});
+
 /**
  * `runTranslationPass` integration tests.
  *
@@ -503,6 +517,55 @@ describe("runTranslationPass — branch-isolation knobs", () => {
     // start of the live phase IS allowed: it's a read-only optim
     // that turns per-pair GETs into one list per locale.
     expect(r2.calls.del).toBe(0);
+  });
+
+  it("counts pruned variants per locale under a prefix containing regex characters", async () => {
+    const { rootDir, stagingDir } = await makeProjectFixture({
+      files: { "content/publications/sample.md": SAMPLE_MD },
+    });
+    const r2 = makeInMemoryR2();
+    const prefix = "previews/feat+x.1/i18n/";
+    const resolved = resolveOptions(
+      {
+        sourceDir: "./content",
+        include: ["**/*.md"],
+        r2: { accountId: "fake", bucket: "b", accessKeyId: "fake", secretAccessKey: "fake", prefix, keepLastN: 1 },
+      },
+      { defaultLocale: "en-US", locales: ["en-US", "pt-BR", "ja-JP"] },
+    );
+    resolved.provider = {
+      kind: "workers-ai",
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/m1",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+    const run = () =>
+      runTranslationPass({
+        resolved,
+        rootDir,
+        stagingDir,
+        logger: NULL_LOGGER,
+        polystellaVersion: "0.2.0",
+        r2Override: r2.client,
+        translatorOverrides: new Map([
+          ["pt-BR", makeStubTranslator("stub/m1")],
+          ["ja-JP", makeStubTranslator("stub/m1")],
+        ]),
+      });
+
+    const first = await run();
+    expect(first.pruning).toEqual({ deletedKeys: [], byLocale: {} });
+
+    // A new source hash adds a second variant per locale; keepLastN: 1 deletes one variant per locale.
+    await writeFile(path.join(rootDir, "content/publications/sample.md"), `${SAMPLE_MD}\nThird paragraph.\n`, "utf8");
+    const second = await run();
+
+    expect(second.pruning.byLocale).toEqual({ "pt-BR": 1, "ja-JP": 1 });
+    expect(second.pruning.deletedKeys).toHaveLength(2);
+    expect(second.pruning.deletedKeys.every((key) => key.startsWith(prefix))).toBe(true);
+    expect(r2.store.size).toBe(2);
   });
 
   it("readFallbackPrefixes lets a preview run reuse main's cache without writing", async () => {
@@ -1236,6 +1299,50 @@ describe("runTranslationPass — cancellation", () => {
       expect(parse).not.toHaveBeenCalled();
       expect(translator.calls).toBe(0);
       expect(r2.calls).toEqual({ get: 0, put: 0, list: 0, del: 0, exists: 0 });
+    });
+
+    // The abort tests above would also pass through the post-read check alone.
+    it.each([
+      { run: "live run", dryRun: false },
+      { run: "debug dry run", dryRun: true },
+    ])("passes the run's own signal to the source read in a $run", async ({ dryRun }) => {
+      if (dryRun) vi.stubEnv("LOG_LEVEL", "debug");
+      const { rootDir, stagingDir } = await makeProjectFixture({
+        files: { "content/publications/sample.md": SAMPLE_MD },
+      });
+      const resolved = resolveOptions(
+        { sourceDir: "./content", include: ["**/*.md"], dryRun },
+        { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+      );
+      resolved.provider = {
+        kind: "workers-ai",
+        accountId: "fake",
+        apiToken: "fake",
+        model: "stub/m1",
+        maxTokens: 8192,
+        batchInputTokenBudget: 4000,
+      };
+      const sourcePath = path.join(rootDir, "content/publications/sample.md");
+      const reads: unknown[] = [];
+      recordedReads.set(sourcePath, reads);
+      const controller = new AbortController();
+      try {
+        await runTranslationPass({
+          resolved,
+          rootDir,
+          stagingDir,
+          logger: NULL_LOGGER,
+          polystellaVersion: "0.2.0",
+          r2Override: null,
+          translatorOverrides: new Map([["pt-BR", makeStubTranslator()]]),
+          signal: controller.signal,
+        });
+      } finally {
+        recordedReads.delete(sourcePath);
+      }
+
+      expect(reads).toHaveLength(1);
+      expect((reads[0] as { signal?: AbortSignal }).signal).toBe(controller.signal);
     });
   });
 });

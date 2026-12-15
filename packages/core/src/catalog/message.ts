@@ -342,7 +342,9 @@ function nodeKind(node: MessageFormatElement): string | undefined {
       const name = node.pluralType === "ordinal" ? "selectordinal" : "plural";
       return node.offset === 0 ? name : `${name} offset:${node.offset}`;
     }
-    default:
+    case TYPE.literal:
+    case TYPE.pound:
+    case TYPE.tag:
       return undefined;
   }
 }

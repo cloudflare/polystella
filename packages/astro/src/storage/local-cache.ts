@@ -127,7 +127,10 @@ export async function writeLocalCacheIndex(stagingDir: string, entries: Map<stri
   const filePath = path.join(stagingDir, LOCAL_CACHE_INDEX_FILENAME);
   const sortedKeys = [...entries.keys()].sort();
   const sortedEntries: Record<string, LocalCacheEntry> = {};
-  for (const k of sortedKeys) sortedEntries[k] = entries.get(k)!;
+  for (const k of sortedKeys) {
+    const entry = entries.get(k);
+    if (entry !== undefined) sortedEntries[k] = entry;
+  }
   const data: LocalCacheIndexFile = {
     version: LOCAL_CACHE_INDEX_VERSION,
     entries: sortedEntries,

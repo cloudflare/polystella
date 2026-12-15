@@ -715,6 +715,7 @@ function mapRuntimeError(error: { code: string; message: string } | undefined, f
     case "SCHEMA_ERROR":
     case "BAD_REQUEST":
       return PluginRouteError.badRequest(message);
+    case undefined:
     default:
       return PluginRouteError.internal(message);
   }

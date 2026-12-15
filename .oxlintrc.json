@@ -5,7 +5,19 @@
     "correctness": "off"
   },
   "rules": {
+    "no-unused-vars": "error",
     "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/switch-exhaustiveness-check": "error",
     "unicorn/no-abusive-eslint-disable": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["**/tests/**", "**/*.test.*"],
+      "rules": {
+        "typescript/no-non-null-assertion": "off"
+      }
+    }
+  ]
 }
