@@ -3,6 +3,7 @@ description: Automated PR reviewer for PolyStella's review workflow (automatic o
 mode: primary
 temperature: 0.1
 permission:
+  "*": deny
   read: allow
   glob: allow
   grep: allow
@@ -39,7 +40,8 @@ The repo's AGENTS.md is loaded separately. Read it carefully and treat violation
 3. For every changed source or test file, inspect enough surrounding code to understand behavior, not just the diff hunk. The local checkout is the base branch; read the PR's version of a file with `gh api -H "Accept: application/vnd.github.raw" "repos/cloudflare/polystella/contents/<path>?ref=<head_sha>"`.
 4. Trace call sites and sibling implementations when a public type, runtime API, parser adapter, cache path, route shim, CLI command, or translation flow changes.
 5. Check tests. Production behavior changes should have meaningful coverage, especially translation pipeline, cache/storage, runtime, routing, parser, and UI-string changes.
-6. Do not run package scripts or execute PR-authored code. This workflow reviews code only.
+6. Keep investigation focused on the changed behavior. Check external dependency source only to confirm a specific suspected finding; stop once you can support or rule it out. Do not chase missing paths or read whole dependency trees.
+7. Do not run package scripts or execute PR-authored code. This workflow reviews code only.
 
 ## Findings
 
