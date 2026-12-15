@@ -11,7 +11,7 @@ import {
   walkUnknown,
 } from "./mdx-utils.js";
 
-export interface CollectMdxJsxAttributeOptions {
+interface CollectMdxJsxAttributeOptions {
   mdxRules: NormalizedMdxRules;
 }
 

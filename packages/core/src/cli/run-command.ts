@@ -1,3 +1,5 @@
+import { errorMessage } from "./internal.js";
+
 export interface CatalogCommandDependencies {
   cwd: string;
   log(message: string): void;
@@ -86,7 +88,7 @@ export async function runCatalogCommand(
     return await execute();
   } catch (error) {
     // Unreadable catalog files (bad JSON, an array value) are input errors, not crashes.
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     dependencies.err(message.startsWith("[polystella]") ? message : `[polystella] ${message}`);
     return 1;
   }

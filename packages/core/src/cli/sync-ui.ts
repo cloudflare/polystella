@@ -4,9 +4,8 @@ import path from "node:path";
 import { detectCatalogFormat, flattenCatalog, type IgnoreKey } from "../catalog/index.js";
 
 import { loadAstroI18n, loadCatalogOptions, type CatalogOptions } from "./config.js";
+import { DEFAULT_CATALOG_BASE, errorMessage, isNotFound } from "./internal.js";
 import { applySyncToDisk, formatLocaleFile, formatNestedLocaleFile, formatSyncSummary, parseSourceLayout, syncLocaleDict } from "./sync.js";
-
-const DEFAULT_CATALOG_BASE = "./src/content/i18n";
 
 export interface SyncUiArgs {
   base?: string | undefined;
@@ -171,12 +170,4 @@ async function runSyncCheck(
   deps.err("");
   deps.err("Run `pnpm i18n:sync` to apply.");
   return 2;
-}
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

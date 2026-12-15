@@ -1,4 +1,4 @@
-import type { Segment } from "../index.js";
+import type { Segment } from "../segment.js";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 import type { FileAdapter } from "./adapter.js";

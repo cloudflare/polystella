@@ -17,7 +17,7 @@ export interface MaskedText {
   tokens: readonly MarkupToken[];
 }
 
-export type RestoredText = { text: string; problems?: undefined } | { text?: undefined; problems: string[] };
+type RestoredText = { text: string; problems?: undefined } | { text?: undefined; problems: string[] };
 
 const TOKEN_PATTERN = /\{\{ps_(\d+)\}\}/g;
 const TAG_PATTERN = /<\/?[A-Za-z][\w.:-]*(?:\s[^<>]*?)?\/?>/g;

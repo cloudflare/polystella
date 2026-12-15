@@ -7,19 +7,12 @@ import { fileURLToPath } from "node:url";
 import { S3mini } from "s3mini";
 import { parse as parseYaml } from "yaml";
 
-import {
-  doNotTranslateTerm,
-  EMPTY_GLOSSARY,
-  parseGlossaryBundle,
-  preferredTranslationText,
-  validateGlossary,
-  type Glossary,
-  type Logger,
-  type StyleRule,
-} from "../index.js";
-import { canonicalTermEntry, entryFlags } from "../glossary-schema.js";
+import { canonicalTermEntry, entryFlags, parseGlossaryBundle, validateGlossary } from "../glossary-schema.js";
+import { doNotTranslateTerm, EMPTY_GLOSSARY, preferredTranslationText, type Glossary, type StyleRule } from "../glossary.js";
+import type { Logger } from "../logger.js";
 
 import type { CatalogGlossaryConfig } from "./config.js";
+import { errorMessage, isNotFound } from "./internal.js";
 
 export { validateGlossary };
 
@@ -445,12 +438,4 @@ function canonicaliseStyleRule(rule: StyleRule): StyleRule {
 
 function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

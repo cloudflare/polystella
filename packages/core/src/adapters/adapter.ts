@@ -1,4 +1,4 @@
-import type { Segment } from "../index.js";
+import type { Segment } from "../segment.js";
 
 export interface AdapterExtractOptions {
   sourcePath: string;

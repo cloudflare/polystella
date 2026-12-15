@@ -1,4 +1,5 @@
-import { createModelPriceLookup, resolveModelId, type ModelPriceLookup, type Translator } from "../index.js";
+import { createModelPriceLookup, type ModelPriceLookup } from "../cost.js";
+import { resolveModelId, type Translator } from "../translator.js";
 import { createAnthropicTranslator } from "../providers/anthropic.js";
 import { createWorkersAIHttpTranslator, workersAIParamsForLocale, workersAIPriceLookup } from "../providers/workers-ai.js";
 

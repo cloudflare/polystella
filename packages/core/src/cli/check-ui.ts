@@ -11,8 +11,7 @@ import {
   type CatalogOptions,
 } from "./config.js";
 import { formatDriftIssues, formatMessageIssues, loadAndCheckDrift } from "./drift.js";
-
-const DEFAULT_CATALOG_BASE = "./src/content/i18n";
+import { DEFAULT_CATALOG_BASE, errorMessage } from "./internal.js";
 
 export interface CheckUiArgs {
   base?: string | undefined;
@@ -140,8 +139,4 @@ export async function runCheckUi(args: CheckUiArgs, deps: CheckUiDeps): Promise<
   deps.err("  • `pnpm i18n:translate` (AI) — same as sync, then fills empty values via the configured provider.");
   deps.err("  • Or edit the locale JSON files by hand.");
   return 1;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

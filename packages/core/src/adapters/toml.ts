@@ -1,4 +1,4 @@
-import type { Segment } from "../index.js";
+import type { Segment } from "../segment.js";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 
 import type { FileAdapter } from "./adapter.js";

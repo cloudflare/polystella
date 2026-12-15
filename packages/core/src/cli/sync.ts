@@ -1,8 +1,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { keptIgnoredValue, renderJsonValue, schemaFirst } from "../catalog/flatten.js";
+import { isObject, keptIgnoredValue, renderJsonValue, schemaFirst } from "../catalog/flatten.js";
 import { detectCatalogFormat, flattenCatalog, formatNestedLocaleFile, type IgnoreKey } from "../catalog/index.js";
+
+import { errorMessage, isNotFound } from "./internal.js";
 
 export { formatNestedLocaleFile, type FormatNestedLocaleFileOptions } from "../catalog/index.js";
 
@@ -247,16 +249,4 @@ function flattenCatalogAtPath(
   } catch (error) {
     throw new Error(`[polystella] failed to parse ${filePath}: ${errorMessage(error)}`);
   }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

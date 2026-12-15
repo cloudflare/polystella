@@ -1,4 +1,4 @@
-import type { ProviderResponseInfo, Translator } from "../index.js";
+import type { ProviderResponseInfo, Translator } from "../translator.js";
 
 import { createProviderHttpError } from "./http-error.js";
 import { outOfTokensError } from "./out-of-tokens.js";

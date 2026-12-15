@@ -10,7 +10,10 @@ import {
   type LocaleTags,
   type MessageSyntax,
 } from "../catalog/index.js";
+import { isObject } from "../catalog/flatten.js";
 import { describeTokenValidationIssue, validateMessage, validateMessageTranslation } from "../catalog/translate.js";
+
+import { errorMessage, isNotFound } from "./internal.js";
 
 export interface DriftIssue {
   locale: string;
@@ -194,16 +197,4 @@ export async function loadAndCheckDrift(options: LoadAndCheckDriftOptions): Prom
     ...checkI18nDrift(input),
     messageIssues: checkCatalogMessages({ ...input, localeTags: options.localeTags, messageSyntax: options.messageSyntax }),
   };
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

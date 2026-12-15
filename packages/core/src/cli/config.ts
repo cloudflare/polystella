@@ -6,20 +6,13 @@ import { pathToFileURL } from "node:url";
 import { compileIgnoreKeys, type IgnoreKey } from "../catalog/flatten.js";
 import { assertLocaleTags, parseLocaleTags, type LocaleTags } from "../catalog/locale-tags.js";
 import { DEFAULT_MESSAGE_SYNTAX, type MessageSyntax } from "../catalog/message.js";
-import {
-  glossaryPluralRulesProblem,
-  modelPriceProblem,
-  type DoNotTranslateEntry,
-  type GlossaryPluralRules,
-  type ModelChoice,
-  type ModelChoiceSpec,
-  type ModelPrice,
-  type ModelSpec,
-  type PreferredTranslation,
-} from "../index.js";
+import { modelPriceProblem, type ModelPrice } from "../cost.js";
+import { validateGlossary } from "../glossary-schema.js";
+import { glossaryPluralRulesProblem, type DoNotTranslateEntry, type GlossaryPluralRules, type PreferredTranslation } from "../glossary.js";
 import { workersAIParamsProblem } from "../providers/workers-ai.js";
+import type { ModelChoice, ModelChoiceSpec, ModelSpec } from "../translator.js";
 
-import { validateGlossary } from "./glossary.js";
+import { errorMessage } from "./internal.js";
 
 export interface AstroI18nConfig {
   defaultLocale: string;
@@ -458,8 +451,4 @@ function configurationError(path: string, message: string): Error {
   return new Error(
     `[polystella] configuration error:\nInvalid PolyStella options:\n  • ${path}: ${message}\n\nSee polystella.config.mjs and astro.config.mjs for the full reference.`,
   );
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
