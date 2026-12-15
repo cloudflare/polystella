@@ -1,6 +1,7 @@
 import { PluginRouteError, type SettingsAccess } from "emdash";
 
 import {
+  isCustomizationMode,
   MAX_COLLECTION_POLICY_FIELDS,
   MAX_MAX_TOKENS,
   MIN_MAX_TOKENS,
@@ -10,7 +11,7 @@ import {
   type TranslationLocaleSettings,
   type TranslationSettingsResponse,
 } from "../contracts.js";
-import { glossaryTerms, isCustomizationMode, resolveInstructions, runtimeOverrideSettingKey } from "../settings.js";
+import { glossaryTerms, resolveInstructions, runtimeOverrideSettingKey } from "../settings.js";
 import type { GlossaryDefault, PolystellaEmdashOptions } from "./options.js";
 import { codeDefaultThinking, codeFallbackModel, isReasoningEffort, targetLocales } from "./options.js";
 import { MAX_TOKENS } from "./routes/provider.js";

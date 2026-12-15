@@ -8,7 +8,7 @@ export interface BlockSection {
   blocks: ContentBlockSummary[];
 }
 
-export interface BlockSections {
+interface BlockSections {
   /** `false` when each block is its own section. */
   grouped: boolean;
   sections: BlockSection[];

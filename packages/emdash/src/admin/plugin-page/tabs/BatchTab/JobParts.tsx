@@ -99,7 +99,7 @@ export function JobProgress({
   );
 }
 
-export interface ResultItemRow {
+interface ResultItemRow {
   title: string;
   locale: string;
   outcome: BatchJobOutcome;

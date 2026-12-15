@@ -68,7 +68,7 @@ interface PanelError {
   details: string;
 }
 
-export interface PanelWarning {
+interface PanelWarning {
   lines: string[];
   /** Custom block types copied untranslated; they get their own title. */
   blockTypes: string[];

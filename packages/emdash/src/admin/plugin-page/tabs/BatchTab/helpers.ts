@@ -345,7 +345,7 @@ export async function untranslatedBlockTypes(
   return checked;
 }
 
-export function entryTitle(entry: { id: string; slug: string | null; data: Record<string, unknown> }): string {
+function entryTitle(entry: { id: string; slug: string | null; data: Record<string, unknown> }): string {
   const title = entry.data.title;
   if (typeof title === "string" && title.trim().length > 0) return title;
   return entry.slug ?? entry.id;

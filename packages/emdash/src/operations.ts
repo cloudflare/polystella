@@ -4,7 +4,9 @@ import {
   MAX_BATCH_CHECK_ENTRIES,
   MAX_BATCH_TRANSLATIONS,
   MAX_CONTENT_FIELDS,
+  MAX_ENTRY_ID_LENGTH,
   MAX_JOB_INSTRUCTION_CHARACTERS,
+  MAX_LOCALE_LENGTH,
   MAX_MAX_TOKENS,
   MAX_PICKED_BLOCKS,
   MAX_SANDBOX_CHARACTERS,
@@ -12,24 +14,22 @@ import {
   TRANSLATE_ENTRY_ACTIONS,
 } from "./contracts.js";
 
-const MAX_LOCALE_LENGTH = 64;
-const MAX_ENTRY_ID_LENGTH = 128;
 const MAX_COLLECTION_LENGTH = 63;
 
-export const collectionSlug = z.string().min(1).max(MAX_COLLECTION_LENGTH).describe("Collection slug, for example posts");
-export const catalogLocaleCode = z
+const collectionSlug = z.string().min(1).max(MAX_COLLECTION_LENGTH).describe("Collection slug, for example posts");
+const catalogLocaleCode = z
   .string()
   .min(1)
   .max(MAX_LOCALE_LENGTH)
   .describe("A configured catalog locale code such as fr-FR; never the source locale");
-export const jobId = z.string().min(1).max(MAX_ENTRY_ID_LENGTH).describe("Batch job id from batch_jobs");
-export const entryIds = z
+const jobId = z.string().min(1).max(MAX_ENTRY_ID_LENGTH).describe("Batch job id from batch_jobs");
+const entryIds = z
   .array(z.string().min(1).max(MAX_ENTRY_ID_LENGTH))
   .min(1)
   .max(MAX_BATCH_TRANSLATIONS)
   .describe("Source entry ids to translate; leave out to translate the whole collection");
-export const batchOutcome = z.enum(["created", "updated", "skipped", "failed"]);
-export const translateEntryAction = z.enum(TRANSLATE_ENTRY_ACTIONS);
+const batchOutcome = z.enum(["created", "updated", "skipped", "failed"]);
+const translateEntryAction = z.enum(TRANSLATE_ENTRY_ACTIONS);
 
 const jobSettingsInput = z
   .object({
@@ -267,7 +267,7 @@ export const outputs = {
   translateEntry: translateEntryResponse,
 };
 
-export interface RestOperation {
+interface RestOperation {
   /** Route name under `/_emdash/api/plugins/polystella/`. */
   route: string;
   summary: string;

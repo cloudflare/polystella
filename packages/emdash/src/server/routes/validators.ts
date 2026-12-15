@@ -1,10 +1,7 @@
 import { PluginRouteError, RESERVED_COLLECTION_SLUGS, RESERVED_FIELD_SLUGS } from "emdash";
 
-import type { CustomizationMode } from "../../contracts.js";
-import { isCustomizationMode } from "../../settings.js";
+import { EMDASH_LOCALE_PATTERN, isCustomizationMode, MAX_LOCALE_LENGTH, type CustomizationMode } from "../../contracts.js";
 
-const MAX_LOCALE_LENGTH = 64;
-const EMDASH_LOCALE_PATTERN = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
 const EMDASH_SLUG_PATTERN = /^[a-z][a-z0-9_]*$/;
 
 export function readRecord(value: unknown, label: string): Record<string, unknown> {
@@ -76,14 +73,4 @@ export function isAllowedFieldSlug(value: string): boolean {
 
 export function isAllowedSubFieldSlug(value: string): boolean {
   return value.length <= 63 && EMDASH_SLUG_PATTERN.test(value);
-}
-
-export function readStoredRecord(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw PluginRouteError.internal(`${label} is invalid`);
-  return value as Record<string, unknown>;
-}
-
-export function readStoredString(value: unknown, label: string, allowEmpty = false): string {
-  if (typeof value !== "string" || (!allowEmpty && value.length === 0)) throw PluginRouteError.internal(`${label} is invalid`);
-  return value;
 }

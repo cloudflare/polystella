@@ -36,13 +36,13 @@ export interface BatchListing {
 }
 
 /** Asks the consumer to list and queue one page of a whole-collection job. */
-export interface BatchListMessage {
+interface BatchListMessage {
   kind: "list";
   jobId: string;
   page: number;
 }
 
-export interface StoredBatchResult {
+interface StoredBatchResult {
   jobId: string;
   entryId: string;
   locale: string;
@@ -117,7 +117,7 @@ export interface BatchTranslateResponse {
   usage?: TranslationUsage;
 }
 
-export interface BatchQueue {
+interface BatchQueue {
   sendBatch(messages: Array<{ body: BatchMessage | BatchListMessage }>): Promise<unknown>;
 }
 
@@ -130,7 +130,7 @@ export async function deleteBatchJob(jobs: StorageCollection, results: StorageCo
   await jobs.delete(jobId);
 }
 
-export const BATCH_JOB_MAX_AGE_DAYS = 30;
+const BATCH_JOB_MAX_AGE_DAYS = 30;
 // A few per call keeps the jobs listing fast; it is polled, so older backlogs drain over later calls.
 const EXPIRED_JOBS_PER_CALL = 3;
 

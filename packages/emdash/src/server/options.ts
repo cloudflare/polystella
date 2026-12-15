@@ -22,12 +22,11 @@ import {
 } from "@cloudflare/polystella-core/catalog";
 import { workersAIParamsForLocale, workersAIParamsProblem } from "@cloudflare/polystella-core/providers/workers-ai";
 
-import { USE_CODE_DEFAULT_MODEL } from "../contracts.js";
+import { EMDASH_LOCALE_PATTERN, MAX_LOCALE_LENGTH, USE_CODE_DEFAULT_MODEL } from "../contracts.js";
 
 // Same ceiling as the glossary file loader. Prompts carry only the terms a batch uses, so this is only a sanity bound.
 const MAX_GLOSSARY_DEFAULT_CHARACTERS = 1_000_000;
 const BLOCK_FIELD_PATH_PATTERN = /^[A-Za-z_][\w-]*(\[\])?(\.[A-Za-z_][\w-]*(\[\])?)*$/;
-const EMDASH_LOCALE_PATTERN = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
 
 export interface EmDashCatalogLocale {
   dictionary: CatalogSource;
@@ -109,9 +108,9 @@ export interface PolystellaEmdashOptions {
   batchQueueBinding?: string | undefined;
 }
 
-export const REASONING_EFFORT_PATTERN = /^[a-z][a-z_]*$/;
+const REASONING_EFFORT_PATTERN = /^[a-z][a-z_]*$/;
 
-export interface SerializedPolystellaEmdashOptions {
+interface SerializedPolystellaEmdashOptions {
   serialized: string;
 }
 
@@ -401,7 +400,7 @@ function readString(value: unknown, label: string): string {
 
 function readLocale(value: unknown, label: string): string {
   const locale = readString(value, label);
-  if (locale.length > 64 || !EMDASH_LOCALE_PATTERN.test(locale)) fail(`${label} must be a valid EmDash locale`);
+  if (locale.length > MAX_LOCALE_LENGTH || !EMDASH_LOCALE_PATTERN.test(locale)) fail(`${label} must be a valid EmDash locale`);
   return locale;
 }
 

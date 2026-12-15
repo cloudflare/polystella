@@ -15,7 +15,7 @@ import { errorMessage, pluginRequest } from "./utils.js";
 
 type ContentItem = Awaited<ReturnType<typeof fetchContent>>;
 
-export interface ContentTranslationHooks {
+interface ContentTranslationHooks {
   onTranslating?: (() => void) | undefined;
   /** A long entry moved on to `part` (0-based) of `partCount`. */
   onPart?: ((part: number, partCount: number) => void) | undefined;
@@ -25,7 +25,7 @@ export interface ContentTranslationHooks {
   settings?: BatchJobSettings | null | undefined;
 }
 
-export type ContentTranslationResult =
+type ContentTranslationResult =
   | {
       entry: ContentItem;
       debug?: TranslationDebugTrace | undefined;
@@ -40,7 +40,7 @@ export type ContentTranslationResult =
     }
   | { entry: null; error: string; debug: TranslationDebugTrace };
 
-export interface TranslateExistingEntryInput extends ContentTranslationHooks {
+interface TranslateExistingEntryInput extends ContentTranslationHooks {
   collection: string;
   entryId: string;
   locale: string;
@@ -70,7 +70,7 @@ export async function translateExistingEntry(input: TranslateExistingEntryInput)
   };
 }
 
-export interface TranslateIntoDraftInput extends TranslateExistingEntryInput {
+interface TranslateIntoDraftInput extends TranslateExistingEntryInput {
   editorDraft: ContentEditorDraft;
 }
 
@@ -145,7 +145,7 @@ export async function translateIntoDraft(input: TranslateIntoDraftInput): Promis
   return { status: "refused", code: outcome.code };
 }
 
-export interface CreateTranslatedEntryInput extends ContentTranslationHooks {
+interface CreateTranslatedEntryInput extends ContentTranslationHooks {
   collection: string;
   sourceEntryId: string;
   sourceLocale: string | undefined;
