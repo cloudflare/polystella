@@ -24,7 +24,3 @@ export function resolveInstructions(defaultInstructions: readonly string[], mode
   if (mode === "default" || adminText.length === 0) return defaultText;
   return [defaultText, adminText].filter((value) => value.length > 0).join("\n");
 }
-
-export function isCustomizationMode(value: unknown): value is CustomizationMode {
-  return value === "default" || value === "append" || value === "replace";
-}

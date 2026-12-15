@@ -2,6 +2,8 @@ import { Badge, Button, Input, LayerCard, Select, Switch, Textarea, Tooltip } fr
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
 import {
+  CUSTOMIZATION_MODES,
+  isCustomizationMode,
   MAX_MAX_TOKENS,
   MIN_MAX_TOKENS,
   USE_CODE_DEFAULT_MODEL,
@@ -461,7 +463,6 @@ export async function saveTranslationSettings(settings: TranslationSettingsRespo
   return saved;
 }
 
-export const CUSTOMIZATION_MODES: readonly CustomizationMode[] = ["default", "append", "replace"];
 export const INSTRUCTION_MODE_LABELS: Record<CustomizationMode, string> = {
   default: "Use code defaults",
   append: "Append custom instructions",
@@ -472,7 +473,3 @@ export const GLOSSARY_MODE_LABELS: Record<CustomizationMode, string> = {
   append: "Append custom glossary",
   replace: "Replace code glossary",
 };
-
-export function isCustomizationMode(value: unknown): value is CustomizationMode {
-  return typeof value === "string" && (CUSTOMIZATION_MODES as readonly string[]).includes(value);
-}

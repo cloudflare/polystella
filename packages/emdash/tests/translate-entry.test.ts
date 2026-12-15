@@ -318,6 +318,28 @@ describe("translate-entry (REST)", () => {
     });
   });
 
+  it("bounds source entry ids and picked block keys at 128 characters and validates the target locale", async () => {
+    const h = harness({ entries: [source({ body: [textBlock("k1", "Body")] })] });
+    await h.enable();
+    const request = { collection: "posts", sourceEntryId: "src-1", targetLocale: "fr-FR", fields: ["body"], action: "check" };
+
+    await expect(h.callRest({ ...request, sourceEntryId: "x".repeat(128) })).rejects.toMatchObject({ status: 404 });
+    await expect(h.callRest({ ...request, sourceEntryId: "x".repeat(129) })).rejects.toMatchObject({
+      status: 400,
+      message: "sourceEntryId cannot be longer than 128 characters",
+    });
+    await expect(h.callRest({ ...request, blocks: { body: ["k".repeat(129)] } })).rejects.toMatchObject({
+      status: 400,
+      message: "blocks.body keys cannot be longer than 128 characters",
+    });
+    for (const targetLocale of [`fr${"-abcdefg".repeat(7)}-abcdef`, "fr_FR"]) {
+      await expect(h.callRest({ ...request, targetLocale })).rejects.toMatchObject({
+        status: 400,
+        message: "targetLocale must be a valid EmDash locale",
+      });
+    }
+  });
+
   it("refuses createDraft when a translation already exists and surfaces duplicate-create races as 409", async () => {
     const existing = harness({
       entries: [

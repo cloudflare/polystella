@@ -13,8 +13,16 @@ export const MAX_SANDBOX_CHARACTERS = 30_000;
 export const USE_CODE_DEFAULT_MODEL = "__polystella_code_default__";
 export const MIN_MAX_TOKENS = 256;
 export const MAX_MAX_TOKENS = 131_072;
+export const MAX_LOCALE_LENGTH = 64;
+export const EMDASH_LOCALE_PATTERN = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
+export const MAX_ENTRY_ID_LENGTH = 128;
 
 export type CustomizationMode = "default" | "append" | "replace";
+export const CUSTOMIZATION_MODES: readonly CustomizationMode[] = ["default", "append", "replace"];
+
+export function isCustomizationMode(value: unknown): value is CustomizationMode {
+  return typeof value === "string" && (CUSTOMIZATION_MODES as readonly string[]).includes(value);
+}
 
 export interface CollectionPolicy {
   fields: string[];
@@ -23,7 +31,7 @@ export interface CollectionPolicy {
 }
 
 /** For responses the admin names locales from: lowercased catalog code or content locale → the BCP 47 tag `localeTags` maps it to. */
-export interface WithLocaleTags {
+interface WithLocaleTags {
   localeTags: Record<string, string>;
 }
 
@@ -47,8 +55,8 @@ export interface CollectionPolicyResponse extends WithLocaleTags {
 }
 
 /** EmDash editor-draft keys for an entry's SEO text. Not collection fields, so not part of a collection policy. */
-export const SEO_FIELDS = ["seo.title", "seo.description"] as const;
-export type SeoField = (typeof SEO_FIELDS)[number];
+const SEO_FIELDS = ["seo.title", "seo.description"] as const;
+type SeoField = (typeof SEO_FIELDS)[number];
 
 export function isSeoField(field: string): field is SeoField {
   return (SEO_FIELDS as readonly string[]).includes(field);

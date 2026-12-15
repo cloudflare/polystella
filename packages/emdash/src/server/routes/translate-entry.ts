@@ -20,6 +20,7 @@ import {
   isSeoField,
   MAX_CHECK_BLOCKS,
   MAX_CONTENT_FIELDS,
+  MAX_ENTRY_ID_LENGTH,
   MAX_PICKED_BLOCKS,
   MAX_SYNC_TRANSLATE_PARTS,
   mergePickedBlocks,
@@ -53,9 +54,7 @@ import { throwTranslationFailure } from "./failures.js";
 import type { ContentWriteRuntime, PluginRouteDependencies } from "./provider.js";
 import { isRecord, readBoolean, readLocale, readRecord, readString, readStringArray } from "./validators.js";
 
-const MAX_ID_LENGTH = 128;
-
-export interface TranslateEntryRequest {
+interface TranslateEntryRequest {
   collection: string;
   sourceEntryId: string;
   targetLocale: string;
@@ -90,7 +89,7 @@ export interface TranslateEntryHelpers {
   }>;
 }
 
-export interface PreparedTranslateEntry {
+interface PreparedTranslateEntry {
   request: TranslateEntryRequest;
   targetLocale: string;
   targetContentLocale: string;
@@ -119,8 +118,8 @@ export function parseTranslateEntryRequest(raw: unknown): TranslateEntryRequest 
   const input = readRecord(raw, "request body");
   const collection = readString(input.collection, "collection");
   const sourceEntryId = readString(input.sourceEntryId, "sourceEntryId");
-  if (sourceEntryId.length > MAX_ID_LENGTH) {
-    throw PluginRouteError.badRequest(`sourceEntryId cannot be longer than ${MAX_ID_LENGTH} characters`);
+  if (sourceEntryId.length > MAX_ENTRY_ID_LENGTH) {
+    throw PluginRouteError.badRequest(`sourceEntryId cannot be longer than ${MAX_ENTRY_ID_LENGTH} characters`);
   }
   const targetLocale = readLocale(input.targetLocale, "targetLocale");
   const fields = [...new Set(readStringArray(input.fields, "fields", false))];
@@ -300,7 +299,7 @@ export async function prepareTranslateEntry(
 }
 
 /** Builds the read-only `action: "check"` response without calling any translation model. */
-export function buildTranslateEntryCheckResponse(prepared: PreparedTranslateEntry): TranslateEntryResponse {
+function buildTranslateEntryCheckResponse(prepared: PreparedTranslateEntry): TranslateEntryResponse {
   const warnings: string[] = [];
   const rawBlocks = contentBlocks(prepared.planOptions, prepared.targetData);
   const blocks: Record<string, ContentBlockSummary[]> = {};
@@ -669,8 +668,8 @@ function readPickedBlocks(value: unknown, fields: readonly string[]): Record<str
       if (unique.length > MAX_PICKED_BLOCKS) {
         throw PluginRouteError.badRequest(`blocks.${field} cannot contain more than ${MAX_PICKED_BLOCKS} block keys`);
       }
-      if (unique.some((key) => key.length > MAX_ID_LENGTH)) {
-        throw PluginRouteError.badRequest(`blocks.${field} keys cannot be longer than ${MAX_ID_LENGTH} characters`);
+      if (unique.some((key) => key.length > MAX_ENTRY_ID_LENGTH)) {
+        throw PluginRouteError.badRequest(`blocks.${field} keys cannot be longer than ${MAX_ENTRY_ID_LENGTH} characters`);
       }
       return [field, unique];
     }),

@@ -156,6 +156,20 @@ describe("polystellaEmdash", () => {
     expect(() => createPlugin(runtimeOptions)).not.toThrow();
   });
 
+  it("accepts catalog locales up to 64 characters and rejects longer or malformed tags", () => {
+    const withLocale = (locale: string) => ({
+      ...validOptions(),
+      catalogs: { defaultLocale: locale, locales: { [locale]: { dictionary: {}, filePath: "src/i18n/x.json" } } },
+      localeTags: { [locale]: "fr" },
+      models: { allowed: ["model-a"], defaults: "model-a" },
+      glossaryDefaults: undefined,
+    });
+    expect(() => validatePolystellaEmdashOptions(withLocale(`fr${"-abcdefg".repeat(7)}-abcde`))).not.toThrow();
+    for (const bad of [`fr${"-abcdefg".repeat(7)}-abcdef`, "e", "en_US", "en-"]) {
+      expect(() => validatePolystellaEmdashOptions(withLocale(bad))).toThrow("must be a valid EmDash locale");
+    }
+  });
+
   it.each([
     ["binding", { ...validOptions(), provider: { kind: "workers-ai-binding", binding: "not-valid!" } }],
     ["batch queue binding", { ...validOptions(), batchQueueBinding: "not-valid!" }],

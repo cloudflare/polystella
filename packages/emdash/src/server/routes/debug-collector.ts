@@ -12,7 +12,7 @@ export interface TranslationDebugCollector {
   finish(batchCount?: number, error?: string): TranslationDebugTrace;
 }
 
-export interface TranslationDebugCollectorOptions {
+interface TranslationDebugCollectorOptions {
   operation: TranslationDebugTrace["operation"];
   provider: TranslationDebugTrace["provider"];
   model: string;

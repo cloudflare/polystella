@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { rowStyle, stackStyle } from "../../styles.js";
 
-export interface LocaleOption {
+interface LocaleOption {
   locale: string;
   label: string;
 }

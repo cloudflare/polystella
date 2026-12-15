@@ -5,7 +5,7 @@ import type { BatchJobOutcome } from "../../../../contracts.js";
 import { rowStyle } from "../../../styles.js";
 import { TextTooltip } from "../../../components/PageHeader/PageHeader.js";
 
-export const OUTCOMES: ReadonlyArray<{ outcome: BatchJobOutcome; color: string; info: string }> = [
+const OUTCOMES: ReadonlyArray<{ outcome: BatchJobOutcome; color: string; info: string }> = [
   { outcome: "created", color: "var(--color-kumo-success, #1e8e3e)", info: "New translations this job saved." },
   { outcome: "updated", color: "var(--color-kumo-badge-purple, #8e4ec6)", info: "Existing translations this job translated again." },
   {

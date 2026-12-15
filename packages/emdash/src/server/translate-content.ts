@@ -149,7 +149,7 @@ const MAX_BLOCK_PREVIEW_CHARACTERS = 80;
 /** Image values keep their media metadata; only these text properties are translated. */
 const IMAGE_TEXT_PROPERTIES = ["alt", "caption"] as const;
 
-export interface ContentTranslateOptions {
+interface ContentTranslateOptions {
   translator: Translator;
   glossary: Glossary;
   matchInflections?: boolean | undefined;
@@ -162,9 +162,9 @@ export interface ContentTranslateOptions {
   signal?: AbortSignal | undefined;
 }
 
-export type TranslateContentFieldsOptions = ContentPlanOptions & ContentTranslateOptions;
+type TranslateContentFieldsOptions = ContentPlanOptions & ContentTranslateOptions;
 
-export interface TranslateContentFieldsResult {
+interface TranslateContentFieldsResult {
   patch: Record<string, unknown>;
   batchCount: number;
 }

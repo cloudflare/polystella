@@ -1291,6 +1291,48 @@ describe("EmDash plugin routes", () => {
     });
   });
 
+  it("accepts locale tags up to 64 characters and rejects longer or malformed ones", async () => {
+    const routes = createPluginRoutes(options(), dependencies());
+    const kv = createKv();
+    const storage = createStorage();
+    const read = (glossarySource: string) => route(routes, "settings/translation").handler(context({ glossarySource }, "GET", kv, storage));
+
+    await expect(read(`fr${"-abcdefg".repeat(7)}-abcde`)).resolves.toMatchObject({ locales: [{ defaultGlossarySource: null }] });
+    for (const bad of [`fr${"-abcdefg".repeat(7)}-abcdef`, "f", "fr_FR", "fr-", "fr-x"]) {
+      await expect(read(bad)).rejects.toMatchObject({ status: 400, message: "glossarySource must be a valid EmDash locale" });
+    }
+  });
+
+  it("rejects a customization mode other than default, append, or replace", async () => {
+    const routes = createPluginRoutes(options(), dependencies());
+    const kv = createKv();
+    const storage = createStorage();
+    const save = (glossaryMode: unknown, instructionsMode: unknown) =>
+      route(routes, "settings/translation").handler(
+        context(
+          {
+            revision: null,
+            locales: { "fr-FR": { model: null, glossaryMode, glossaryText: "" } },
+            instructions: { mode: instructionsMode, text: "" },
+          },
+          "PUT",
+          kv,
+          storage,
+        ),
+      );
+
+    await expect(save("merge", "default")).rejects.toMatchObject({
+      status: 400,
+      message: "locales.fr-FR.glossaryMode must be default, append, or replace",
+    });
+    await expect(save("default", "Append")).rejects.toMatchObject({
+      status: 400,
+      message: "instructions.mode must be default, append, or replace",
+    });
+    await expect(save("default", undefined)).rejects.toMatchObject({ status: 400 });
+    await expect(save("replace", "append")).resolves.toMatchObject({ locales: [{ glossaryMode: "replace" }] });
+  });
+
   it("stores and uses model, glossary, and instruction settings", async () => {
     const calls: Array<{ model: string; system: string }> = [];
     const routes = createPluginRoutes(options(), {
@@ -2698,6 +2740,25 @@ describe("EmDash batch queue routes", () => {
     expect(listed.jobs.map(({ id }) => id)).toEqual([job.id]);
   });
 
+  it("accepts entry ids up to 128 characters and rejects longer ones or malformed locales on start", async () => {
+    const { sent, kv, call } = batchSetup();
+    await enablePosts(kv);
+    const start = { collection: "posts", locales: ["fr-FR"] };
+
+    await call("batch/start", { ...start, entryIds: ["x".repeat(128)] });
+    expect(sent).toEqual([expect.objectContaining({ entryId: "x".repeat(128) })]);
+    await expect(call("batch/start", { ...start, entryIds: ["x".repeat(129)] })).rejects.toMatchObject({
+      status: 400,
+      message: "entryIds cannot be longer than 128 characters",
+    });
+    for (const locale of [`fr${"-abcdefg".repeat(7)}-abcdef`, "fr_FR"]) {
+      await expect(call("batch/start", { ...start, locales: [locale], entryIds: ["a"] })).rejects.toMatchObject({
+        status: 400,
+        message: "locales must be a valid EmDash locale",
+      });
+    }
+  });
+
   it("records the selected entries on the job", async () => {
     const { kv, call, batch } = batchSetup();
     await enablePosts(kv);
@@ -3077,6 +3138,9 @@ describe("EmDash batch queue routes", () => {
       ],
     });
     await expect(call("batch/check", { collection: "posts", entryIds: ["x".repeat(129)] })).rejects.toMatchObject({ status: 400 });
+    await expect(call("batch/check", { collection: "posts", entryIds: ["x".repeat(128)] }, "POST", entries)).resolves.toMatchObject({
+      entries: [{ entryId: "x".repeat(128) }],
+    });
     const tooMany = Array.from({ length: 51 }, (_, index) => `e${index}`);
     await expect(call("batch/check", { collection: "posts", entryIds: tooMany })).rejects.toMatchObject({ status: 400 });
     await expect(call("batch/check", { collection: "pages", entryIds: ["a"] })).rejects.toMatchObject({ status: 403 });

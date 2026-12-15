@@ -15,6 +15,7 @@ import {
   MAX_BATCH_CHECK_ENTRIES,
   MAX_BATCH_TRANSLATIONS,
   MAX_CONTENT_FIELDS,
+  MAX_ENTRY_ID_LENGTH,
   type BatchCheckEntry,
   type BatchCheckResponse,
   type BatchJobEntriesResponse,
@@ -79,7 +80,6 @@ import { isRecord, readBoolean, readLocale, readRecord, readString, readStringAr
 const RECENT_BATCH_JOBS = 10;
 const BATCH_RESULTS_PAGE_SIZE = 50;
 const BATCH_LIST_PAGE_SIZE = 100;
-const MAX_ENTRY_ID_LENGTH = 128;
 // A translation already running when its job was cancelled still saves; its row says so.
 const FINISHED_AFTER_CANCEL = "Finished after the job was cancelled.";
 

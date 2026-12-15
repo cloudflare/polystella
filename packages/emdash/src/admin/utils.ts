@@ -152,7 +152,7 @@ export function isPolicyField(field: SchemaField, policy: CollectionPolicy): boo
   return translatableSubFields(field).some(({ slug }) => chosen?.includes(slug) === true);
 }
 
-export interface RepeaterSubField {
+interface RepeaterSubField {
   slug: string;
   label: string;
 }

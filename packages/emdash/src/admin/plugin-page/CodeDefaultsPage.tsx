@@ -2,16 +2,20 @@ import { Badge, Button, Input, LayerCard, Select, Tabs, Textarea } from "@cloudf
 import type { Glossary } from "@cloudflare/polystella-core";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
-import type { CustomizationMode, TranslationLocaleSettings, TranslationSettingsResponse } from "../../contracts.js";
+import {
+  CUSTOMIZATION_MODES,
+  isCustomizationMode,
+  type CustomizationMode,
+  type TranslationLocaleSettings,
+  type TranslationSettingsResponse,
+} from "../../contracts.js";
 import { ErrorMessage } from "../components/ErrorMessage/ErrorMessage.js";
 import { PageTitle, SectionHeader } from "../components/PageHeader/PageHeader.js";
 import { cardStyle, codeStyle, mutedStyle, pageStyle, rowStyle, sectionStyle, stackStyle } from "../styles.js";
 import { errorMessage, localeLabel, plural, pluginPageUrl, pluginRequest } from "../utils.js";
 import {
-  CUSTOMIZATION_MODES,
   GLOSSARY_MODE_LABELS,
   INSTRUCTION_MODE_LABELS,
-  isCustomizationMode,
   saveTranslationSettings,
 } from "./tabs/TranslationSettingsTab/TranslationSettingsTab.js";
 
