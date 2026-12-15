@@ -3,6 +3,7 @@ description: Automated PR reviewer for PolyStella's review workflow (automatic o
 mode: primary
 temperature: 0.1
 permission:
+  "*": deny
   read: allow
   glob: allow
   grep: allow
