@@ -1,5 +1,7 @@
-import { describe, it, expect } from "vitest";
-import { buildR2Key, createR2Client } from "../../src/storage/r2.js";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { resolveOptions } from "../../src/config/options.js";
+import { DEFAULT_R2_KEY_PREFIX as DEFAULT_PREFIX_FROM_ROOT } from "../../src/index.js";
+import { buildR2Key, createConfiguredR2Client, createR2Client, DEFAULT_R2_KEY_PREFIX } from "../../src/storage/r2.js";
 
 const TEST_HASH = "a1b2c3d4e5f6";
 
@@ -179,5 +181,49 @@ describe("createR2Client", () => {
 
     await client.put("hello.txt", "hi");
     expect(calls[0]).toMatch(/^https:\/\/acct1234\.eu\.r2\.cloudflarestorage\.com\/eu-cache\//);
+  });
+});
+
+describe("createConfiguredR2Client", () => {
+  const credentials = { accountId: "acct1234", bucket: "cache", accessKeyId: "AKIA-test", secretAccessKey: "test-secret" };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("returns null when `r2` is not configured", () => {
+    expect(createConfiguredR2Client(undefined)).toBeNull();
+  });
+
+  it("builds a client from the resolved options, using the account endpoint unless one is set", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      urls.push(typeof input === "string" ? input : input.toString());
+      return new Response("", { status: 200, headers: { etag: '"x"' } });
+    });
+
+    const resolvedR2 = (r2: Record<string, string>) =>
+      resolveOptions({ r2: { ...credentials, ...r2 } }, { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] }).r2;
+
+    await createConfiguredR2Client(resolvedR2({}))!.put("a.txt", "hi");
+    await createConfiguredR2Client(resolvedR2({ endpoint: "https://acct1234.eu.r2.cloudflarestorage.com" }))!.put("a.txt", "hi");
+
+    expect(urls[0]).toMatch(/^https:\/\/acct1234\.r2\.cloudflarestorage\.com\/cache\/a\.txt/);
+    expect(urls[1]).toMatch(/^https:\/\/acct1234\.eu\.r2\.cloudflarestorage\.com\/cache\/a\.txt/);
+  });
+});
+
+describe("DEFAULT_R2_KEY_PREFIX", () => {
+  it("is shared by the config default, the key builder and the package root export", () => {
+    const resolved = resolveOptions(
+      { r2: { accountId: "a", bucket: "b", accessKeyId: "k", secretAccessKey: "s" } },
+      { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+    );
+    const key = buildR2Key({ locale: "pt-BR", sourcePath: "a.md", hash: TEST_HASH });
+
+    expect(DEFAULT_PREFIX_FROM_ROOT).toBe(DEFAULT_R2_KEY_PREFIX);
+    expect(DEFAULT_R2_KEY_PREFIX).toBe("i18n/");
+    expect(resolved.r2?.prefix).toBe(DEFAULT_R2_KEY_PREFIX);
+    expect(key.startsWith(`${resolved.r2?.prefix}pt-BR/`)).toBe(true);
   });
 });

@@ -20,7 +20,7 @@ import type { R2Client } from "./r2.js";
  *
  * Format-agnostic: `apply` is an opaque closure. Any AI-translation
  * marker is the caller's responsibility — must be baked in BEFORE
- * the PUT so hits return it verbatim. See ARCHITECTURE.md §11.
+ * the PUT so hits return it verbatim. See ARCHITECTURE.md#cache-write-order.
  */
 
 export type CacheOutcome = "hit" | "miss";
@@ -37,7 +37,7 @@ export interface TranslateOrLoadOptions {
   /**
    * Per-batch document-context block (see `FileTypeAdapter.documentContext`).
    * Threaded to every batch's system prompt. NOT included in the
-   * cache hash — see ARCHITECTURE.md §17.
+   * cache hash — see ARCHITECTURE.md#translation-batching.
    */
   documentContext?: string | undefined;
   /** Format-specific guidance forwarded to each provider prompt. */

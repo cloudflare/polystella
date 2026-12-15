@@ -21,7 +21,6 @@ import { pathToFileURL } from "node:url";
 import { CATALOG_CLI_USAGE, isCatalogCommand, runCatalogCommand, type CatalogCommand } from "@cloudflare/polystella-core/cli/run-command";
 
 import type { PolyStellaResolvedOptions } from "./config/options.js";
-import type { BuildReport } from "./storage/report.js";
 import { POLYSTELLA_VERSION } from "./version.js";
 
 // ---------------------------------------------------------------
@@ -80,10 +79,8 @@ export function parseSubcommand(argv: ReadonlyArray<string>): SubcommandDispatch
 // ---------------------------------------------------------------
 // `translate` subcommand
 //
-// This is the original markdown-translation orchestrator. The argv
-// parser, branch resolver, and option overrides used to be the
-// only CLI surface and are still exported under their original
-// names because external callers (and tests) consume them directly.
+// The argv parser, branch resolver, and option overrides are
+// exported for tests; the package exposes no `./cli` entry.
 // ---------------------------------------------------------------
 
 export interface TranslateCliArgs {
@@ -410,21 +407,14 @@ async function runTranslateSubcommand(rest: ReadonlyArray<string>): Promise<numb
   process.off("SIGTERM", onSignal);
 
   if (result.liveRan && result.entries.length > 0) {
-    const report: BuildReport = {
-      build: {
-        startedAt: new Date().toISOString(),
-        durationMs: 0,
-        mode: resolved.mode === "starlight" ? "starlight" : "standalone",
-        polystellaVersion: POLYSTELLA_VERSION,
-      },
-      locales: [resolved.defaultLocale, ...resolved.locales],
-      defaultLocale: resolved.defaultLocale,
-      glossaries: result.glossariesForReport,
-      entries: result.entries,
-      totals: reportModule.computeBuildReportTotals(result.entries),
-      pruning: result.pruning,
-    };
-    const reportTarget = args.reportPath ? path.resolve(cwd, args.reportPath) : path.resolve(cwd, "i18n-r2-report.json");
+    const report = reportModule.createBuildReport({
+      resolved,
+      run: result,
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+      polystellaVersion: POLYSTELLA_VERSION,
+    });
+    const reportTarget = path.resolve(cwd, args.reportPath || reportModule.DEFAULT_BUILD_REPORT_FILENAME);
     try {
       const reportPath = await reportModule.emitBuildReport({
         outDir: path.dirname(reportTarget),

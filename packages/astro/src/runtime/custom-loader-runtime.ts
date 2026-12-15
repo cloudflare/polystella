@@ -8,7 +8,7 @@
  * The integration publishes deps (R2, translators, glossaries) to a
  * globalThis-scoped bridge here at `config:setup`; sibling loaders
  * read from it at content-sync time. Absent bridge ⇒ passthrough.
- * See ARCHITECTURE.md §4.
+ * See ARCHITECTURE.md#runtime-bridge.
  */
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -21,8 +21,9 @@ import { resolveLocaleTag, type LocaleTags } from "@cloudflare/polystella-core/c
 
 import type { CapturedEntry, PolystellaCustomLoaderMarker } from "../content/custom-loader.js";
 import { runWithConcurrency } from "../source/pool.js";
-import { buildCacheMetadata, translateOrLoadFromCache, type CacheEvents } from "../storage/cache.js";
+import { buildCacheMetadata, translateOrLoadFromCache } from "../storage/cache.js";
 import { computeSourceHash } from "../storage/hash.js";
+import { DEFAULT_STAGING_DIR } from "../storage/paths.js";
 import { buildR2Key, type R2Client } from "../storage/r2.js";
 
 /** Per-(loader, locale) translation outcome. */
@@ -106,6 +107,15 @@ export function setRuntimeBridge(bridge: PolystellaRuntimeBridge | null): void {
 /** Read the active bridge. `null` ⇒ sibling loaders passthrough. */
 export function getRuntimeBridge(): PolystellaRuntimeBridge | null {
   return (globalThis as GlobalThisWithBridge)[BRIDGE_KEY] ?? null;
+}
+
+/** Tally such as `"3 cache-hit, 1 error"`, in first-seen order. */
+export function summarizeOutcomes(records: ReadonlyArray<CustomLoaderTranslateRecord>): string {
+  const counts: Record<string, number> = {};
+  for (const { outcome } of records) counts[outcome] = (counts[outcome] ?? 0) + 1;
+  return Object.entries(counts)
+    .map(([outcome, n]) => `${n} ${outcome}`)
+    .join(", ");
 }
 
 /** Synthetic source-path for an entry's R2 key. Matches file-source shape. */
@@ -264,9 +274,6 @@ async function translateEntry(input: TranslateEntryInput): Promise<TranslateEntr
     return JSON.stringify(out, null, 2);
   };
 
-  // Quiet by default — Astro already logs content sync progress.
-  const events: CacheEvents = {};
-
   const result = await translateOrLoadFromCache({
     segments,
     apply,
@@ -281,7 +288,6 @@ async function translateEntry(input: TranslateEntryInput): Promise<TranslateEntr
     ...(bridge.matchInflections !== undefined ? { matchInflections: bridge.matchInflections } : {}),
     ...(bridge.pluralRules !== undefined ? { pluralRules: bridge.pluralRules } : {}),
     metadata,
-    events,
     readOnly: bridge.r2ReadOnly,
     fallbackKeys,
   });
@@ -321,7 +327,7 @@ export function createCustomLoaderSibling(args: { marker: PolystellaCustomLoader
 
       // Bridge-or-cwd staging dir so `translate:build` + `pnpm dev`
       // (default `runOn: ["build"]`) still finds staged files.
-      const stagingDir = bridge?.stagingDir ?? path.resolve(process.cwd(), ".astro/i18n-staging");
+      const stagingDir = bridge?.stagingDir ?? path.resolve(process.cwd(), DEFAULT_STAGING_DIR);
 
       // Staging fast-path: read JSON snapshots before any bridge
       // work. Critical for dev without `runOn: ["dev"]` — the only
@@ -396,19 +402,9 @@ export function createCustomLoaderSibling(args: { marker: PolystellaCustomLoader
         const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
         const pct = Math.floor((processed / totalPairs) * 100);
         // Outcome counts distinguish "fast all-hit" from "slow translate" runs.
-        const recentOutcomes = bridge.reportSink
-          .slice(-Math.min(processed, 1000))
-          .filter((r) => r.loaderName === marker.name && r.locale === locale);
-        const counts = recentOutcomes.reduce(
-          (acc, rec) => {
-            acc[rec.outcome] = (acc[rec.outcome] ?? 0) + 1;
-            return acc;
-          },
-          {} as Record<string, number>,
+        const summary = summarizeOutcomes(
+          bridge.reportSink.slice(-Math.min(processed, 1000)).filter((r) => r.loaderName === marker.name && r.locale === locale),
         );
-        const summary = Object.entries(counts)
-          .map(([outcome, n]) => `${n} ${outcome}`)
-          .join(", ");
         ctx.logger.info(
           `${marker.name} → ${locale}: ${processed}/${totalPairs} (${pct}%)` +
             ` — ${summary || "no outcomes yet"} — ${elapsedSec}s elapsed`,
@@ -501,17 +497,7 @@ export function createCustomLoaderSibling(args: { marker: PolystellaCustomLoader
       // Final summary line per (loader, locale).
       if (heartbeatEnabled) {
         const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-        const all = bridge.reportSink.filter((r) => r.loaderName === marker.name && r.locale === locale);
-        const counts = all.reduce(
-          (acc, rec) => {
-            acc[rec.outcome] = (acc[rec.outcome] ?? 0) + 1;
-            return acc;
-          },
-          {} as Record<string, number>,
-        );
-        const summary = Object.entries(counts)
-          .map(([outcome, n]) => `${n} ${outcome}`)
-          .join(", ");
+        const summary = summarizeOutcomes(bridge.reportSink.filter((r) => r.loaderName === marker.name && r.locale === locale));
         ctx.logger.info(`${marker.name} → ${locale}: done in ${elapsedSec}s — ${summary}`);
       }
     },

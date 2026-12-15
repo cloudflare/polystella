@@ -86,6 +86,18 @@ describe("computeSourceHash", () => {
     expect(a).not.toBe(b);
   });
 
+  it("pins the exact cache-key bytes", () => {
+    // Changing either value invalidates every cached translation (Invariant 1).
+    const input = {
+      ...baseInput,
+      frontmatter: { title: "Hello", tags: ["a", { z: 1, a: null }], meta: { skip: undefined, b: true, a: 2.5 } },
+    };
+    expect(computeSourceHash(input)).toBe("29c644cc048d9a85e08831ac6cc3f5a7db2436fad82a07c8c2c7ec98ff4b2699");
+    expect(computeSourceHash({ ...input, policyHash: "policy-a" })).toBe(
+      "1a8fb0ac8c0bab4876fc2008b19784ac1d2deccd1c3ce4fee4ea428b25bffdc9",
+    );
+  });
+
   it("treats segment boundaries unambiguously (length-prefixing)", () => {
     // If we just concatenated body + frontmatter + glossary + model, then
     // moving content between adjacent segments would yield the same hash.

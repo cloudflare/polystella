@@ -49,7 +49,7 @@ export function computeSourceHash(input: HashInput): string {
  * Sort keys recursively, no whitespace, undefined properties dropped.
  * Sufficient for deterministic hashing; not full RFC 8785.
  */
-function canonicalJSON(value: unknown): string {
+export function canonicalJSON(value: unknown): string {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value) ?? "null";
   }

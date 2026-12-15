@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { computeBuildReportTotals, emitBuildReport, type BuildReport, type BuildReportEntry } from "../../src/storage/report.js";
+import {
+  computeBuildReportTotals,
+  createBuildReport,
+  DEFAULT_BUILD_REPORT_FILENAME,
+  emitBuildReport,
+  type BuildReport,
+  type BuildReportEntry,
+} from "../../src/storage/report.js";
 
 /**
  * Two layers:
@@ -95,6 +102,32 @@ describe("computeBuildReportTotals", () => {
   });
 });
 
+describe("createBuildReport", () => {
+  it("maps the run onto the report, with the default locale first and `auto` reported as standalone", () => {
+    const entries = [makeEntry({ outcome: "ai-translated" }), makeEntry({ outcome: "cache-hit" })];
+    const pruning = { deletedKeys: ["i18n/pt-BR/old.md#x.md"], byLocale: { "pt-BR": 1 } };
+    const glossariesForReport = { "pt-BR": { file: "glossary/pt-BR.yaml", sha256: "abc" } };
+
+    const report = createBuildReport({
+      resolved: { mode: "auto", defaultLocale: "en-US", locales: ["pt-BR", "fr-FR"] },
+      run: { entries, pruning, glossariesForReport },
+      startedAt: "2026-01-01T00:00:00.000Z",
+      durationMs: 7,
+      polystellaVersion: "9.9.9",
+    });
+
+    expect(report).toEqual({
+      build: { startedAt: "2026-01-01T00:00:00.000Z", durationMs: 7, mode: "standalone", polystellaVersion: "9.9.9" },
+      locales: ["en-US", "pt-BR", "fr-FR"],
+      defaultLocale: "en-US",
+      glossaries: glossariesForReport,
+      entries,
+      totals: computeBuildReportTotals(entries),
+      pruning,
+    });
+  });
+});
+
 describe("emitBuildReport", () => {
   async function makeTempDir(): Promise<string> {
     return mkdtemp(path.join(os.tmpdir(), "polystella-report-"));
@@ -143,7 +176,8 @@ describe("emitBuildReport", () => {
     try {
       const report = makeReport();
       const written = await emitBuildReport({ outDir, report });
-      expect(written).toBe(path.resolve(outDir, "i18n-r2-report.json"));
+      expect(DEFAULT_BUILD_REPORT_FILENAME).toBe("i18n-r2-report.json");
+      expect(written).toBe(path.resolve(outDir, DEFAULT_BUILD_REPORT_FILENAME));
       const onDisk = await readFile(written, "utf8");
       const parsed = JSON.parse(onDisk);
       expect(parsed).toEqual(report);

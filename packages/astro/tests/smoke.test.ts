@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import polystella, { POLYSTELLA_VERSION } from "../src/index.js";
+import { getRuntimeBridge, setRuntimeBridge } from "../src/runtime/custom-loader-runtime.js";
 import type { Translator } from "@cloudflare/polystella-core";
 
 interface CapturedRoute {
@@ -50,7 +51,7 @@ interface SmokeHarness {
   capturedMiddleware: CapturedMiddleware[];
   capturedVitePlugins: CapturedVitePlugin[];
   configSetup: (command: "build" | "dev" | "sync") => Promise<void>;
-  buildDone: () => Promise<{ reportPath: string | null; reportContent: unknown }>;
+  buildDone: (onInfo?: (message: string) => void) => Promise<{ reportPath: string | null; reportContent: unknown }>;
 }
 
 let tempRoots: string[] = [];
@@ -183,10 +184,10 @@ async function makeSmokeFixture(args: {
         },
       });
     },
-    async buildDone() {
+    async buildDone(onInfo) {
       const distDir = path.join(rootDir, "dist");
       await mkdir(distDir, { recursive: true });
-      const stubLogger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+      const stubLogger = { info: onInfo ?? (() => {}), warn: () => {}, error: () => {}, debug: () => {} };
       await (buildDoneHook as (ctx: unknown) => Promise<void> | void)({
         dir: pathToFileURL(distDir + path.sep),
         logger: stubLogger,
@@ -377,6 +378,28 @@ describe("smoke: polystella(options) integration end-to-end", () => {
       expect(report.totals.aiTranslated).toBeGreaterThan(0);
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("logs one custom-loader outcome summary at build:done, and nothing when no loader ran", async () => {
+    const harness = await makeSmokeFixture({
+      options: { sourceDir: "./content", include: ["**/*.md"], dryRun: true },
+    });
+    try {
+      await harness.configSetup("build");
+      const messages: string[] = [];
+      await harness.buildDone((message) => messages.push(message));
+      expect(messages.filter((m) => m.includes("custom-loader summary"))).toEqual([]);
+
+      const sink = getRuntimeBridge()?.reportSink;
+      expect(sink).toBeDefined();
+      for (const outcome of ["cache-hit", "error", "cache-hit"] as const) {
+        sink?.push({ loaderName: "blog", entryId: "a", locale: "pt-BR", outcome, sourcePath: "blog/a.json" });
+      }
+      await harness.buildDone((message) => messages.push(message));
+      expect(messages).toContain("i18n custom-loader summary: 3 entry/locale pair(s) — 2 cache-hit, 1 error");
+    } finally {
+      setRuntimeBridge(null);
     }
   });
 
