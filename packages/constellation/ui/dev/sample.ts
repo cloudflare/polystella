@@ -619,7 +619,7 @@ const localeReadme = (language: string, locale: string, history: string[]) =>
     ...history.map((h) => `- ${h}`),
   );
 
-export const READMES: Readme[] = [
+const READMES: Readme[] = [
   {
     scope: G,
     body: md(
@@ -684,7 +684,7 @@ const dnt = (term: string, scope: Scope = G, action: DntEntry["action"] = "add",
   action,
 });
 
-export const DNT: DntEntry[] = [
+const DNT: DntEntry[] = [
   ...[
     "Acme",
     "Workers",
@@ -736,7 +736,7 @@ const term = (
   ...(warning ? { warning } : {}),
 });
 
-export const TERMS: Term[] = [
+const TERMS: Term[] = [
   term("de-DE", "1.1.1.1 for Families", "1.1.1.1 für Familien"),
   term("de-DE", "2-Factor Authentication", "Zwei-Faktor-Authentisierung", {
     warning: "Doesn’t match “Authentication” → “Authentifizierung”",
@@ -781,7 +781,7 @@ export const TERMS: Term[] = [
   term("es-ES", "Load Balancing", "Load Balancing"),
 ];
 
-export const SITES: Site[] = [
+const SITES: Site[] = [
   { id: "blog", name: "Blog", locales: ["de-DE", "fr-FR", "ja-JP"], useShared: { rules: true, dnt: true, terms: true } },
   { id: "www", name: "www", locales: ["de-DE", "es-ES", "fr-FR", "ja-JP"], useShared: { rules: true, dnt: true, terms: true } },
 ];

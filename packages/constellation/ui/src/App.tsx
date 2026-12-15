@@ -22,7 +22,7 @@ import { Rules } from "./screens/Rules";
 import { Sites } from "./screens/Sites";
 import { Terminology } from "./screens/Terminology";
 import { type Tab, useStore } from "./state";
-import { Avatar, Card, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
+import { Avatar, Card, LISTS, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
 
 const TABS: { value: Tab; label: string }[] = [
   { value: "rules", label: "Rules" },
@@ -193,13 +193,6 @@ function Me() {
   );
 }
 
-/** Lowest priority first, so the grid reads top-left to bottom-right like layers stacking up. */
-const LISTS_BY_PRIORITY: { kind: ListKind; title: string }[] = [
-  { kind: "rules", title: "Rules" },
-  { kind: "dnt", title: "Do not translate" },
-  { kind: "terms", title: "Terminology" },
-];
-
 function LanguageVersion() {
   const { server, draft, view } = useStore();
   const { site, locale } = view;
@@ -220,7 +213,7 @@ function LanguageVersion() {
 function WhatWins() {
   const { draft, view, label } = useStore();
   const layers = layersFor(view).reverse();
-  const cells = LISTS_BY_PRIORITY.length * layers.length;
+  const cells = LISTS.length * layers.length;
 
   const cell = (kind: ListKind, layer: Scope): string => {
     if (view.site !== SHARED && layer.site === SHARED && draft.sites[view.site]?.useShared[kind] === false) return "off";
@@ -256,9 +249,9 @@ function WhatWins() {
                 </tr>
               </thead>
               <tbody>
-                {LISTS_BY_PRIORITY.map(({ kind, title }, row) => (
+                {LISTS.map(({ kind, label }, row) => (
                   <tr key={kind}>
-                    <th className="pr-1 text-left font-medium whitespace-nowrap">{title}</th>
+                    <th className="pr-1 text-left font-medium whitespace-nowrap">{label}</th>
                     {layers.map((l, col) => {
                       // The list type decides first: Terminology from any layer beats Do not translate from any layer.
                       const strength = (row * layers.length + col + 1) / cells;

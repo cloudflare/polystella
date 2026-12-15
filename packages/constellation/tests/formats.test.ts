@@ -23,6 +23,13 @@ describe("polystellaYaml", () => {
     expect(file?.content.startsWith("# blog release 4, de-DE\n")).toBe(true);
   });
 
+  it("exports the highest release of the requested site only, whatever the order", () => {
+    const release = (site: string, number: number) => ({ site, number, locales: ["de-DE"], note: "", by: "", at: "" });
+    const many = [release("blog", 2), release("www", 9), release("blog", 5), release("blog", 1)];
+    const file = polystellaYaml.export?.({ workspace: ws, releases: many, site: "blog", locale: "de-DE" });
+    expect(file?.content.startsWith("# blog release 5, de-DE\n")).toBe(true);
+  });
+
   it("writes the object forms for non-default match case and plurals, and core accepts them", () => {
     const flagged = workspace({
       dnt: [

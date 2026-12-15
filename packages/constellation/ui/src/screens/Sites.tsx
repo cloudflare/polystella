@@ -3,7 +3,6 @@ import { LinkIcon, PencilSimpleIcon, PlusIcon, UserMinusIcon, WarningIcon, XIcon
 import { useState } from "react";
 import {
   ALL_LOCALES,
-  type ListKind,
   type PublishGrant,
   SHARED,
   type Scope,
@@ -17,13 +16,7 @@ import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { formatTime, grantLabel } from "../describe";
 import { personName, useStore } from "../state";
-import { Avatar, Card, ExportMenu, LinkDialog, SectionHeader, type SignInLink } from "../ui";
-
-const LISTS: { kind: ListKind; label: string }[] = [
-  { kind: "rules", label: "Rules" },
-  { kind: "dnt", label: "Do not translate" },
-  { kind: "terms", label: "Terminology" },
-];
+import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink } from "../ui";
 
 /** Canonical tags (de-de becomes de-DE), as the server stores them, and the first one that isn't a tag. */
 function parseLocales(text: string): { locales: string[]; localeError: string | undefined } {

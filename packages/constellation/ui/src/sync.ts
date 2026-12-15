@@ -23,7 +23,7 @@ export async function errorMessage(response: Response): Promise<string> {
 }
 
 /** The same merge the server does, so the screen shows edits before the server answers. */
-export function withLocalEdits(state: ConstellationState, items: DraftItem[]): ConstellationState {
+function withLocalEdits(state: ConstellationState, items: DraftItem[]): ConstellationState {
   if (items.length === 0) return state;
   const published = new Map(toEntities(state.workspace).map((e) => [entityRef(e), e]));
   const at = new Date().toISOString();
