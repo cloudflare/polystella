@@ -63,9 +63,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Verify generated agent context is current
-        run: |
-          pnpm build:llms
-          git diff --exit-code llms-full.txt
+        run: pnpm check:context
       - name: Build docs (includes config-reference generation)
         run: pnpm --filter polystella-docs build
       - name: Verify every public export is documented

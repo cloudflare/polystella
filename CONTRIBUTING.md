@@ -42,17 +42,30 @@ Required:
 
 ## Commands
 
-| Command                               | Purpose                                                         |
-| ------------------------------------- | --------------------------------------------------------------- |
-| `pnpm test`                           | Run package, Astro, workerd, and boundary tests.                |
-| `pnpm typecheck`                      | Build and typecheck all three public packages.                  |
-| `pnpm build`                          | Build all three public packages.                                |
-| `pnpm lint`                           | Run Oxlint over the workspace.                                  |
-| `pnpm lint:types`                     | Run type-aware Oxlint on the five package TypeScript projects.  |
-| `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.           |
-| `pnpm --filter polystella-docs dev`   | Run the Nimbus docs site locally.                               |
-| `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference). |
-| `pnpm --filter polystella-docs check` | Astro check over docs content.                                  |
+| Command                               | Purpose                                                          |
+| ------------------------------------- | ---------------------------------------------------------------- |
+| `pnpm verify`                         | Run every pre-push check with one build (see below).             |
+| `pnpm verify <package>`               | Focused checks for `core`, `emdash`, `astro` or `constellation`. |
+| `pnpm test`                           | Run package, Astro, workerd, and boundary tests.                 |
+| `pnpm typecheck`                      | Build and typecheck all three public packages.                   |
+| `pnpm build`                          | Build all three public packages.                                 |
+| `pnpm lint`                           | Run Oxlint over the workspace.                                   |
+| `pnpm lint:types`                     | Run type-aware Oxlint on the five package TypeScript projects.   |
+| `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.            |
+| `pnpm check:context`                  | Fail if `llms-full.txt` is stale, without writing it.            |
+| `pnpm --filter polystella-docs dev`   | Run the Nimbus docs site locally.                                |
+| `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference).  |
+| `pnpm --filter polystella-docs check` | Astro check over docs content.                                   |
+
+`pnpm verify` runs Prettier, `pnpm lint`, `pnpm check:context`, one
+full `pnpm build`, every `:prebuilt` test suite, `pnpm typecheck:packages`,
+`pnpm lint:types:prebuilt` and `pnpm check:packages --skip-build`, in that
+order. It stops at the first failure, names the step and prints the command
+to rerun it alone, and fails if a tracked or untracked file that Git sees
+changes during a step (ignored outputs such as `dist/` are not checked).
+`pnpm verify core|emdash|astro|constellation` runs only the formatting, lint
+and context checks plus that package's build prerequisites, tests and
+typecheck.
 
 Standalone test commands without `:prebuilt` (for example `pnpm test` or
 `pnpm test:node`) build their prerequisites first. CI builds once per job
@@ -84,8 +97,9 @@ list the remaining cases instead.
 3. **Add a changeset** for any user-visible change. Run
    `pnpm changeset` from the repo root and follow the prompts.
    The Changesets bot will pick this up at release time.
-4. **Run the test suite + typecheck + lint + docs build** locally before
-   pushing. CI does the same but local-first saves round-trips.
+4. **Run `pnpm verify`** locally before pushing, plus the docs build if
+   docs or public APIs changed. CI runs the same steps but local-first
+   saves round-trips.
 5. **Reference the issue or Discussion** in the PR description if you
    opened one.
 

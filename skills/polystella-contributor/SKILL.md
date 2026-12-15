@@ -529,6 +529,5 @@ if (typeof data !== "object" || data === null) throw new Error(`unexpected: ${x}
 Verify before pushing:
 
 ```sh
-pnpm test
-pnpm typecheck
+pnpm verify
 ```

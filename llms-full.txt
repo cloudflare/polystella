@@ -48,6 +48,7 @@ section numbers. Inserting new sections never breaks links.
 
 | Command               | What it does                                                                                                                                           |
 | :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm verify`         | Run every pre-push check after one build; stops at the first failing step and names it. See [Verification](#verification).                             |
 | `pnpm test`           | Run all package, Astro, workerd, and boundary tests.                                                                                                   |
 | `pnpm test:watch`     | Run the Astro package tests in watch mode.                                                                                                             |
 | `pnpm build`          | Build all three public packages. Astro and EmDash emit standalone CLI entries.                                                                         |
@@ -118,7 +119,7 @@ to the explanatory section when adding code that touches one.
 
 ### Always
 
-- Run `pnpm test` before pushing. Tests must stay green.
+- Run `pnpm verify` before pushing. Every check must stay green.
 - Add a Changesets entry for every change that affects the published
   package, its documented behaviour, or release-facing contributor
   guidance. Use `pnpm changeset` for release notes; use
@@ -194,12 +195,24 @@ Tiered so you can scan the ones that matter for your change.
 
 ## Verification
 
-Before pushing:
+Before pushing, `pnpm verify` must pass. It runs the same root scripts
+CI runs, in order: Prettier, `pnpm lint` and `pnpm check:context`
+(`llms-full.txt` matches its sources; never writes), then one full
+build, every test suite, `pnpm typecheck:packages`,
+`pnpm lint:types:prebuilt` and `pnpm check:packages --skip-build`. It
+fails if a tracked or untracked file that Git sees changes during a
+step; ignored outputs such as `dist/` are not checked. Network checks (`pnpm audit:prod`), changeset
+validation, `pnpm check:baseline` and the docs site build stay in their own CI and
+release jobs.
 
-- `pnpm test` must pass.
-- `pnpm typecheck` must pass (strict mode).
-- `pnpm lint` and `pnpm lint:types` must pass.
-- `pnpm check:packages` must pass for packaging or export changes.
+While iterating on one package, `pnpm verify core|emdash|astro|constellation`
+runs Prettier, Oxlint, the context check, that package's build
+prerequisites, its tests and its typecheck. It skips the workerd,
+boundary, type-aware lint and packed-consumer checks, so run the full
+`pnpm verify` before pushing.
+
+Also, for specific changes:
+
 - For changes to the translation pipeline, run end-to-end against a
   real consumer's fixtures: `polystella translate --dry-run` walks
   the full pipeline without hitting AI/R2.
@@ -2532,8 +2545,7 @@ if (typeof data !== "object" || data === null) throw new Error(`unexpected: ${x}
 Verify before pushing:
 
 ```sh
-pnpm test
-pnpm typecheck
+pnpm verify
 ```
 
 <!-- END skills/polystella-contributor/SKILL.md -->
