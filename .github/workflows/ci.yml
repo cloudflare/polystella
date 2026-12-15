@@ -63,11 +63,15 @@ jobs:
           cache: pnpm
       - id: install
         run: pnpm install --frozen-lockfile
-      - run: pnpm exec prettier --check .
+      - name: Prettier check
+        run: pnpm format:check
       - name: Oxlint
-        # Run even when Prettier fails; the job still fails on either.
+        # Run even when an earlier check fails; the job still fails on any of them.
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm lint --format=github
+      - name: Generated agent context is current
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm check:context
 
   changeset-validate:
     name: Changeset validation

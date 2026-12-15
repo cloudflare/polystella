@@ -22,6 +22,7 @@
     "audit:prod": "pnpm audit --prod",
     "check:packages": "node scripts/check-packages.mjs",
     "check:baseline": "node scripts/check-monorepo-baseline.mjs",
+    "check:context": "node scripts/build-llms-full.mjs --check",
     "test:watch": "pnpm build:internal && pnpm --filter @cloudflare/polystella-astro test:watch",
     "build": "pnpm build:internal && pnpm --filter @cloudflare/polystella-emdash build && pnpm --filter @cloudflare/polystella-astro build && pnpm --filter @cloudflare/polystella-constellation build",
     "build:llms": "node scripts/build-llms-full.mjs",
@@ -40,6 +41,7 @@
     "lint": "oxlint",
     "lint:types": "pnpm build:internal && pnpm --filter @cloudflare/polystella-constellation build:lib && pnpm lint:types:prebuilt",
     "lint:types:prebuilt": "node scripts/lint-types.mjs",
+    "verify": "node scripts/verify.mjs",
     "prepare": "node scripts/configure-git-hooks.mjs",
     "release:version": "changeset version && pnpm install --no-frozen-lockfile",
     "release:publish": "changeset publish"

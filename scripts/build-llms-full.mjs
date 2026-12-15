@@ -9,6 +9,7 @@
  *
  * Run from the package root:
  *   pnpm build:llms
+ *   pnpm check:context   # --check: fail without writing when the file is stale
  *
  * The test in `packages/astro/tests/docs.test.ts` checks that the file's section
  * ordering matches expectations. It does NOT enforce byte-for-byte
@@ -16,7 +17,7 @@
  * meaningful edits to the source docs.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -51,6 +52,16 @@ const parts = SOURCES.map((relPath) => {
 });
 
 const output = HEADER + parts.join("\n---\n\n");
-writeFileSync(path.join(PACKAGE_ROOT, "llms-full.txt"), output);
+const target = path.join(PACKAGE_ROOT, "llms-full.txt");
 
-console.log(`Wrote llms-full.txt (${SOURCES.length} sources, ${output.length} bytes)`);
+if (process.argv.includes("--check")) {
+  const current = existsSync(target) ? readFileSync(target, "utf8") : undefined;
+  if (current !== output) {
+    console.error("llms-full.txt is out of date with its source docs. Run `pnpm build:llms` and commit the result.");
+    process.exit(1);
+  }
+  console.log(`llms-full.txt is current (${SOURCES.length} sources, ${Buffer.byteLength(output)} bytes)`);
+} else {
+  writeFileSync(target, output);
+  console.log(`Wrote llms-full.txt (${SOURCES.length} sources, ${Buffer.byteLength(output)} bytes)`);
+}

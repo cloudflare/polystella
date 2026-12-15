@@ -36,9 +36,7 @@ Closes #
 - [ ] I have added or updated tests, or this change does not need tests
 - [ ] I have added a changeset, or this change does not affect the published package
 - [ ] I have updated docs, or this change does not affect public behavior
-- [ ] `pnpm test` passes, or I have explained why it was not run
-- [ ] `pnpm typecheck` passes, or I have explained why it was not run
-- [ ] `pnpm lint` and `pnpm lint:types` pass, or I have explained why they were not run
+- [ ] `pnpm verify` passes (tests, typecheck, both lint modes, packed consumer), or I have explained which steps were not run
 - [ ] Docs checks/builds pass if docs or public APIs changed
 
 ## AI-generated code disclosure
