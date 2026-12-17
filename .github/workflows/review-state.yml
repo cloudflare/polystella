@@ -105,11 +105,11 @@ jobs:
               });
               const qualifyingReviews = reviews.filter((review) =>
                 review.user
+                // Bot reviews are advisory and never stand in for a human maintainer review.
+                && review.user.type !== "Bot"
                 && review.user.login !== pr.user.login
-                && (review.user.type === "Bot" || ["OWNER", "MEMBER", "COLLABORATOR"].includes(review.author_association))
-                && ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].includes(review.state)
-                // The AI reviewer is advisory and runs on every PR, so its reviews never stand in for a human review.
-                && review.user.login !== "polystella-bot[bot]",
+                && ["OWNER", "MEMBER", "COLLABORATOR"].includes(review.author_association)
+                && ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].includes(review.state),
               );
 
               let lastReview = null;
