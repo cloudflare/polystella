@@ -11,12 +11,7 @@ interface Props extends HTMLAttributes<"div"> {}
 const { class: className, ...attrs } = Astro.props;
 ---
 
-<div
-  class={cn("relative flex border-b border-border", className)}
-  role="tablist"
-  data-nb-tabs-list
-  {...attrs}
->
+<div class={cn("relative flex border-b border-border", className)} role="tablist" data-nb-tabs-list {...attrs}>
   <span
     class="pointer-events-none absolute -bottom-px h-0.5 rounded-t-sm bg-primary transition-[left,width] duration-200 ease-out"
     data-nb-tabs-indicator

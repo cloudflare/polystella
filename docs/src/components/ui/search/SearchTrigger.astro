@@ -25,9 +25,7 @@ import { Icon } from "astro-icon/components";
 
       const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
       const platform = nav.userAgentData?.platform ?? "";
-      const isMac = platform
-        ? /mac/i.test(platform)
-        : /mac|iphone|ipod|ipad/i.test(navigator.userAgent);
+      const isMac = platform ? /mac/i.test(platform) : /mac|iphone|ipod|ipad/i.test(navigator.userAgent);
       if (isMac) {
         btn.setAttribute("aria-keyshortcuts", "Meta+K");
         const key = btn.querySelector("[data-shortcut-key]");

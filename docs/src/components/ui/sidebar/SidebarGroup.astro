@@ -36,17 +36,7 @@ interface Props extends HTMLAttributes<"div"> {
   indexIsExternal?: boolean;
 }
 
-const {
-  label,
-  items,
-  collapsed,
-  badge,
-  indexHref,
-  indexIsCurrent,
-  indexIsExternal,
-  class: className,
-  ...attrs
-} = Astro.props;
+const { label, items, collapsed, badge, indexHref, indexIsCurrent, indexIsExternal, class: className, ...attrs } = Astro.props;
 
 function hasActiveDescendant(items: SidebarItem[]): boolean {
   return items.some((item) =>
@@ -80,12 +70,7 @@ const caretClass =
   "ml-auto -mr-px shrink-0 w-5 h-5 text-muted-foreground opacity-50 transition-[rotate,color] duration-[250ms] ease-[cubic-bezier(0.87,0,0.13,1)] group-hover/expander:text-foreground";
 ---
 
-<Collapsible
-  class={cn("group/accordion", className)}
-  open={isOpen}
-  data-nb-sidebar-group
-  {...attrs}
->
+<Collapsible class={cn("group/accordion", className)} open={isOpen} data-nb-sidebar-group {...attrs}>
   {indexHref ? (
     <div
       class={cn(
@@ -107,18 +92,11 @@ const caretClass =
         aria-current={indexIsCurrent ? "page" : undefined}
         target={indexIsExternal ? "_blank" : undefined}
         rel={indexIsExternal ? "noopener" : undefined}
-        class={cn(
-          "flex flex-1 min-w-0 items-center min-h-[2rem] px-3 py-1 rounded-l-lg focus-visible:outline-offset-[-2px]",
-        )}
+        class={cn("flex flex-1 min-w-0 items-center min-h-[2rem] px-3 py-1 rounded-l-lg focus-visible:outline-offset-[-2px]")}
       >
         <span class="flex items-center gap-2 flex-1 min-w-0">
           <span class="break-words">{label}</span>
-          {badge &&
-            (typeof badge === "string" ? (
-              <Badge text={badge} />
-            ) : (
-              <Badge text={badge.text} variant={badge.variant} />
-            ))}
+          {badge && (typeof badge === "string" ? <Badge text={badge} /> : <Badge text={badge.text} variant={badge.variant} />)}
         </span>
       </a>
       <CollapsibleTrigger
@@ -155,12 +133,7 @@ const caretClass =
     >
       <span class="flex items-center gap-2 flex-1 min-w-0">
         <span class="break-words">{label}</span>
-        {badge &&
-          (typeof badge === "string" ? (
-            <Badge text={badge} />
-          ) : (
-            <Badge text={badge.text} variant={badge.variant} />
-          ))}
+        {badge && (typeof badge === "string" ? <Badge text={badge} /> : <Badge text={badge.text} variant={badge.variant} />)}
       </span>
       <Icon name="ph:caret-right" class={caretClass} data-nb-caret />
     </CollapsibleTrigger>

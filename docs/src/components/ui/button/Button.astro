@@ -21,13 +21,7 @@
 import { cn } from "@/lib/cn";
 import { Icon } from "astro-icon/components";
 import type { HTMLAttributes } from "astro/types";
-import {
-  buttonVariants,
-  buttonIconSize,
-  type ButtonVariant,
-  type ButtonSize,
-  type ButtonShape,
-} from "./variants";
+import { buttonVariants, buttonIconSize, type ButtonVariant, type ButtonSize, type ButtonShape } from "./variants";
 
 interface Props extends Omit<HTMLAttributes<"button">, "size"> {
   variant?: ButtonVariant;
@@ -52,18 +46,11 @@ const {
 } = Astro.props;
 ---
 
-<button
-  type={type}
-  disabled={disabled || loading}
-  class={cn(buttonVariants({ variant, size, shape }), className)}
-  {...attrs}
->
-  {
-    loading ? (
-      <Icon name="ph:circle-notch" class={cn("animate-spin", buttonIconSize[size])} />
-    ) : (
-      icon && <Icon name={icon} class={buttonIconSize[size]} />
-    )
-  }
+<button type={type} disabled={disabled || loading} class={cn(buttonVariants({ variant, size, shape }), className)} {...attrs}>
+  {loading ? (
+    <Icon name="ph:circle-notch" class={cn("animate-spin", buttonIconSize[size])} />
+  ) : (
+    icon && <Icon name={icon} class={buttonIconSize[size]} />
+  )}
   <slot />
 </button>

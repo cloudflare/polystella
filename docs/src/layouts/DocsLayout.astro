@@ -20,7 +20,28 @@ import { getVersionStatus, getVersionAlternates } from "nimbus-docs";
 
 type Props = DocsPageProps & { audience?: "human"; aiGenerated?: boolean };
 
-const { title, description, sidebar, headings, breadcrumbs, prevNext, mode = "doc", banner, head = [], searchable, noindex, markdownUrl, socialImage, lastUpdated, editUrl, draft, audience, aiGenerated, collection, entryId } = Astro.props;
+const {
+  title,
+  description,
+  sidebar,
+  headings,
+  breadcrumbs,
+  prevNext,
+  mode = "doc",
+  banner,
+  head = [],
+  searchable,
+  noindex,
+  markdownUrl,
+  socialImage,
+  lastUpdated,
+  editUrl,
+  draft,
+  audience,
+  aiGenerated,
+  collection,
+  entryId,
+} = Astro.props;
 
 // `searchable` derives from `noindex` when omitted: a non-crawlable page is
 // by default not in the site search either. Explicit `searchable: true`
@@ -36,9 +57,7 @@ const showSidebar = sidebar !== false;
 // Versioning: per-page status drives Pagefind faceting, deprecation
 // banner, and the data-pagefind-ignore exclusion for hidden versions.
 const versionStatus = collection ? await getVersionStatus(collection) : null;
-const versionAlternates = collection && entryId
-  ? await getVersionAlternates(collection, entryId)
-  : null;
+const versionAlternates = collection && entryId ? await getVersionAlternates(collection, entryId) : null;
 const currentSiblingUrl = versionAlternates?.canonical?.url ?? null;
 
 // Page-body attribute resolution:
@@ -74,7 +93,17 @@ const hasContentFooter = Astro.slots.has("content-footer");
 const hasPagination = Astro.slots.has("pagination");
 ---
 
-<BaseLayout title={title} description={description} noindex={noindex || draft} markdownUrl={markdownUrl} socialImage={socialImage} lastUpdated={lastUpdated} head={head} collection={collection} entryId={entryId}>
+<BaseLayout
+  title={title}
+  description={description}
+  noindex={noindex || draft}
+  markdownUrl={markdownUrl}
+  socialImage={socialImage}
+  lastUpdated={lastUpdated}
+  head={head}
+  collection={collection}
+  entryId={entryId}
+>
   <div class="flex flex-col min-h-screen">
     {hasHeader ? <slot name="header" /> : <Header collection={collection} entryId={entryId} showSidebar={showSidebar} />}
 
@@ -86,7 +115,11 @@ const hasPagination = Astro.slots.has("pagination");
       <div class="flex-1 mx-auto w-full">
         <div class="flex">
           {showSidebar && (
-            <aside id="desktop-sidebar" data-nb-desktop-sidebar class="hidden lg:flex w-(--nb-sidebar-width) shrink-0 border-r border-border sticky top-14 h-[calc(100vh-3.5rem)] flex-col overflow-y-auto relative">
+            <aside
+              id="desktop-sidebar"
+              data-nb-desktop-sidebar
+              class="hidden lg:flex w-(--nb-sidebar-width) shrink-0 border-r border-border sticky top-14 h-[calc(100vh-3.5rem)] flex-col overflow-y-auto relative"
+            >
               {hasSidebar ? (
                 <slot name="sidebar" />
               ) : (
@@ -104,62 +137,62 @@ const hasPagination = Astro.slots.has("pagination");
               Only emit when the sidebar is rendered; otherwise the script is
               dead code (the `desktop-sidebar` element doesn't exist). */}
           {showSidebar && (
-          <script is:inline aria-hidden="true">
-          (function () {
-            try {
-              if (!matchMedia("(min-width: 64rem)").matches) return;
-              const sidebar = document.getElementById("desktop-sidebar");
-              if (!sidebar) return;
-              const content = sidebar.querySelector("[data-nb-sidebar]");
-              if (!content) return;
+            <script is:inline aria-hidden="true">
+              (function () {
+                try {
+                  if (!matchMedia("(min-width: 64rem)").matches) return;
+                  const sidebar = document.getElementById("desktop-sidebar");
+                  if (!sidebar) return;
+                  const content = sidebar.querySelector("[data-nb-sidebar]");
+                  if (!content) return;
 
-              function setGroupOpen(group, open) {
-                group.setAttribute("data-nb-default-open", open ? "true" : "false");
-                const trigger = group.querySelector("[data-nb-collapsible-trigger]");
-                const panel = group.querySelector("[data-nb-collapsible-content]");
-                const state = open ? "open" : "closed";
-                if (trigger) {
-                  trigger.setAttribute("data-nb-state", state);
-                  trigger.setAttribute("aria-expanded", String(open));
-                }
-                if (panel) panel.setAttribute("data-nb-state", state);
-              }
+                  function setGroupOpen(group, open) {
+                    group.setAttribute("data-nb-default-open", open ? "true" : "false");
+                    const trigger = group.querySelector("[data-nb-collapsible-trigger]");
+                    const panel = group.querySelector("[data-nb-collapsible-content]");
+                    const state = open ? "open" : "closed";
+                    if (trigger) {
+                      trigger.setAttribute("data-nb-state", state);
+                      trigger.setAttribute("aria-expanded", String(open));
+                    }
+                    if (panel) panel.setAttribute("data-nb-state", state);
+                  }
 
-              const raw = sessionStorage.getItem("sidebar-state");
-              let state;
-              if (raw) {
-                state = JSON.parse(raw);
-                if (state && content.dataset.nbSidebarHash === state.hash) {
-                  const groups = content.querySelectorAll("[data-nb-sidebar-group]");
-                  for (let i = 0; i < groups.length; i++) {
-                    if (typeof state.open[i] === "boolean") {
-                      setGroupOpen(groups[i], state.open[i]);
+                  const raw = sessionStorage.getItem("sidebar-state");
+                  let state;
+                  if (raw) {
+                    state = JSON.parse(raw);
+                    if (state && content.dataset.nbSidebarHash === state.hash) {
+                      const groups = content.querySelectorAll("[data-nb-sidebar-group]");
+                      for (let i = 0; i < groups.length; i++) {
+                        if (typeof state.open[i] === "boolean") {
+                          setGroupOpen(groups[i], state.open[i]);
+                        }
+                      }
                     }
                   }
-                }
-              }
 
-              // Active page's group must always be open, regardless of stored state
-              const active = sidebar.querySelector("[aria-current='page']");
-              if (active) {
-                let d = active.closest("[data-nb-sidebar-group]");
-                while (d) {
-                  setGroupOpen(d, true);
-                  d = d.parentElement && d.parentElement.closest("[data-nb-sidebar-group]");
-                }
-              }
+                  // Active page's group must always be open, regardless of stored state
+                  const active = sidebar.querySelector("[aria-current='page']");
+                  if (active) {
+                    let d = active.closest("[data-nb-sidebar-group]");
+                    while (d) {
+                      setGroupOpen(d, true);
+                      d = d.parentElement && d.parentElement.closest("[data-nb-sidebar-group]");
+                    }
+                  }
 
-              // Restore scroll or center active item
-              if (raw && state && state.scroll) {
-                sidebar.scrollTop = state.scroll;
-              } else if (active) {
-                const sr = sidebar.getBoundingClientRect();
-                const ar = active.getBoundingClientRect();
-                sidebar.scrollTop += ar.top - sr.top - sr.height / 2 + ar.height / 2;
-              }
-            } catch (_) {}
-          })();
-          </script>
+                  // Restore scroll or center active item
+                  if (raw && state && state.scroll) {
+                    sidebar.scrollTop = state.scroll;
+                  } else if (active) {
+                    const sr = sidebar.getBoundingClientRect();
+                    const ar = active.getBoundingClientRect();
+                    sidebar.scrollTop += ar.top - sr.top - sr.height / 2 + ar.height / 2;
+                  }
+                } catch (_) {}
+              })();
+            </script>
           )}
 
           <main id="main-content" class="flex-1 min-w-0">
@@ -182,15 +215,27 @@ const hasPagination = Astro.slots.has("pagination");
                 ) : (
                   <Fragment>
                     <div class="flex items-center gap-3 flex-wrap mt-6">
-                      <h1 class="text-foreground mb-0 leading-tight [text-wrap:balance]" style={`font-size:var(--nb-h1-size);font-weight:var(--nb-h1-weight);letter-spacing:var(--nb-h1-tracking)`}>{title}</h1>
+                      <h1
+                        class="text-foreground mb-0 leading-tight [text-wrap:balance]"
+                        style={`font-size:var(--nb-h1-size);font-weight:var(--nb-h1-weight);letter-spacing:var(--nb-h1-tracking)`}
+                      >
+                        {title}
+                      </h1>
                       {draft && <Badge text="Draft" variant="warning" size="medium" />}
                     </div>
                     {description && (
-                      <p class="text-[0.9375rem] sm:text-[1.0625rem] text-muted-foreground leading-relaxed mt-2 mb-2 [text-wrap:pretty]">{description}</p>
+                      <p class="text-[0.9375rem] sm:text-[1.0625rem] text-muted-foreground leading-relaxed mt-2 mb-2 [text-wrap:pretty]">
+                        {description}
+                      </p>
                     )}
-                    <PageActions markdownUrl={markdownUrl} lastUpdated={lastUpdated} aiGenerated={aiGenerated} class={description ? undefined : "mt-3"} />
-                    {(markdownUrl || audience === "human") && (
-                      audience === "human" ? (
+                    <PageActions
+                      markdownUrl={markdownUrl}
+                      lastUpdated={lastUpdated}
+                      aiGenerated={aiGenerated}
+                      class={description ? undefined : "mt-3"}
+                    />
+                    {(markdownUrl || audience === "human") &&
+                      (audience === "human" ? (
                         <div class="mt-3 mb-6 flex items-center gap-3" role="none">
                           <div class="h-px flex-1 bg-border"></div>
                           <Badge text="For humans" variant="success" size="small" class="font-mono uppercase border border-success/15" />
@@ -198,8 +243,7 @@ const hasPagination = Astro.slots.has("pagination");
                         </div>
                       ) : (
                         <div class="mt-3 mb-6 h-px w-full bg-border" role="none" />
-                      )
-                    )}
+                      ))}
                     {!description && !markdownUrl && audience !== "human" && <div class="mb-4" />}
                   </Fragment>
                 )}
@@ -208,13 +252,20 @@ const hasPagination = Astro.slots.has("pagination");
                 </article>
                 {hasContentFooter ? (
                   <slot name="content-footer" />
-                ) : editUrl && (
-                  <div class="mt-8 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <a href={editUrl} class="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors no-underline" target="_blank" rel="noopener">
-                      <Icon name="ph:pencil-simple" class="w-3.5 h-3.5" />
-                      Edit this page
-                    </a>
-                  </div>
+                ) : (
+                  editUrl && (
+                    <div class="mt-8 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                      <a
+                        href={editUrl}
+                        class="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors no-underline"
+                        target="_blank"
+                        rel="noopener"
+                      >
+                        <Icon name="ph:pencil-simple" class="w-3.5 h-3.5" />
+                        Edit this page
+                      </a>
+                    </div>
+                  )
                 )}
               </div>
               {hasPagination ? <slot name="pagination" /> : <Pagination prevNext={prevNext} />}
@@ -222,16 +273,16 @@ const hasPagination = Astro.slots.has("pagination");
           </main>
 
           {headings !== false && (hasToc || headings.length > 0) && (
-            <aside data-nb-toc-scroll-host class="hidden xl:block w-(--nb-toc-width) shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto">
-              <div class="pt-6 pb-8 pl-8 pr-6">
-                {hasToc ? <slot name="toc" /> : <TOC headings={headings} />}
-              </div>
+            <aside
+              data-nb-toc-scroll-host
+              class="hidden xl:block w-(--nb-toc-width) shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto"
+            >
+              <div class="pt-6 pb-8 pl-8 pr-6">{hasToc ? <slot name="toc" /> : <TOC headings={headings} />}</div>
             </aside>
           )}
         </div>
       </div>
     )}
-
   </div>
 
   {showSidebar && (
@@ -242,15 +293,24 @@ const hasPagination = Astro.slots.has("pagination");
       class="group fixed inset-0 m-0 h-full w-full max-h-full max-w-full border-0 bg-transparent p-0 data-[state=open]:bg-black/40 data-[state=closing]:bg-black/40"
       aria-label="Site navigation"
     >
-      <div data-mobile-sidebar-panel class="h-full w-(--nb-sidebar-width) max-w-[85vw] -translate-x-full overflow-y-auto bg-card shadow-lg transition-transform duration-250 ease-out group-data-[state=open]:translate-x-0 motion-reduce:transition-none">
+      <div
+        data-mobile-sidebar-panel
+        class="h-full w-(--nb-sidebar-width) max-w-[85vw] -translate-x-full overflow-y-auto bg-card shadow-lg transition-transform duration-250 ease-out group-data-[state=open]:translate-x-0 motion-reduce:transition-none"
+      >
         <div class="sticky top-0 z-[1] flex items-center justify-between border-b border-border bg-card px-4 py-3">
           <span class="font-semibold text-sm text-foreground">Navigation</span>
-          <button data-close-sidebar class="flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors" aria-label="Close sidebar">
+          <button
+            data-close-sidebar
+            class="flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+            aria-label="Close sidebar"
+          >
             <Icon name="ph:x" class="w-5 h-5" />
           </button>
         </div>
         <nav class="px-4 pb-8 pt-5">
-          {hasSidebar ? <slot name="sidebar" /> : (
+          {hasSidebar ? (
+            <slot name="sidebar" />
+          ) : (
             <Fragment>
               <SidebarFilter />
               <Sidebar items={sidebar} />
@@ -320,8 +380,7 @@ const hasPagination = Astro.slots.has("pagination");
       });
 
       // Close button
-      dialog.querySelector("[data-close-sidebar]")
-        ?.addEventListener("click", closeSidebar);
+      dialog.querySelector("[data-close-sidebar]")?.addEventListener("click", closeSidebar);
 
       // Backdrop click (clicks on <dialog> itself, outside the panel)
       dialog.addEventListener("click", (e) => {
@@ -329,5 +388,4 @@ const hasPagination = Astro.slots.has("pagination");
       });
     }
   </script>
-
 </BaseLayout>

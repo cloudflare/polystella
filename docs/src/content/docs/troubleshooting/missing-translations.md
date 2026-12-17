@@ -106,7 +106,7 @@ missing:
   Configure `noTranslateBehavior: "fallback"` to still serve
   source content at the prefixed URL.
 - **File extension not in `include`.** Default is `["**/*.md",
-"**/*.mdx"]`. If your file is `.markdown` or somewhere else,
+  "**/*.mdx"]`. If your file is `.markdown` or somewhere else,
   add it.
 - **Source file is in `exclude`.** Check the resolved config.
 - **Glob mismatch in `markdown.keys`.** The pipeline translates

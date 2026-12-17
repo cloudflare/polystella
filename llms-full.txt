@@ -42,7 +42,7 @@ The workspace root is private. Dependencies point inward: `astro -> core`,
 ## Authoritative docs
 
 - [`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md) — package graph, subpaths, task-to-package map, executable boundary checks.
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design, glossary, per-subsystem contracts and footguns (`.mdx` vs `.md`, Workers AI `maxTokens: 8192`, single-layer `{{token}}` retry outside `translateBatch`, `translate-ui` workers catching errors internally, UI sync writer vs `prettier --write`, overrides, bulk pre-list, `unref()`'d heartbeat).
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design, glossary, per-subsystem contracts and footguns (`.mdx` vs `.md`, Workers AI `maxTokens: 8192`, single-layer `{{token}}` retry outside `translateBatch`, `translate-ui` workers catching errors internally, UI sync writer layout, overrides, bulk pre-list, `unref()`'d heartbeat).
 - [`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md) — security design, policy ownership, assumptions, linked tests; report vulnerabilities via [`SECURITY.md`](./SECURITY.md).
 - [`skills/polystella-contributor/SKILL.md`](./skills/polystella-contributor/SKILL.md) — step-by-step recipes (add adapter, CLI verb, provider, change cache contract, debug translation, UI strings, runtime API, testing).
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md) — setup, commands, PR/changeset workflow, docs/schema checks. Retrieval index: [`llms.txt`](./llms.txt).
@@ -74,8 +74,8 @@ Hard contracts — link back to `ARCHITECTURE.md` whenever code touches one.
 
 ## Fast checks & completion contract
 
-- **Fast package loop:** `pnpm verify core|emdash|astro|constellation` (Prettier, Oxlint, `pnpm check:context`, build prerequisites, package tests, typecheck; skips workerd, boundaries, typed lint and packed consumer).
-- **Pre-push gate:** `pnpm verify` (Prettier, `pnpm lint`, `pnpm check:context`, one full `pnpm build` across all four packages, Node/workerd/boundary tests, `pnpm typecheck:packages` across all four packages, `pnpm lint:types:prebuilt`, and `pnpm check:packages --skip-build` across all four packages — three public + private Constellation; fails if any Git-visible file mutates). See [`CONTRIBUTING.md#commands`](./CONTRIBUTING.md#commands).
+- **Fast package loop:** `pnpm verify core|emdash|astro|constellation` (Oxfmt, Oxlint, `pnpm check:context`, build prerequisites, package tests, typecheck; skips workerd, boundaries, typed lint and packed consumer).
+- **Pre-push gate:** `pnpm verify` (Oxfmt, `pnpm lint`, `pnpm check:context`, one full `pnpm build` across all four packages, Node/workerd/boundary tests, `pnpm typecheck:packages` across all four packages, `pnpm lint:types:prebuilt`, and `pnpm check:packages --skip-build` across all four packages — three public + private Constellation; fails if any Git-visible file mutates). See [`CONTRIBUTING.md#commands`](./CONTRIBUTING.md#commands).
 - **Docs checks** (when docs, config options, or public `exports` change): `pnpm --filter polystella-docs build`, `check-exports`, and `check-examples`. Network/release checks (`pnpm audit:prod`, changeset validation, `pnpm check:baseline`) run in dedicated CI jobs.
 - **Dry-run & CLI checks** (use fixtures/fakes, never live AI or R2 writes): in a consumer repo, `polystella translate --dry-run` skips provider calls and R2 writes and prints summary counts (configured remote glossaries still load); add `LOG_LEVEL=debug` (e.g. `LOG_LEVEL=debug polystella translate --dry-run --file '<path>'`) to parse sources and print planned R2 keys. In this repo's local fixture: `LOG_LEVEL=debug pnpm playground:mdx-jsx:translate:dry-run`. Offline UI catalog checks: `polystella check-ui` (read-only), `polystella sync-ui --check` (read-only), `polystella translate-ui --sync-only` (mutates JSONs).
 - **Handoff contract:** Keep changes in the lowest owning package with `exports` parity; update affected docs and run `pnpm build:llms` when any `llms-full.txt` source changes; add the appropriate changeset; format and run `pnpm verify` (plus docs checks when relevant); run independent review (and focused tests for non-trivial logic); report changed files, compatibility, checks run or skipped, and remaining risk.
@@ -449,7 +449,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 
 Run from the workspace root after `pnpm install --frozen-lockfile`:
 
-- `pnpm verify core`: Prettier, Oxlint, generated-context check, Core tests and typecheck. Core needs no build first.
+- `pnpm verify core`: Oxfmt, Oxlint, generated-context check, Core tests and typecheck. Core needs no build first.
 - One file: `pnpm --filter @cloudflare/polystella-core test tests/cli/run-command.test.ts`.
 - Portability: `pnpm test:workerd` and `pnpm test:boundaries` build what they need.
 - Host consumers: `pnpm verify astro` and `pnpm verify emdash` build Core first, then test the hosts against it.
@@ -500,7 +500,7 @@ Package rules for [`@cloudflare/polystella-astro`](./package.json). Read the roo
 
 Run from the workspace root after `pnpm install --frozen-lockfile`:
 
-- `pnpm verify astro`: Prettier, Oxlint, `pnpm check:context`, the Core build, Astro tests and typecheck.
+- `pnpm verify astro`: Oxfmt, Oxlint, `pnpm check:context`, the Core build, Astro tests and typecheck.
 - Targeted tests: `pnpm build:internal` once (Astro tests import built Core), then `pnpm --filter @cloudflare/polystella-astro test tests/translation/run.test.ts -t "debug dry-run"`.
 - Offline pipeline runs: `LOG_LEVEL=debug pnpm playground:mdx-jsx:translate:dry-run` prints planned keys; `pnpm playground:mdx-jsx:translate:local` runs a live pass against a local fake Workers AI server, without R2. Both build every package first.
 - When options, public exports or docs change: `pnpm --filter polystella-docs build`, `pnpm --filter polystella-docs check-exports` and `pnpm --filter polystella-docs check-examples`.
@@ -548,7 +548,7 @@ Package-specific map for `@cloudflare/polystella-emdash`. Repository-wide invari
 
 Run from the workspace root after `pnpm install --frozen-lockfile`.
 
-- `pnpm verify emdash` — Prettier, Oxlint, `check:context`, Core build, EmDash tests and typecheck.
+- `pnpm verify emdash` — Oxfmt, Oxlint, `check:context`, Core build, EmDash tests and typecheck.
 - Targeted tests need Core built once (`pnpm build:internal`), then for example `pnpm --filter @cloudflare/polystella-emdash test tests/agent-routes.test.ts`.
 - `pnpm test:boundaries` builds Core and EmDash, then runs the playground and package boundary tests; run it for upgrades, option changes and packaging.
 - Docs, option or `exports` changes: `pnpm --filter polystella-docs build` (runs the full workspace build first), `pnpm --filter polystella-docs check-exports` and `pnpm --filter polystella-docs check-examples`.
@@ -1388,9 +1388,8 @@ parses the source file's text (not just its JSON) to recover top-level
 key order AND which keys start a new "section" (blank line
 immediately before). The output then mirrors that layout for every
 locale. Without this, every sync run would churn diffs by reordering
-keys alphabetically. Note that running `prettier --write` on a synced
-file collapses those blank-line section breaks; keep pre-commit hooks on
-`prettier --check`.
+keys alphabetically. Keep the pre-commit formatting check read-only so
+it never rewrites the staged catalog layout.
 
 **Ignored keys.** `catalog.ignoreKeys` in `polystella.config.mjs` lists
 regex strings, each compiled as `^(?:pattern)$` against the dotted key
@@ -1950,10 +1949,7 @@ const { t, lhref, getLocalizedEntry, getLocalizedCollection } = Astro.locals;
 const { slug } = Astro.params;
 const entry = await getLocalizedEntry("publications", slug);
 
-const activePeople = await getLocalizedCollection(
-  "people",
-  ({ data }) => data.type === "active",
-);
+const activePeople = await getLocalizedCollection("people", ({ data }) => data.type === "active");
 ---
 
 <a href={lhref("/foo")}>{t("nav.foo")}</a>
@@ -2026,7 +2022,7 @@ After every translation pass, `astro build` (and `polystella translate`) writes 
 3. **Workers AI `maxTokens` default** — The schema default is `8192`. Lowering it truncates multi-segment translations into invalid JSON. Keep it at `8192` unless you've measured single-segment files and know what you're doing.
 4. **`pnpm i18n:sync` alone is not enough** — Sync only reconciles keys; it leaves new keys as `""` placeholders. The build's drift check fails on `""` in a non-default locale when the source value is non-empty. Run `pnpm i18n:translate` (or hand-edit) to fill placeholders before committing.
 5. **CSS missing on translated routes** — Translated pages render via shims; Astro's per-route stylesheet injection doesn't follow CSS through child `<SourcePage />` components. List your global CSS in `routesImports` (or per-route via the object form) so shims emit the import directly.
-6. **`prettier --write` collapses sync writer's blank lines** — The UI-string sync writer preserves blank-line section breaks between key groups. `prettier --write` collapses them. The pre-commit hook should use `prettier --check` (not `--write`).
+6. **Keep UI catalog formatting checks read-only** — The UI-string sync writer preserves blank-line section breaks between key groups. Use your formatter's check mode in pre-commit hooks so it cannot rewrite that layout.
 7. **Placeholders or plural branches broken by AI** — Validated post-translation (names, select keys, `=N` branches, the target's plural categories); after all retries the key is left empty for manual fix-up. `check-ui` flags the same problems in hand edits, including `l'{{company}}` (write `l''{{company}}`).
 8. **Override files don't get cache-invalidated** — Edits to overrides aren't reflected in the cache (overrides aren't cached). The override is read fresh every build.
 9. **MDX vs MD** — `.mdx` uses MDX syntax rules (imports/exports, JSX, expressions); `.md` stays plain Markdown. If your `.md` files use Markdown-only constructs, don't accidentally rename them to `.mdx`.
@@ -2250,16 +2246,16 @@ for low-level imports that moved out of the Astro package.
    }
 
    export const MY_SUBCOMMAND_USAGE = `polystella my-subcommand
-   
+
    <description>
-   
+
    Usage:
      polystella my-subcommand [flags]
-   
+
    Flags:
      --some-flag <value>   ...
      --help                Print this message.
-   
+
    Exit codes:
      0   ok
      1   config error
@@ -2540,7 +2536,7 @@ for low-level imports that moved out of the Astro package.
 **Key contracts:**
 
 - **Three drift failure modes** — missing keys, extra keys, **empty-placeholder values** (a non-default locale has `""` where the source has a non-empty string). The build's `astro:config:setup` drift check and the `check-ui` CLI use the SAME predicate. If you add a fourth failure mode, update both.
-- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs. Running `prettier --write` on a synced file collapses those blank-line breaks; keep pre-commit hooks on `prettier --check`.
+- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs. Keep pre-commit formatting checks read-only so they never rewrite that layout.
 - **`{{token}}` validator runs OUTSIDE `translateBatch`** — the orchestrator's retry wrapper sets `maxRetries: 0` on `translateBatch`. Don't add a second retry layer.
 - **Queued locales catch errors internally** — `translate-ui` pre-scans locale JSONs, skips complete catalogs before provider setup, then runs queued locales in parallel via `runWithConcurrency` with a hard cap of 3. Each locale is split into small sequential request batches. Workers MUST catch every error and record it on the per-locale outcome — never re-throw. Re-throwing kills the whole run.
 - **Catalog-only middleware scope** — `polystella/catalog/middleware` binds `Astro.locals.t` and `Astro.locals.lhref` only. Do not add localized collection APIs to that surface.

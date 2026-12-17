@@ -33,7 +33,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 
 Run from the workspace root after `pnpm install --frozen-lockfile`:
 
-- `pnpm verify core`: Prettier, Oxlint, generated-context check, Core tests and typecheck. Core needs no build first.
+- `pnpm verify core`: Oxfmt, Oxlint, generated-context check, Core tests and typecheck. Core needs no build first.
 - One file: `pnpm --filter @cloudflare/polystella-core test tests/cli/run-command.test.ts`.
 - Portability: `pnpm test:workerd` and `pnpm test:boundaries` build what they need.
 - Host consumers: `pnpm verify astro` and `pnpm verify emdash` build Core first, then test the hosts against it.

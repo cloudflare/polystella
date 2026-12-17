@@ -22,15 +22,22 @@ const { prev, next } = prevNext;
           <span class="font-medium text-foreground">{prev.label}</span>
         </span>
       </a>
-    ) : <span />}
+    ) : (
+      <span />
+    )}
     {next ? (
-      <a href={next.href} class="group flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors text-right">
+      <a
+        href={next.href}
+        class="group flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors text-right"
+      >
         <span>
           <span class="block text-xs text-muted-foreground">Next</span>
           <span class="font-medium text-foreground">{next.label}</span>
         </span>
         <Icon name="ph:caret-right" class="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
       </a>
-    ) : <span />}
+    ) : (
+      <span />
+    )}
   </nav>
 )}

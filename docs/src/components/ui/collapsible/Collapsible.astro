@@ -11,12 +11,7 @@ interface Props extends HTMLAttributes<"div"> {
 const { open = false, class: className, ...attrs } = Astro.props;
 ---
 
-<div
-  data-nb-collapsible
-  data-nb-default-open={open ? "true" : undefined}
-  class={cn(className)}
-  {...attrs}
->
+<div data-nb-collapsible data-nb-default-open={open ? "true" : undefined} class={cn(className)} {...attrs}>
   <slot />
 </div>
 

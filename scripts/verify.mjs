@@ -11,7 +11,7 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const maxHashedBytes = 4 * 1024 * 1024;
 
 const shared = [
-  { label: "Prettier check", command: ["format:check"] },
+  { label: "Oxfmt check", command: ["format:check"] },
   { label: "Oxlint", command: ["lint"] },
   { label: "Generated agent context is current", command: ["check:context"] },
 ];

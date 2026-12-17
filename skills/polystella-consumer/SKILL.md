@@ -310,10 +310,7 @@ const { t, lhref, getLocalizedEntry, getLocalizedCollection } = Astro.locals;
 const { slug } = Astro.params;
 const entry = await getLocalizedEntry("publications", slug);
 
-const activePeople = await getLocalizedCollection(
-  "people",
-  ({ data }) => data.type === "active",
-);
+const activePeople = await getLocalizedCollection("people", ({ data }) => data.type === "active");
 ---
 
 <a href={lhref("/foo")}>{t("nav.foo")}</a>
@@ -386,7 +383,7 @@ After every translation pass, `astro build` (and `polystella translate`) writes 
 3. **Workers AI `maxTokens` default** — The schema default is `8192`. Lowering it truncates multi-segment translations into invalid JSON. Keep it at `8192` unless you've measured single-segment files and know what you're doing.
 4. **`pnpm i18n:sync` alone is not enough** — Sync only reconciles keys; it leaves new keys as `""` placeholders. The build's drift check fails on `""` in a non-default locale when the source value is non-empty. Run `pnpm i18n:translate` (or hand-edit) to fill placeholders before committing.
 5. **CSS missing on translated routes** — Translated pages render via shims; Astro's per-route stylesheet injection doesn't follow CSS through child `<SourcePage />` components. List your global CSS in `routesImports` (or per-route via the object form) so shims emit the import directly.
-6. **`prettier --write` collapses sync writer's blank lines** — The UI-string sync writer preserves blank-line section breaks between key groups. `prettier --write` collapses them. The pre-commit hook should use `prettier --check` (not `--write`).
+6. **Keep UI catalog formatting checks read-only** — The UI-string sync writer preserves blank-line section breaks between key groups. Use your formatter's check mode in pre-commit hooks so it cannot rewrite that layout.
 7. **Placeholders or plural branches broken by AI** — Validated post-translation (names, select keys, `=N` branches, the target's plural categories); after all retries the key is left empty for manual fix-up. `check-ui` flags the same problems in hand edits, including `l'{{company}}` (write `l''{{company}}`).
 8. **Override files don't get cache-invalidated** — Edits to overrides aren't reflected in the cache (overrides aren't cached). The override is read fresh every build.
 9. **MDX vs MD** — `.mdx` uses MDX syntax rules (imports/exports, JSX, expressions); `.md` stays plain Markdown. If your `.md` files use Markdown-only constructs, don't accidentally rename them to `.mdx`.

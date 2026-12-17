@@ -49,7 +49,7 @@ jobs:
         run: pnpm lint:types:prebuilt --format=github
 
   format:
-    name: Prettier check
+    name: Oxfmt check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -63,7 +63,7 @@ jobs:
           cache: pnpm
       - id: install
         run: pnpm install --frozen-lockfile
-      - name: Prettier check
+      - name: Oxfmt check
         run: pnpm format:check
       - name: Oxlint
         # Run even when an earlier check fails; the job still fails on any of them.

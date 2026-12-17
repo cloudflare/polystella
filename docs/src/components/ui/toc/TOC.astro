@@ -19,12 +19,7 @@ const { headings, class: className, ...attrs } = Astro.props;
   <div data-nb-toc class={cn("toc-container", className)} {...attrs}>
     <h2 class="mb-2 text-sm font-semibold text-foreground">On this page</h2>
     <nav aria-label="Table of contents" class="relative">
-      <svg
-        data-nb-toc-rail
-        aria-hidden="true"
-        class="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-        fill="none"
-      >
+      <svg data-nb-toc-rail aria-hidden="true" class="pointer-events-none absolute inset-0 h-full w-full overflow-visible" fill="none">
         <path
           data-nb-toc-rail-active
           class="stroke-primary opacity-0 transition-[stroke-dasharray,stroke-dashoffset,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] data-[ready=true]:opacity-100 data-[initial=true]:transition-opacity motion-reduce:transition-opacity"

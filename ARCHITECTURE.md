@@ -777,9 +777,8 @@ parses the source file's text (not just its JSON) to recover top-level
 key order AND which keys start a new "section" (blank line
 immediately before). The output then mirrors that layout for every
 locale. Without this, every sync run would churn diffs by reordering
-keys alphabetically. Note that running `prettier --write` on a synced
-file collapses those blank-line section breaks; keep pre-commit hooks on
-`prettier --check`.
+keys alphabetically. Keep the pre-commit formatting check read-only so
+it never rewrites the staged catalog layout.
 
 **Ignored keys.** `catalog.ignoreKeys` in `polystella.config.mjs` lists
 regex strings, each compiled as `^(?:pattern)$` against the dotted key

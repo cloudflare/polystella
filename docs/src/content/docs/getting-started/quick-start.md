@@ -129,10 +129,7 @@ const entry = await getLocalizedEntry("publications", slug);
 // Whole collection, optionally filtered. Filter receives the merged
 // shape (`LocalizedEntry<CollectionEntry<C>>`) so it can branch on
 // `entry.isLocalized` / `entry.locale`.
-const activePeople = await getLocalizedCollection(
-  "people",
-  ({ data }) => data.type === "active",
-);
+const activePeople = await getLocalizedCollection("people", ({ data }) => data.type === "active");
 ---
 ```
 
