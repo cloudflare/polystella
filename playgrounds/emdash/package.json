@@ -22,19 +22,19 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
-    "@astrojs/cloudflare": "14.4.10",
-    "@astrojs/node": "11.1.15",
-    "@astrojs/react": "7.1.9",
-    "@cloudflare/kumo": "2.19.1",
+    "@astrojs/cloudflare": "14.4.11",
+    "@astrojs/node": "11.2.0",
+    "@astrojs/react": "7.1.10",
+    "@cloudflare/kumo": "2.20.0",
     "@cloudflare/polystella-emdash": "workspace:*",
-    "@emdash-cms/admin": "1.7.0",
-    "@emdash-cms/cloudflare": "1.7.0",
-    "@types/node": "^26.6.11",
+    "@emdash-cms/admin": "1.7.1",
+    "@emdash-cms/cloudflare": "1.7.1",
+    "@types/node": "^26.6.12",
     "astro": "^7.4.7",
-    "emdash": "1.7.0",
+    "emdash": "1.7.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^6.0.3",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.172.1"
   }
 }
