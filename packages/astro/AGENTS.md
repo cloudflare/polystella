@@ -36,7 +36,7 @@ Package rules for [`@cloudflare/polystella-astro`](./package.json). Read the roo
 
 Run from the workspace root after `pnpm install --frozen-lockfile`:
 
-- `pnpm verify astro`: Prettier, Oxlint, `pnpm check:context`, the Core build, Astro tests and typecheck.
+- `pnpm verify astro`: Oxfmt, Oxlint, `pnpm check:context`, the Core build, Astro tests and typecheck.
 - Targeted tests: `pnpm build:internal` once (Astro tests import built Core), then `pnpm --filter @cloudflare/polystella-astro test tests/translation/run.test.ts -t "debug dry-run"`.
 - Offline pipeline runs: `LOG_LEVEL=debug pnpm playground:mdx-jsx:translate:dry-run` prints planned keys; `pnpm playground:mdx-jsx:translate:local` runs a live pass against a local fake Workers AI server, without R2. Both build every package first.
 - When options, public exports or docs change: `pnpm --filter polystella-docs build`, `pnpm --filter polystella-docs check-exports` and `pnpm --filter polystella-docs check-examples`.

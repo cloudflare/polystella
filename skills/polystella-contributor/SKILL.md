@@ -145,16 +145,16 @@ for low-level imports that moved out of the Astro package.
    }
 
    export const MY_SUBCOMMAND_USAGE = `polystella my-subcommand
-   
+
    <description>
-   
+
    Usage:
      polystella my-subcommand [flags]
-   
+
    Flags:
      --some-flag <value>   ...
      --help                Print this message.
-   
+
    Exit codes:
      0   ok
      1   config error
@@ -435,7 +435,7 @@ for low-level imports that moved out of the Astro package.
 **Key contracts:**
 
 - **Three drift failure modes** — missing keys, extra keys, **empty-placeholder values** (a non-default locale has `""` where the source has a non-empty string). The build's `astro:config:setup` drift check and the `check-ui` CLI use the SAME predicate. If you add a fourth failure mode, update both.
-- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs. Running `prettier --write` on a synced file collapses those blank-line breaks; keep pre-commit hooks on `prettier --check`.
+- **Layout-aware sync writer** — parses the source file's text (not just its JSON) to recover key order and blank-line section breaks. The output mirrors that layout for every locale. Don't drop this — every sync would churn diffs. Keep pre-commit formatting checks read-only so they never rewrite that layout.
 - **`{{token}}` validator runs OUTSIDE `translateBatch`** — the orchestrator's retry wrapper sets `maxRetries: 0` on `translateBatch`. Don't add a second retry layer.
 - **Queued locales catch errors internally** — `translate-ui` pre-scans locale JSONs, skips complete catalogs before provider setup, then runs queued locales in parallel via `runWithConcurrency` with a hard cap of 3. Each locale is split into small sequential request batches. Workers MUST catch every error and record it on the per-locale outcome — never re-throw. Re-throwing kills the whole run.
 - **Catalog-only middleware scope** — `polystella/catalog/middleware` binds `Astro.locals.t` and `Astro.locals.lhref` only. Do not add localized collection APIs to that surface.

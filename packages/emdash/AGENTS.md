@@ -34,7 +34,7 @@ Package-specific map for `@cloudflare/polystella-emdash`. Repository-wide invari
 
 Run from the workspace root after `pnpm install --frozen-lockfile`.
 
-- `pnpm verify emdash` — Prettier, Oxlint, `check:context`, Core build, EmDash tests and typecheck.
+- `pnpm verify emdash` — Oxfmt, Oxlint, `check:context`, Core build, EmDash tests and typecheck.
 - Targeted tests need Core built once (`pnpm build:internal`), then for example `pnpm --filter @cloudflare/polystella-emdash test tests/agent-routes.test.ts`.
 - `pnpm test:boundaries` builds Core and EmDash, then runs the playground and package boundary tests; run it for upgrades, option changes and packaging.
 - Docs, option or `exports` changes: `pnpm --filter polystella-docs build` (runs the full workspace build first), `pnpm --filter polystella-docs check-exports` and `pnpm --filter polystella-docs check-examples`.

@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 140,
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    "dist/",
+    ".astro/",
+    ".wrangler/",
+    "docs/dist/",
+    "docs/.astro/",
+    "node_modules/",
+    "pnpm-lock.yaml",
+    "llms-full.txt",
+    "playgrounds/emdash/.emdash/",
+    "playgrounds/emdash/emdash-env.d.ts",
+    // Generated from the Zod schema by the docs prebuild.
+    "docs/src/content/docs/configuration/reference.md",
+    // Preserve intentional CommonMark syntax variants in the round-trip corpus.
+    "packages/astro/tests/fixtures/parsing/round-trip/",
+  ],
+}

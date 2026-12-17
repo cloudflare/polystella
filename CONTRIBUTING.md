@@ -56,6 +56,7 @@ Required:
 | `pnpm test`                           | Run package, Astro, workerd, and boundary tests.                              |
 | `pnpm typecheck`                      | Build and typecheck all four packages (three public + private Constellation). |
 | `pnpm build`                          | Build all four packages (three public + private Constellation).               |
+| `pnpm format` / `pnpm format:check`   | Apply or check Oxfmt formatting across the workspace.                         |
 | `pnpm lint`                           | Run Oxlint over the workspace.                                                |
 | `pnpm lint:types`                     | Run type-aware Oxlint on the five package TypeScript projects.                |
 | `pnpm build:llms`                     | Regenerate `llms-full.txt` from canonical agent docs.                         |
@@ -64,7 +65,7 @@ Required:
 | `pnpm --filter polystella-docs build` | Build the docs site (includes auto-generated config reference).               |
 | `pnpm --filter polystella-docs check` | Astro check over docs content.                                                |
 
-`pnpm verify` runs Prettier, `pnpm lint`, `pnpm check:context`, one
+`pnpm verify` runs Oxfmt, `pnpm lint`, `pnpm check:context`, one
 full `pnpm build`, every `:prebuilt` test suite, `pnpm typecheck:packages`,
 `pnpm lint:types:prebuilt` and `pnpm check:packages --skip-build`, in that
 order. It stops at the first failure, names the step and prints the command
@@ -142,7 +143,7 @@ Before adding to the public surface:
   the owning `packages/*/package.json`; avoid adding a namespace when an
   existing entry already fits.
 - **Does it have a documentation page?** `pnpm
---filter polystella-docs check-exports` asserts every
+  --filter polystella-docs check-exports` asserts every
   `exports` path is mentioned on `docs/src/content/docs/reference/exports.md`.
   CI fails if not.
 - **Does the schema reference need updating?** The
