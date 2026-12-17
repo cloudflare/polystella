@@ -13,12 +13,7 @@ interface Props extends HTMLAttributes<"div"> {
 const { start, class: className, ...attrs } = Astro.props;
 ---
 
-<div
-  data-nb-steps
-  class={cn("steps", className)}
-  style={start !== undefined ? `--steps-start: ${start};` : undefined}
-  {...attrs}
->
+<div data-nb-steps class={cn("steps", className)} style={start !== undefined ? `--steps-start: ${start};` : undefined} {...attrs}>
   <slot />
 </div>
 

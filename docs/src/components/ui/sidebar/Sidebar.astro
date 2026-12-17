@@ -21,13 +21,7 @@ const { items, persist = false, class: className, ...attrs } = Astro.props;
 const hash = sidebarHash(items);
 ---
 
-<div
-  data-nb-sidebar
-  data-nb-sidebar-hash={hash}
-  data-nb-sidebar-persist={persist ? "" : undefined}
-  class={cn(className)}
-  {...attrs}
->
+<div data-nb-sidebar data-nb-sidebar-hash={hash} data-nb-sidebar-persist={persist ? "" : undefined} class={cn(className)} {...attrs}>
   <ul class="top-level flex list-none flex-col gap-0.5 p-0">
     {items.map((item) =>
       item.type === "group" ? (
@@ -60,5 +54,7 @@ const hash = sidebarHash(items);
 </script>
 
 <style is:global>
-  [data-nb-sidebar-hidden] { display: none; }
+  [data-nb-sidebar-hidden] {
+    display: none;
+  }
 </style>

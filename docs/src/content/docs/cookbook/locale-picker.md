@@ -44,11 +44,7 @@ interface Props {
   localeLabels?: Record<string, string>;
 }
 
-const {
-  class: className,
-  label = "Locale picker",
-  localeLabels = {},
-} = Astro.props;
+const { class: className, label = "Locale picker", localeLabels = {} } = Astro.props;
 
 // Defensive: render nothing if `i18n` is absent.
 const i18nConfig = i18n;
@@ -68,9 +64,7 @@ const normalised: LocaleEntry[] = (i18nConfig?.locales ?? []).map((entry) => {
 
 const defaultLocale: string = i18nConfig?.defaultLocale ?? "";
 
-const prefixDefault =
-  typeof i18nConfig?.routing === "object" &&
-  i18nConfig.routing.prefixDefaultLocale === true;
+const prefixDefault = typeof i18nConfig?.routing === "object" && i18nConfig.routing.prefixDefaultLocale === true;
 
 const currentLocale = Astro.currentLocale ?? defaultLocale;
 const currentPath = Astro.url.pathname;
@@ -103,22 +97,16 @@ function labelFor(code: string): string {
 
 <nav aria-label={label} class:list={["locale-picker", className]}>
   <ul>
-    {
-      normalised.map(({ path, code }) => {
-        const isCurrent = code === currentLocale;
-        return (
-          <li>
-            <a
-              href={urlForLocale(path)}
-              hreflang={code}
-              aria-current={isCurrent ? "page" : undefined}
-            >
-              {labelFor(code)}
-            </a>
-          </li>
-        );
-      })
-    }
+    {normalised.map(({ path, code }) => {
+      const isCurrent = code === currentLocale;
+      return (
+        <li>
+          <a href={urlForLocale(path)} hreflang={code} aria-current={isCurrent ? "page" : undefined}>
+            {labelFor(code)}
+          </a>
+        </li>
+      );
+    })}
   </ul>
 </nav>
 ```

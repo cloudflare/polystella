@@ -12,17 +12,7 @@ import type { BasePageProps } from "nimbus-docs/types";
 
 type Props = BasePageProps;
 
-const {
-  title,
-  description,
-  noindex,
-  markdownUrl,
-  socialImage,
-  lastUpdated,
-  head: pageHead = [],
-  collection,
-  entryId,
-} = Astro.props;
+const { title, description, noindex, markdownUrl, socialImage, lastUpdated, head: pageHead = [], collection, entryId } = Astro.props;
 
 const lang = config.locale ?? "en";
 // Per-page agent-index pointer. For pages in non-primary or version
@@ -33,12 +23,8 @@ const lang = config.locale ?? "en";
 // llms.txt isn't emitted for them); suppress the AgentDirective entirely.
 const versionStatus = collection ? await getVersionStatus(collection) : null;
 const isHiddenVersion = versionStatus?.isHidden === true;
-const llmsIndexPath = collection
-  ? await getCollectionLlmsUrl(collection)
-  : "/llms.txt";
-const llmsUrl = Astro.site
-  ? new URL(llmsIndexPath, Astro.site).href
-  : llmsIndexPath;
+const llmsIndexPath = collection ? await getCollectionLlmsUrl(collection) : "/llms.txt";
+const llmsUrl = Astro.site ? new URL(llmsIndexPath, Astro.site).href : llmsIndexPath;
 ---
 
 <!doctype html>

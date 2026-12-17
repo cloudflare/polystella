@@ -6,4 +6,6 @@ interface Props {
 const { tone = "neutral" } = Astro.props;
 ---
 
-<span class={`badge badge-${tone}`}><slot /></span>
+<span class={`badge badge-${tone}`}>
+  <slot />
+</span>

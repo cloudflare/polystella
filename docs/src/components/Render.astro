@@ -28,12 +28,7 @@ if (!partial) {
   const partialIds = allPartials.map((p) => p.id);
   const hint = closest(file, partialIds);
   const shortList = partialIds.sort().slice(0, 10).join(", ");
-  const tail =
-    partialIds.length > 10
-      ? ` (and ${partialIds.length - 10} more)`
-      : partialIds.length === 0
-        ? "none"
-        : "";
+  const tail = partialIds.length > 10 ? ` (and ${partialIds.length - 10} more)` : partialIds.length === 0 ? "none" : "";
   throw new Error(
     `[Render] Partial "${file}" not found, included on "${page}".` +
       (hint ? ` Did you mean "${hint}"?` : "") +
@@ -65,8 +60,7 @@ if (declaredParams) {
       })
       .join(", ");
     throw new Error(
-      `[Render] Unexpected params ${unexpectedHints} for "${file}" on "${page}". ` +
-        `Declared: ${JSON.stringify(declaredParams)}`,
+      `[Render] Unexpected params ${unexpectedHints} for "${file}" on "${page}". ` + `Declared: ${JSON.stringify(declaredParams)}`,
     );
   }
 }

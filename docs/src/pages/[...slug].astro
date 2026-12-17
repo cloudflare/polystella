@@ -1,15 +1,7 @@
 ---
 import DocsLayout from "../layouts/DocsLayout.astro";
 import { getCollection } from "astro:content";
-import {
-  getDocsPageProps,
-  getSidebar,
-  getPrevNext,
-  getBreadcrumbs,
-  getEditUrl,
-  getLastUpdated,
-  getTOC,
-} from "nimbus-docs";
+import { getDocsPageProps, getSidebar, getPrevNext, getBreadcrumbs, getEditUrl, getLastUpdated, getTOC } from "nimbus-docs";
 import { config } from "virtual:nimbus/config";
 import { components } from "../components";
 
@@ -30,18 +22,10 @@ const currentSlug = Astro.url.pathname.replace(/\/$/, "") || "/";
 
 // Column renders only when not custom mode AND site-wide flag on AND page hasn't opted out.
 const isCustom = entry.data.mode === "custom";
-const sidebarOn =
-  !isCustom &&
-  config.features?.sidebar !== false &&
-  entry.data.sidebar !== false;
-const tocOn =
-  !isCustom &&
-  config.features?.tableOfContents !== false &&
-  entry.data.tableOfContents !== false;
+const sidebarOn = !isCustom && config.features?.sidebar !== false && entry.data.sidebar !== false;
+const tocOn = !isCustom && config.features?.tableOfContents !== false && entry.data.tableOfContents !== false;
 
-const sidebar = sidebarOn
-  ? await getSidebar(currentSlug, { collection: entry.collection })
-  : false;
+const sidebar = sidebarOn ? await getSidebar(currentSlug, { collection: entry.collection }) : false;
 const prevNext = await getPrevNext(currentSlug, {
   sidebarTree: sidebar === false ? [] : sidebar,
   overrides: { prev: entry.data.prev, next: entry.data.next },
@@ -51,7 +35,7 @@ const prevNext = await getPrevNext(currentSlug, {
 const breadcrumbs = await getBreadcrumbs(currentSlug, { collection: entry.collection });
 const editUrl = await getEditUrl(entry);
 // Frontmatter wins; git is the fallback.
-const lastUpdated = entry.data.lastUpdated ?? await getLastUpdated(entry);
+const lastUpdated = entry.data.lastUpdated ?? (await getLastUpdated(entry));
 // `tocOn` already implies `tableOfContents !== false`, but TS can't carry
 // that boolean narrowing to the value here — re-check it so `getTOC` only
 // ever sees its options object (or undefined), never `false`.

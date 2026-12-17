@@ -19,12 +19,6 @@ if (!label) {
 }
 ---
 
-<div
-  role="tabpanel"
-  data-nb-tabs-content
-  data-nb-tab-label={label}
-  class={cn(className)}
-  {...attrs}
->
+<div role="tabpanel" data-nb-tabs-content data-nb-tab-label={label} class={cn(className)} {...attrs}>
   <slot />
 </div>

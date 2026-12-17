@@ -60,9 +60,7 @@ const showSections = sections.length >= 2;
               aria-current={section.isActive ? "page" : undefined}
               class:list={[
                 "px-2 py-1 rounded-md text-[0.8125rem] font-medium no-underline transition-colors",
-                section.isActive
-                  ? "text-foreground bg-accent"
-                  : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                section.isActive ? "text-foreground bg-accent" : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
               ]}
             >
               {section.label}

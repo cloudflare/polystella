@@ -89,7 +89,7 @@ The commands are split across two packages:
 The translate command matters for two scenarios:
 
 - **One-off re-translations.** `polystella translate --file
-"blog/hello.md"` retranslates one file without rebuilding the
+  "blog/hello.md"` retranslates one file without rebuilding the
   rest of the site.
 - **CI dispatch.** Workers Builds runs the integration during the
   normal build, but if you want a separate "translate now" job

@@ -23,8 +23,7 @@ const userTransformers = themed.transformers ?? [];
 const props = {
   ...themed,
   transformers: defaultCodeTransformers({
-    beforeTitleTransformers:
-      userTransformers as NimbusCodeTransformerOptions["beforeTitleTransformers"],
+    beforeTitleTransformers: userTransformers as NimbusCodeTransformerOptions["beforeTitleTransformers"],
   }),
 };
 // One boundary cast back to Astro's own `<Code>` props. Everything above is

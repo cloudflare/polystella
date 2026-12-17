@@ -22,12 +22,7 @@ const tabs = getTabs(type, pkg, { args, dev, comment });
 // `crypto.randomUUID()` would make warm output differ from cold.
 // Two instances with identical props on the same page would collide; in
 // practice this is a rare authoring pattern (same package + type + args).
-const uid =
-  "pm-" +
-  createHash("sha256")
-    .update(JSON.stringify({ pkg, type, args, dev, comment }))
-    .digest("hex")
-    .slice(0, 12);
+const uid = "pm-" + createHash("sha256").update(JSON.stringify({ pkg, type, args, dev, comment })).digest("hex").slice(0, 12);
 ---
 
 <script is:inline>
@@ -114,8 +109,12 @@ const uid =
     })}
     <nb-pm-restore style="display:contents"></nb-pm-restore>
   </LayerCard>
-  <template data-nb-pm-icon-copy><Icon name="ph:copy" class="w-[18px] h-[18px]" is:inline /></template>
-  <template data-nb-pm-icon-check><Icon name="ph:check" class="w-[18px] h-[18px]" is:inline /></template>
+  <template data-nb-pm-icon-copy>
+    <Icon name="ph:copy" class="w-[18px] h-[18px]" is:inline />
+  </template>
+  <template data-nb-pm-icon-check>
+    <Icon name="ph:check" class="w-[18px] h-[18px]" is:inline />
+  </template>
 </div>
 
 <script>

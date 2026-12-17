@@ -16,5 +16,7 @@ const { items } = Astro.props;
 ---
 
 <section class="feature-grid">
-  {items.map((item) => <FeatureCard {...item} />)}
+  {items.map((item) => (
+    <FeatureCard {...item} />
+  ))}
 </section>

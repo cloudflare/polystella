@@ -48,7 +48,7 @@ const tailItems = shouldCollapse ? items.slice(items.length - tailCount) : [];
               <span class="tracking-widest">&hellip;</span>
             </summary>
             <div class="absolute left-0 top-full z-40 mt-1 min-w-[10rem] max-w-[16rem] rounded-lg border border-border bg-card p-1 shadow-lg">
-              {collapsedItems.map((crumb) => (
+              {collapsedItems.map((crumb) =>
                 crumb.href ? (
                   <a
                     href={crumb.href}
@@ -57,28 +57,27 @@ const tailItems = shouldCollapse ? items.slice(items.length - tailCount) : [];
                     {crumb.label}
                   </a>
                 ) : (
-                  <span class="block truncate rounded-md px-2.5 py-1.5 text-xs text-muted-foreground">
-                    {crumb.label}
-                  </span>
-                )
-              ))}
+                  <span class="block truncate rounded-md px-2.5 py-1.5 text-xs text-muted-foreground">{crumb.label}</span>
+                ),
+              )}
             </div>
           </details>
         </li>
       )}
 
-      {shouldCollapse && tailItems.map((crumb, i) => (
-        <li class="flex items-center">
-          <span class="mx-1.5 text-muted-foreground/50">/</span>
-          {i === tailItems.length - 1 || !crumb.href ? (
-            <span class="text-foreground truncate max-w-[12rem]">{crumb.label}</span>
-          ) : (
-            <a href={crumb.href} class="hover:text-foreground transition-colors truncate max-w-[12rem]">
-              {crumb.label}
-            </a>
-          )}
-        </li>
-      ))}
+      {shouldCollapse &&
+        tailItems.map((crumb, i) => (
+          <li class="flex items-center">
+            <span class="mx-1.5 text-muted-foreground/50">/</span>
+            {i === tailItems.length - 1 || !crumb.href ? (
+              <span class="text-foreground truncate max-w-[12rem]">{crumb.label}</span>
+            ) : (
+              <a href={crumb.href} class="hover:text-foreground transition-colors truncate max-w-[12rem]">
+                {crumb.label}
+              </a>
+            )}
+          </li>
+        ))}
     </ol>
   </nav>
 )}

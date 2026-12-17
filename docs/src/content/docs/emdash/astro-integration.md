@@ -73,9 +73,7 @@ const { entry, cacheHint } = await getEnrichedEntry("posts", Astro.params.slug, 
 Astro.cache.set(cacheHint);
 ---
 
-{entry?.polystella.aiTranslated && (
-  <p>Translated by AI on {entry.polystella.aiTranslatedAt}.</p>
-)}
+{entry?.polystella.aiTranslated && <p>Translated by AI on {entry.polystella.aiTranslatedAt}.</p>}
 ```
 
 | Field                           | Type             | Meaning                                              |
