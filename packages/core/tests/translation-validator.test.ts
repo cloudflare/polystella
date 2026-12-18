@@ -9,6 +9,7 @@ import {
   type TranslationValidator,
   type TranslationValidatorInput,
 } from "../src/index.js";
+import { runTranslationValidator } from "../src/validator.js";
 import { markerReply, promptSegments, scriptedTranslator } from "./fixtures/engine/fakes.js";
 
 const base = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-PT" };
@@ -197,6 +198,13 @@ describe("translateSegments with a validator", () => {
     await expect(
       translateSegments({ ...base, translator: scriptedTranslator([reply]), segments, validator: ignoresSignal, signal: late.signal }),
     ).rejects.toThrow("stopped late");
+  });
+
+  it("does not start the validator once the signal is aborted", async () => {
+    const validator = vi.fn<TranslationValidator>(() => []);
+    const input = { translations: [], sourceLocale: "en", targetLocale: "pt-PT", signal: AbortSignal.abort(new Error("cancelled")) };
+    await expect(runTranslationValidator(validator, input)).rejects.toThrow("cancelled");
+    expect(validator).not.toHaveBeenCalled();
   });
 });
 

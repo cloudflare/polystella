@@ -34,6 +34,7 @@ export async function runTranslationValidator(
   validator: TranslationValidator,
   input: TranslationValidatorInput,
 ): Promise<TranslationFinding[]> {
+  input.signal?.throwIfAborted();
   const findings = await validator(input);
   input.signal?.throwIfAborted();
   const ids = new Set(input.translations.map(({ segment }) => segment.id));
