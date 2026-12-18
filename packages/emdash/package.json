@@ -99,7 +99,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/node": "^26.6.11",
-    "astro": "^7.4.7",
+    "astro": "^7.5.0",
     "emdash": "1.7.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
