@@ -223,4 +223,11 @@ describe("resolveCatalogOptions", () => {
       /catalog\.messageSyntax: must be "polystella" or "icu"/,
     );
   });
+
+  it("reads catalog.contextFile and leaves it out when unset", () => {
+    expect(resolveCatalogOptions({ catalog: { contextFile: "i18n/hints.json" } }).contextFile).toBe("i18n/hints.json");
+    expect(resolveCatalogOptions({ catalog: {} })).not.toHaveProperty("contextFile");
+    expect(() => resolveCatalogOptions({ catalog: { contextFile: "" } })).toThrow(/catalog\.contextFile: must be a non-empty string/);
+    expect(() => resolveCatalogOptions({ catalog: { contextFile: 1 } })).toThrow(/catalog\.contextFile: must be a non-empty string/);
+  });
 });

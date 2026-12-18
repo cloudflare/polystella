@@ -22,7 +22,7 @@ import { resolveTranslations, type TranslateFn } from "./translate.js";
 /**
  * Astro content-collection loader for the `i18n` collection. Mirrors
  * Starlight's `i18nLoader()` shape. Defaults: `./src/content/i18n`,
- * `**\/*.json`.
+ * every `**\/*.json` except `*.context.json` hint files.
  */
 export function i18nLoader(options: I18nLoaderOptions = {}) {
   return buildI18nLoader({ glob: astroGlob }, options);

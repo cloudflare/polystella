@@ -75,6 +75,51 @@ and output tokens, and an **estimated** cost: tokens × list price. See
 [Cost estimates](/providers/workers-ai/#cost-estimates) for where the
 price comes from and `provider.prices`.
 
+## Context files
+
+One word can need different translations. "Post" can be a verb on a
+button or a noun in a list. A context file tells the model what each
+message means. It mirrors the source catalog's keys, nested or dotted,
+with a short hint as each value. List only the keys that need one:
+
+```json title="src/content/i18n/en-US.context.json"
+{
+  "editor": { "post": "Button: publish the draft now" },
+  "list.post": "Noun: one blog article"
+}
+```
+
+- **Where it lives:** `translate-ui` reads `<defaultLocale>.context.json`
+  beside the source catalog when it exists. Set
+  [`catalog.contextFile`](/configuration/#catalog-options) to use another
+  file, relative to the project root. A configured file is the only one
+  read: the two are never merged.
+- **Errors:** a configured file that doesn't exist, invalid JSON, or a
+  value that isn't a string or an object of strings stops the command
+  (exit 1) before it syncs or translates anything. The message names the
+  file, and the key when one value is wrong. `--sync-only` doesn't read
+  the file.
+- **Stale hints:** a hint whose key has no source message is reported as
+  a warning and otherwise ignored.
+- **Never a locale:** the context file is never translated, synced,
+  checked or shipped. `sync-ui` and `check-ui` don't read it,
+  `catalogAstro()` bundles only declared locale files, and the default
+  `i18nLoader()` pattern skips `*.context.json`. Keep a file set with
+  `catalog.contextFile` outside the catalog directory, or name it
+  `*.context.json`.
+
+Changing a hint does not touch existing translations: `translate-ui`
+fills only empty values. To translate a message again with its new hint,
+clear just that value in each target locale file and run the command:
+
+```json title="src/content/i18n/pt-BR.json"
+{ "editor": { "post": "" } }
+```
+
+```bash
+pnpm i18n:translate
+```
+
 ## Workers AI thinking and params
 
 With `provider.kind: "workers-ai"`, `polystella.config.mjs` takes the
@@ -141,6 +186,7 @@ pnpm i18n:translate -- --sync-only        # same as `pnpm i18n:sync`
 
 - `0` — every key was either translated cleanly or intentionally
   left empty.
-- `1` — configuration error.
+- `1` — configuration error, including a missing or malformed context
+  file.
 - `2` — token-preservation validation never converged for at least
   one key. The build report logs which key in which locale.

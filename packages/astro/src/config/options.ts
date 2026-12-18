@@ -662,6 +662,13 @@ export const polystellaOptionsSchema = z
           .describe(
             'How catalog strings write placeholders. `"polystella"` (default): `{{name}}`, `{{count, plural, ...}}`. `"icu"`: standard ICU MessageFormat, `{name}`, `{count, plural, ...}`.',
           ),
+        contextFile: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "JSON file of hints for `translate-ui`, keyed like the source catalog, relative to the project root. It must exist. Default: `<defaultLocale>.context.json` beside the source catalog, when present. Never shipped or treated as a locale.",
+          ),
       })
       .strict()
       .optional()

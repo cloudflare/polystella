@@ -14,6 +14,7 @@ import { cleanupCommands, runCommand } from "./run-command.mjs";
 
 const repositoryRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const CONTEXT_SENTINEL = "CONTEXT_HINT_SENTINEL_5b1e";
 const packages = [
   {
     directory: path.join(repositoryRoot, "packages", "astro"),
@@ -437,7 +438,28 @@ async function writeConsumer(consumerDirectory, packedPackages) {
   );
   await writeFile(
     path.join(consumerDirectory, "astro.config.mjs"),
-    `import polystella from "@cloudflare/polystella-astro";\nimport catalogAstro from "@cloudflare/polystella-astro/catalog/astro";\nimport { defineConfig } from "astro/config";\n\nexport default defineConfig({\n  integrations: [catalogAstro({ driftCheck: false }), polystella({ sourceDir: "./src/content", include: ["**/*.md"], dryRun: true })],\n  i18n: { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },\n});\n`,
+    `import polystella from "@cloudflare/polystella-astro";
+import catalogAstro from "@cloudflare/polystella-astro/catalog/astro";
+import { defineConfig } from "astro/config";
+
+// Fails the build if the catalog context file reaches any client or server chunk, including prerender-only ones.
+const contextFileNotShipped = {
+  name: "context-file-not-shipped",
+  generateBundle(_options, bundle) {
+    for (const [file, output] of Object.entries(bundle)) {
+      const source = output.type === "chunk" ? output.code : output.source;
+      const text = typeof source === "string" ? source : new TextDecoder().decode(source);
+      if (text.includes(${JSON.stringify(CONTEXT_SENTINEL)})) throw new Error(\`the catalog context file was bundled into \${file}\`);
+    }
+  },
+};
+
+export default defineConfig({
+  integrations: [catalogAstro({ driftCheck: false }), polystella({ sourceDir: "./src/content", include: ["**/*.md"], dryRun: true })],
+  vite: { plugins: [contextFileNotShipped] },
+  i18n: { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+});
+`,
   );
   await writeFile(
     path.join(consumerDirectory, "astro.emdash.config.mjs"),
@@ -514,9 +536,16 @@ export default defineConfig({
   );
   await writeFile(
     path.join(consumerDirectory, "src", "content.config.ts"),
-    `import { polystellaCollections } from "@cloudflare/polystella-astro/content";\nimport { defineCollection, z } from "astro:content";\nimport { glob } from "astro/loaders";\n\nconst docs = defineCollection({ loader: glob({ pattern: "**/*.md", base: "./src/content/docs" }), schema: z.object({ title: z.string() }) });\nexport const collections = polystellaCollections({ source: { docs } });\n`,
+    `import { polystellaCollections } from "@cloudflare/polystella-astro/content";\nimport { i18nLoader, i18nSchema } from "@cloudflare/polystella-astro/i18n";\nimport { defineCollection, z } from "astro:content";\nimport { glob } from "astro/loaders";\n\nconst docs = defineCollection({ loader: glob({ pattern: "**/*.md", base: "./src/content/docs" }), schema: z.object({ title: z.string() }) });\nexport const collections = { ...polystellaCollections({ source: { docs } }), i18n: defineCollection({ loader: i18nLoader(), schema: i18nSchema() }) };\n`,
   );
   await writeFile(path.join(consumerDirectory, "src", "content", "docs", "hello.md"), `---\ntitle: Hello\n---\n\n# Hello\n`);
+  await mkdir(path.join(consumerDirectory, "src", "content", "i18n"), { recursive: true });
+  await writeFile(path.join(consumerDirectory, "src", "content", "i18n", "en-US.json"), `{ "greeting": "Hello" }\n`);
+  await writeFile(path.join(consumerDirectory, "src", "content", "i18n", "pt-BR.json"), `{ "greeting": "Ola" }\n`);
+  await writeFile(
+    path.join(consumerDirectory, "src", "content", "i18n", "en-US.context.json"),
+    `{ "greeting": ${JSON.stringify(CONTEXT_SENTINEL)} }\n`,
+  );
   await writeFile(
     path.join(consumerDirectory, "src", "entrypoints.ts"),
     `import { jsonAdapter } from "@cloudflare/polystella-core/adapters";\nimport { buildPrompt, EMPTY_GLOSSARY, type Segment, type Translator } from "@cloudflare/polystella-core";\nimport { polystellaEmdash } from "@cloudflare/polystella-emdash";\nimport { createWorkersAIHttpTranslator } from "@cloudflare/polystella-core/providers";\nimport { createAnthropicTranslator, type AnthropicTranslatorOptions } from "@cloudflare/polystella-core/providers/anthropic";\nimport { createWorkersAIBindingTranslator, type WorkersAIInput } from "@cloudflare/polystella-core/providers/workers-ai";\nimport { polystellaCollections } from "@cloudflare/polystella-astro/content";\nimport { getTranslations } from "@cloudflare/polystella-astro/i18n";\nimport { useTranslations } from "@cloudflare/polystella-astro/react";\nimport { localizedHref } from "@cloudflare/polystella-astro/runtime";\nimport { polystellaMiddleware } from "@cloudflare/polystella-astro/runtime/middleware";\nimport { defaultLocale } from "polystella:runtime-config";\n\nconst segment: Segment = { id: "body:0", text: "Hello" };\nconst prompt = buildPrompt({ segments: [segment], glossary: EMPTY_GLOSSARY, sourceLocale: "en-US", targetLocale: "pt-BR" });\nconst input: WorkersAIInput = { messages: [{ role: "user", content: prompt.userPrompt }], max_tokens: 64 };\nconst bindingTranslator: Translator = createWorkersAIBindingTranslator({ modelId: "test", maxTokens: 64, run: async () => ({ response: "Ola" }) });\nconst httpTranslator: Translator = createWorkersAIHttpTranslator({ accountId: "test", apiToken: "test", modelId: "test", maxTokens: 64 });\nconst anthropicOptions: AnthropicTranslatorOptions = { apiKey: "test", modelId: "test", maxTokens: 64 };\nconst anthropicTranslator: Translator = createAnthropicTranslator(anthropicOptions);\nconst emdashPlugin = polystellaEmdash({ provider: { kind: "workers-ai-binding", binding: "AI" }, catalogs: { defaultLocale: "en-US", locales: { "en-US": { dictionary: { greeting: "Hello" }, filePath: "src/i18n/en-US.json" } } }, models: { allowed: ["test"], defaults: { default: "test" } } });\n\nexport const typedEntrypoints = [jsonAdapter, prompt, input, bindingTranslator, httpTranslator, anthropicTranslator, emdashPlugin, polystellaCollections, getTranslations, useTranslations, localizedHref, polystellaMiddleware, defaultLocale];\n`,
@@ -542,7 +571,7 @@ export const tokens = extractTokens(dictionary.greeting ?? "");
   );
   await writeFile(
     path.join(consumerDirectory, "src", "pages", "index.astro"),
-    `---\nimport { getTranslations } from "@cloudflare/polystella-astro/i18n";\nimport { useTranslations } from "@cloudflare/polystella-astro/react";\nimport { localizedHref } from "@cloudflare/polystella-astro/runtime";\nimport { polystellaMiddleware } from "@cloudflare/polystella-astro/runtime/middleware";\n\nconst surfaces = [getTranslations, useTranslations, localizedHref, polystellaMiddleware];\n---\n<html><body><a href={localizedHref("/", "pt-BR")} data-surfaces={surfaces.length}>Installed PolyStella</a></body></html>\n`,
+    `---\nimport { getTranslations } from "@cloudflare/polystella-astro/i18n";\nimport { useTranslations } from "@cloudflare/polystella-astro/react";\nimport { localizedHref } from "@cloudflare/polystella-astro/runtime";\nimport { polystellaMiddleware } from "@cloudflare/polystella-astro/runtime/middleware";\n\nconst surfaces = [getTranslations, useTranslations, localizedHref, polystellaMiddleware];\nconst t = await getTranslations("en-US");\n---\n<html><body><a href={localizedHref("/", "pt-BR")} data-surfaces={surfaces.length}>Installed PolyStella</a><p>{t("greeting")} {Astro.locals.t("greeting")}</p></body></html>\n`,
   );
 }
 

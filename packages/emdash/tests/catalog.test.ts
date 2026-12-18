@@ -1,4 +1,9 @@
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 import { flattenCatalog, type CatalogSource } from "@cloudflare/polystella-core/catalog";
+import { runCatalogCommand } from "@cloudflare/polystella-core/cli/run-command";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -167,5 +172,61 @@ describe("catalog export round trip", () => {
     );
     expect(JSON.parse(json)).toEqual({ $schema: schema, greeting: "Coucou", bye: "Salut" });
     expect(effective(JSON.parse(json))).toEqual({ greeting: "Coucou", bye: "Salut" });
+  });
+});
+
+describe("catalog context files", () => {
+  it("never become catalog keys or text after the hosted catalog commands run", async () => {
+    const sentinel = "CTX_SENTINEL_e41a";
+    const root = await mkdtemp(path.join(os.tmpdir(), "polystella-emdash-context-"));
+    const catalogDir = path.join(root, "src", "content", "i18n");
+    await mkdir(catalogDir, { recursive: true });
+    await writeFile(
+      path.join(root, "astro.config.mjs"),
+      `export default { i18n: { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] } };\n`,
+    );
+    await writeFile(
+      path.join(root, "polystella.config.mjs"),
+      `export default { maxRetries: 0, provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/ai", model: "m" } };\n`,
+    );
+    await writeFile(path.join(catalogDir, "en-US.json"), `{ "nav": { "home": "Home" } }\n`);
+    await writeFile(path.join(catalogDir, "pt-BR.json"), `{ "nav": { "home": "" } }\n`);
+    await writeFile(path.join(catalogDir, "en-US.context.json"), JSON.stringify({ nav: { home: sentinel }, contextOnly: sentinel }));
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
+      const user = body.messages.find((message) => message.role === "user")?.content ?? "";
+      const response = [...user.matchAll(/^@@([^@\n]+?)@@$/gm)].map((match) => `@@${match[1]}@@\nInício`).join("\n\n");
+      return Response.json({ success: true, result: { response } });
+    }) as typeof fetch;
+    const deps = { cwd: root, log: () => {}, warn: () => {}, err: () => {} };
+    try {
+      expect(await runCatalogCommand("sync-ui", [], deps)).toBe(0);
+      expect(await runCatalogCommand("translate-ui", [], deps)).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const dictionary = async (locale: string) =>
+      JSON.parse(await readFile(path.join(catalogDir, `${locale}.json`), "utf8")) as CatalogSource;
+    const options: PolystellaEmdashOptions = {
+      provider: { kind: "workers-ai-binding", binding: "AI" },
+      catalogs: {
+        defaultLocale: "en-US",
+        locales: {
+          "en-US": { dictionary: await dictionary("en-US"), filePath: "src/content/i18n/en-US.json" },
+          "pt-BR": { dictionary: await dictionary("pt-BR"), filePath: "src/content/i18n/pt-BR.json" },
+        },
+      },
+      models: { allowed: ["m"], defaults: "m" },
+    };
+    expect(() => validatePolystellaEmdashOptions(options)).not.toThrow();
+    const flat = flattenEmdashCatalogs(options);
+    expect(flat.catalogs.locales["pt-BR"]?.dictionary).toEqual({ "nav.home": "Início" });
+    expect(Object.keys(flat.catalogs.locales["en-US"]?.dictionary ?? {})).toEqual(["nav.home"]);
+    expect(usableOverrides(flat, "pt-BR", [override("contextOnly", "Valor", "pt-BR")])).toEqual([]);
+    expect(JSON.stringify(flat.catalogs)).not.toContain(sentinel);
+    expect(serializeCatalog("pt-BR", flat.catalogs.locales["pt-BR"]?.dictionary ?? {}, [])).not.toContain(sentinel);
   });
 });
