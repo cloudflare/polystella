@@ -100,6 +100,10 @@ With a host `validator`, `translations` also leaves out every resent
 field, because the validator has not rechecked it, and a field the
 validator still blocks after the resend fails the whole call.
 
+`InlineMarkupError.translations` is temporary: a later release replaces
+it with per-message results on the normal result, so don't build
+long-term code on it.
+
 A catalog behaves differently: a message that fails its placeholder
 checks is left out of the result and reported in `tokenFailures`.
 

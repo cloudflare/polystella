@@ -198,7 +198,10 @@ export class PromptTooLargeError extends Error {
 export class InlineMarkupError extends Error {
   constructor(
     readonly corrections: readonly TranslationCorrection[],
-    /** Every other segment's checked translation, so a caller can keep them and leave the failed segments as they were. */
+    /**
+     * Every other segment's checked translation, so a caller can keep them and leave the failed segments as they were.
+     * Temporary: a later release replaces it with per-message results on the normal result, so don't build long-term code on it.
+     */
     readonly translations: ReadonlyMap<string, string> = new Map(),
   ) {
     const [first] = corrections;
