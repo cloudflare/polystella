@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { OutputExhaustedError } from "@cloudflare/polystella-core";
-import { ProviderTimeoutError } from "@cloudflare/polystella-core/providers/workers-ai";
+import { createWorkersAIBindingTranslator, ProviderTimeoutError } from "@cloudflare/polystella-core/providers/workers-ai";
 
 import type { PolystellaEmdashOptions } from "../src/server/options.js";
 import { publicTranslationFailure, translationFailureMessage } from "../src/server/routes/failures.js";
@@ -25,6 +25,13 @@ describe("publicTranslationFailure", () => {
     const exhausted = new OutputExhaustedError({ modelId: "m", maxTokens: 256, segmentId: "title" });
     expect(publicTranslationFailure(exhausted)).toBe(exhausted.message);
     expect(publicTranslationFailure(new Error(exhausted.message))).toBe("PolyStella translation failed");
+  });
+
+  it("shows the binding's clear error for a reply that isn't JSON, such as a stream", async () => {
+    const translator = createWorkersAIBindingTranslator({ modelId: "m", maxTokens: 256, run: async () => new ReadableStream() });
+    const error: unknown = await translator.translate("system", "user").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(publicTranslationFailure(error)).toBe((error as Error).message);
   });
 
   it("logs the provider's reply info with the raw error", () => {

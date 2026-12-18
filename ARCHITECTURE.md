@@ -531,7 +531,16 @@ server logs show why a reply failed. Workers AI translators also take
 model `params` (extra input such as `reasoning_effort`; keys
 PolyStella sets are rejected; `enable_thinking` is moved into
 `chat_template_kwargs`, because Workers AI ignores it at the top level)
-and `timeoutMs`. A timeout aborts the
+and `timeoutMs`. Requests follow each model's documented schema, chosen
+by model id: DeepSeek gets `max_completion_tokens` and
+`reasoning_effort: "none"` unless `params` set an effort or turn
+thinking on; every other model, GPT OSS included, gets `messages` and
+`max_tokens`. Replies are read by their shape (a chat completion,
+`{ response }`, or Responses-style `output` items in any order), never
+by model or position. Requests
+never carry `response_format` or `guided_json`: a JSON schema would
+fight the marker reply format. A binding result that isn't JSON, such
+as a stream, fails instead of becoming text. A timeout aborts the
 HTTP request; the binding takes no signal, so PolyStella stops waiting
 while the upstream call may continue. `ProviderTimeoutError` is
 retriable.
@@ -542,7 +551,8 @@ Permanent vs retriable (**Invariant 8**):
   loop. Wraps HTTP 400, 401, 403, 404, 422.
 - `OutputExhaustedError` means the model stopped at its output token
   limit, so the reply is incomplete. Translators throw it from the
-  provider's own stop field (Workers AI `finish_reason: "length"`,
+  provider's own stop field (Workers AI `finish_reason: "length"` or
+  Responses-format `incomplete_details.reason: "max_output_tokens"`,
   Anthropic `stop_reason: "max_tokens"`), never from error text, and
   report usage through `onResponse` first. Resending the same request
   can't help, so `translateBatch` splits it instead

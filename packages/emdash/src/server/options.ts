@@ -20,7 +20,7 @@ import {
   type LocaleTags,
   type MessageSyntax,
 } from "@cloudflare/polystella-core/catalog";
-import { workersAIParamsForLocale, workersAIParamsProblem } from "@cloudflare/polystella-core/providers/workers-ai";
+import { workersAIParamsForLocale, workersAIParamsProblem, workersAIRequestParams } from "@cloudflare/polystella-core/providers/workers-ai";
 
 import { EMDASH_LOCALE_PATTERN, MAX_LOCALE_LENGTH, USE_CODE_DEFAULT_MODEL } from "../contracts.js";
 
@@ -515,10 +515,11 @@ export function codeModelParams(
 /** The thinking the code sets for a locale's fallback model, for display; `null` when the code leaves it to the model. */
 export function codeDefaultThinking(options: PolystellaEmdashOptions, locale: string): string | null {
   const model = codeFallbackModel(options, locale);
-  const params = codeModelParams(options, model, locale);
+  // As sent, so DeepSeek's thinking default shows too.
+  const params = workersAIRequestParams(codeModelParams(options, model, locale), model);
   if (typeof params?.reasoning_effort === "string") return params.reasoning_effort;
   const kwargs = params?.chat_template_kwargs;
-  const enabled = params?.enable_thinking ?? (isPlainRecord(kwargs) ? kwargs.enable_thinking : undefined);
+  const enabled = isPlainRecord(kwargs) ? kwargs.enable_thinking : undefined;
   return enabled === false ? "none" : enabled === true ? "on" : null;
 }
 
