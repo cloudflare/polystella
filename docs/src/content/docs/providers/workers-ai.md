@@ -152,8 +152,8 @@ doesn't trip the first-token deadline. A deadline that passes cancels
 the request and throws `ProviderTimeoutError`, which is retried like
 any timeout. Cancelling the run stops the stream at once.
 
-A stream that ends before the model's finish reason, or loses its
-connection, is never used: the request fails and is retried. A stream
+A stream that ends or loses its connection before the model's finish
+reason is never used: the request fails and is retried. A stream
 that finishes at the output token limit is split into smaller requests,
 like any cut-off reply. PolyStella asks for usage with
 `stream_options: { include_usage: true }` and reads it until `[DONE]`,

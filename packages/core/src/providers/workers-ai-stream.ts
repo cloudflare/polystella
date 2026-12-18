@@ -98,7 +98,8 @@ export async function collectChatStream(
         next = await until(reader.read());
       } catch (error) {
         if (controller.signal.aborted) {
-          if (controller.signal.reason === TRAILING_USAGE_WAIT_OVER) break;
+          // A deadline after the finish reason only ends the usage wait; cancellation still discards the reply.
+          if (controller.signal.reason === TRAILING_USAGE_WAIT_OVER || (finishReason !== undefined && signal?.aborted !== true)) break;
           throw controller.signal.reason;
         }
         if (finishReason !== undefined) break;

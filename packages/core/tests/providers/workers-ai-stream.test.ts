@@ -402,6 +402,18 @@ describe.each(transports)("Workers AI streamed replies over %s", (_transport, ha
     expect(live.state.cancelled).toBe(true);
   });
 
+  it("keeps a finished reply when the total deadline passes while it waits for usage", async () => {
+    const live = liveStream();
+    const { translator } = harness(DEEPSEEK, () => live.stream, { timeoutMs: 1_500 });
+    const { result } = await translate(translator);
+    await vi.advanceTimersByTimeAsync(1_000);
+    live.send(text("@@a@@\nOlá", "stop"));
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(await result).toEqual({ text: "@@a@@\nOlá" });
+    expect(live.state.cancelled).toBe(true);
+  });
+
   it("gives a streamed reply 10 minutes in total by default", async () => {
     const live = liveStream();
     const { translator } = harness(GLM, () => live.stream);
@@ -426,6 +438,20 @@ describe.each(transports)("Workers AI streamed replies over %s", (_transport, ha
     expect(error).toHaveProperty("name", "AbortError");
     expect(live.state.cancelled).toBe(true);
     if (signals[0] !== undefined) expect(signals[0].aborted).toBe(true);
+  });
+
+  it("still stops on cancellation while a finished reply waits for usage", async () => {
+    const live = liveStream();
+    const { translator } = harness(DEEPSEEK, () => live.stream);
+    const controller = new AbortController();
+    const { result } = await translate(translator, controller.signal);
+    live.send(text("@@a@@\nOlá", "stop"));
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    const { error } = (await result) as { error: unknown };
+
+    expect(error).toHaveProperty("name", "AbortError");
+    expect(live.state.cancelled).toBe(true);
   });
 
   it("keeps each usage count's largest value across frames until [DONE], so a partial frame never shrinks it", async () => {
