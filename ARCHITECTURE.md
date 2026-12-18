@@ -181,7 +181,7 @@ adding new code that touches one.
 5. **Bridge timing.** `setRuntimeBridge` is called inside `astro:config:setup`; custom-loader siblings read it at content-sync time, which happens between `config:setup` and `build:start`. Translation MUST run in `config:setup` so staged files exist before regular sibling loaders execute. See [#hook-timing](#hook-timing).
 6. **URL-rewrite idempotence.** Both layers (`adapter.rewriteUrls` + `rewriteInternalLinks`) must be safe to apply twice. Overrides re-rewrite without doubling prefixes. See [#url-rewriting](#url-rewriting).
 7. **Path separator convention.** R2 keys use forward slashes (POSIX); local filesystem paths use `path.sep`. Sources are walked relative to project root, then joined per target.
-8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff. See [#translator-contract](#translator-contract).
+8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. See [#translator-contract](#translator-contract).
 9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`.
 
 ---
@@ -478,6 +478,8 @@ interface FileTypeAdapter<TParsed = unknown> {
 interface Segment {
   id: string; // body:N | fm:key | fm:key[i] | dotted.path
   text: string; // never empty
+  context?: string; // segment context hint, sent beside the text
+  headingPath?: readonly string[]; // section headings, broadest first
 }
 ```
 
@@ -507,8 +509,9 @@ any model call; the Astro wrapper skips such a file instead. A catalog
 needs no selection. A JSON field that fails keeps its source text
 (`applyTranslations` leaves any field without a translation as it
 was) and is reported by its key path; a failed catalog message is left
-out (`tokenFailures`). In `translateSegments`, only an inline-markup
-failure is reported per field, by `InlineMarkupError` (see [inline
+out (`tokenFailures`). In `translateSegments`, an inline-markup
+failure or a strict glossary miss is reported per field, by
+`InlineMarkupError` or its subclass `GlossaryMismatchError` (see [inline
 markup placeholders](#translation-batching)); a field a host validator
 still blocks after the resend fails the whole call. Fields named
 `text` or `_context` have no special meaning; hints travel on
@@ -559,15 +562,39 @@ server logs show why a reply failed. Workers AI translators also take
 model `params` (extra input such as `reasoning_effort`; keys
 PolyStella sets are rejected; `enable_thinking` is moved into
 `chat_template_kwargs`, because Workers AI ignores it at the top level)
-and `timeoutMs`. A timeout aborts the
-HTTP request; the binding takes no signal, so PolyStella stops waiting
-while the upstream call may continue. `ProviderTimeoutError` is
-retriable.
+and `timeoutMs`. Requests follow each model's documented schema, chosen
+by model id: DeepSeek gets `max_completion_tokens` and
+`reasoning_effort: "none"` unless `params` set an effort or turn
+thinking on; every other model, GPT OSS included, gets `messages` and
+`max_tokens`. Replies are read by their shape (a chat completion,
+`{ response }`, or Responses-style `output` items in any order), never
+by model or position. Requests
+never carry `response_format` or `guided_json`: a JSON schema would
+fight the marker reply format. DeepSeek and GLM replies are streamed
+by default and collected
+([`workers-ai-stream.ts`](./packages/core/src/providers/workers-ai-stream.ts))
+into the same chat completion shape, so the rest of the reply path is
+shared. First-token, idle and total deadlines throw
+`ProviderTimeoutError`, and a stream that ends before its finish reason
+is never accepted. A binding result that isn't JSON, such as a stream
+the request didn't ask for, fails instead of becoming text. A timeout
+aborts the HTTP request; the binding takes no signal, so PolyStella
+stops waiting (cancelling a streamed reply) while the upstream call may
+continue. `ProviderTimeoutError` is retriable.
 
 Permanent vs retriable (**Invariant 8**):
 
 - `PermanentProviderError` short-circuits `translateBatch`'s retry
   loop. Wraps HTTP 400, 401, 403, 404, 422.
+- `OutputExhaustedError` means the model stopped at its output token
+  limit, so the reply is incomplete. Translators throw it from the
+  provider's own stop field (Workers AI `finish_reason: "length"` or
+  Responses-format `incomplete_details.reason: "max_output_tokens"`,
+  Anthropic `stop_reason: "max_tokens"`), never from error text, and
+  report usage through `onResponse` first. Resending the same request
+  can't help, so `translateBatch` splits it instead
+  ([#translation-batching](#translation-batching)). It stops at once,
+  with `segmentId` set, when one segment runs out on its own.
 - Everything else (5xx, network, parse failures, model hallucinations)
   retries via `p-retry` with exponential backoff. Production callers
   pass `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
@@ -602,14 +629,21 @@ invariant `flat(groups) === segments` (reference-equal,
 order-preserved) is asserted at runtime — this is **Invariant 2**.
 Adapters that don't implement `groupSegments` fall through to a
 single-group default in `translateSegments`, which then packs by
-token budget alone.
+token budget alone. The shared block walker also gives every body
+segment its `headingPath`: the plain text of the headings of the
+section it belongs to, broadest first, the section's own heading last
+(link URLs, raw HTML and MDX expressions left out). A heading inside a
+blockquote, list item or JSX block applies only within that container.
+Text before the first heading gets none. `splitMarkdownText` sets the
+same paths, so EmDash Markdown fields get them too.
 
 **Token-aware packing.** `packGroupsIntoBatches` (in
 `packages/core/src/batch.ts`) is a pure function over `Segment[][]`.
 Greedy-fills batches under a soft input-token budget
 (`provider.batchInputTokenBudget`, default `4000`) using
 `Math.ceil((id + text + 8) / 4)` per segment, plus `id + context + 8`
-characters when it has a segment context hint — the `+8` covers the
+characters when it has a segment context hint and, for heading paths,
+each distinct path once plus the ids listed under it — the `+8` covers the
 marker line overhead, the `/4` is a pessimistic char→token heuristic
 (under-packs for CJK, which is the safer side of the trade-off).
 When a single group exceeds the budget alone, the function falls back
@@ -642,10 +676,52 @@ which `translateCatalogEntries` attaches before assigning its `catalog:N`
 ids; keys with no message in the call are ignored. Like
 `documentContext`, hints are not in the cache key.
 
+**Context levels.** A prompt carries up to three context blocks, in
+this order, each left out when the request has nothing for it:
+`DOCUMENT CONTEXT` (the whole file), `SECTION HEADINGS` (group level)
+and `SEGMENT CONTEXT` (one segment). `SECTION HEADINGS` is a JSON list
+with one entry per distinct `headingPath` in the request,
+`{"headings": [...], "segments": [ids]}`; arrays keep a heading that
+contains `>` or `/` whole. Paths ride on the segment objects like hints,
+so two groups sharing a batch keep their own entries and a split group
+repeats its path on every part. When a request has both hints and
+headings, one line tells the model a note wins over the headings. Field
+paths are not repeated: structured adapters already use the key path as
+the segment id, and catalog keys stay hidden behind `catalog:N`.
+Headings follow the same rules as hints: they count toward the ceiling,
+never become output, and glossary selection ignores them.
+
+**Instructions per request.** Each provider request gets only the
+instructions its own segments need, decided after packing,
+prompt-ceiling splits, output-exhaustion splits and retry filtering: the inline-markup rule only
+when it carries a masked segment, correction notes (markup problems or
+blocking validator findings) only on a resend and only for its own
+segments, and in catalogs the `{{token}}` rule only when its messages
+have placeholders (`%{name}` and numbered tags included), the apostrophe
+rule only for brace placeholders, the ICU rule only when they branch.
+Catalog retries and splits recompute the rules from the
+messages each request sends. The caller's `context` and `promptInstruction`,
+style rules without `when`, notes and the marker-protocol `OUTPUT
+FORMAT` are always sent.
+
 **Per-batch retry isolation.** Each batch has its own `p-retry`
 budget; a transient failure on batch 3 of 5 retries only batch 3.
 A `PermanentProviderError` on any batch short-circuits the entire
 `translateSegments` call.
+
+**Output exhaustion splitting.** When a reply stops at the output
+token limit (`OutputExhaustedError`), `translateBatch` drops the
+cut-off reply and sends each half of the batch instead, in order,
+halving again as needed. A batch may make `maxRetries + 1` provider
+calls in total: its first call, retries and these smaller requests all
+draw on that one budget, which never resets for a half. A split
+happens only while the budget has a call left for each half; a spent
+budget stops with the exhaustion error, and one segment that runs out
+on its own stops with an error naming it. Splitting happens after
+grouping and packing and keeps segment order, so **Invariant 2** is
+untouched. Catalog fill counts its corrective retries and its splits
+on the same per-batch budget, and keeps the replies of smaller
+requests that succeeded, so a retry resends only what is missing.
 
 **Sequential within a file.** Batches within a single file run
 sequentially. Parallelism already exists at the (file, locale) pair
@@ -674,9 +750,10 @@ word, so `man`→`men` never touches `human`) from
 `y`→`ies`) and the `inflectionRules` option, where each array a language
 sets replaces the built-in one. Terms ending in a digit or symbol (`R2`,
 `C++`) get no inflected forms; a language with no rules matches exactly.
-Both flags default off for both lists, and `entryFlag` resolves an
-omitted flag through a per-flag default function so a later flag can
-default from another. The prompt asks for each rendering exactly as
+`ignoreCase` and `inflections` default off for both lists, and
+`entryFlag` resolves an omitted flag through a per-flag default
+function so a later flag can default from another: `warnOnly` defaults
+to the entry's `inflections`. The prompt asks for each rendering exactly as
 written, explaining the `ignore case` and `inflect` marks only when an
 entry in the batch carries them, and lists a `translation` array as
 equally approved renderings; do-not-translate terms are kept as written
@@ -703,9 +780,10 @@ their order with repeats removed.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document
-context and segments, estimated at 4 characters per token. After
+context, section headings and segments, estimated at 4 characters per token. After
 packing by `batchInputTokenBudget`, a batch over the ceiling is split
-in half until it fits; a single segment over it throws
+in half until it fits, each part measured from the exact prompt it
+sends, with its own instructions and context; a single segment over it throws
 `PromptTooLargeError` instead of sending a prompt the model may not fit.
 The EmDash plugin caps only the administrator-typed glossary text
 (10,000 characters); code-defined `glossaryDefaults` get a 1,000,000-
@@ -718,7 +796,8 @@ numbered `{{ps_N}}` placeholders before the model call, so URLs and
 markup never reach the model. After the call, `restoreInlineMarkup`
 checks that every placeholder came back once, that each closing
 placeholder still follows its opening one without crossing another
-pair, and that a pair that wrapped text still does. Segments that fail
+pair, and that a pair that wrapped text still does. Only requests that
+carry a masked segment get the placeholder rule. Segments that fail
 are resent once, alone, with the problems listed (the catalog's
 corrections pattern); a second failure throws `InlineMarkupError`,
 listing the failed segments in `corrections` and every other segment's
@@ -734,11 +813,41 @@ the adapter's body walker without frontmatter or MDX, to keep the
 Worker bundle small. Placeholders don't change the cache key: cached output is
 the restored text.
 
+**Glossary output check.** `checkGlossaryOutput` (internal,
+`glossary-check.ts`) checks each answered segment against the entries
+its own text uses (not the document context), on the masked text before
+markup is restored, with `{{…}}` tokens, tags, code spans, link targets
+and URLs blanked out of both sides (`.mdx` segments aren't masked); the catalog first reduces each message to its visible text
+(`messageText`, dropping plural branches the target doesn't use), so
+`{user}` is never the word "user". A preferred translation needs one of its renderings,
+or with `inflections` a form from the target language's rules
+(`glossary-match.ts` shares the matcher with selection); a
+do-not-translate term needs every spelling the source used, so
+`ignoreCase` never lets the case change. Script policy lives only in
+`outputBoundary`: plain substring for `ja zh th km lo my ar he` (Arabic
+and Hebrew attach clitics, `والكتاب`), start boundary for `ko`
+(particles, `설정을`), whole word elsewhere. No `Intl.Segmenter`, so Node
+and workerd agree (the workerd suite runs the same case table). A miss
+rejects unless `warnOnly`, or the source match was loose
+(`matchInflections` only), or the entry inflects and the target has no
+rules; those warn. In `translateSegments`, rejections join the
+inline-markup resend (one resend, problems merged per segment); a
+second miss throws `GlossaryMismatchError`, unless a markup failure
+throws `InlineMarkupError` first. Either one lists every segment still
+failing, of both kinds, in `corrections` and leaves them out of
+`translations`; `GlossaryMismatchError` extends `InlineMarkupError`, so
+one check keeps the passed segments.
+Warnings keep the translation, go to `logger.warn` and come back as
+`warnings` by segment id. `translateCatalogEntries` adds rejections to
+`TokenValidationIssue.problems`, so they use its correction retry and
+`tokenFailures`, and returns kept-key `warnings`. Checks run only on
+cache misses; a cached page is not rechecked.
+
 **Host validators.** `translateSegments` and the catalog fill take an
 optional `validator` (`TranslationValidator` in `src/validator.ts`): a
 host's own check, such as a banned-word list or a length limit for
 buttons. Wordlists and policies stay with the host. It runs after Core's
-checks pass (markers, inline markup, message checks), once per pass
+checks pass (markers, inline markup, message and glossary checks), once per pass
 rather than once per segment, so a host can check a whole response in
 one go (one wordlist scan or one judge request): `translateSegments`
 calls it once over every translation that passed, and once more over
@@ -965,7 +1074,10 @@ branches the translation adds are skipped by both the count and the tag
 nesting checks. Sources that are not valid messages fall back to the legacy
 `{{\w+}}` set comparison (`validateTokenPreservation`, still used for
 EmDash content fields). The prompt gets an ICU rule listing the target
-categories only for batches that contain plural/select. Required
+categories only for requests that contain plural/select, the
+`{{token}}` rule only for requests whose messages have placeholders
+(`%{name}` and numbered tags included) and the apostrophe rule only for
+brace placeholders; a retry recomputes them from the messages it resends. Required
 categories are those some count from 0 to 1000 selects, plus `other`,
 so `many` in fr/es/it (exact millions) and decimal-only categories are
 optional. Branches the target never selects (a `one` kept from English

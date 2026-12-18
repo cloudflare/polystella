@@ -106,10 +106,10 @@ In fake mode the credentials use different variable names, so a real token in `.
 
 Two opt-in knobs make the fake misbehave, so the new job states can be exercised offline. Set them in the shell or in `.env`, and restart the fake:
 
-| Variable                        | Effect                                                                                                     |
-| :------------------------------ | :--------------------------------------------------------------------------------------------------------- |
-| `POLYSTELLA_FAKE_AI_DELAY_MS`   | Delays every reply, so a running job can be watched, edited under, or cancelled.                           |
-| `POLYSTELLA_FAKE_AI_MIN_TOKENS` | Cuts a reply off, like a model out of output tokens, when the request's `max_tokens` is below this number. |
+| Variable                        | Effect                                                                                                    |
+| :------------------------------ | :-------------------------------------------------------------------------------------------------------- |
+| `POLYSTELLA_FAKE_AI_DELAY_MS`   | Delays every reply, so a running job can be watched, edited under, or cancelled.                          |
+| `POLYSTELLA_FAKE_AI_MIN_TOKENS` | Cuts a reply off, like a model out of output tokens, when the request's token limit is below this number. |
 
 For example, with `POLYSTELLA_FAKE_AI_MIN_TOKENS=4000`, a run with a 2048 token limit fails, and **Retry...** with 8192 succeeds.
 
@@ -127,7 +127,7 @@ Third-party models such as Kimi K3.1 Pro (`moonshotai/kimi-k3.1-pro`) are called
 
 Real mode reads each model's thinking options from the live Workers AI catalogue. The fake endpoint has no catalogue, so in fake mode `models.mjs` supplies the same choices for the models that have them, which keeps the thinking pickers working offline. Thinking tokens count against the output limit and the bill. The catalogue marks DeepSeek V4.1 Flash as off by default, but GLM 4.7 Flash and 5.3, Qwen 3.8, Inkling and Gemma 4 as on, so pick a lower effort in **Settings** for cheap, fast runs.
 
-Check the list against the public catalogue with `pnpm --filter polystella-playground-emdash check:models`. It fails for a model that is missing, deprecated, not a chat model, or lacking `messages` and `max_tokens`, and warns about a planned deprecation within 60 days. Pass model ids to check your own list. The source is the cloudflare-docs repo, which can lag the live catalogue.
+Check the list against the public catalogue with `pnpm --filter polystella-playground-emdash check:models`. It fails for a model that is missing, deprecated, not a chat model, or lacking `messages` and a token limit (`max_tokens`, or `max_completion_tokens` for DeepSeek), and warns about a planned deprecation within 60 days. Pass model ids to check your own list. The source is the cloudflare-docs repo, which can lag the live catalogue.
 
 ### What a real run showed
 

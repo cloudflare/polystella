@@ -1,6 +1,7 @@
 import {
   addTokenUsage,
   estimateCostUsd,
+  isOutputExhaustedError,
   isPermanentProviderError,
   type ModelPrice,
   type ProviderResponseInfo,
@@ -152,9 +153,7 @@ export function providerCallErrorKind(
   if (name === "AbortError") return "aborted";
   // Workers AI reports its own timeout only as a "3046:" message prefix.
   if (name === "ProviderTimeoutError" || (name === "AiError" && message.startsWith("3046:"))) return "timeout";
-  if (attempt.providerResponse?.finishReason === "length" || message.startsWith("[polystella] model ran out of output tokens")) {
-    return "truncated";
-  }
+  if (isOutputExhaustedError(error) || attempt.providerResponse?.finishReason === "length") return "truncated";
   // Providers throw "unexpected … response shape" before a reply text exists.
   if (attempt.response !== undefined || message.startsWith("[polystella] unexpected ")) return "invalid_response";
   return "provider";

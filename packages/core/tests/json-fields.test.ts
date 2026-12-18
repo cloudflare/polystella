@@ -350,6 +350,50 @@ describe("partial failure", () => {
   });
 });
 
+describe("partial failure with a strict glossary", () => {
+  const glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { edge: "borda" } };
+
+  it("treats a field that still misses a glossary entry after the resend like any failed field", async () => {
+    const record = { "shipping.note": "Ships to the edge", blurb: "Warm light", count: 3 };
+    const source = JSON.stringify(record);
+    const { parsed, segments } = select(source, ["**"]);
+    const translator = answering(prefixReply("PT:"));
+    const error = await translateSegments({ ...base, glossary, translator, segments }).then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+    if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
+
+    expect(error.name).toBe("GlossaryMismatchError");
+    expect(translator.calls).toHaveLength(2);
+    expect(error.corrections.map(({ id }) => id)).toEqual(['["shipping.note"]']);
+    expect(Object.fromEntries(error.translations)).toEqual({ blurb: "PT:Warm light" });
+    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, error.translations))).toEqual({ ...record, blurb: "PT:Warm light" });
+  });
+
+  it("names every field still failing when markup and glossary fail on different fields", async () => {
+    const record = { title: "The edge", note: "Ships <b>today</b>.", blurb: "Warm light" };
+    const source = JSON.stringify(record);
+    const { parsed, segments } = select(source, ["**"]);
+    const translator = answering(replyBreaking((text) => text.startsWith("Ships"), "Envia hoje."));
+    const error = await translateSegments({
+      ...base,
+      glossary,
+      translator,
+      segments: segments.map((segment) => (segment.id === "note" ? { ...segment, markup: "html" as const } : segment)),
+    }).then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+    if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
+
+    expect(error.name).toBe("InlineMarkupError");
+    expect(error.corrections.map(({ id }) => id)).toEqual(["note", "title"]);
+    expect(Object.fromEntries(error.translations)).toEqual({ blurb: "PT:Warm light" });
+    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, error.translations))).toEqual({ ...record, blurb: "PT:Warm light" });
+  });
+});
+
 describe("partial failure with a host validator", () => {
   it("hands back only fields a validator has accepted, never a resent one it hasn't rechecked", async () => {
     const record = { title: "Reading lamp", blurb: "Warm light", note: "Ships <b>today</b>." };

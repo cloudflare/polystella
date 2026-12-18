@@ -103,6 +103,70 @@ model: {
 
 The `default` key is consulted for any locale not in the map.
 
+## Model formats
+
+PolyStella sends the request fields each model's schema documents,
+chosen by model id, over HTTP and the binding alike:
+
+| Models                                              | Request                                                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| DeepSeek (`@cf/deepseek-ai/deepseek-v*`)            | `messages`, `max_completion_tokens`, and `reasoning_effort: "none"` unless `params` set an effort or turn thinking on |
+| Every other model, including GPT OSS, GLM and Llama | `messages` and `max_tokens`                                                                                           |
+
+DeepSeek thinks by default, which translation doesn't need, so
+PolyStella turns it off. Set `reasoning_effort`, or
+`enable_thinking: true`, in that model's `params` to choose otherwise.
+
+Replies are read by their shape, whatever the model: a chat completion
+(`choices[0].message.content`), a `{ response }` value, or
+Responses-style `output` items, where PolyStella reads the `message`
+item wherever it sits and skips reasoning items. Usage comes from
+either shape, and a Responses-style reply stopped at
+`max_output_tokens` counts as running out of output.
+
+PolyStella never sends `response_format` or `guided_json`: its prompt
+asks for marker lines, and a JSON schema would fight that. `params`
+can't set them, or any other field PolyStella sets (`messages`,
+`prompt`, `max_tokens`, `max_completion_tokens`, `stream`). A binding
+that returns a stream for a request that didn't ask for one fails with
+a clear error.
+
+## Streamed replies and deadlines
+
+DeepSeek and GLM (`@cf/zai-org/glm-*`) replies are streamed by
+default, over HTTP and the binding, with no configuration needed.
+PolyStella collects the stream itself, so translation still gets one
+complete reply with its usage. Every other model gets one complete
+reply, as before.
+
+A stream lets PolyStella notice a slow or stalled reply early:
+
+| Deadline                                         | Default                             | Option                |
+| ------------------------------------------------ | ----------------------------------- | --------------------- |
+| First token: from the request to the first token | 60 s                                | `firstTokenTimeoutMs` |
+| Idle: between tokens                             | 30 s                                | `idleTimeoutMs`       |
+| Total: the whole request                         | 10 minutes, or `timeoutMs` when set | `timeoutMs`           |
+
+Reasoning tokens count, so a model that thinks before it answers
+doesn't trip the first-token deadline. A deadline that passes before
+the model finishes cancels the request and throws
+`ProviderTimeoutError`, which is retried like any timeout. Cancelling
+the run stops the stream at once.
+
+A stream that ends or loses its connection before the model's finish
+reason is never used: the request fails and is retried. A stream
+that finishes at the output token limit is split into smaller requests,
+like any cut-off reply. PolyStella asks for usage with
+`stream_options: { include_usage: true }` and reads it until `[DONE]`,
+waiting up to a second after the finish. Usage can come in several
+frames; PolyStella keeps each count's largest value, and a reply
+without usage is still used.
+
+The options are on `createWorkersAIHttpTranslator` and
+`createWorkersAIBindingTranslator`, and on EmDash's `provider` option;
+Astro builds and the CLI use the defaults. `stream: false` sends the
+single-reply request instead.
+
 ## Endpoint override
 
 `endpoint` is an escape hatch for tests or proxy deployments. When it

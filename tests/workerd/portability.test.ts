@@ -6,6 +6,7 @@ import {
   parseGlossaryBundle,
   parseResponse,
   translateBatch,
+  translateSegments,
   type Segment,
 } from "@cloudflare/polystella-core";
 import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/catalog";
@@ -15,6 +16,8 @@ import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
 import { type Constellation, createConstellation } from "@cloudflare/polystella-constellation/server";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { OUTPUT_CHECK_CASES, outputCheckOutcome } from "../../packages/core/tests/glossary-output-cases.js";
 
 const segment: Segment = { id: "body:0", text: "Hello" };
 
@@ -49,6 +52,12 @@ describe("core in workerd", () => {
     });
 
     expect(result.translations.get("greeting")).toBe("Ola");
+  });
+
+  it("checks glossary terms in translations exactly as on Node", async () => {
+    for (const check of OUTPUT_CHECK_CASES) {
+      expect(await outputCheckOutcome(check, translateSegments, EMPTY_GLOSSARY), check.name).toBe(check.expected);
+    }
   });
 
   it("builds prompts and parses marker responses", () => {
@@ -160,6 +169,16 @@ describe("adapters in workerd", () => {
     ).toBe("# Ola\n\nUm paragrafo **em negrito**.\n");
     expect(segments.map(({ id }) => id)).toEqual(["body:0", "body:1"]);
   });
+
+  it("sends Markdown section headings as prompt context", () => {
+    const source = "# Install\n\n## Linux > Debian\n\nRun it.\n";
+    const options = { sourcePath: "content/entry.md", translatableKeys: {} };
+    const segments = markdownAdapter.extractSegments(markdownAdapter.parse(source, options.sourcePath), source, options);
+    const { systemPrompt } = buildPrompt({ segments, glossary: EMPTY_GLOSSARY, sourceLocale: "en-US", targetLocale: "pt-BR" });
+
+    expect(segments.at(-1)?.headingPath).toEqual(["Install", "Linux > Debian"]);
+    expect(systemPrompt).toContain('\n  {"headings":["Install","Linux > Debian"],"segments":["body:1","body:2"]}\n]');
+  });
 });
 
 describe("Workers AI providers in workerd", () => {
@@ -177,6 +196,41 @@ describe("Workers AI providers in workerd", () => {
       ],
       max_tokens: 64,
     });
+  });
+
+  it("collects a streamed DeepSeek reply split byte by byte, over the binding and HTTP", async () => {
+    const modelId = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+    const sse = [
+      'data: {"choices":[{"index":0,"delta":{"content":"@@a@@\\nOl"}}]}\r\n\r\n',
+      ": keep-alive\n\n",
+      'data: {"choices":[{"index":0,"delta":{"content":"á"},"finish_reason":"stop"}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}\n\n',
+      "data: [DONE]\n\n",
+    ].join("");
+    const bytes = new TextEncoder().encode(sse);
+    const stream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+          controller.close();
+        },
+      });
+    const reported: unknown[] = [];
+    const run = vi.fn(async () => stream());
+    const binding = createWorkersAIBindingTranslator({ modelId, maxTokens: 64, run });
+    await expect(binding.translate("system", "user", undefined, (info) => reported.push(info))).resolves.toBe("@@a@@\nOlá");
+    expect(run).toHaveBeenCalledWith(modelId, expect.objectContaining({ stream: true, max_completion_tokens: 64 }));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(stream(), { headers: { "Content-Type": "text/event-stream" } })),
+    );
+    const http = createWorkersAIHttpTranslator({ accountId: "account", apiToken: "token", modelId, maxTokens: 64 });
+    await expect(http.translate("system", "user", undefined, (info) => reported.push(info))).resolves.toBe("@@a@@\nOlá");
+    expect(reported).toEqual([
+      { finishReason: "stop", inputTokens: 4, outputTokens: 2 },
+      { finishReason: "stop", inputTokens: 4, outputTokens: 2 },
+    ]);
   });
 
   it("uses a fake global fetch for the HTTP transport", async () => {

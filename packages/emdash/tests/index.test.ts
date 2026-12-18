@@ -221,7 +221,8 @@ describe("polystellaEmdash", () => {
           "Cloudflare",
           { term: "R2", ignoreCase: true },
           { term: "D1", ignoreCase: false },
-          { term: "KV", inflections: true },
+          { term: "KV", inflections: true, warnOnly: false },
+          { term: "Pages", warnOnly: true },
         ],
         preferredTranslations: {
           edge: "bord",
@@ -255,6 +256,7 @@ describe("polystellaEmdash", () => {
         "ignoreCase must be a boolean",
       ],
       ["inflections as a string", withGlossary({ doNotTranslate: [{ term: "R2", inflections: "true" }] }), "inflections must be a boolean"],
+      ["warnOnly as a string", withGlossary({ doNotTranslate: [{ term: "R2", warnOnly: "true" }] }), "warnOnly must be a boolean"],
       [
         "an empty translation array",
         withGlossary({ preferredTranslations: { edge: { translation: [] } } }),
@@ -355,6 +357,25 @@ describe("polystellaEmdash", () => {
     ).toThrow("options.provider.timeoutMs must be a positive integer");
   });
 
+  it("keeps the streamed-reply settings, and rejects invalid ones", () => {
+    const streaming = { stream: false, firstTokenTimeoutMs: 90_000, idleTimeoutMs: 45_000 };
+    for (const provider of [
+      { kind: "workers-ai-binding", binding: "AI", ...streaming },
+      { kind: "workers-ai-http", accountIdEnv: "CF_ACCOUNT_ID", apiTokenEnv: "CF_API_TOKEN", ...streaming },
+    ] as const) {
+      const runtimeOptions = polystellaEmdash({ ...validOptions(), provider }).options;
+      if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
+      expect(deserializeOptions(runtimeOptions).provider).toEqual(provider);
+    }
+    const binding = { kind: "workers-ai-binding", binding: "AI" } as const;
+    expect(() => validatePolystellaEmdashOptions({ ...validOptions(), provider: { ...binding, stream: "no" as never } })).toThrow(
+      "options.provider.stream must be true or false",
+    );
+    expect(() => validatePolystellaEmdashOptions({ ...validOptions(), provider: { ...binding, idleTimeoutMs: -1 } })).toThrow(
+      "options.provider.idleTimeoutMs must be a positive integer",
+    );
+  });
+
   describe("models.prices", () => {
     const withModels = (extra: Record<string, unknown>) => ({
       ...validOptions(),
@@ -438,6 +459,20 @@ describe("polystellaEmdash", () => {
       const perLocale = options({ defaults: { default: "model-a", "ja-JP": { model: "model-a", enable_thinking: false } } });
       expect(codeDefaultThinking(perLocale, "ja-JP")).toBe("none");
       expect(codeDefaultThinking(perLocale, "fr-FR")).toBeNull();
+    });
+
+    it("shows DeepSeek's thinking default as it is sent, and other models' params as written", () => {
+      const deepseek = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+      const gptOss = "@cf/openai/gpt-oss-120b";
+      const options = (defaults: string, params?: Record<string, unknown>) =>
+        ({
+          ...validOptions(),
+          models: { allowed: [deepseek, gptOss], defaults, ...(params === undefined ? {} : { params }) },
+        }) as PolystellaEmdashOptions;
+      expect(codeDefaultThinking(options(deepseek), "ja-JP")).toBe("none");
+      expect(codeDefaultThinking(options(deepseek, { [deepseek]: { enable_thinking: true } }), "ja-JP")).toBe("on");
+      expect(codeDefaultThinking(options(gptOss, { [gptOss]: { reasoning_effort: "low" } }), "ja-JP")).toBe("low");
+      expect(codeDefaultThinking(options(gptOss), "ja-JP")).toBeNull();
     });
   });
 

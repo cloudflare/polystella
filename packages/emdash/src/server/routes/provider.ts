@@ -105,6 +105,7 @@ export function createTranslator(
 ): Translator {
   const provider = options.provider;
   const params = translatorParams(options, modelId, locale, thinkingParams);
+  const { stream, firstTokenTimeoutMs, idleTimeoutMs } = provider;
   if (provider.kind === "workers-ai-binding") {
     const binding = env?.[provider.binding];
     if (!isWorkersAIBinding(binding)) {
@@ -116,6 +117,9 @@ export function createTranslator(
       maxTokens,
       params,
       timeoutMs: provider.timeoutMs ?? REQUEST_TIMEOUT_MS,
+      stream,
+      firstTokenTimeoutMs,
+      idleTimeoutMs,
       run: workersRun(binding),
     });
   }
@@ -136,6 +140,9 @@ export function createTranslator(
     maxTokens,
     params,
     timeoutMs: provider.timeoutMs ?? REQUEST_TIMEOUT_MS,
+    stream,
+    firstTokenTimeoutMs,
+    idleTimeoutMs,
     ...(provider.endpoint === undefined ? {} : { endpoint: provider.endpoint }),
     ...(dependencies.fetchImpl === undefined ? {} : { fetchImpl: dependencies.fetchImpl }),
   });

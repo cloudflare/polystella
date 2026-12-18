@@ -17,15 +17,18 @@ The Workers AI transport. Either a named binding on the EmDash
 deployment, or HTTP with runtime environment variable names (never
 literal credentials):
 
-| Field          | Type                                          | Notes                                                                                                                                                                                                                                             |
-| -------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`         | `"workers-ai-binding"` or `"workers-ai-http"` | Selects the transport.                                                                                                                                                                                                                            |
-| `binding`      | string                                        | Binding kind only. The named Workers AI binding on the EmDash deployment.                                                                                                                                                                         |
-| `accountIdEnv` | string                                        | HTTP kind only. Env var name for the account ID.                                                                                                                                                                                                  |
-| `apiTokenEnv`  | string                                        | HTTP kind only. Env var name for the API token.                                                                                                                                                                                                   |
-| `endpoint`     | string                                        | HTTP kind only, optional. Overrides the Workers AI endpoint.                                                                                                                                                                                      |
-| `timeoutMs`    | number                                        | Optional. Defaults to `200000` (200 s), under Workers AI's own timeout of about 236 s. A request still running then fails with "The translation model timed out". With the binding, PolyStella stops waiting, but Workers AI may finish the call. |
-| `maxTokens`    | number                                        | Optional. Defaults to `8192`. Do not lower it — the default is already the floor for multi-segment translations; truncation produces invalid JSON. Administrators can override it in the Translation settings tab.                                |
+| Field                 | Type                                          | Notes                                                                                                                                                                                                                                                                                                |
+| --------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                | `"workers-ai-binding"` or `"workers-ai-http"` | Selects the transport.                                                                                                                                                                                                                                                                               |
+| `binding`             | string                                        | Binding kind only. The named Workers AI binding on the EmDash deployment.                                                                                                                                                                                                                            |
+| `accountIdEnv`        | string                                        | HTTP kind only. Env var name for the account ID.                                                                                                                                                                                                                                                     |
+| `apiTokenEnv`         | string                                        | HTTP kind only. Env var name for the API token.                                                                                                                                                                                                                                                      |
+| `endpoint`            | string                                        | HTTP kind only, optional. Overrides the Workers AI endpoint.                                                                                                                                                                                                                                         |
+| `timeoutMs`           | number                                        | Optional. Defaults to `200000` (200 s), under Workers AI's own timeout of about 236 s. A request still running then fails with "The translation model timed out". With the binding, PolyStella stops waiting, but Workers AI may finish the call. It is also the total deadline of a streamed reply. |
+| `stream`              | boolean                                       | Optional. Defaults to `true`: DeepSeek and GLM replies are streamed and collected, so a stalled reply is caught early ([Streamed replies and deadlines](/providers/workers-ai/#streamed-replies-and-deadlines)). `false` sends the single-reply request.                                             |
+| `firstTokenTimeoutMs` | number                                        | Optional. Defaults to `60000`. A streamed reply that sends no token this long after the request fails with "The translation model timed out" and is retried.                                                                                                                                         |
+| `idleTimeoutMs`       | number                                        | Optional. Defaults to `30000`. A streamed reply that sends no new token for this long fails the same way.                                                                                                                                                                                            |
+| `maxTokens`           | number                                        | Optional. Defaults to `8192`. Do not lower it — the default is already the floor for multi-segment translations; truncation produces invalid JSON. Administrators can override it in the Translation settings tab.                                                                                   |
 
 ## `catalogs`
 
@@ -133,8 +136,12 @@ params: {
 ```
 
 Keys must be allowed models. `messages`, `prompt`, `max_tokens`,
-`max_completion_tokens` and `stream` are set by PolyStella and are
-rejected. Params apply to both the binding and HTTP providers.
+`max_completion_tokens`, `stream`, `response_format` and `guided_json`
+are set by PolyStella and are rejected. Params apply to both the
+binding and HTTP providers. DeepSeek gets `reasoning_effort: "none"`
+unless its params or the admin's thinking choice set an effort or turn
+thinking on ([Workers AI model formats](/providers/workers-ai/#model-formats)),
+and the code default shown in **Translation settings** includes it.
 
 ### Admin thinking choice
 
@@ -194,8 +201,9 @@ capitalisation unless an entry sets `ignoreCase: true`, and match only
 as written unless it sets `inflections: true` (see
 [Ignore case](/concepts/glossaries/#ignore-case) and
 [Inflections](/concepts/glossaries/#inflections)).
-`glossaryInflectionRules` adds or replaces inflection rules by source
-language, as `suffixes` (`[ending, replacement]` pairs) and `words`
+`glossaryInflectionRules` adds or replaces inflection rules by
+language (the source language to find terms, the target language to
+check translations), as `suffixes` (`[ending, replacement]` pairs) and `words`
 (groups of forms of one word), for example
 `{ es: { suffixes: [["", "s"], ["z", "ces"]] }, en: { words: [["child", "children"]] } }`.
 Set `glossaryMatchInflections: true` to let any letters follow every
@@ -203,6 +211,19 @@ term, so `Access` also matches "Accessibility", whatever an entry's
 `inflections` says; it suits inflected non-English sources. By default
 a term must end at a word boundary. Set both on the plugin options:
 `loadGlossaryDefaults` ignores `matchInflections` and `inflectionRules`.
+
+Each translation is
+[checked](/concepts/glossaries/#checking-the-translation) for the
+preferred translations and do-not-translate terms its source uses. A miss
+is sent back to the model once and fails the request with "translation
+missed glossary entries" if it still misses;
+on an entry with `warnOnly: true` (the default for entries with
+`inflections: true`), or when the check can't be sure (a loose
+`glossaryMatchInflections` match, or an inflected entry for a target
+language without inflection rules), the translation is kept and the
+warning goes to the server log and, with debugging on, the debug trace's validation issues.
+The code-defined glossary page marks entries "warn only" or "reject on
+miss" when `warnOnly` differs from that default.
 
 Every key must match a configured catalog locale. Administrators can
 use each glossary unchanged, append plain-text `notes`, or replace
@@ -458,13 +479,15 @@ replace. Configure collection and field policy in the
   `title`, `cta.label` or `cards[].title`, and not target the reserved
   `block` or `span` types.
 - Every `models.params` key must be in `models.allowed`, and its object
-  must not set `messages`, `prompt`, `max_tokens`,
-  `max_completion_tokens` or `stream`. `enable_thinking` must be `true`
+  must not set a field PolyStella sets (`messages`, `prompt`,
+  `max_tokens`, `max_completion_tokens`, `stream`, `response_format` or
+  `guided_json`). `enable_thinking` must be `true`
   or `false`, here and in `models.defaults` entries, and can't also be
   set in that model's `chat_template_kwargs`.
 - Provider env/binding names and `batchQueueBinding` must be valid
   environment binding names; `endpoint` must be a valid URL;
-  `maxTokens` and `timeoutMs` must be positive integers.
+  `maxTokens`, `timeoutMs`, `firstTokenTimeoutMs` and `idleTimeoutMs`
+  must be positive integers, and `stream` must be `true` or `false`.
 
 ## Astro integration options
 

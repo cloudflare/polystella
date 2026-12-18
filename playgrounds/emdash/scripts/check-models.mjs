@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // @ts-check
 // Usage: node scripts/check-models.mjs [model-id ...]   (default: the list in models.mjs)
-// Checks each model against the public Workers AI catalogue: it exists, is not deprecated, and takes `messages` and `max_tokens`.
+// Checks each model against the public Workers AI catalogue: it exists, is not deprecated, and takes `messages` and `max_tokens` (or `max_completion_tokens`).
 // The catalogue is the cloudflare-docs repo, which can lag the live one. Exits 1 when a model has a problem, 2 when the catalogue can't be read.
 
 import { realpathSync } from "node:fs";
@@ -61,8 +61,10 @@ export function checkModel(id, doc, today = new Date()) {
 
   const input = schemaLeaves(doc.schema?.input);
   if (input.length === 0) problems.push("no published schema (it may need an access request)");
-  else if (!input.some((leaf) => "messages" in leaf.properties && "max_tokens" in leaf.properties)) {
-    problems.push("no documented input with both messages and max_tokens");
+  else if (
+    !input.some((leaf) => "messages" in leaf.properties && ("max_tokens" in leaf.properties || "max_completion_tokens" in leaf.properties))
+  ) {
+    problems.push("no documented input with messages and a token limit (max_tokens or max_completion_tokens)");
   }
   if (input.length > 0 && schemaLeaves(doc.schema?.output).length === 0) warnings.push("reply shape is undocumented");
   return { problems, warnings };

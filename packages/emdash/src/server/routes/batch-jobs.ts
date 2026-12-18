@@ -494,6 +494,7 @@ export function createBatchJobRoutes(
               price: settings.price,
               usage: callUsage,
             }),
+            logger: ctx.log,
             signal: ctx.request.signal,
           });
           for (const [id, text] of result.translations) translations.set(id, text);

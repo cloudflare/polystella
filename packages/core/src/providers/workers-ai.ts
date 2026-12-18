@@ -4,18 +4,44 @@ import { resolveModelChoice, type ModelChoiceSpec, type ProviderResponseInfo, ty
 import { createProviderHttpError } from "./http-error.js";
 import { outOfTokensError } from "./out-of-tokens.js";
 import { withRequestTimeout } from "./timeout.js";
+import { collectChatStream, type StreamDeadlines } from "./workers-ai-stream.js";
 
 export { ProviderTimeoutError } from "./timeout.js";
 
 export interface WorkersAIInput {
   messages: Array<{ role: "system" | "user"; content: string }>;
-  max_tokens: number;
+  /** The output token limit; DeepSeek gets `max_completion_tokens` instead, as its schema documents. */
+  max_tokens?: number | undefined;
+  max_completion_tokens?: number | undefined;
   /** Model-specific parameters from `params`, such as `chat_template_kwargs`. */
   [parameter: string]: unknown;
 }
 
-/** Input keys PolyStella sets itself, so `params` can't override them. */
-export const RESERVED_WORKERS_AI_PARAMS: readonly string[] = ["messages", "prompt", "max_tokens", "max_completion_tokens", "stream"];
+/**
+ * Input keys PolyStella sets itself, so `params` can't override them. `response_format` and `guided_json` are here
+ * because a JSON schema would fight the marker reply format every request uses.
+ */
+export const RESERVED_WORKERS_AI_PARAMS: readonly string[] = [
+  "messages",
+  "prompt",
+  "max_tokens",
+  "max_completion_tokens",
+  "stream",
+  "response_format",
+  "guided_json",
+];
+
+/** DeepSeek models whose schema documents `max_completion_tokens` (with `max_tokens` deprecated) and `reasoning_effort`. */
+function isDeepSeek(modelId: string): boolean {
+  return modelId.startsWith("@cf/deepseek-ai/deepseek-v");
+}
+
+/** Families whose streamed replies are collected by default, so deadlines can catch a slow or stalled reply. */
+function streamsByDefault(modelId: string): boolean {
+  return isDeepSeek(modelId) || modelId.startsWith("@cf/zai-org/glm-");
+}
+
+const STREAM_DEFAULTS: StreamDeadlines = { firstTokenMs: 60_000, idleMs: 30_000, totalMs: 600_000 };
 
 interface WorkersAITranslatorOptions {
   modelId: string;
@@ -25,8 +51,18 @@ interface WorkersAITranslatorOptions {
    * as `chat_template_kwargs.enable_thinking`, the form Workers AI reads. Other keys pass through unchanged.
    */
   params?: Readonly<Record<string, unknown>> | undefined;
-  /** Stop waiting after this many milliseconds and throw `ProviderTimeoutError`. Default: no limit. */
+  /** Stop waiting after this many milliseconds and throw `ProviderTimeoutError`. Default: no limit, or 600,000 for a streamed reply. */
   timeoutMs?: number | undefined;
+  /**
+   * Ask for a streamed reply and collect it into one string, so the deadlines below catch a slow or stalled reply.
+   * Default `true` for DeepSeek (`@cf/deepseek-ai/deepseek-v*`) and GLM (`@cf/zai-org/glm-*`); other models always get
+   * one complete reply.
+   */
+  stream?: boolean | undefined;
+  /** For a streamed reply: throw `ProviderTimeoutError` when no token arrives this many milliseconds after the request. Default 60,000. */
+  firstTokenTimeoutMs?: number | undefined;
+  /** For a streamed reply: throw `ProviderTimeoutError` when this many milliseconds pass between tokens. Default 30,000. */
+  idleTimeoutMs?: number | undefined;
 }
 
 export interface WorkersAIHttpTranslatorOptions extends WorkersAITranslatorOptions {
@@ -45,27 +81,35 @@ export interface WorkersAIBindingTranslatorOptions extends WorkersAITranslatorOp
 export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOptions): Translator {
   const { accountId, apiToken, modelId, maxTokens, endpoint, fetchImpl = fetch } = options;
   const url = endpoint ?? `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${modelId}`;
-  const params = workersAIRequestParams(options.params);
+  const params = workersAIRequestParams(options.params, modelId);
+  const deadlines = streamDeadlines(options);
 
   return {
     modelId,
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
-      const data = await withRequestTimeout(options.timeoutMs, signal, async (requestSignal) => {
+      const request = async (requestSignal: AbortSignal | undefined, jsonReplyStarted?: () => void): Promise<unknown> => {
         const response = await fetchImpl(url, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${apiToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(createInput(systemPrompt, userPrompt, maxTokens, params)),
+          body: JSON.stringify(createInput(modelId, systemPrompt, userPrompt, maxTokens, params, deadlines !== undefined)),
           ...(requestSignal !== undefined ? { signal: requestSignal } : {}),
         });
         requestSignal?.throwIfAborted();
         if (!response.ok) throw await createProviderHttpError("Workers AI", response, requestSignal);
+        if (deadlines !== undefined && response.headers.get("content-type")?.includes("text/event-stream") === true) return response.body;
+        // A streamed request answered with JSON is read like any other reply.
+        jsonReplyStarted?.();
         const body: unknown = await response.json();
         return body;
-      });
+      };
+      const data =
+        deadlines === undefined
+          ? await withRequestTimeout(options.timeoutMs, signal, request)
+          : await collectChatStream(request, deadlines, signal, modelId);
       signal?.throwIfAborted();
       if (property(data, "success") === false) {
         throw new Error(`[polystella] Workers AI returned errors: ${JSON.stringify(property(data, "errors") ?? [])}`);
@@ -79,13 +123,17 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
 
 export function createWorkersAIBindingTranslator(options: WorkersAIBindingTranslatorOptions): Translator {
   const { modelId, maxTokens, run } = options;
-  const params = workersAIRequestParams(options.params);
+  const params = workersAIRequestParams(options.params, modelId);
+  const deadlines = streamDeadlines(options);
   return {
     modelId,
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
-      const input = createInput(systemPrompt, userPrompt, maxTokens, params);
-      const data = await withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input));
+      const input = createInput(modelId, systemPrompt, userPrompt, maxTokens, params, deadlines !== undefined);
+      const data =
+        deadlines === undefined
+          ? await withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input))
+          : await collectChatStream(async () => await run(modelId, input), deadlines, signal, modelId);
       signal?.throwIfAborted();
       onResponse?.(responseInfo(data));
       return normalizeWorkersAIBindingResponse(data, modelId, maxTokens);
@@ -93,20 +141,34 @@ export function createWorkersAIBindingTranslator(options: WorkersAIBindingTransl
   };
 }
 
+/** The deadlines for a streamed reply, or `undefined` when `options` get one complete reply. */
+function streamDeadlines(options: WorkersAITranslatorOptions): StreamDeadlines | undefined {
+  if (options.stream === false || !streamsByDefault(options.modelId)) return undefined;
+  const { firstTokenTimeoutMs = STREAM_DEFAULTS.firstTokenMs, idleTimeoutMs = STREAM_DEFAULTS.idleMs } = options;
+  const { timeoutMs = STREAM_DEFAULTS.totalMs } = options;
+  for (const [name, ms] of Object.entries({ firstTokenTimeoutMs, idleTimeoutMs, timeoutMs })) {
+    if (!(ms > 0)) throw new Error(`[polystella] Workers AI ${name} must be a positive number of milliseconds`);
+  }
+  return { firstTokenMs: firstTokenTimeoutMs, idleMs: idleTimeoutMs, totalMs: timeoutMs };
+}
+
 function createInput(
+  modelId: string,
   systemPrompt: string,
   userPrompt: string,
   maxTokens: number,
   params: Readonly<Record<string, unknown>> | undefined,
+  streamed: boolean,
 ): WorkersAIInput {
-  return {
-    ...params,
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt },
-    ],
-    max_tokens: maxTokens,
-  };
+  const messages: WorkersAIInput["messages"] = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
+  ];
+  const input = isDeepSeek(modelId)
+    ? { ...params, messages, max_completion_tokens: maxTokens }
+    : { ...params, messages, max_tokens: maxTokens };
+  // Usage comes in a frame after the finish reason only when asked for; `params` can choose otherwise.
+  return streamed ? { stream_options: { include_usage: true }, ...input, stream: true } : input;
 }
 
 /** Why `params` can't be sent, or `undefined` when it can. */
@@ -139,34 +201,55 @@ export function workersAIParamsForLocale(
 }
 
 // Workers AI accepts a top-level `enable_thinking` and ignores it, so it is moved to where the models read it.
-/** `params` in the form the translators send them. Throws on params `workersAIParamsProblem` rejects. */
+/**
+ * `params` in the form the translators send them to `modelId`. Throws on params `workersAIParamsProblem` rejects.
+ * DeepSeek thinks by default, which translation doesn't need, so it gets `reasoning_effort: "none"` unless `params`
+ * set an effort or turn thinking on.
+ */
 export function workersAIRequestParams(
   params: Readonly<Record<string, unknown>> | undefined,
+  modelId?: string | undefined,
 ): Readonly<Record<string, unknown>> | undefined {
   const problem = workersAIParamsProblem(params);
   if (problem !== undefined) throw new Error(`[polystella] Workers AI params ${problem}`);
+  const sent = withThinkingInKwargs(params);
+  const thinkingOn = property(property(sent, "chat_template_kwargs"), "enable_thinking") === true;
+  if (modelId === undefined || !isDeepSeek(modelId) || property(sent, "reasoning_effort") !== undefined || thinkingOn) return sent;
+  return { ...sent, reasoning_effort: "none" };
+}
+
+function withThinkingInKwargs(params: Readonly<Record<string, unknown>> | undefined): Readonly<Record<string, unknown>> | undefined {
   if (params === undefined || !Object.hasOwn(params, "enable_thinking")) return params;
   const { enable_thinking: enableThinking, ...rest } = params;
   const kwargs = property(rest, "chat_template_kwargs");
   return { ...rest, chat_template_kwargs: { ...(kwargs === undefined ? {} : kwargs), enable_thinking: enableThinking } };
 }
 
-/** OpenAI-style `choices[0].finish_reason`, reasoning text and `usage`, as chat models on Workers AI return them. */
+/**
+ * Finish reason, reasoning size and usage, from a chat completion (`choices[0]`, `prompt_tokens`) or a Responses-format
+ * reply (`status`, reasoning `output` items, `input_tokens`).
+ */
 function responseInfo(data: unknown): ProviderResponseInfo {
   const choices = property(data, "choices");
   const choice: unknown = Array.isArray(choices) ? choices[0] : undefined;
   const message = property(choice, "message");
-  const reasoning = property(message, "reasoning_content") ?? property(message, "reasoning");
+  const reasoning =
+    property(message, "reasoning_content") ?? property(message, "reasoning") ?? responsesText(data, "reasoning", "reasoning_text");
   const usage = property(data, "usage");
   const info: ProviderResponseInfo = {};
-  const finishReason = property(choice, "finish_reason");
+  const responsesStop = Array.isArray(property(data, "output"))
+    ? (property(property(data, "incomplete_details"), "reason") ?? property(data, "status"))
+    : undefined;
+  const finishReason = property(choice, "finish_reason") ?? responsesStop;
   if (typeof finishReason === "string") info.finishReason = finishReason;
   if (typeof reasoning === "string") info.reasoningCharacters = reasoning.length;
   const count = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
-  const inputTokens = count(property(usage, "prompt_tokens"));
-  const outputTokens = count(property(usage, "completion_tokens"));
-  const reasoningTokens = count(property(property(usage, "completion_tokens_details"), "reasoning_tokens"));
-  const cachedInputTokens = count(property(property(usage, "prompt_tokens_details"), "cached_tokens"));
+  const inputTokens = count(property(usage, "prompt_tokens") ?? property(usage, "input_tokens"));
+  const outputTokens = count(property(usage, "completion_tokens") ?? property(usage, "output_tokens"));
+  const outputDetails = property(usage, "completion_tokens_details") ?? property(usage, "output_tokens_details");
+  const inputDetails = property(usage, "prompt_tokens_details") ?? property(usage, "input_tokens_details");
+  const reasoningTokens = count(property(outputDetails, "reasoning_tokens"));
+  const cachedInputTokens = count(property(inputDetails, "cached_tokens"));
   if (inputTokens !== undefined) info.inputTokens = inputTokens;
   if (cachedInputTokens !== undefined) info.cachedInputTokens = cachedInputTokens;
   if (outputTokens !== undefined) info.outputTokens = outputTokens;
@@ -233,13 +316,16 @@ export function workersAIPriceLookup(source: WorkersAICatalogSource): ModelPrice
     workersAIModelPrice((await fetchWorkersAIModels(modelId, source)).find((entry) => property(entry, "name") === modelId));
 }
 
+// Replies are read by their shape, not by model id, so whichever shape a model answers in still works.
 function normalizeWorkersAIHttpResponse(data: unknown, modelId: string, maxTokens: number): string {
   const result = property(data, "result");
-  throwIfOutOfTokens([property(result, "choices"), property(data, "choices")], modelId, maxTokens);
+  throwIfOutOfTokens([result, data], modelId, maxTokens);
   const candidates = [
     property(result, "response"),
     firstChoiceContent(property(result, "choices")),
     firstChoiceContent(property(data, "choices")),
+    responsesText(result, "message", "output_text"),
+    responsesText(data, "message", "output_text"),
   ];
   for (const candidate of candidates) {
     const normalized = normalizeValue(candidate);
@@ -249,23 +335,31 @@ function normalizeWorkersAIHttpResponse(data: unknown, modelId: string, maxToken
   throw unexpectedResponseError(
     "Workers AI",
     modelId,
-    "none of result.response, result.choices[0].message.content, or choices[0].message.content held a usable string or object",
+    "none of result.response, result.choices[0].message.content, choices[0].message.content, or an output message item held a usable string or object",
     data,
   );
 }
 
 function normalizeWorkersAIBindingResponse(data: unknown, modelId: string, maxTokens: number): string {
   if (typeof data === "string") return data;
-  throwIfOutOfTokens([property(data, "choices")], modelId, maxTokens);
+  if (data !== null && typeof data === "object" && !isJsonValue(data)) {
+    // A stream or other object would serialize to "{}", which one-segment parsing would accept as a translation.
+    throw new Error(
+      `[polystella] unexpected Workers AI binding response shape (model="${modelId}"): got a ${Object.prototype.toString.call(data).slice(8, -1)}, not a JSON reply. This request didn't ask for a stream.`,
+    );
+  }
+  throwIfOutOfTokens([data], modelId, maxTokens);
   if (data !== null && typeof data === "object") {
-    const hasResponseEnvelope = Object.hasOwn(data, "response");
-    const hasChoicesEnvelope = Object.hasOwn(data, "choices");
-    if (!hasResponseEnvelope && !hasChoicesEnvelope) {
+    if (!["response", "choices", "output"].some((key) => Object.hasOwn(data, key))) {
       const normalized = normalizeValue(data);
       if (normalized !== undefined) return normalized;
     }
 
-    for (const candidate of [property(data, "response"), firstChoiceContent(property(data, "choices"))]) {
+    for (const candidate of [
+      property(data, "response"),
+      firstChoiceContent(property(data, "choices")),
+      responsesText(data, "message", "output_text"),
+    ]) {
       const normalized = normalizeValue(candidate);
       if (normalized !== undefined) return normalized;
     }
@@ -274,21 +368,50 @@ function normalizeWorkersAIBindingResponse(data: unknown, modelId: string, maxTo
   throw unexpectedResponseError(
     "Workers AI binding",
     modelId,
-    "none of the direct value, response, or choices[0].message.content held a usable string or object",
+    "none of the direct value, response, choices[0].message.content, or an output message item held a usable string or object",
     data,
   );
 }
 
-/** Reasoning models often spend the whole budget before answering; other models drop the last segments. */
-function throwIfOutOfTokens(choiceLists: unknown[], modelId: string, maxTokens: number): void {
-  for (const choices of choiceLists) {
-    if (Array.isArray(choices) && property(choices[0], "finish_reason") === "length") throw outOfTokensError(modelId, maxTokens);
+/**
+ * Reads the stop signal of each reply shape Core parses: a chat completion's `choices[0].finish_reason: "length"`, or
+ * a Responses-format `status: "incomplete"` with `incomplete_details.reason: "max_output_tokens"`.
+ * Reasoning models often spend the whole budget before answering; other models drop the last segments.
+ */
+function throwIfOutOfTokens(replies: unknown[], modelId: string, maxTokens: number): void {
+  for (const reply of replies) {
+    const choices = property(reply, "choices");
+    const chatCutOff = Array.isArray(choices) && property(choices[0], "finish_reason") === "length";
+    const responsesCutOff =
+      property(reply, "status") === "incomplete" && property(property(reply, "incomplete_details"), "reason") === "max_output_tokens";
+    if (chatCutOff || responsesCutOff) throw outOfTokensError(modelId, maxTokens);
   }
 }
 
 function firstChoiceContent(value: unknown): unknown {
   if (!Array.isArray(value)) return undefined;
   return property(property(value[0], "message"), "content");
+}
+
+/** The text of every `partType` part in a Responses-format reply's `itemType` output items, which come in any order. */
+function responsesText(reply: unknown, itemType: string, partType: string): string | undefined {
+  const output = property(reply, "output");
+  if (!Array.isArray(output)) return undefined;
+  const texts = output
+    .filter((item) => property(item, "type") === itemType)
+    .flatMap((item) => {
+      const content = property(item, "content");
+      return Array.isArray(content) ? content : [];
+    })
+    .filter((part) => property(part, "type") === partType)
+    .map((part) => property(part, "text"))
+    .filter((text): text is string => typeof text === "string");
+  return texts.length > 0 ? texts.join("") : undefined;
+}
+
+/** A plain object or array, as parsed JSON is; not a stream, buffer or other class instance. */
+function isJsonValue(value: object): boolean {
+  return Array.isArray(value) || Object.prototype.toString.call(value) === "[object Object]";
 }
 
 function property(value: unknown, key: string): unknown {

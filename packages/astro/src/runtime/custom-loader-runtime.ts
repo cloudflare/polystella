@@ -16,7 +16,14 @@ import path from "node:path";
 
 import type { Loader } from "astro/loaders";
 import { parsePath, readAtPath, writeAtPath, type PathSegment } from "@cloudflare/polystella-core/adapters";
-import { EMPTY_GLOSSARY, type Glossary, type GlossaryInflectionRules, type Segment, type Translator } from "@cloudflare/polystella-core";
+import {
+  EMPTY_GLOSSARY,
+  type Glossary,
+  type GlossaryInflectionRules,
+  type Logger,
+  type Segment,
+  type Translator,
+} from "@cloudflare/polystella-core";
 import { resolveLocaleTag, type LocaleTags } from "@cloudflare/polystella-core/catalog";
 
 import type { CapturedEntry, PolystellaCustomLoaderMarker } from "../content/custom-loader.js";
@@ -183,6 +190,7 @@ interface TranslateEntryInput {
   marker: PolystellaCustomLoaderMarker;
   locale: string;
   bridge: PolystellaRuntimeBridge;
+  logger?: Logger | undefined;
 }
 
 interface TranslateEntryResult {
@@ -198,7 +206,7 @@ interface TranslateEntryResult {
  * translator ⇒ passthrough source data so locale routes still render.
  */
 async function translateEntry(input: TranslateEntryInput): Promise<TranslateEntryResult> {
-  const { entry, marker, locale, bridge } = input;
+  const { entry, marker, locale, bridge, logger } = input;
 
   const translator = bridge.translatorsByLocale.get(locale);
   if (!translator) {
@@ -290,6 +298,8 @@ async function translateEntry(input: TranslateEntryInput): Promise<TranslateEntr
     metadata,
     readOnly: bridge.r2ReadOnly,
     fallbackKeys,
+    sourcePath,
+    ...(logger === undefined ? {} : { logger }),
   });
 
   // Miss → use the in-memory result (preserves Date/URL types).
@@ -444,7 +454,7 @@ export function createCustomLoaderSibling(args: { marker: PolystellaCustomLoader
 
           let result: TranslateEntryResult;
           try {
-            result = await translateEntry({ entry, marker, locale, bridge });
+            result = await translateEntry({ entry, marker, locale, bridge, logger: ctx.logger });
           } catch (err) {
             // Per-entry failure → log, fall back to source so the
             // page still renders. Matches the file-based pipeline.

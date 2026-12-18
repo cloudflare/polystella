@@ -1,4 +1,4 @@
-import { emptyTokenUsage, PermanentProviderError } from "@cloudflare/polystella-core";
+import { emptyTokenUsage, OutputExhaustedError, PermanentProviderError } from "@cloudflare/polystella-core";
 import type { LogAccess } from "emdash";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -69,7 +69,8 @@ describe("providerCallErrorKind", () => {
     [{ error: named("AiError", "3046: Request timeout") }, "timeout"],
     [{ error: named("AiError", "5000: other") }, "provider"],
     [{ error: new Error("x"), response: "partial", providerResponse: { finishReason: "length" } }, "truncated"],
-    [{ error: new Error("[polystella] model ran out of output tokens in batch 1") }, "truncated"],
+    [{ error: new OutputExhaustedError({ modelId: "m", maxTokens: 256 }) }, "truncated"],
+    [{ error: new Error("[polystella] model ran out of output tokens in batch 1") }, "provider"],
     [{ error: new Error("[polystella] no segment markers in the model response."), response: "hi" }, "invalid_response"],
     [{ error: new Error("[polystella] unexpected Anthropic response shape: no text content block") }, "invalid_response"],
     [{ error: new Error("network") }, "provider"],

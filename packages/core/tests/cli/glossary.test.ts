@@ -111,6 +111,23 @@ describe("validateGlossary entry flags and rule conditions", () => {
     expect(hashGlossary(explicit)).toBe(hashGlossary(plain));
   });
 
+  it("reads warnOnly and keeps it only where it differs from the entry's inflections", () => {
+    const glossary = validateGlossary(
+      {
+        doNotTranslate: [
+          { term: "API", warnOnly: false },
+          { term: "Tunnel", inflections: true, warnOnly: true },
+          { term: "Pages", warnOnly: true },
+        ],
+        preferredTranslations: { policy: { translation: "politique", inflections: true, warnOnly: false } },
+      },
+      "test",
+    );
+    expect(glossary.doNotTranslate).toEqual(["API", { term: "Pages", warnOnly: true }, { term: "Tunnel", inflections: true }]);
+    expect(glossary.preferredTranslations).toEqual({ policy: { translation: "politique", inflections: true, warnOnly: false } });
+    expect(() => validateGlossary({ doNotTranslate: [{ term: "API", warnOnly: "yes" }] }, "test")).toThrow(/warnOnly/);
+  });
+
   it("reads an array of approved translations, keeping their order and dropping repeats", () => {
     const glossary = validateGlossary(
       {

@@ -23,7 +23,7 @@ export interface TranslationValidatorInput {
 
 /**
  * A host's own check, such as a banned-word list or a length limit for buttons. It runs after Core's marker,
- * placeholder and message checks pass and returns findings for problems only. A throw fails the translation call.
+ * placeholder, message and glossary checks pass and returns findings for problems only. A throw fails the translation call.
  */
 export type TranslationValidator = (
   input: TranslationValidatorInput,

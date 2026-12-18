@@ -245,13 +245,15 @@ describe("resolveOptions — option-surface", () => {
   it("accepts entry flags and translation arrays on inline glossary entries and rejects invalid ones", () => {
     const inline = (doNotTranslate: unknown[], preferredTranslations: Record<string, unknown> = {}) =>
       ({ glossary: { inline: { "pt-BR": { doNotTranslate, preferredTranslations } } } }) as Record<string, unknown>;
-    const valid = inline([{ term: "Tunnel", inflections: true, ignoreCase: true }], {
+    const valid = inline([{ term: "Tunnel", inflections: true, ignoreCase: true, warnOnly: false }], {
       Enabled: { translation: ["ativado", "ativada"], inflections: true },
+      edge: { translation: "borda", warnOnly: true },
     });
     expect(resolveOptions(valid, HAPPY_I18N).glossary).toEqual(valid.glossary);
     expect(() => resolveOptions(inline([{ term: "Tunnel", inflections: "yes" }]), HAPPY_I18N)).toThrowError(/glossary/);
     expect(() => resolveOptions(inline([], { policy: { translation: "politique", ignoreCase: 1 } }), HAPPY_I18N)).toThrowError(/glossary/);
     expect(() => resolveOptions(inline([], { Enabled: { translation: [] } }), HAPPY_I18N)).toThrowError(/glossary/);
+    expect(() => resolveOptions(inline([{ term: "Tunnel", warnOnly: "yes" }]), HAPPY_I18N)).toThrowError(/glossary/);
   });
 
   it("names the new field when a glossary option or entry uses an old name", () => {

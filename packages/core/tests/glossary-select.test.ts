@@ -436,11 +436,15 @@ describe("glossaryInflectionRulesProblem", () => {
 
 describe("translateSegments glossary and prompt ceiling", () => {
   const base = { glossary, sourceLocale: "en", targetLocale: "fr" };
+  // Keeps each source text and adds the preferred renderings its prompt lists, so the output check passes.
   const echo = (systems: string[]): Translator => ({
     modelId: "echo",
     async translate(system, user) {
       systems.push(system);
-      return [...user.matchAll(/^@@([^@\n]+?)@@$/gm)].map(([, id]) => `@@${id}@@\nFR`).join("\n\n");
+      const renderings = [...system.matchAll(/^- .+? -> (?:one of: )?(.+?)(?: \((?:ignore case|inflect)(?:, inflect)?\))?$/gm)]
+        .flatMap(([, list = ""]) => list.split(" | "))
+        .join(" ");
+      return [...user.matchAll(/^@@([^@\n]+?)@@\n(.*)$/gm)].map(([, id, text]) => `@@${id}@@\n${text} ${renderings}`).join("\n\n");
     },
   });
 

@@ -193,7 +193,14 @@ describe("check-models: checkModel", () => {
 
   it("messages without max_tokens is a problem", () => {
     const schema = { input: { oneOf: [{ properties: { messages: {} } }, { properties: { prompt: {}, max_tokens: {} } }] }, output };
-    expect(checkModel("@cf/a/m", good({ schema }), today).problems).toEqual(["no documented input with both messages and max_tokens"]);
+    expect(checkModel("@cf/a/m", good({ schema }), today).problems).toEqual([
+      "no documented input with messages and a token limit (max_tokens or max_completion_tokens)",
+    ]);
+  });
+
+  it("messages with max_completion_tokens is fine, as DeepSeek documents", () => {
+    const schema = { input: { oneOf: [{ properties: { messages: {}, max_completion_tokens: {} } }] }, output };
+    expect(checkModel("@cf/a/m", good({ schema }), today).problems).toEqual([]);
   });
 
   it("an undocumented output is only a warning", () => {

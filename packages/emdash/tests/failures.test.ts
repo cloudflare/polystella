@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { ProviderTimeoutError } from "@cloudflare/polystella-core/providers/workers-ai";
+import { EMPTY_GLOSSARY, OutputExhaustedError } from "@cloudflare/polystella-core";
+import { createWorkersAIBindingTranslator, ProviderTimeoutError } from "@cloudflare/polystella-core/providers/workers-ai";
 
 import type { PolystellaEmdashOptions } from "../src/server/options.js";
 import { publicTranslationFailure, translationFailureMessage } from "../src/server/routes/failures.js";
 import { createTranslator } from "../src/server/routes/provider.js";
+import { translateContentFields } from "../src/server/translate-content.js";
 
 describe("publicTranslationFailure", () => {
   it("explains Workers AI timeouts and hides other provider errors", () => {
@@ -18,6 +20,32 @@ describe("publicTranslationFailure", () => {
     expect(publicTranslationFailure(Object.assign(new Error("5007: private detail"), { name: "AiError" }))).toBe(
       "PolyStella translation failed",
     );
+  });
+
+  it("shows why a translation that still misses a glossary entry failed", async () => {
+    const failure = await translateContentFields({
+      values: { title: "The edge" },
+      translator: { modelId: "test", translate: async () => "@@field:0@@\nLe bord" },
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { edge: "bordure" } },
+      sourceLocale: "en-US",
+      targetLocale: "fr-FR",
+    }).catch((error: unknown) => error);
+    expect(publicTranslationFailure(failure)).toBe(
+      '[polystella] translation missed glossary entries in 1 segment(s), first "field:0": "edge" must be translated as "bordure"',
+    );
+  });
+
+  it("shows output exhaustion by its error type, not its text", () => {
+    const exhausted = new OutputExhaustedError({ modelId: "m", maxTokens: 256, segmentId: "title" });
+    expect(publicTranslationFailure(exhausted)).toBe(exhausted.message);
+    expect(publicTranslationFailure(new Error(exhausted.message))).toBe("PolyStella translation failed");
+  });
+
+  it("shows the binding's clear error for a reply that isn't JSON, such as a stream", async () => {
+    const translator = createWorkersAIBindingTranslator({ modelId: "m", maxTokens: 256, run: async () => new ReadableStream() });
+    const error: unknown = await translator.translate("system", "user").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(publicTranslationFailure(error)).toBe((error as Error).message);
   });
 
   it("logs the provider's reply info with the raw error", () => {
@@ -58,5 +86,28 @@ describe("createTranslator", () => {
       expect.not.objectContaining({ chat_template_kwargs: expect.anything() }),
     ]);
     expect(inputs[2]).toMatchObject({ reasoning_effort: "high" });
+  });
+
+  it("passes the streamed-reply settings to the translator", async () => {
+    const glm = "@cf/zai-org/glm-4.7-flash";
+    const inputs: unknown[] = [];
+    const env = {
+      AI: { run: async (_model: string, input: unknown) => (inputs.push(input), new ReadableStream({ cancel: () => undefined })) },
+    };
+    const log = { error: () => undefined } as unknown as Parameters<typeof createTranslator>[4];
+    const dependencies = { getEnv: async () => env, now: () => new Date() };
+    const withProvider = (provider: Record<string, unknown>) =>
+      ({
+        provider: { kind: "workers-ai-binding", binding: "AI", ...provider },
+        models: { allowed: [glm], defaults: glm },
+      }) as unknown as PolystellaEmdashOptions;
+
+    const stalled = createTranslator(withProvider({ firstTokenTimeoutMs: 5 }), env, glm, "de-DE", log, dependencies);
+    await expect(stalled.translate("system", "user")).rejects.toThrow("did not answer within 0.005 s: its streamed reply sent no token");
+    expect(inputs[0]).toMatchObject({ stream: true });
+
+    const single = createTranslator(withProvider({ stream: false }), env, glm, "de-DE", log, dependencies);
+    await expect(single.translate("system", "user")).rejects.toThrow("This request didn't ask for a stream.");
+    expect(inputs[1]).not.toHaveProperty("stream");
   });
 });

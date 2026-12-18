@@ -79,10 +79,13 @@ form, so existing cache entries stay valid. A quoted rule such as
 
 ## When a field fails
 
-If the model breaks a field's inline markup twice, `translateSegments`
-throws `InlineMarkupError`. Its `corrections` name the failed fields by
-key path, and its `translations` hold every field that passed. Apply
-those, and each failed field keeps its source text:
+If the model breaks a field's inline markup twice, or a field still
+misses a strict [glossary](/concepts/glossaries/) entry after the
+resend, `translateSegments` throws `InlineMarkupError` (named
+`GlossaryMismatchError` when only glossary entries were missed). Its
+`corrections` name every failed field by key path, and its
+`translations` hold every field that passed. Apply those, and each
+failed field keeps its source text:
 
 ```ts
 let translations: ReadonlyMap<string, string>;

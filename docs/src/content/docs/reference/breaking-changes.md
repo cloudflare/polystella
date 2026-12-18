@@ -20,6 +20,25 @@ segment. It used to name a key called `**`. To select such a key, quote
 it: `["**"]`. A rule such as `*.x` over a document with a key named
 `**` now fails with `"**" must be the last segment`.
 
+### Translations must use the glossary's plain entries
+
+Each translation is now checked against the glossary entries its source
+uses. A plain preferred translation or do-not-translate term that the
+translation still misses after one resend fails that page's translation
+(`polystella translate` exits with code 2), fails the EmDash entry's
+translation, or leaves the catalog key empty (`translate-ui` exits with
+code 2). There are two fixes per entry:
+
+- `inflections: true`: a miss only warns by default, and word forms
+  count when the target language has inflection rules.
+- `warnOnly: true`: a miss only warns, and the entry still matches only
+  as written.
+
+In German, a plain `edge: Rand` rejects "am Ende des Randes". Use
+`edge: { translation: Rand, inflections: true }` with
+`glossary.inflectionRules: { de: { suffixes: [["", "es"]] } }`. See
+[Checking the translation](/concepts/glossaries/#checking-the-translation).
+
 ### Catalog strings are ICU messages
 
 UI-string catalogs now use ICU MessageFormat with double outer braces

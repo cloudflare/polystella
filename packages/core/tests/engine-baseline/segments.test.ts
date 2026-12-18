@@ -96,7 +96,7 @@ describe("context", () => {
   });
 
   it("sends a segment's hint as segment context in the system prompt, keyed by its id, leaving the user prompt as it was", () => {
-    expectTypeOf<keyof Segment>().toEqualTypeOf<"id" | "text" | "markup" | "context">();
+    expectTypeOf<keyof Segment>().toEqualTypeOf<"id" | "text" | "markup" | "context" | "headingPath">();
     const hinted = { id: "a", text: "Open", context: "Button that opens the tower door." };
     const plain = { id: "a", text: "Open" };
     const withHint = buildBatchPrompt({ ...base, segments: [hinted] });

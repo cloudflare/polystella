@@ -193,6 +193,26 @@ describe("translateOrLoadFromCache — glossary inflections", () => {
     expect(await systemPromptFor("en-US", { en: { suffixes: [] } })).not.toContain("- paragraph -> parágrafo");
     expect(await systemPromptFor("de-DE", { de: { suffixes: [["", "s"]] } })).toContain("- paragraph -> parágrafo");
   });
+
+  it("logs glossary warnings for a kept translation through the build logger", async () => {
+    const warnings: string[] = [];
+    const logger = { info: () => {}, error: () => {}, debug: () => {}, warn: (message: string) => warnings.push(message) };
+    const result = await translateOrLoadFromCache(
+      makeOptions({
+        translator: { modelId: "stub/echo-1", translate: async () => "@@a@@\nDois textos" },
+        glossary,
+        sourceLocale: "en-US",
+        segments: [{ id: "a", text: "Two paragraphs" }],
+        apply: () => "translated",
+        logger,
+        sourcePath: "docs/intro.md",
+      }),
+    );
+    expect(result.outcome).toBe("miss");
+    expect(warnings).toEqual([
+      '[polystella] docs/intro.md → pt-BR: segment "a" kept with glossary warnings: "paragraph" must be translated as "parágrafo" (or an inflected form)',
+    ]);
+  });
 });
 
 describe("translateOrLoadFromCache — miss-then-hit sequence", () => {

@@ -1,10 +1,11 @@
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "./batch.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
+import { checkGlossaryOutput, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
 import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
-import { buildBatchPrompt, translateBatch, type TranslateBatchOptions } from "./translate-batch.js";
+import { buildBatchPrompt, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
@@ -36,6 +37,11 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
 export interface TranslateSegmentsResult {
   translations: Map<string, string>;
   batchCount: number;
+  /**
+   * Segment id → glossary problems in a translation that was kept: entries with `warnOnly` (or whose miss can't be
+   * judged for sure) that the translation lacks. Present only when there are some; each is also sent to `logger.warn`.
+   */
+  warnings?: Map<string, string[]>;
   /** Advisory findings on the returned translations; set when a `validator` was given. */
   findings?: TranslationFinding[] | undefined;
 }
@@ -52,6 +58,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     signal,
     concurrency = 1,
     validator,
+    promptInstruction,
     ...rest
   } = options;
   const withFindings = (result: TranslateSegmentsResult, findings: TranslationFinding[]): TranslateSegmentsResult =>
@@ -72,7 +79,8 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     const masked = segment.markup === undefined ? null : maskInlineMarkup(segment.text, segment.markup);
     if (masked === null) return segment;
     masks.set(segment.id, masked);
-    return { id: segment.id, text: masked.text, ...(segment.context === undefined ? {} : { context: segment.context }) };
+    const { markup: _sentMasked, ...sent } = segment;
+    return { ...sent, text: masked.text };
   };
   const groupsToUse = (groups ?? [segments]).map((group) => group.map(toSend));
   const packOptions = {
@@ -82,34 +90,51 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   };
   const batches = packGroupsIntoBatches(groupsToUse, packOptions);
   if (batches.length === 0) return withFindings({ translations: new Map(), batchCount: 0 }, []);
-  const promptInstruction = joinInstructions(rest.promptInstruction, masks.size > 0 ? INLINE_MARKUP_PROMPT_RULE : undefined);
 
+  /** Instructions for exactly this request: the markup rule only when it has placeholders, and only its own corrections. */
+  const instructionFor = (batch: Segment[], corrections: readonly TranslationCorrection[]): string | undefined => {
+    const ids = new Set(batch.map(({ id }) => id));
+    return joinInstructions(
+      promptInstruction,
+      batch.some(({ id }) => masks.has(id)) ? INLINE_MARKUP_PROMPT_RULE : undefined,
+      formatCorrections(corrections.filter(({ id }) => ids.has(id))),
+    );
+  };
   const translations = new Map<string, string>();
-  const runBatch = async (batch: Segment[], batchSignal: AbortSignal | undefined, instruction: string | undefined): Promise<void> => {
+  const runBatch = async (
+    batch: Segment[],
+    corrections: readonly TranslationCorrection[],
+    batchSignal: AbortSignal | undefined,
+  ): Promise<void> => {
     batchSignal?.throwIfAborted();
-    const batchResult = await translateBatch({
-      ...rest,
-      segments: batch,
-      ...(instruction !== undefined ? { promptInstruction: instruction } : {}),
-      ...(documentContext !== undefined ? { documentContext } : {}),
-      ...(batchSignal !== undefined ? { signal: batchSignal } : {}),
-    });
+    // A smaller request after output exhaustion gets the instructions its own segments need, and its prompt only shrinks.
+    const batchResult = await translateBatchPerRequest(
+      {
+        ...rest,
+        segments: batch,
+        ...(documentContext !== undefined ? { documentContext } : {}),
+        ...(batchSignal !== undefined ? { signal: batchSignal } : {}),
+      },
+      (segments) => instructionFor(segments, corrections),
+    );
     for (const [id, text] of batchResult) translations.set(id, text);
   };
-  const fitPromptCeiling = (batch: Segment[], instruction: string | undefined): Segment[][] => {
+  // Sized from the exact prompt each request sends, so a split half is measured with its own instructions.
+  const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): Segment[][] => {
+    const instruction = instructionFor(batch, corrections);
     const prompt = buildBatchPrompt({ ...rest, segments: batch, documentContext, promptInstruction: instruction });
     const tokens = estimatePromptTokens(prompt);
     if (tokens <= maxPromptTokens) return [batch];
     const [only] = batch;
     if (batch.length === 1 && only !== undefined) throw new PromptTooLargeError(only.id, tokens, maxPromptTokens);
     const middle = Math.ceil(batch.length / 2);
-    return [...fitPromptCeiling(batch.slice(0, middle), instruction), ...fitPromptCeiling(batch.slice(middle), instruction)];
+    return [...fitPromptCeiling(batch.slice(0, middle), corrections), ...fitPromptCeiling(batch.slice(middle), corrections)];
   };
   /** Runs the batches, split to fit the prompt ceiling first, and returns how many requests that took. */
-  const runBatches = async (packed: Segment[][], instruction: string | undefined): Promise<number> => {
-    const toRun = packed.flatMap((batch) => fitPromptCeiling(batch, instruction));
+  const runBatches = async (packed: Segment[][], corrections: readonly TranslationCorrection[]): Promise<number> => {
+    const toRun = packed.flatMap((batch) => fitPromptCeiling(batch, corrections));
     if (concurrency <= 1) {
-      for (const batch of toRun) await runBatch(batch, signal, instruction);
+      for (const batch of toRun) await runBatch(batch, corrections, signal);
       return toRun.length;
     }
     // The first failure cancels batches still in flight instead of paying for answers nobody reads.
@@ -117,7 +142,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     const batchSignal = signal === undefined ? failed.signal : AbortSignal.any([signal, failed.signal]);
     await runWithConcurrency(toRun, concurrency, async (batch) => {
       try {
-        await runBatch(batch, batchSignal, instruction);
+        await runBatch(batch, corrections, batchSignal);
       } catch (error) {
         if (!failed.signal.aborted) failed.abort(error);
         throw error;
@@ -142,28 +167,45 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     const corrections = [...blockingProblems(found)].map(([id, problems]) => ({ id, translation: answers.get(id) ?? "", problems }));
     return { findings: found, corrections };
   };
+  // The glossary is checked against the text as sent and answered, before markup is restored.
+  const sent = groupsToUse.flat();
+  const checkGlossary = (only: readonly Segment[]) =>
+    checkGlossaryOutput(rest.glossary, only, translations, {
+      sourceLocale: rest.sourceLocale,
+      targetLocale: rest.targetLocale,
+      matchInflections: rest.matchInflections,
+      inflectionRules: rest.inflectionRules,
+    });
 
-  let batchCount = await runBatches(batches, promptInstruction);
+  let batchCount = await runBatches(batches, []);
   let answers = new Map(translations);
-  let corrections = restoreMasked(translations, masks);
-  const markupFailed = new Set(corrections.map(({ id }) => id));
+  const glossaryProblems = checkGlossary(sent);
+  const rejections = glossaryRejections(glossaryProblems, answers);
+  const markup = restoreMasked(translations, masks);
+  const coreFailed = new Set([...markup, ...rejections].map(({ id }) => id));
   const checked = await validate(
-    segments.filter(({ id }) => !markupFailed.has(id)),
+    segments.filter(({ id }) => !coreFailed.has(id)),
     answers,
   );
   let findings = checked.findings;
-  corrections = [...corrections, ...checked.corrections];
+  const corrections = mergeCorrections(rejections, markup, checked.corrections);
   if (corrections.length > 0) {
-    // One resend of only the segments whose markup came back wrong or a blocking finding names, with what was wrong.
+    // One resend of only the segments whose markup or glossary terms came back wrong, or a blocking finding names, with what was wrong.
     const failedIds = new Set(corrections.map(({ id }) => id));
-    const resend = packGroupsIntoBatches([groupsToUse.flat().filter(({ id }) => failedIds.has(id))], packOptions);
-    batchCount += await runBatches(resend, joinInstructions(promptInstruction, formatCorrections(corrections)));
+    const resent = sent.filter(({ id }) => failedIds.has(id));
+    batchCount += await runBatches(packGroupsIntoBatches([resent], packOptions), corrections);
     answers = new Map(translations);
-    corrections = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
-    if (corrections.length > 0) {
+    for (const id of failedIds) glossaryProblems.delete(id);
+    const recheck = checkGlossary(resent);
+    for (const [id, problems] of recheck) glossaryProblems.set(id, problems);
+    const markupAgain = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
+    // Every segment still failing is listed, so a caller keeping the rest never leaves one out unreported.
+    const stillFailed = mergeCorrections(markupAgain, glossaryRejections(recheck, answers));
+    if (stillFailed.length > 0) {
       // A validator hasn't rechecked the resent segments yet, so only first-pass answers count as passed.
-      const unchecked = validator === undefined ? new Set(corrections.map(({ id }) => id)) : failedIds;
-      throw new InlineMarkupError(corrections, new Map([...translations].filter(([id]) => !unchecked.has(id))));
+      const unchecked = validator === undefined ? new Set(stillFailed.map(({ id }) => id)) : failedIds;
+      const kept = new Map([...translations].filter(([id]) => !unchecked.has(id)));
+      throw markupAgain.length > 0 ? new InlineMarkupError(stillFailed, kept) : new GlossaryMismatchError(stillFailed, kept);
     }
     const rechecked = await validate(
       segments.filter(({ id }) => failedIds.has(id)),
@@ -177,7 +219,13 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       );
     }
   }
-  return withFindings({ translations, batchCount }, findings);
+  const warnings = new Map([...glossaryProblems].filter(([, { warn }]) => warn.length > 0).map(([id, { warn }]) => [id, warn]));
+  for (const [id, problems] of warnings) {
+    logger?.warn(
+      `[polystella] ${sourcePath ?? "translation"} → ${rest.targetLocale}: segment "${id}" kept with glossary warnings: ${problems.join("; ")}`,
+    );
+  }
+  return withFindings({ translations, batchCount, ...(warnings.size > 0 ? { warnings } : {}) }, findings);
 }
 
 /** One segment's prompt is over `maxPromptTokens` on its own, so splitting can't help. */
@@ -210,6 +258,38 @@ export class InlineMarkupError extends Error {
     );
     this.name = "InlineMarkupError";
   }
+}
+
+/**
+ * A translation still missed glossary entries whose `warnOnly` is off after being sent back once.
+ * It extends `InlineMarkupError` so a caller keeping the passed segments handles both failures with one check.
+ */
+class GlossaryMismatchError extends InlineMarkupError {
+  constructor(corrections: readonly TranslationCorrection[], translations: ReadonlyMap<string, string>) {
+    super(corrections, translations);
+    const [first] = corrections;
+    this.message = `[polystella] translation missed glossary entries in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`;
+    this.name = "GlossaryMismatchError";
+  }
+}
+
+function glossaryRejections(
+  problems: ReadonlyMap<string, GlossaryProblems>,
+  translations: ReadonlyMap<string, string>,
+): TranslationCorrection[] {
+  return [...problems]
+    .filter(([, { reject }]) => reject.length > 0)
+    .map(([id, { reject }]) => ({ id, translation: translations.get(id) ?? "", problems: reject }));
+}
+
+/** One correction per segment, with every problem it had. */
+function mergeCorrections(...lists: TranslationCorrection[][]): TranslationCorrection[] {
+  const byId = new Map<string, TranslationCorrection>();
+  for (const correction of lists.flat()) {
+    const earlier = byId.get(correction.id);
+    byId.set(correction.id, earlier === undefined ? correction : { ...earlier, problems: [...earlier.problems, ...correction.problems] });
+  }
+  return [...byId.values()];
 }
 
 /** Restores markup in place and returns the segments that failed, leaving their masked answers. */

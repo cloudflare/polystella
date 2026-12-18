@@ -1440,8 +1440,33 @@ describe("EmDash plugin routes", () => {
     expect(calls[1]?.system).toContain("Replacement instructions.");
   });
 
+  it("keeps a catalog translation that misses a warnOnly glossary entry and logs the warning", async () => {
+    const configured = options();
+    configured.glossaryDefaults = {
+      "fr-FR": {
+        version: "1",
+        doNotTranslate: [],
+        preferredTranslations: { Hello: { translation: "Salut", warnOnly: true } },
+        styleRules: [],
+        notes: "",
+      },
+    };
+    const routes = createPluginRoutes(configured, {
+      ...dependencies(),
+      getEnv: async () => ({ AI: { run: async () => ({ response: "@@catalog:0@@\nBonjour" }) } }),
+    });
+    const warnings: string[] = [];
+    const ctx = context({ locale: "fr-FR", keys: ["greeting"] }, "POST", createKv(), createStorage());
+    ctx.log.warn = (message: string) => void warnings.push(message);
+    const result = await route(routes, "catalog/generate").handler(ctx);
+    expect(result).toMatchObject({ translations: { greeting: "Bonjour" }, tokenFailures: [] });
+    expect(warnings).toContain(
+      '[polystella-emdash] fr-FR catalog key "greeting" kept with glossary warnings: "Hello" must be translated as "Salut"',
+    );
+  });
+
   it("stores a max output tokens override and sends it to the provider", async () => {
-    const maxTokens: number[] = [];
+    const maxTokens: Array<number | undefined> = [];
     const routes = createPluginRoutes(options(), {
       ...dependencies(),
       getEnv: async () => ({
@@ -2547,7 +2572,7 @@ describe("EmDash plugin routes", () => {
         AI: {
           run: async (_model: string, input: unknown) => {
             prompts.push(JSON.stringify(input));
-            return { response: "@@sandbox:0@@\nBonjour" };
+            return { response: "@@sandbox:0@@\nBonjour Cloudflare" };
           },
         },
       }),
@@ -2622,6 +2647,33 @@ describe("EmDash plugin routes", () => {
     if (editorContext.user === undefined) throw new Error("missing test user");
     editorContext.user = { ...editorContext.user, role: 40 };
     await expect(route(routes, "translation-sandbox").handler(editorContext)).resolves.not.toHaveProperty("debug");
+  });
+
+  it("shows glossary warnings for a kept sandbox translation in the debug trace", async () => {
+    const configured = options();
+    configured.glossaryDefaults = {
+      "fr-FR": {
+        version: "1",
+        doNotTranslate: [],
+        preferredTranslations: { Hello: { translation: "Salut", warnOnly: true } },
+        styleRules: [],
+        notes: "",
+      },
+    };
+    const routes = createPluginRoutes(configured, {
+      ...dependencies(),
+      getEnv: async () => ({ AI: { run: async () => ({ response: "@@sandbox:0@@\nBonjour" }) } }),
+    });
+    const kv = createKv();
+    const storage = createStorage();
+    await enableDebug(routes, kv, storage);
+    const result = (await route(routes, "translation-sandbox").handler(
+      context({ targetLocale: "fr-FR", model: "model-a", text: "Hello" }, "POST", kv, storage),
+    )) as TranslationSandboxResponse;
+    expect(result.translation).toBe("Bonjour");
+    expect(result.debug?.validationIssues).toEqual([
+      '[polystella-emdash] translation kept with glossary warnings: "Hello" must be translated as "Salut"',
+    ]);
   });
 
   it("rejects sandbox requests with invalid input", async () => {
@@ -4731,7 +4783,9 @@ describe("EmDash thinking effort", () => {
   });
 
   it("shows the extra request input in the debug trace, in the form Workers AI receives", async () => {
+    const deepSeek = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
     const configured = options();
+    configured.models.allowed = [...configured.models.allowed, deepSeek];
     configured.models.params = { "model-a": { enable_thinking: false, temperature: 0.2 } };
     const routes = createPluginRoutes(configured, {
       ...dependencies(),
@@ -4748,6 +4802,8 @@ describe("EmDash thinking effort", () => {
       debug: { requestInput: { temperature: 0.2, chat_template_kwargs: { enable_thinking: false } } },
     });
     await expect(sandbox("model-b")).resolves.toMatchObject({ debug: { requestInput: null } });
+    // DeepSeek's thinking default is part of what it receives.
+    await expect(sandbox(deepSeek)).resolves.toMatchObject({ debug: { requestInput: { reasoning_effort: "none" } } });
   });
 
   it("shows the request input in content and catalog debug traces, only to administrators", async () => {

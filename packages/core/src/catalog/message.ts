@@ -173,6 +173,32 @@ export function argumentKinds(ast: readonly MessageFormatElement[]): Map<string,
   return kinds;
 }
 
+/**
+ * The text a reader sees: literals kept, each placeholder a space, each plural/select branch on its own line.
+ * Returns `template` unchanged when it doesn't parse.
+ */
+export function messageText(template: string, syntax: MessageSyntax = DEFAULT_MESSAGE_SYNTAX): string {
+  let ast: MessageFormatElement[];
+  try {
+    ast = parseMessage(template, syntax);
+  } catch {
+    return template;
+  }
+  const text = (nodes: readonly MessageFormatElement[]): string =>
+    nodes
+      .map((node) => {
+        if (node.type === TYPE.literal) return node.value;
+        if (isPluralElement(node) || isSelectElement(node))
+          return `\n${Object.values(node.options)
+            .map((option) => text(option.value))
+            .join("\n")}\n`;
+        if (isTagElement(node)) return ` ${text(node.children)} `;
+        return " ";
+      })
+      .join("");
+  return text(ast);
+}
+
 /** Calls `visit` for every element, descending into plural/select branches and tags. */
 export function walk(nodes: readonly MessageFormatElement[], visit: (node: MessageFormatElement) => void): void {
   for (const node of nodes) {
