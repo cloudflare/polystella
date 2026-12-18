@@ -1,6 +1,6 @@
 ---
 "@cloudflare/polystella-core": minor
-"@cloudflare/polystella-astro": patch
+"@cloudflare/polystella-astro": minor
 ---
 
 JSON documents can now be translated field by field, with two additions to the key-path syntax that every structured adapter shares.

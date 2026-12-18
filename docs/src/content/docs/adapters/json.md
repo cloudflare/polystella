@@ -112,7 +112,9 @@ checks is left out of the result and reported in `tokenFailures`.
 
 ## Round-trip behaviour
 
-Output is `JSON.stringify(document, null, 2)`: key order and values
-are kept, indentation and the trailing newline are not. A document
+Output is `JSON.stringify(document, null, 2)`: values are kept, and so
+is key order, except that integer-like keys such as `"2"` move first,
+in numeric order, as in any JavaScript object. Indentation and the
+trailing newline are not kept. A document
 that is one string gets no [AI-translation marker](/concepts/ai-marker/):
 there is no object to put it in.
