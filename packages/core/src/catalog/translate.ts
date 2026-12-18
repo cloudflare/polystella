@@ -1,5 +1,5 @@
 import { isLiteralElement, isPluralElement, isSelectElement, type MessageFormatElement } from "@formatjs/icu-messageformat-parser";
-import pRetry from "p-retry";
+import pRetry, { AbortError as StopRetrying } from "p-retry";
 
 import { packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
@@ -7,6 +7,7 @@ import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
 import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import { translateBatch, type TranslateBatchAttemptEvent, type TranslateBatchRetryEvent } from "../translate-batch.js";
 import { isPermanentProviderError, type Translator } from "../translator.js";
+import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "../validator.js";
 
 import { pluralCategories, requiredPluralCategories } from "./locale-tags.js";
 import {
@@ -354,6 +355,11 @@ export interface CatalogTranslationOptions {
   signal?: AbortSignal | undefined;
   onRetry?: ((event: TranslateBatchRetryEvent) => void) | undefined;
   onBatchAttempt?: ((event: TranslateBatchAttemptEvent) => void) | undefined;
+  /**
+   * Host check run once per model response over the messages that passed the message checks, with catalog keys
+   * as ids. Blocking findings fail the message and retry it with the finding as the correction.
+   */
+  validator?: TranslationValidator | undefined;
 }
 
 export interface TranslateCatalogEntriesOptions extends CatalogTranslationOptions {
@@ -364,6 +370,8 @@ export interface TranslateCatalogEntriesResult {
   translations: Map<string, string>;
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
+  /** Each message's findings from its last check; set when a `validator` was given. A message still blocked is also in `tokenFailures`. */
+  findings?: TranslationFinding[] | undefined;
 }
 
 export interface TranslateUiStringsOptions extends CatalogTranslationOptions {
@@ -376,12 +384,17 @@ export interface TranslateUiStringsResult {
   filled: string[];
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
+  /** See `TranslateCatalogEntriesResult.findings`. */
+  findings?: TranslationFinding[] | undefined;
 }
 
 export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
   assertUniqueSegmentIds(opts.entries.map(({ key }) => key));
   const syntax = opts.messageSyntax ?? DEFAULT_MESSAGE_SYNTAX;
   const tokenFailures: TokenValidationIssue[] = [];
+  const findings: TranslationFinding[] = [];
+  const withFindings = (result: TranslateCatalogEntriesResult): TranslateCatalogEntriesResult =>
+    opts.validator === undefined ? result : { ...result, findings };
   const entries = opts.entries.filter(({ key, source }) => {
     if (source.length === 0) return false;
     const sourceProblem = syntax === "icu" ? invalidIcuSource(source) : undefined;
@@ -389,7 +402,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
       tokenFailures.push({ key, missing: [], spurious: [], problems: [sourceProblem], messageSyntax: syntax });
     return sourceProblem === undefined;
   });
-  if (entries.length === 0) return { translations: new Map(), tokenFailures, batchCount: 0 };
+  if (entries.length === 0) return withFindings({ translations: new Map(), tokenFailures, batchCount: 0 });
 
   const keysById = new Map<string, string>();
   const hints = opts.messageContext;
@@ -418,15 +431,17 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
       if (!failedKeys.has(key)) translations.set(key, text);
     }
     tokenFailures.push(...result.tokenFailures);
+    findings.push(...result.findings);
   }
 
-  return { translations, tokenFailures, batchCount: batches.length };
+  return withFindings({ translations, tokenFailures, batchCount: batches.length });
 }
 
 export async function translateUiStringsForLocale(opts: TranslateUiStringsOptions): Promise<TranslateUiStringsResult> {
   const emptyKeys = selectEmptyKeys(opts.sourceDict, opts.localeDict);
   const dict = { ...opts.localeDict };
-  if (emptyKeys.length === 0) return { dict, filled: [], tokenFailures: [], batchCount: 0 };
+  if (emptyKeys.length === 0)
+    return { dict, filled: [], tokenFailures: [], batchCount: 0, ...(opts.validator === undefined ? {} : { findings: [] }) };
 
   const result = await translateCatalogEntries({ ...opts, entries: emptyKeys });
   const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
@@ -439,7 +454,13 @@ export async function translateUiStringsForLocale(opts: TranslateUiStringsOption
     }
   }
 
-  return { dict, filled: filled.sort(), tokenFailures: result.tokenFailures, batchCount: result.batchCount };
+  return {
+    dict,
+    filled: filled.sort(),
+    tokenFailures: result.tokenFailures,
+    batchCount: result.batchCount,
+    ...(result.findings === undefined ? {} : { findings: result.findings }),
+  };
 }
 
 function packUiStringBatches(
@@ -477,6 +498,7 @@ type TranslateUiBatchOptions = Pick<
   | "signal"
   | "onRetry"
   | "onBatchAttempt"
+  | "validator"
 > & {
   segments: Segment[];
   glossary: Glossary;
@@ -487,6 +509,7 @@ type TranslateUiBatchOptions = Pick<
 interface TranslateUiBatchResult {
   translations: Map<string, string>;
   tokenFailures: TokenValidationIssue[];
+  findings: TranslationFinding[];
 }
 
 class TokenValidationError extends Error {
@@ -528,6 +551,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   const accepted = new Map<string, string>();
   let pending = opts.segments;
   let corrections: TranslationCorrection[] = [];
+  const findingsByKey = new Map<string, TranslationFinding[]>();
 
   try {
     const translations = await pRetry(
@@ -550,18 +574,30 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
           });
           const issues: TokenValidationIssue[] = [];
           const failed: TranslationCorrection[] = [];
+          const passed: Array<{ segment: Segment; key: string; translation: string }> = [];
           for (const segment of pending) {
             const raw = result.get(segment.id);
             if (raw === undefined) continue;
             const translation = removeUnusedPluralBranches(raw, opts.targetLocale, opts.messageSyntax);
             const key = opts.keysById.get(segment.id);
             if (key === undefined) throw new Error(`[polystella] missing catalog key for internal segment id "${segment.id}"`);
+            findingsByKey.delete(key);
             const issue = validateMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
             if (issue === null) {
-              accepted.set(segment.id, translation);
+              passed.push({ segment, key, translation });
             } else {
               issues.push(issue);
               failed.push({ id: segment.id, translation, problems: describeTokenValidationIssue(issue) });
+            }
+          }
+          const blocked = await validatePassed(opts, passed, findingsByKey);
+          for (const { segment, key, translation } of passed) {
+            const problems = blocked.get(key);
+            if (problems === undefined) {
+              accepted.set(segment.id, translation);
+            } else {
+              issues.push({ key, missing: [], spurious: [], problems });
+              failed.push({ id: segment.id, translation, problems });
             }
           }
           if (issues.length > 0) {
@@ -596,12 +632,35 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         },
       },
     );
-    return { translations, tokenFailures: [] };
+    return { translations, tokenFailures: [], findings: [...findingsByKey.values()].flat() };
   } catch (error) {
     if (error instanceof TokenValidationError) {
-      return { translations: error.translations, tokenFailures: error.issues };
+      return { translations: error.translations, tokenFailures: error.issues, findings: [...findingsByKey.values()].flat() };
     }
     if (error instanceof RetriableTypeError) throw error.originalError;
     throw error;
   }
+}
+
+/** Runs the host validator with catalog keys as ids, records its findings per key and returns blocking problems per key. */
+async function validatePassed(
+  opts: TranslateUiBatchOptions,
+  passed: ReadonlyArray<{ segment: Segment; key: string; translation: string }>,
+  findingsByKey: Map<string, TranslationFinding[]>,
+): Promise<Map<string, string[]>> {
+  if (opts.validator === undefined || passed.length === 0) return new Map();
+  let findings: TranslationFinding[];
+  try {
+    findings = await runTranslationValidator(opts.validator, {
+      translations: passed.map(({ segment, key, translation }) => ({ segment: { ...segment, id: key }, translation })),
+      sourceLocale: opts.sourceLocale,
+      targetLocale: opts.targetLocale,
+      signal: opts.signal,
+    });
+  } catch (error) {
+    // A broken host check is not a model failure: retrying would only pay for the same answers again.
+    throw new StopRetrying(error instanceof Error ? error : String(error));
+  }
+  for (const finding of findings) findingsByKey.set(finding.id, [...(findingsByKey.get(finding.id) ?? []), finding]);
+  return blockingProblems(findings);
 }
