@@ -21,7 +21,7 @@ import {
   walk,
   type MessageSyntax,
 } from "./message.js";
-import { placeholderCountProblems, withoutPercentPlaceholders } from "./placeholder-checks.js";
+import { hasTextPlaceholder, placeholderCountProblems, withoutPercentPlaceholders } from "./placeholder-checks.js";
 
 const TOKEN_RE = /\{\{(\w+)\}\}/g;
 
@@ -237,8 +237,9 @@ function branchProblems(
 }
 
 /**
- * The token rule, plus an apostrophe rule when sources contain placeholders and an ICU rule listing
- * `targetTag`'s plural categories when sources contain plural/select/selectordinal.
+ * The token rule when sources contain placeholders (`%{name}` and numbered tags included), the apostrophe
+ * rule when they contain brace placeholders, and an ICU rule listing `targetTag`'s plural categories when
+ * sources contain plural/select/selectordinal.
  */
 export function withMessageRules(
   glossary: Glossary,
@@ -247,9 +248,10 @@ export function withMessageRules(
   syntax: MessageSyntax = DEFAULT_MESSAGE_SYNTAX,
 ): Glossary {
   const icu = syntax === "icu";
-  const base = withTokenPreservationRule(glossary, syntax);
+  const hasBraces = sources.some((source) => source.includes(icu ? "{" : "{{"));
+  const base = hasBraces || sources.some(hasTextPlaceholder) ? withTokenPreservationRule(glossary, syntax) : glossary;
   const styleRules = [...base.styleRules];
-  if (sources.some((source) => source.includes(icu ? "{" : "{{"))) {
+  if (hasBraces) {
     styleRules.push({
       category: "apostrophes",
       instruction: icu
@@ -418,13 +420,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
 
   for (const segments of batches) {
     opts.signal?.throwIfAborted();
-    const glossary = withMessageRules(
-      opts.glossary,
-      segments.map(({ text }) => text),
-      opts.targetLocale,
-      syntax,
-    );
-    const result = await translateUiBatchWithRetries({ ...opts, segments, glossary, keysById, messageSyntax: syntax });
+    const result = await translateUiBatchWithRetries({ ...opts, segments, keysById, messageSyntax: syntax });
     const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
     for (const [id, text] of result.translations) {
       const key = keysById.get(id);
@@ -567,10 +563,16 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
             budget.used += 1;
             const ids = new Set(segments.map(({ id }) => id));
             const correctionText = formatCorrections(corrections.filter(({ id }) => ids.has(id)));
+            // Rules follow the messages each request sends, so a retry or a smaller request of plain messages drops the ICU rule.
             const result = await translateBatch({
               translator: opts.translator,
               segments,
-              glossary: opts.glossary,
+              glossary: withMessageRules(
+                opts.glossary,
+                segments.map(({ text }) => text),
+                opts.targetLocale,
+                opts.messageSyntax,
+              ),
               sourceLocale: opts.sourceLocale,
               targetLocale: opts.targetLocale,
               maxRetries: 0,

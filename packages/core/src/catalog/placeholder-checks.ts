@@ -19,6 +19,11 @@ type CountedBranch = (node: PluralElement | SelectElement, key: string) => boole
 // `%{name}` and numbered component tags (`<0>`, `</0>`, `<1/>`). Prose such as `100%`, `{braces}` or `a < b` never matches.
 const TEXT_PLACEHOLDER_RE = /%\{[\p{L}\p{N}_]+\}|<\/\d+>|<\d+\s*\/?>/gu;
 
+/** `true` when `text` has a `%{name}` placeholder or a numbered tag. */
+export function hasTextPlaceholder(text: string): boolean {
+  return text.search(TEXT_PLACEHOLDER_RE) !== -1;
+}
+
 /** `text` without its `%{name}` placeholders, which the app fills in after formatting. */
 export function withoutPercentPlaceholders(text: string): string {
   return text.replace(/%\{[\p{L}\p{N}_]+\}/gu, "");

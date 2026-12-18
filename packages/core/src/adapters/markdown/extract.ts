@@ -34,7 +34,8 @@ export function collectMarkdownSegments(ast: Root, options: ExtractOptions, sour
   const segments: MarkdownCollectedSegment[] = [];
   const placeholderSegments: MarkdownCollectedSegment[] = [];
 
-  visitTranslatableBlocks(ast, ({ block, id }) => {
+  visitTranslatableBlocks(ast, ({ block, id, headingPath }) => {
+    const section = headingPath.length === 0 ? {} : { headingPath };
     const span = inlineSpan(block);
     if (span === undefined) return;
     const protectedText = protectInlineMdxJsx(block, source, span, options.mdxRules);
@@ -43,7 +44,7 @@ export function collectMarkdownSegments(ast: Root, options: ExtractOptions, sour
     // MDX inline JSX already has its own `<ph>` placeholders, restored when the file is applied.
     const markup = options.sourcePath?.toLowerCase().endsWith(".mdx") === true ? {} : { markup: "markdown" as const };
     segments.push({
-      segment: { id, text, ...markup },
+      segment: { id, text, ...markup, ...section },
       kind: "body",
       span,
       ...(protectedText ? { placeholders: protectedText.placeholders } : {}),
@@ -51,7 +52,7 @@ export function collectMarkdownSegments(ast: Root, options: ExtractOptions, sour
     if (protectedText !== undefined) {
       for (const placeholder of protectedText.placeholders) {
         for (const attribute of placeholder.attributes) {
-          placeholderSegments.push({ segment: { id: attribute.id, text: attribute.text }, kind: "placeholder-inline-jsx" });
+          placeholderSegments.push({ segment: { id: attribute.id, text: attribute.text, ...section }, kind: "placeholder-inline-jsx" });
         }
       }
     }

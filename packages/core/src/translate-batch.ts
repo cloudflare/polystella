@@ -87,11 +87,23 @@ export function buildBatchPrompt(
  * in order. Every call, retries and smaller requests included, draws on one budget of `maxRetries + 1` calls.
  */
 export async function translateBatch(options: TranslateBatchOptions): Promise<Map<string, string>> {
+  return translateBatchPerRequest(options, undefined);
+}
+
+/**
+ * `translateBatch` for Core callers whose instructions depend on the segments sent: every request, a smaller one after
+ * output exhaustion included, gets `instructionFor` its own segments. Not part of the public API.
+ */
+export async function translateBatchPerRequest(
+  options: TranslateBatchOptions,
+  instructionFor: ((segments: Segment[]) => string | undefined) | undefined,
+): Promise<Map<string, string>> {
   const budget = createAttemptBudget(options.maxRetries);
   return splitOnOutputExhaustion(
     options.segments,
     budget,
-    (segments) => sendBatch({ ...options, segments }, budget),
+    (segments) =>
+      sendBatch({ ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) }, budget),
     (error) => options.onRetry?.({ attempt: budget.used, totalAttempts: budget.total, error }),
   );
 }
