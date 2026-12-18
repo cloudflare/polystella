@@ -33,8 +33,8 @@ export type ApplicableGlossaryOptions = GlossaryMatchOptions & {
 
 /**
  * The applicable glossary for one message or group (`unit`, its segments): the entries whose term appears in a
- * segment's source text or in the document context, plus every style rule without `when` and the notes. A segment's
- * `context` hint never counts. It depends only on those texts and the entries that match them, never on the order of
+ * segment's source text or in the document context, the style rules whose `when` one of those texts meets, every
+ * style rule without `when`, and the notes. A segment's `context` hint never counts. It depends only on those texts and the entries that match them, never on the order of
  * `unit`, other messages or unrelated entries.
  */
 export function selectApplicableGlossary(
@@ -55,7 +55,8 @@ export function selectApplicableGlossary(
     doNotTranslate: glossary.doNotTranslate
       .filter((entry) => doNotTranslate.has(entry))
       .map((entry) => canonicalTermEntry("term", doNotTranslateTerm(entry), entryFlags(entry)))
-      .sort((a, b) => compare(doNotTranslateTerm(a), doNotTranslateTerm(b))),
+      // One term can be listed twice with different flags; the canonical JSON breaks that tie.
+      .sort((a, b) => compare(doNotTranslateTerm(a), doNotTranslateTerm(b)) || compare(JSON.stringify(a), JSON.stringify(b))),
     preferredTranslations: Object.fromEntries(
       Object.entries(glossary.preferredTranslations)
         .filter(([source]) => preferred.has(source))

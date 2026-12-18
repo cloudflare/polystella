@@ -10,6 +10,7 @@ import {
   OutputExhaustedError,
   selectApplicableGlossary,
   translateSegments,
+  type DoNotTranslateEntry,
   type Glossary,
   type Segment,
 } from "../src/index.js";
@@ -116,6 +117,14 @@ describe("selectApplicableGlossary", () => {
       doNotTranslate: ["Ledger", "Save"],
       preferredTranslations: { draft: "rascunho", to: "para" },
     });
+  });
+
+  it("orders one term listed with different flags the same whatever the glossary order", () => {
+    const flags: DoNotTranslateEntry[] = ["API", { term: "API", ignoreCase: true }, { term: "API", inflections: true }];
+    const forward = selectApplicableGlossary({ ...EMPTY_GLOSSARY, doNotTranslate: flags }, [{ text: "The API" }], locales);
+    const backward = selectApplicableGlossary({ ...EMPTY_GLOSSARY, doNotTranslate: [...flags].reverse() }, [{ text: "The API" }], locales);
+    expect(forward.doNotTranslate).toHaveLength(3);
+    expect(backward).toEqual(forward);
   });
 
   it("never matches a term from a segment's context hint, only from its text or the document context", () => {

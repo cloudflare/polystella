@@ -67,7 +67,8 @@ capitalisation and needs it to start and end at a word boundary, so
 `Access` matches "Cloudflare Access" but not "Accessibility" or "access",
 and `API` doesn't match "rapid". Entries with `ignoreCase: true` match any
 capitalisation. Notes and style rules without `when` are always sent; a
-rule with `when` is sent only when its condition matches a segment (see
+rule with `when` is sent only when its condition matches a segment or the
+document context (see
 [Glossaries](/concepts/glossaries/#conditional-style-rules)). Entries with
 `inflections: true` also match their other forms (`policy` matches
 "policies" on an English source); see
