@@ -206,7 +206,8 @@ a term must end at a word boundary. Set both on the plugin options:
 Each translation is
 [checked](/concepts/glossaries/#checking-the-translation) for the
 preferred translations and do-not-translate terms its source uses. A miss
-is sent back to the model once and fails the request if it still misses;
+is sent back to the model once and fails the request with "translation
+missed glossary entries" if it still misses;
 on an entry with `warnOnly: true` (the default for entries with
 `inflections: true`) the translation is kept and the warning goes to the
 server log and, with debugging on, the debug trace's validation issues.
