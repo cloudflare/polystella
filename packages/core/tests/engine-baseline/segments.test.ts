@@ -95,11 +95,16 @@ describe("context", () => {
     ]);
   });
 
-  it("has no per-segment context: a hint on a segment object changes nothing in the prompt", () => {
-    expectTypeOf<keyof Segment>().toEqualTypeOf<"id" | "text" | "markup">();
+  it("sends a segment's hint as segment context in the system prompt, keyed by its id, leaving the user prompt as it was", () => {
+    expectTypeOf<keyof Segment>().toEqualTypeOf<"id" | "text" | "markup" | "context">();
     const hinted = { id: "a", text: "Open", context: "Button that opens the tower door." };
     const plain = { id: "a", text: "Open" };
-    expect(buildBatchPrompt({ ...base, segments: [hinted] })).toEqual(buildBatchPrompt({ ...base, segments: [plain] }));
+    const withHint = buildBatchPrompt({ ...base, segments: [hinted] });
+    const withoutHint = buildBatchPrompt({ ...base, segments: [plain] });
+
+    expect(withHint.userPrompt).toBe(withoutHint.userPrompt);
+    expect(withHint.systemPrompt).toContain('{\n  "a": "Button that opens the tower door."\n}');
+    expect(withoutHint.systemPrompt).not.toContain("SEGMENT CONTEXT");
   });
 });
 

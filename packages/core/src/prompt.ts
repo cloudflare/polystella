@@ -50,6 +50,19 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     systemLines.push(trimmedDocContext);
   }
 
+  // JSON-escaped and keyed by this request's ids, so a hint can't pose as a segment or a marker line.
+  const hints = segments.flatMap(({ id, context }) => {
+    const hint = context?.trim();
+    return hint ? [`  ${JSON.stringify(id)}: ${JSON.stringify(hint)}`] : [];
+  });
+  if (hints.length > 0) {
+    systemLines.push("");
+    systemLines.push(
+      "SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):",
+    );
+    systemLines.push("{", hints.join(",\n"), "}");
+  }
+
   if (glossary.doNotTranslate.length > 0) {
     systemLines.push("");
     systemLines.push("TERMS THAT MUST NOT BE TRANSLATED (preserve verbatim, including capitalisation):");

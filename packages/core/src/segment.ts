@@ -7,6 +7,8 @@ export interface Segment {
   text: string;
   /** Inline markup to swap for placeholders before the model call and check afterwards. */
   markup?: InlineMarkup | undefined;
+  /** Segment context: a short note on what this text means, sent beside it in the prompt and never translated or returned. */
+  context?: string | undefined;
 }
 
 export function assertUniqueSegmentIds(ids: readonly string[]): void {
