@@ -541,11 +541,17 @@ thinking on; every other model, GPT OSS included, gets `messages` and
 `{ response }`, or Responses-style `output` items in any order), never
 by model or position. Requests
 never carry `response_format` or `guided_json`: a JSON schema would
-fight the marker reply format. A binding result that isn't JSON, such
-as a stream, fails instead of becoming text. A timeout aborts the
-HTTP request; the binding takes no signal, so PolyStella stops waiting
-while the upstream call may continue. `ProviderTimeoutError` is
-retriable.
+fight the marker reply format. DeepSeek and GLM replies are streamed
+by default and collected
+([`workers-ai-stream.ts`](./packages/core/src/providers/workers-ai-stream.ts))
+into the same chat completion shape, so the rest of the reply path is
+shared. First-token, idle and total deadlines throw
+`ProviderTimeoutError`, and a stream that ends before its finish reason
+is never accepted. A binding result that isn't JSON, such as a stream
+the request didn't ask for, fails instead of becoming text. A timeout
+aborts the HTTP request; the binding takes no signal, so PolyStella
+stops waiting (cancelling a streamed reply) while the upstream call may
+continue. `ProviderTimeoutError` is retriable.
 
 Permanent vs retriable (**Invariant 8**):
 

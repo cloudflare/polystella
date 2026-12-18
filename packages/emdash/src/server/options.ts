@@ -33,23 +33,35 @@ export interface EmDashCatalogLocale {
   filePath: string;
 }
 
-export type EmDashWorkersAIProvider =
-  | {
-      kind: "workers-ai-binding";
-      binding: string;
-      maxTokens?: number | undefined;
-      /** Stop waiting for a model reply after this many milliseconds. Default 200,000, under Workers AI's own ~236 s timeout. */
-      timeoutMs?: number | undefined;
-    }
-  | {
-      kind: "workers-ai-http";
-      accountIdEnv: string;
-      apiTokenEnv: string;
-      endpoint?: string | undefined;
-      maxTokens?: number | undefined;
-      /** Stop waiting for a model reply after this many milliseconds. Default 200,000, under Workers AI's own ~236 s timeout. */
-      timeoutMs?: number | undefined;
-    };
+/** Streamed replies; see the Workers AI provider docs. */
+export interface EmDashWorkersAIStreaming {
+  /** Collect DeepSeek and GLM replies as streams, so a stalled reply is caught early. Default `true`. */
+  stream?: boolean | undefined;
+  /** For a streamed reply: fail when no token arrives this many milliseconds after the request. Default 60,000. */
+  firstTokenTimeoutMs?: number | undefined;
+  /** For a streamed reply: fail when this many milliseconds pass between tokens. Default 30,000. */
+  idleTimeoutMs?: number | undefined;
+}
+
+export type EmDashWorkersAIProvider = EmDashWorkersAIStreaming &
+  (
+    | {
+        kind: "workers-ai-binding";
+        binding: string;
+        maxTokens?: number | undefined;
+        /** Stop waiting for a model reply after this many milliseconds. Default 200,000, under Workers AI's own ~236 s timeout. */
+        timeoutMs?: number | undefined;
+      }
+    | {
+        kind: "workers-ai-http";
+        accountIdEnv: string;
+        apiTokenEnv: string;
+        endpoint?: string | undefined;
+        maxTokens?: number | undefined;
+        /** Stop waiting for a model reply after this many milliseconds. Default 200,000, under Workers AI's own ~236 s timeout. */
+        timeoutMs?: number | undefined;
+      }
+  );
 
 export interface EmDashCatalogOptions {
   /** Regex strings matched against whole dotted keys. Matching entries are not messages: never shown, checked or translated. */
@@ -271,6 +283,12 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
 }
 
 export function serializeOptions(options: PolystellaEmdashOptions): SerializedPolystellaEmdashOptions {
+  const { stream, firstTokenTimeoutMs, idleTimeoutMs } = options.provider;
+  const streaming: EmDashWorkersAIStreaming = {
+    ...(stream === undefined ? {} : { stream }),
+    ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
+    ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+  };
   const normalized: PolystellaEmdashOptions = {
     provider:
       options.provider.kind === "workers-ai-binding"
@@ -279,6 +297,7 @@ export function serializeOptions(options: PolystellaEmdashOptions): SerializedPo
             binding: options.provider.binding,
             ...(options.provider.maxTokens === undefined ? {} : { maxTokens: options.provider.maxTokens }),
             ...(options.provider.timeoutMs === undefined ? {} : { timeoutMs: options.provider.timeoutMs }),
+            ...streaming,
           }
         : {
             kind: "workers-ai-http",
@@ -287,6 +306,7 @@ export function serializeOptions(options: PolystellaEmdashOptions): SerializedPo
             ...(options.provider.maxTokens === undefined ? {} : { maxTokens: options.provider.maxTokens }),
             ...(options.provider.timeoutMs === undefined ? {} : { timeoutMs: options.provider.timeoutMs }),
             ...(options.provider.endpoint === undefined ? {} : { endpoint: options.provider.endpoint }),
+            ...streaming,
           },
     catalogs: {
       defaultLocale: options.catalogs.defaultLocale,
@@ -429,19 +449,25 @@ function assertUnique(values: readonly string[], label: string): void {
 
 function validateProvider(value: unknown): void {
   const provider = readRecord(value, "options.provider");
-  for (const key of ["maxTokens", "timeoutMs"]) {
+  for (const key of ["maxTokens", "timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"]) {
     const value = provider[key];
     if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value <= 0)) {
       fail(`options.provider.${key} must be a positive integer`);
     }
   }
+  if (provider.stream !== undefined && typeof provider.stream !== "boolean") fail("options.provider.stream must be true or false");
+  const streamingKeys = ["stream", "firstTokenTimeoutMs", "idleTimeoutMs"];
   if (provider.kind === "workers-ai-binding") {
-    rejectUnknownKeys(provider, ["kind", "binding", "maxTokens", "timeoutMs"], "options.provider");
+    rejectUnknownKeys(provider, ["kind", "binding", "maxTokens", "timeoutMs", ...streamingKeys], "options.provider");
     readEnvironmentName(provider.binding, "options.provider.binding");
     return;
   }
   if (provider.kind === "workers-ai-http") {
-    rejectUnknownKeys(provider, ["kind", "accountIdEnv", "apiTokenEnv", "maxTokens", "timeoutMs", "endpoint"], "options.provider");
+    rejectUnknownKeys(
+      provider,
+      ["kind", "accountIdEnv", "apiTokenEnv", "maxTokens", "timeoutMs", "endpoint", ...streamingKeys],
+      "options.provider",
+    );
     readEnvironmentName(provider.accountIdEnv, "options.provider.accountIdEnv");
     readEnvironmentName(provider.apiTokenEnv, "options.provider.apiTokenEnv");
     if (provider.endpoint !== undefined) {
