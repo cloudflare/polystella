@@ -6,7 +6,7 @@ export interface TranslationFinding {
   id: string;
   /** `"advisory"` keeps the translation and reports the finding; `"blocking"` fails it and retries it with `message` as the correction. */
   severity: "advisory" | "blocking";
-  /** What is wrong, written so the model can fix it on a retry. */
+  /** What is wrong, written so the model can fix it: a blocking finding's message goes into the retry prompt as written. */
   message: string;
   /** Short name of the check that found it, such as `"banned-words"` or `"max-length"`. */
   rule?: string | undefined;
@@ -29,7 +29,7 @@ export type TranslationValidator = (
   input: TranslationValidatorInput,
 ) => readonly TranslationFinding[] | Promise<readonly TranslationFinding[]>;
 
-/** Runs `validator` and checks that every finding names a translation it was given. */
+/** Runs `validator` and checks that every finding names a translation it was given and a known severity. */
 export async function runTranslationValidator(
   validator: TranslationValidator,
   input: TranslationValidatorInput,
@@ -37,9 +37,14 @@ export async function runTranslationValidator(
   const findings = await validator(input);
   input.signal?.throwIfAborted();
   const ids = new Set(input.translations.map(({ segment }) => segment.id));
-  const unknown = findings.find(({ id }) => !ids.has(id));
-  if (unknown !== undefined)
-    throw new Error(`[polystella] translation validator returned a finding for "${unknown.id}", which it was not given`);
+  for (const { id, severity } of findings) {
+    if (!ids.has(id)) throw new Error(`[polystella] translation validator returned a finding for "${id}", which it was not given`);
+    if (severity !== "advisory" && severity !== "blocking") {
+      throw new Error(
+        `[polystella] translation validator returned severity "${String(severity)}" for "${id}"; use "advisory" or "blocking"`,
+      );
+    }
+  }
   return [...findings];
 }
 

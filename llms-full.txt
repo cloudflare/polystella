@@ -1407,14 +1407,18 @@ checks the signal again when it returns. Each `TranslationFinding` names
 an id, a `severity` and a `message`, plus an optional `rule`. `advisory`
 keeps the text and reaches the caller in the result's optional
 `findings`. `blocking` fails that segment: on the segment path it joins
-the one inline-markup resend (quoting the masked answer, so URLs never
-reach the model) and a segment still blocked fails the call with an
-error naming it; on the catalog path it feeds the selective retry with
-the message as the correction, and a message still blocked stays out of
-the translations and is listed in `tokenFailures`. A throwing validator
+the one inline-markup resend (Core quotes the masked answer, so URLs
+reach the model only if a finding's own message quotes them) and a
+segment still blocked fails the call with an error naming it; a segment
+resent for its markup is validated only after that resend, so a
+blocking finding on it fails the call. On the catalog path it feeds the
+selective retry (up to `maxRetries`, none by default) with the message
+as the correction, and a message still blocked stays out of the
+translations and is listed in `tokenFailures`. A throwing validator
 fails the call without a provider retry: a broken host check should
 not silently pass text, and retrying would pay for the same answers. A
-finding for an id the validator was not given is an error. No validator,
+finding for an id the validator was not given, or with another
+severity, is an error. No validator,
 no call: results have no `findings` field. Validators are not in the
 cache key.
 
