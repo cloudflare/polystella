@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { EMPTY_GLOSSARY, PermanentProviderError, translateBatch, type ProviderResponseInfo, type Translator } from "../../src/index.js";
+import {
+  EMPTY_GLOSSARY,
+  isOutputExhaustedError,
+  OutputExhaustedError,
+  PermanentProviderError,
+  translateBatch,
+  type ProviderResponseInfo,
+  type Translator,
+} from "../../src/index.js";
 import { createAnthropicTranslator } from "../../src/providers/anthropic.js";
 import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator, type WorkersAIInput } from "../../src/providers/workers-ai.js";
 import { byteStream, fakeFetch, jsonResponse, sseResponse } from "../fixtures/engine/fakes.js";
@@ -106,65 +114,84 @@ describe("supported reply shapes", () => {
   });
 });
 
-describe("Responses-style output items (not supported yet)", () => {
-  const replies = [
-    ["reasoning item first", RESPONSES_OUTPUT],
-    ["message item first", RESPONSES_OUTPUT_MESSAGE_FIRST],
-    ["cut off at the output limit", RESPONSES_OUTPUT_CUT_OFF],
-  ] as const;
+describe("Responses-style output items", () => {
+  const responsesInfo = {
+    finishReason: "completed",
+    reasoningCharacters: 14,
+    inputTokens: 120,
+    cachedInputTokens: 0,
+    outputTokens: 30,
+    reasoningTokens: 12,
+  };
 
-  it.each(replies)("Workers AI HTTP rejects the reply as an unexpected shape (%s) and reports no usage", async (_name, reply) => {
-    const { error, reported } = await callOnce(httpTranslator(() => jsonResponse(workersAIEnvelope(reply))));
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(PermanentProviderError);
-    expect(error).toHaveProperty(
-      "message",
-      expect.stringContaining(
-        `[polystella] unexpected Workers AI response shape (model="${MODEL}"): none of result.response, result.choices[0].message.content, or choices[0].message.content held a usable string or object. Raw response was:\n{"success":true`,
-      ),
-    );
-    expect(reported).toEqual([{}]);
+  it.each([
+    ["Workers AI HTTP", "reasoning item first", () => httpTranslator(() => jsonResponse(workersAIEnvelope(RESPONSES_OUTPUT)))],
+    ["Workers AI HTTP", "message item first", () => httpTranslator(() => jsonResponse(workersAIEnvelope(RESPONSES_OUTPUT_MESSAGE_FIRST)))],
+    ["Workers AI binding", "reasoning item first", () => bindingTranslator(() => RESPONSES_OUTPUT)],
+    ["Workers AI binding", "message item first", () => bindingTranslator(() => RESPONSES_OUTPUT_MESSAGE_FIRST)],
+  ])("%s returns the message item's text and reports usage (%s)", async (_transport, _order, create) => {
+    expect(await callOnce(create())).toEqual({ text: NOTICE_REPLY, reported: [responsesInfo] });
   });
 
-  it.each(replies)(
-    "Workers AI binding returns the whole reply as JSON text (%s), which the marker parser then rejects",
-    async (_name, reply) => {
-      const translator = bindingTranslator(() => reply);
-      expect(await callOnce(translator)).toEqual({ text: JSON.stringify(reply), reported: [{}] });
-      await expect(translateBatch({ ...batchOptions, translator })).rejects.toThrow(
-        '[polystella] no segment markers in the model response. Expected 1 markers of the form "@@<id>@@"',
-      );
-    },
-  );
+  it("parses the message item into the segment's translation", async () => {
+    const translations = await translateBatch({ ...batchOptions, translator: bindingTranslator(() => RESPONSES_OUTPUT) });
+    expect([...translations]).toEqual([[NOTICE_SEGMENT.id, NOTICE_TRANSLATION]]);
+  });
 });
 
 describe("replies cut off at the output token limit", () => {
+  const expectOutputExhausted = (error: unknown) => {
+    expect(error).toBeInstanceOf(OutputExhaustedError);
+    expect(isOutputExhaustedError(error)).toBe(true);
+    expect(error).not.toBeInstanceOf(PermanentProviderError);
+    expect(error).toMatchObject({ message: OUT_OF_TOKENS, modelId: MODEL, maxTokens: MAX_TOKENS, segmentId: undefined });
+  };
+
   it.each([
     ["Workers AI HTTP", () => httpTranslator(() => jsonResponse(workersAIEnvelope(CHAT_COMPLETION_CUT_OFF)))],
     ["Workers AI HTTP without an envelope", () => httpTranslator(() => jsonResponse(CHAT_COMPLETION_CUT_OFF))],
     ["Workers AI binding", () => bindingTranslator(() => CHAT_COMPLETION_CUT_OFF)],
-  ])("%s throws a plain Error after reporting finish_reason length", async (_name, create) => {
+  ])("%s throws OutputExhaustedError after reporting finish_reason length", async (_name, create) => {
     const { error, reported } = await callOnce(create());
-    expect(error).toBeInstanceOf(Error);
-    expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
-    expect(error).toHaveProperty("message", OUT_OF_TOKENS);
+    expectOutputExhausted(error);
     expect(reported).toEqual([{ finishReason: "length", inputTokens: 120, outputTokens: 64 }]);
   });
 
-  it("Anthropic throws the same plain Error after reporting stop_reason max_tokens", async () => {
+  it.each([
+    ["Workers AI HTTP", () => httpTranslator(() => jsonResponse(workersAIEnvelope(RESPONSES_OUTPUT_CUT_OFF)))],
+    ["Workers AI binding", () => bindingTranslator(() => RESPONSES_OUTPUT_CUT_OFF)],
+  ])("%s throws OutputExhaustedError after reporting a Responses-style max_output_tokens stop", async (_name, create) => {
+    const { error, reported } = await callOnce(create());
+    expectOutputExhausted(error);
+    expect(reported).toEqual([
+      {
+        finishReason: "max_output_tokens",
+        reasoningCharacters: 14,
+        inputTokens: 120,
+        cachedInputTokens: 0,
+        outputTokens: 64,
+        reasoningTokens: 12,
+      },
+    ]);
+  });
+
+  it("Anthropic throws OutputExhaustedError after reporting stop_reason max_tokens", async () => {
     const { error, reported } = await callOnce(anthropicTranslator(() => jsonResponse(ANTHROPIC_CUT_OFF)));
-    expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
-    expect(error).toHaveProperty("message", OUT_OF_TOKENS);
+    expectOutputExhausted(error);
     expect(reported).toEqual([{ finishReason: "max_tokens", inputTokens: 120, outputTokens: 8 }]);
   });
 
-  it("translateBatch retries the same request unchanged, then fails", async () => {
+  it("translateBatch never resends the cut-off request: one segment stops at once with an error naming it", async () => {
     const run = vi.fn(async (_model: string, _input: WorkersAIInput) => CHAT_COMPLETION_CUT_OFF);
     const translator = createWorkersAIBindingTranslator({ modelId: MODEL, maxTokens: MAX_TOKENS, run });
-    await expect(translateBatch({ ...batchOptions, translator, maxRetries: 2 })).rejects.toThrow(OUT_OF_TOKENS);
-    expect(run).toHaveBeenCalledTimes(3);
-    const [first, ...rest] = run.mock.calls.map(([, input]) => input);
-    for (const input of rest) expect(input).toEqual(first);
+    const error: unknown = await translateBatch({ ...batchOptions, translator, maxRetries: 2 }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(OutputExhaustedError);
+    expect(error).toMatchObject({
+      message: `[polystella] model ran out of output tokens on segment "notice" alone (model="${MODEL}", max_tokens=${MAX_TOKENS}). Raise the output token limit, shorten the text, or use a model without long reasoning.`,
+      segmentId: "notice",
+      cause: expect.any(OutputExhaustedError),
+    });
+    expect(run).toHaveBeenCalledOnce();
   });
 });
 
@@ -175,11 +202,12 @@ describe("streamed server-sent events (not supported yet)", () => {
     expect(reported).toEqual([]);
   });
 
-  it("Workers AI binding turns a returned stream into the text {}, which one-segment parsing accepts as the translation", async () => {
+  it("Workers AI binding rejects a returned stream with a clear error instead of accepting the text {}", async () => {
     const translator = bindingTranslator(() => byteStream(CHAT_COMPLETION_SSE_CHUNKS));
-    expect(await callOnce(translator)).toEqual({ text: "{}", reported: [{}] });
-    const translations = await translateBatch({ ...batchOptions, translator });
-    expect([...translations]).toEqual([[NOTICE_SEGMENT.id, "{}"]]);
+    const message = `[polystella] unexpected Workers AI binding response shape (model="${MODEL}"): got a ReadableStream, not a JSON reply. Streamed replies are not supported.`;
+    const { error } = await callOnce(translator);
+    expect(error).toHaveProperty("message", message);
+    await expect(translateBatch({ ...batchOptions, translator, maxRetries: 0 })).rejects.toThrow(message);
   });
 
   it("Anthropic fails to parse the event stream as JSON", async () => {
@@ -189,34 +217,38 @@ describe("streamed server-sent events (not supported yet)", () => {
 });
 
 describe("request shapes", () => {
-  it("Workers AI sends chat messages and max_tokens to every model, over HTTP and the binding", async () => {
+  const messages = [
+    { role: "system", content: "system" },
+    { role: "user", content: "user" },
+  ];
+
+  it.each([
+    ["an unknown model", MODEL, { messages, max_tokens: MAX_TOKENS }],
+    ["GLM", "@cf/zai-org/glm-5.3", { messages, max_tokens: MAX_TOKENS }],
+    ["Llama", "@cf/meta/llama-4-scout-17b-16e-instruct", { messages, max_tokens: MAX_TOKENS }],
+    ["DeepSeek", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", { reasoning_effort: "none", messages, max_completion_tokens: MAX_TOKENS }],
+    ["GPT OSS", "@cf/openai/gpt-oss-120b", { messages, max_tokens: MAX_TOKENS }],
+  ])("Workers AI sends %s the request its schema documents, over HTTP and the binding", async (_family, modelId, expected) => {
     const run = vi.fn(async (_model: string, _input: WorkersAIInput) => CHAT_COMPLETION);
-    await createWorkersAIBindingTranslator({ modelId: MODEL, maxTokens: MAX_TOKENS, params: { reasoning_effort: "none" }, run }).translate(
+    await createWorkersAIBindingTranslator({ modelId, maxTokens: MAX_TOKENS, run }).translate("system", "user");
+    const fetchImpl = fakeFetch(() => jsonResponse(workersAIEnvelope(CHAT_COMPLETION)));
+    await createWorkersAIHttpTranslator({ accountId: "acct", apiToken: "token", modelId, maxTokens: MAX_TOKENS, fetchImpl }).translate(
       "system",
       "user",
     );
-    const fetchImpl = fakeFetch(() => jsonResponse(workersAIEnvelope(CHAT_COMPLETION)));
-    await createWorkersAIHttpTranslator({
-      accountId: "acct",
-      apiToken: "token",
-      modelId: MODEL,
-      maxTokens: MAX_TOKENS,
-      fetchImpl,
-    }).translate("system", "user");
 
-    const messages = [
-      { role: "system", content: "system" },
-      { role: "user", content: "user" },
-    ];
-    expect(run.mock.calls[0]?.[1]).toEqual({ reasoning_effort: "none", messages, max_tokens: MAX_TOKENS });
-    expect(JSON.parse(String(fetchImpl.requests[0]?.init?.body))).toEqual({ messages, max_tokens: MAX_TOKENS });
+    expect(run.mock.calls[0]?.[1]).toEqual(expected);
+    expect(JSON.parse(String(fetchImpl.requests[0]?.init?.body))).toEqual(expected);
   });
 
-  it.each(["max_completion_tokens", "stream", "prompt"])("Workers AI rejects params that set %s", (key) => {
-    expect(() =>
-      createWorkersAIBindingTranslator({ modelId: MODEL, maxTokens: MAX_TOKENS, params: { [key]: true }, run: async () => "" }),
-    ).toThrow(`[polystella] Workers AI params cannot set "${key}"; PolyStella sets it`);
-  });
+  it.each(["max_completion_tokens", "stream", "prompt", "response_format", "guided_json"])(
+    "Workers AI rejects params that set %s",
+    (key) => {
+      expect(() =>
+        createWorkersAIBindingTranslator({ modelId: MODEL, maxTokens: MAX_TOKENS, params: { [key]: true }, run: async () => "" }),
+      ).toThrow(`[polystella] Workers AI params cannot set "${key}"; PolyStella sets it`);
+    },
+  );
 
   it("Anthropic sends one user message with the system prompt and max_tokens, without streaming", async () => {
     const fetchImpl = fakeFetch(() => jsonResponse(ANTHROPIC_MESSAGE));

@@ -39,6 +39,36 @@ export function isPermanentProviderError(error: unknown): error is PermanentProv
   return typeof error === "object" && error !== null && "_tag" in error && error._tag === "PermanentProviderError";
 }
 
+/**
+ * The model stopped at its output token limit, so its reply is incomplete. Translators throw it from the provider's
+ * own stop signal. Resending the same request can't help, so `translateBatch` sends smaller requests instead;
+ * `segmentId` is set when one segment ran out on its own.
+ */
+export class OutputExhaustedError extends Error {
+  readonly _tag = "OutputExhaustedError" as const;
+  readonly modelId: string;
+  readonly maxTokens: number | undefined;
+  readonly segmentId: string | undefined;
+
+  constructor(details: { modelId: string; maxTokens?: number | undefined; segmentId?: string | undefined }, options?: ErrorOptions) {
+    const request = `model="${details.modelId}"${details.maxTokens === undefined ? "" : `, max_tokens=${details.maxTokens}`}`;
+    super(
+      details.segmentId === undefined
+        ? `[polystella] model ran out of output tokens (${request}). Raise the output token limit, translate less text per request, or use a model without long reasoning.`
+        : `[polystella] model ran out of output tokens on segment "${details.segmentId}" alone (${request}). Raise the output token limit, shorten the text, or use a model without long reasoning.`,
+      options,
+    );
+    this.name = "OutputExhaustedError";
+    this.modelId = details.modelId;
+    this.maxTokens = details.maxTokens;
+    this.segmentId = details.segmentId;
+  }
+}
+
+export function isOutputExhaustedError(error: unknown): error is OutputExhaustedError {
+  return typeof error === "object" && error !== null && "_tag" in error && error._tag === "OutputExhaustedError";
+}
+
 /** One model for all locales or a default model with locale overrides. */
 export type ModelSpec = string | ({ default: string } & Record<string, string>);
 

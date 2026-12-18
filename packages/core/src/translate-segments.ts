@@ -4,7 +4,7 @@ import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type 
 import type { Logger } from "./logger.js";
 import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
-import { buildBatchPrompt, translateBatch, type TranslateBatchOptions } from "./translate-batch.js";
+import { buildBatchPrompt, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
@@ -30,11 +30,6 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
    * Blocking findings join the one inline-markup resend; a segment still blocked after it fails the call.
    */
   validator?: TranslationValidator | undefined;
-}
-
-interface PlannedRequest {
-  batch: Segment[];
-  instruction: string | undefined;
 }
 
 /** Translation map and number of provider batches used. */
@@ -100,23 +95,30 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     );
   };
   const translations = new Map<string, string>();
-  const runBatch = async ({ batch, instruction }: PlannedRequest, batchSignal: AbortSignal | undefined): Promise<void> => {
+  const runBatch = async (
+    batch: Segment[],
+    corrections: readonly TranslationCorrection[],
+    batchSignal: AbortSignal | undefined,
+  ): Promise<void> => {
     batchSignal?.throwIfAborted();
-    const batchResult = await translateBatch({
-      ...rest,
-      segments: batch,
-      promptInstruction: instruction,
-      ...(documentContext !== undefined ? { documentContext } : {}),
-      ...(batchSignal !== undefined ? { signal: batchSignal } : {}),
-    });
+    // A smaller request after output exhaustion gets the instructions its own segments need, and its prompt only shrinks.
+    const batchResult = await translateBatchPerRequest(
+      {
+        ...rest,
+        segments: batch,
+        ...(documentContext !== undefined ? { documentContext } : {}),
+        ...(batchSignal !== undefined ? { signal: batchSignal } : {}),
+      },
+      (segments) => instructionFor(segments, corrections),
+    );
     for (const [id, text] of batchResult) translations.set(id, text);
   };
   // Sized from the exact prompt each request sends, so a split half is measured with its own instructions.
-  const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): PlannedRequest[] => {
+  const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): Segment[][] => {
     const instruction = instructionFor(batch, corrections);
     const prompt = buildBatchPrompt({ ...rest, segments: batch, documentContext, promptInstruction: instruction });
     const tokens = estimatePromptTokens(prompt);
-    if (tokens <= maxPromptTokens) return [{ batch, instruction }];
+    if (tokens <= maxPromptTokens) return [batch];
     const [only] = batch;
     if (batch.length === 1 && only !== undefined) throw new PromptTooLargeError(only.id, tokens, maxPromptTokens);
     const middle = Math.ceil(batch.length / 2);
@@ -126,15 +128,15 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   const runBatches = async (packed: Segment[][], corrections: readonly TranslationCorrection[]): Promise<number> => {
     const toRun = packed.flatMap((batch) => fitPromptCeiling(batch, corrections));
     if (concurrency <= 1) {
-      for (const request of toRun) await runBatch(request, signal);
+      for (const batch of toRun) await runBatch(batch, corrections, signal);
       return toRun.length;
     }
     // The first failure cancels batches still in flight instead of paying for answers nobody reads.
     const failed = new AbortController();
     const batchSignal = signal === undefined ? failed.signal : AbortSignal.any([signal, failed.signal]);
-    await runWithConcurrency(toRun, concurrency, async (request) => {
+    await runWithConcurrency(toRun, concurrency, async (batch) => {
       try {
-        await runBatch(request, batchSignal);
+        await runBatch(batch, corrections, batchSignal);
       } catch (error) {
         if (!failed.signal.aborted) failed.abort(error);
         throw error;

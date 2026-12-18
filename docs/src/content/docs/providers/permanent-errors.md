@@ -38,7 +38,7 @@ PolyStella uses `p-retry` for the translator retry loop:
 
 ```ts
 import pRetry from "p-retry";
-import { isPermanentProviderError, parseResponse } from "@cloudflare/polystella-core";
+import { isOutputExhaustedError, isPermanentProviderError, parseResponse } from "@cloudflare/polystella-core";
 
 const translations = await pRetry(
   async () => {
@@ -47,10 +47,10 @@ const translations = await pRetry(
     return parseResponse(rawText, expectedIds);
   },
   {
-    retries: maxRetries,
+    retries: callsLeftInBudget - 1,
     factor: 2,
     randomize: true,
-    shouldRetry: ({ error }) => !isPermanentProviderError(error),
+    shouldRetry: ({ error }) => !isPermanentProviderError(error) && !isOutputExhaustedError(error),
   },
 );
 ```
@@ -58,6 +58,10 @@ const translations = await pRetry(
 If `translator.translate(...)` throws a `PermanentProviderError`,
 the retry loop short-circuits and propagates the error. The build
 fails fast.
+
+If it throws an `OutputExhaustedError`, the same request is not sent
+again: PolyStella sends smaller requests instead, from the same
+attempt budget (see [Output exhaustion](#output-exhaustion)).
 
 For any other error (network drop, 5xx, malformed model output that
 the parser rejects), the retry loop backs off and tries again. The
@@ -88,11 +92,39 @@ const translator: Translator = {
 ```
 
 The retry loop sees `PermanentProviderError` and stops. Anything
-else gets retried.
+else gets retried, except output exhaustion.
 
 Before the package split this class was a low-level named export from
 `@cloudflare/polystella`. Import it from core now; no compatibility shim
 is provided by the Astro package.
+
+## Output exhaustion
+
+`OutputExhaustedError` means the model stopped at its output token
+limit, so the reply is incomplete. It is neither permanent nor
+retried as is: PolyStella sends smaller requests instead (see
+[Batching](/providers/batching/#when-the-model-runs-out-of-output-tokens)).
+The built-in providers throw it from the provider's own stop field
+(Workers AI `finish_reason: "length"`, or
+a Responses-style `incomplete_details.reason: "max_output_tokens"`; Anthropic
+`stop_reason: "max_tokens"`), never from error text. A custom
+provider should do the same, and report usage through `onResponse`
+first:
+
+```ts
+import { OutputExhaustedError, isOutputExhaustedError, translateBatch } from "@cloudflare/polystella-core";
+
+// Inside `translate(...)`, after reporting usage through `onResponse`:
+if (data.stop_reason === "max_tokens") throw new OutputExhaustedError({ modelId: "example-model", maxTokens: 4096 });
+
+// Callers recognise it by type, not by message. `segmentId` names a segment that ran out on its own.
+try {
+  await translateBatch(batchOptions);
+} catch (error) {
+  if (isOutputExhaustedError(error)) console.warn(error.modelId, error.segmentId);
+  throw error;
+}
+```
 
 ## AbortSignal
 

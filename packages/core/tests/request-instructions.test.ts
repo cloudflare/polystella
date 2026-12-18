@@ -9,6 +9,7 @@ import {
   EMPTY_GLOSSARY,
   estimateInputTokens,
   estimatePromptTokens,
+  OutputExhaustedError,
   translateSegments,
   type Segment,
 } from "../src/index.js";
@@ -178,6 +179,41 @@ describe("message rules chosen per catalog attempt", () => {
     expect(translator.calls[0]?.systemPrompt).toContain("SEGMENT CONTEXT");
     expect(translator.calls[1]?.systemPrompt).not.toContain("SEGMENT CONTEXT");
     expect(translator.calls[1]?.systemPrompt).not.toContain("a note on what that segment means");
+  });
+});
+
+describe("instructions for smaller requests after output exhaustion", () => {
+  const exhausted = () => new OutputExhaustedError({ modelId: "test/scripted", maxTokens: 64 });
+
+  it("gives each half of a split batch only the placeholder rule its own segments need", async () => {
+    const translator = scriptedTranslator([exhausted(), prefixReply("PT:"), prefixReply("PT:")]);
+    const result = await translateSegments({ ...base, translator, segments: [MARKED, PLAIN], maxRetries: 2 });
+
+    expect([...result.translations.keys()]).toEqual(["a", "b"]);
+    const [whole, marked, plain] = translator.calls;
+    expect(promptSegments(marked?.userPrompt ?? "").map(({ id }) => id)).toEqual(["a"]);
+    expect(whole?.systemPrompt).toContain(INLINE_MARKUP_PROMPT_RULE);
+    expect(marked?.systemPrompt).toContain(INLINE_MARKUP_PROMPT_RULE);
+    expect(plain?.systemPrompt).not.toContain(INLINE_MARKUP_PROMPT_RULE);
+  });
+
+  it("gives each half of a split catalog batch only the message rules its own messages need", async () => {
+    const translator = scriptedTranslator([
+      exhausted(),
+      markerReply([["catalog:0", "{{n, plural, one {# Datei} other {# Dateien}}}"]]),
+      markerReply([["catalog:1", "Speichern"]]),
+    ]);
+    const entries = [
+      { key: "files", source: "{{n, plural, one {# file} other {# files}}}" },
+      { key: "save", source: "Save" },
+    ];
+    const result = await translateCatalogEntries({ ...base, targetLocale: "de", translator, entries, maxRetries: 2 });
+
+    expect(result.translations.get("save")).toBe("Speichern");
+    const [whole, branching, plain] = translator.calls;
+    expect(whole?.systemPrompt).toContain("[icu-messages]");
+    expect(branching?.systemPrompt).toContain("[icu-messages]");
+    for (const absent of ["[icu-messages]", "[placeholders]", "[apostrophes]"]) expect(plain?.systemPrompt).not.toContain(absent);
   });
 });
 

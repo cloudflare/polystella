@@ -1,3 +1,4 @@
+import { isOutputExhaustedError } from "@cloudflare/polystella-core";
 import { PluginRouteError, type LogAccess } from "emdash";
 
 export const SOURCE_CHANGED = "The source entry changed while it was being translated. Start the translation again.";
@@ -56,7 +57,7 @@ export function publicTranslationFailure(error: unknown): string {
   if (error.name === "AiError" && firstLine.startsWith("3046:")) return modelTimeoutMessage("Workers AI error 3046");
   if (error.name === "ProviderTimeoutError")
     return modelTimeoutMessage(firstLine.replace("[polystella] the model did not answer ", "no reply "));
-  if (!safeTranslationFailure(firstLine)) return "PolyStella translation failed";
+  if (!isOutputExhaustedError(error) && !safeTranslationFailure(firstLine)) return "PolyStella translation failed";
   return firstLine.length > 500 ? `${firstLine.slice(0, 500)}...` : firstLine;
 }
 
@@ -72,7 +73,6 @@ function safeTranslationFailure(message: string): boolean {
     /^\[polystella\] Workers AI request failed: \d{3}(?: [A-Za-z ]+)?$/.test(message) ||
     message.startsWith("[polystella] unexpected Workers AI response shape ") ||
     message.startsWith("[polystella] unexpected Workers AI binding response shape ") ||
-    message.startsWith("[polystella] model ran out of output tokens ") ||
     message.startsWith("[polystella] model changed inline markup in ") ||
     message.startsWith("[polystella] prompt for segment ") ||
     message.startsWith("[polystella] message validation failed for ") ||

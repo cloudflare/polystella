@@ -103,6 +103,34 @@ model: {
 
 The `default` key is consulted for any locale not in the map.
 
+## Model formats
+
+PolyStella sends the request fields each model's schema documents,
+chosen by model id, over HTTP and the binding alike:
+
+| Models                                              | Request                                                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| DeepSeek (`@cf/deepseek-ai/deepseek-v*`)            | `messages`, `max_completion_tokens`, and `reasoning_effort: "none"` unless `params` set an effort or turn thinking on |
+| Every other model, including GPT OSS, GLM and Llama | `messages` and `max_tokens`                                                                                           |
+
+DeepSeek thinks by default, which translation doesn't need, so
+PolyStella turns it off. Set `reasoning_effort`, or
+`enable_thinking: true`, in that model's `params` to choose otherwise.
+
+Replies are read by their shape, whatever the model: a chat completion
+(`choices[0].message.content`), a `{ response }` value, or
+Responses-style `output` items, where PolyStella reads the `message`
+item wherever it sits and skips reasoning items. Usage comes from
+either shape, and a Responses-style reply stopped at
+`max_output_tokens` counts as running out of output.
+
+PolyStella never sends `response_format` or `guided_json`: its prompt
+asks for marker lines, and a JSON schema would fight that. `params`
+can't set them, or any other field PolyStella sets (`messages`,
+`prompt`, `max_tokens`, `max_completion_tokens`, `stream`). Streamed
+replies aren't supported yet: a binding that returns a stream fails
+with a clear error.
+
 ## Endpoint override
 
 `endpoint` is an escape hatch for tests or proxy deployments. When it
