@@ -169,7 +169,7 @@ export function workersAIRequestParams(
   const sent = withThinkingInKwargs(params);
   const thinkingOn = property(property(sent, "chat_template_kwargs"), "enable_thinking") === true;
   if (modelId === undefined || !isDeepSeek(modelId) || property(sent, "reasoning_effort") !== undefined || thinkingOn) return sent;
-  return { reasoning_effort: "none", ...sent };
+  return { ...sent, reasoning_effort: "none" };
 }
 
 function withThinkingInKwargs(params: Readonly<Record<string, unknown>> | undefined): Readonly<Record<string, unknown>> | undefined {
@@ -299,7 +299,7 @@ function normalizeWorkersAIBindingResponse(data: unknown, modelId: string, maxTo
   if (data !== null && typeof data === "object" && !isJsonValue(data)) {
     // A stream or other object would serialize to "{}", which one-segment parsing would accept as a translation.
     throw new Error(
-      `[polystella] unexpected Workers AI binding response (model="${modelId}"): got a ${Object.prototype.toString.call(data).slice(8, -1)}, not a JSON reply. Streamed replies are not supported.`,
+      `[polystella] unexpected Workers AI binding response shape (model="${modelId}"): got a ${Object.prototype.toString.call(data).slice(8, -1)}, not a JSON reply. Streamed replies are not supported.`,
     );
   }
   throwIfOutOfTokens([data], modelId, maxTokens);

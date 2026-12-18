@@ -303,6 +303,8 @@ describe("Workers AI model formats", () => {
 
   it("shows DeepSeek's thinking default in the params it reports, and nothing extra for other models", () => {
     expect(workersAIRequestParams(undefined, DEEPSEEK)).toEqual({ reasoning_effort: "none" });
+    // An unset value in config, such as a missing env var, still gets the default.
+    expect(workersAIRequestParams({ reasoning_effort: undefined }, DEEPSEEK)).toEqual({ reasoning_effort: "none" });
     expect(workersAIRequestParams({ enable_thinking: true }, DEEPSEEK)).toEqual({ chat_template_kwargs: { enable_thinking: true } });
     expect(workersAIRequestParams({ reasoning_effort: "medium" }, GPT_OSS)).toEqual({ reasoning_effort: "medium" });
     expect(workersAIRequestParams(undefined)).toBeUndefined();
@@ -317,7 +319,7 @@ describe("Workers AI model formats", () => {
   ])("rejects %s from the binding with a clear error instead of treating it as text", async (_name, result, kind) => {
     const translator = createWorkersAIBindingTranslator({ modelId: GPT_OSS, maxTokens: MAX_TOKENS, run: async () => result() });
     await expect(translateBatch({ ...batch, segments: segments.slice(0, 1), translator, maxRetries: 0 })).rejects.toThrow(
-      `[polystella] unexpected Workers AI binding response (model="${GPT_OSS}"): got a ${kind}, not a JSON reply. Streamed replies are not supported.`,
+      `[polystella] unexpected Workers AI binding response shape (model="${GPT_OSS}"): got a ${kind}, not a JSON reply. Streamed replies are not supported.`,
     );
   });
 

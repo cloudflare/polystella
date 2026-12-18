@@ -204,7 +204,7 @@ describe("streamed server-sent events (not supported yet)", () => {
 
   it("Workers AI binding rejects a returned stream with a clear error instead of accepting the text {}", async () => {
     const translator = bindingTranslator(() => byteStream(CHAT_COMPLETION_SSE_CHUNKS));
-    const message = `[polystella] unexpected Workers AI binding response (model="${MODEL}"): got a ReadableStream, not a JSON reply. Streamed replies are not supported.`;
+    const message = `[polystella] unexpected Workers AI binding response shape (model="${MODEL}"): got a ReadableStream, not a JSON reply. Streamed replies are not supported.`;
     const { error } = await callOnce(translator);
     expect(error).toHaveProperty("message", message);
     await expect(translateBatch({ ...batchOptions, translator, maxRetries: 0 })).rejects.toThrow(message);
