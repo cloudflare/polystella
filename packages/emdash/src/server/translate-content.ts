@@ -298,11 +298,12 @@ export async function translateContentPart(
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
-  for (const [id, problems] of result.warnings ?? []) {
+  for (const [id, outcome] of result.outcomes ?? []) {
+    if (outcome.status !== "translated" || outcome.warnings === undefined) continue;
     notifyValidationIssue(
       options.onValidationIssue,
       [id],
-      `[polystella-emdash] translation kept with glossary warnings: ${problems.join("; ")}`,
+      `[polystella-emdash] translation kept with glossary warnings: ${outcome.warnings.join("; ")}`,
     );
   }
   return result;

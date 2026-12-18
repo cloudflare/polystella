@@ -836,9 +836,8 @@ carry a masked segment get the placeholder rule. Segments that fail
 are resent alone, with the problems listed (the catalog's corrections
 pattern), while their batch's budget has a call left. A segment still
 failing when it is spent throws `InlineMarkupError`, listing the failed
-segments in `corrections` and every other segment's checked
-translation in `translations`; with `partialResults` it becomes a
-failed outcome instead. Resends draw on the batch's one budget, so
+segments in `corrections`; with `partialResults` it becomes a failed
+outcome and the segments that passed are returned. Resends draw on the batch's one budget, so
 they are passes, not a second retry layer. The Markdown
 adapter sets `markup: "markdown"` on `.md` body segments; MDX keeps its
 own `<ph>` placeholders for inline JSX. EmDash sets `"html"` on every
@@ -868,14 +867,14 @@ rules; those warn. In `translateSegments`, rejections join the same
 corrective resends (problems merged per segment); a miss still there
 when the budget is spent throws `GlossaryMismatchError`, unless a
 markup failure throws `InlineMarkupError` first. Either one lists every
-segment still failing, of both kinds, in `corrections` and leaves them
-out of `translations`; `GlossaryMismatchError` extends
-`InlineMarkupError`, so one check keeps the passed segments. With
-`partialResults`, each one is a failed outcome instead.
-Warnings keep the translation, go to `logger.warn` and come back as
-`warnings` by segment id and on its outcome. `translateCatalogEntries` adds rejections to
-`TokenValidationIssue.problems`, so they use its correction retry and
-`tokenFailures`, and returns kept-key `warnings`. Checks run only on
+segment still failing, of both kinds, in `corrections`;
+`GlossaryMismatchError` extends `InlineMarkupError`, so one check
+catches both. With `partialResults`, each one is a failed outcome
+instead. Warnings keep the translation, go to `logger.warn` and come
+back as `warnings` on the segment's outcome. `translateCatalogEntries`
+adds rejections to `TokenValidationIssue.problems`, so they use its
+correction retry and `tokenFailures`, and puts kept keys' warnings on
+their outcomes. Checks run only on
 cache misses; a cached page is not rechecked.
 
 **Host validators.** `translateSegments` and the catalog fill take an
@@ -891,8 +890,8 @@ the source `Segment`s (on the catalog path `id` is the catalog key, not
 `catalog:N`), the translations, both locales and the `signal`; Core
 checks the signal again when it returns. Each `TranslationFinding` names
 an id, a `severity` and a `message`, plus an optional `rule`. `advisory`
-keeps the text and reaches the caller in the result's optional
-`findings` and on the segment's outcome. `blocking` fails that segment:
+keeps the text and reaches the caller as `findings` on the segment's
+outcome. `blocking` fails that segment:
 on the segment path it joins the corrective resends (Core quotes the
 masked answer, so URLs reach the model only if a finding's own message
 quotes them) and a segment still blocked when the budget is spent fails
@@ -906,7 +905,7 @@ fails the call without a provider retry: a broken host check should
 not silently pass text, and retrying would pay for the same answers. A
 finding for an id the validator was not given, or with another
 severity, is an error. No validator,
-no call: results have no `findings` field. Validators are not in the
+no call: outcomes carry no `findings`. Validators are not in the
 cache key.
 
 **Cache-key invariance (v1 trade-off).** `documentContext` and

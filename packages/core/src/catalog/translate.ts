@@ -383,11 +383,10 @@ export interface TranslateCatalogEntriesResult {
   translations: Map<string, string>;
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
-  /** Key → glossary problems in a translation that was kept (see `TranslateSegmentsResult.warnings`). Present only when there are some. */
-  warnings?: Map<string, string[]>;
-  /** Each message's findings from its last check; set when a `validator` was given. A message still blocked is also in `tokenFailures`. */
-  findings?: TranslationFinding[] | undefined;
-  /** Each message's outcome, by catalog key; a message with an empty source has none. */
+  /**
+   * Each message's outcome, by catalog key; a message with an empty source has none. A failed message is also in
+   * `tokenFailures`, unless its batch's provider call failed with `partialResults`.
+   */
   outcomes?: Map<string, TranslationOutcome> | undefined;
   /** Token usage per model id, summed over every provider call. */
   usage?: Map<string, TokenUsage> | undefined;
@@ -403,10 +402,6 @@ export interface TranslateUiStringsResult {
   filled: string[];
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
-  /** Filled key → glossary problems in its kept translation. Present only when there are some. */
-  warnings?: Map<string, string[]>;
-  /** See `TranslateCatalogEntriesResult.findings`. */
-  findings?: TranslationFinding[] | undefined;
   /** Each empty key's outcome; see `TranslateCatalogEntriesResult.outcomes`. */
   outcomes?: Map<string, TranslationOutcome> | undefined;
   /** See `TranslateCatalogEntriesResult.usage`. */
@@ -426,8 +421,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
   const batchFailures = new Map<string, string[]>();
   const finish = (batchCount: number): TranslateCatalogEntriesResult => {
     const outcomes = catalogOutcomes(opts, { translations, tokenFailures, findings, warnings, batchFailures, keysById, ledger });
-    const result = { translations, tokenFailures, batchCount, outcomes, usage: ledger.usage, ...(warnings.size > 0 ? { warnings } : {}) };
-    return opts.validator === undefined ? result : { ...result, findings };
+    return { translations, tokenFailures, batchCount, outcomes, usage: ledger.usage };
   };
   const entries = opts.entries.filter(({ key, source }) => {
     if (source.length === 0) return false;
@@ -513,10 +507,7 @@ function catalogOutcomes(
 export async function translateUiStringsForLocale(opts: TranslateUiStringsOptions): Promise<TranslateUiStringsResult> {
   const emptyKeys = selectEmptyKeys(opts.sourceDict, opts.localeDict);
   const dict = { ...opts.localeDict };
-  if (emptyKeys.length === 0) {
-    const empty = { dict, filled: [], tokenFailures: [], batchCount: 0, outcomes: new Map(), usage: new Map() };
-    return opts.validator === undefined ? empty : { ...empty, findings: [] };
-  }
+  if (emptyKeys.length === 0) return { dict, filled: [], tokenFailures: [], batchCount: 0, outcomes: new Map(), usage: new Map() };
 
   const result = await translateCatalogEntries({ ...opts, entries: emptyKeys });
   const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
@@ -534,8 +525,6 @@ export async function translateUiStringsForLocale(opts: TranslateUiStringsOption
     filled: filled.sort(),
     tokenFailures: result.tokenFailures,
     batchCount: result.batchCount,
-    ...(result.warnings === undefined ? {} : { warnings: result.warnings }),
-    ...(result.findings === undefined ? {} : { findings: result.findings }),
     ...(result.outcomes === undefined ? {} : { outcomes: result.outcomes }),
     ...(result.usage === undefined ? {} : { usage: result.usage }),
   };

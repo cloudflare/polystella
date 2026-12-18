@@ -457,8 +457,9 @@ export function createPluginRoutes(
             logger: ctx.log,
             signal: ctx.request.signal,
           });
-          for (const [id, problems] of result.warnings ?? []) {
-            debug?.markValidationIssue(`[polystella-emdash] translation kept with glossary warnings: ${problems.join("; ")}`, [id]);
+          for (const [id, outcome] of result.outcomes ?? []) {
+            if (outcome.status !== "translated" || outcome.warnings === undefined) continue;
+            debug?.markValidationIssue(`[polystella-emdash] translation kept with glossary warnings: ${outcome.warnings.join("; ")}`, [id]);
           }
           const translation = result.translations.get(segment.id);
           if (translation === undefined) {

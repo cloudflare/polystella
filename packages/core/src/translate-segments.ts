@@ -48,13 +48,9 @@ export interface TranslateSegmentsResult {
   translations: Map<string, string>;
   batchCount: number;
   /**
-   * Segment id → glossary problems in a translation that was kept: entries with `warnOnly` (or whose miss can't be
-   * judged for sure) that the translation lacks. Present only when there are some; each is also sent to `logger.warn`.
+   * Each segment's outcome, by segment id. A kept translation's glossary warnings (entries with `warnOnly`, or whose
+   * miss can't be judged for sure) are also sent to `logger.warn`.
    */
-  warnings?: Map<string, string[]>;
-  /** Advisory findings on the returned translations; set when a `validator` was given. */
-  findings?: TranslationFinding[] | undefined;
-  /** Each segment's outcome, by segment id. */
   outcomes?: Map<string, TranslationOutcome> | undefined;
   /** Token usage per model id, summed over every provider call. */
   usage?: Map<string, TokenUsage> | undefined;
@@ -91,10 +87,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   } = options;
   const ledger = createAttemptLedger();
   const observeAttempt = ledger.observe(onBatchAttempt);
-  const withFindings = (result: TranslateSegmentsResult, findings: TranslationFinding[]): TranslateSegmentsResult =>
-    validator === undefined ? result : { ...result, findings };
-  const empty = (): TranslateSegmentsResult =>
-    withFindings({ translations: new Map(), batchCount: 0, outcomes: new Map(), usage: ledger.usage }, []);
+  const empty = (): TranslateSegmentsResult => ({ translations: new Map(), batchCount: 0, outcomes: new Map(), usage: ledger.usage });
 
   signal?.throwIfAborted();
   assertUniqueSegmentIds(segments.map((segment) => segment.id));
@@ -227,7 +220,6 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   const glossaryProblems = new Map<string, GlossaryProblems>();
   const problems = new Map<string, SegmentProblem[]>();
   const findingsById = new Map<string, TranslationFinding[]>();
-  let findings: TranslationFinding[] = [];
   let requests = batches
     .flatMap((batch) => fitPromptCeiling(batch, []))
     .map((batch): PlannedRequest => ({ batch, budget: createAttemptBudget(rest.maxRetries) }));
@@ -256,7 +248,6 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       segments.filter(({ id }) => answeredIds.has(id) && !coreFailed.has(id)),
       answers,
     );
-    findings = [...findings.filter(({ id }) => !answeredIds.has(id)), ...checked.findings];
     for (const id of answeredIds) findingsById.delete(id);
     for (const finding of checked.findings) findingsById.set(finding.id, [...(findingsById.get(finding.id) ?? []), finding]);
     const add = (kind: SegmentProblem["kind"], list: TranslationCorrection[]) => {
@@ -291,8 +282,8 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       sent.flatMap(({ id }) => (problems.get(id) ?? []).filter(({ kind }) => kinds.includes(kind)).map(({ correction }) => correction));
     // Every segment still failing is listed, so a caller keeping the rest never leaves one out unreported.
     const stillFailed = mergeCorrections(ofKind("markup"), ofKind("glossary"));
-    if (ofKind("markup").length > 0) throw new InlineMarkupError(stillFailed, kept);
-    if (stillFailed.length > 0) throw new GlossaryMismatchError(stillFailed, kept);
+    if (ofKind("markup").length > 0) throw new InlineMarkupError(stillFailed);
+    if (stillFailed.length > 0) throw new GlossaryMismatchError(stillFailed);
     const blocked = ofKind("blocked");
     const [first] = blocked;
     throw new Error(
@@ -300,10 +291,8 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     );
   }
 
-  const warnings = new Map(
-    [...glossaryProblems].filter(([id, { warn }]) => warn.length > 0 && isAccepted(id)).map(([id, { warn }]) => [id, warn]),
-  );
-  for (const [id, found] of warnings) {
+  for (const [id, { warn: found }] of glossaryProblems) {
+    if (found.length === 0 || !isAccepted(id)) continue;
     logger?.warn(
       `[polystella] ${sourcePath ?? "translation"} → ${rest.targetLocale}: segment "${id}" kept with glossary warnings: ${found.join("; ")}`,
     );
@@ -330,10 +319,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     const modelId = ledger.lastModel.get(id);
     outcomes.set(id, { status: "failed", reasons, ...(modelId === undefined ? {} : { modelId }), ...details });
   }
-  return withFindings(
-    { translations: kept, batchCount, outcomes, usage: ledger.usage, ...(warnings.size > 0 ? { warnings } : {}) },
-    findings,
-  );
+  return { translations: kept, batchCount, outcomes, usage: ledger.usage };
 }
 
 /** One segment's prompt is over `maxPromptTokens` on its own, so splitting can't help. */
@@ -350,16 +336,12 @@ export class PromptTooLargeError extends Error {
   }
 }
 
-/** A translation lost, duplicated or reordered the placeholders standing for its inline markup, twice. */
+/**
+ * A translation still lost, duplicated or reordered the placeholders standing for its inline markup when its batch had
+ * no calls left. Pass `partialResults` to get the segments that passed, and each failure as an outcome, instead.
+ */
 export class InlineMarkupError extends Error {
-  constructor(
-    readonly corrections: readonly TranslationCorrection[],
-    /**
-     * Every other segment's checked translation, so a caller can keep them and leave the failed segments as they were.
-     * Temporary: a later release replaces it with per-message results on the normal result, so don't build long-term code on it.
-     */
-    readonly translations: ReadonlyMap<string, string> = new Map(),
-  ) {
+  constructor(readonly corrections: readonly TranslationCorrection[]) {
     const [first] = corrections;
     super(
       `[polystella] model changed inline markup in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`,
@@ -369,12 +351,12 @@ export class InlineMarkupError extends Error {
 }
 
 /**
- * A translation still missed glossary entries whose `warnOnly` is off after being sent back once.
- * It extends `InlineMarkupError` so a caller keeping the passed segments handles both failures with one check.
+ * A translation still missed glossary entries whose `warnOnly` is off when its batch had no calls left.
+ * It extends `InlineMarkupError` so one check handles both failures.
  */
 class GlossaryMismatchError extends InlineMarkupError {
-  constructor(corrections: readonly TranslationCorrection[], translations: ReadonlyMap<string, string>) {
-    super(corrections, translations);
+  constructor(corrections: readonly TranslationCorrection[]) {
+    super(corrections);
     const [first] = corrections;
     this.message = `[polystella] translation missed glossary entries in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`;
     this.name = "GlossaryMismatchError";

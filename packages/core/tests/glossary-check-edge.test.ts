@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { translateCatalogEntries, translateUiStringsForLocale } from "../src/catalog/translate.js";
 import { checkGlossaryOutput, type GlossaryCheckOptions, type GlossaryProblems } from "../src/glossary-check.js";
 import { EMPTY_GLOSSARY, translateSegments, type Glossary, type Translator } from "../src/index.js";
+import { keptWarnings } from "./fixtures/outcomes.js";
 
 // Edge cases for the output check that glossary-check.test.ts and glossary-output-cases.ts don't cover.
 
@@ -337,12 +338,11 @@ describe("translateSegments resend with markup and glossary problems in differen
 });
 
 describe("translateSegments result shape", () => {
-  it("has no warnings field and keeps batchCount for an empty glossary or no matching entry", async () => {
+  it("has no warnings and keeps batchCount for an empty glossary or no matching entry", async () => {
     for (const glossary of [EMPTY_GLOSSARY, edge]) {
       const model = replies("@@a@@\nBonjour");
       const result = await translateSegments({ ...base, glossary, translator: model, segments: [{ id: "a", text: "Hello" }] });
-      expect(result.warnings).toBeUndefined();
-      expect("warnings" in result).toBe(false);
+      expect(keptWarnings(result)).toEqual(new Map());
       expect(result.batchCount).toBe(1);
       expect(model.prompts).toHaveLength(1);
     }
@@ -356,7 +356,7 @@ describe("translateSegments result shape", () => {
       translator: replies("@@a@@\nBonjour"),
       segments: [{ id: "a", text: "Hello" }],
     });
-    expect("warnings" in result).toBe(false);
+    expect(keptWarnings(result)).toEqual(new Map());
     expect(result.batchCount).toBe(1);
   });
 
@@ -376,7 +376,7 @@ describe("translateSegments result shape", () => {
     });
     expect(result.translations.get("a")).toBe("la bordure");
     expect(result.translations.get("b")).toBe("le stockage");
-    expect(result.warnings).toEqual(new Map([["b", ['"cache" must be translated as "cache"']]]));
+    expect(keptWarnings(result)).toEqual(new Map([["b", ['"cache" must be translated as "cache"']]]));
     expect(result.batchCount).toBe(2);
     expect(model.prompts[1]).toContain("@@a@@");
     expect(model.prompts[1]).not.toContain("@@b@@");
@@ -397,7 +397,7 @@ describe("translateSegments result shape", () => {
       translator: model,
       segments: [{ id: "a", text: "the edge, the cache, the node" }],
     });
-    expect(result.warnings).toEqual(new Map([["a", ['"node" must be translated as "nœud"']]]));
+    expect(keptWarnings(result)).toEqual(new Map([["a", ['"node" must be translated as "nœud"']]]));
   });
 
   it("lets the inline-markup error win when both problems survive the resend", async () => {
@@ -432,7 +432,7 @@ describe("translateSegments result shape", () => {
       segments: [{ id: "a", text: "the <b>edge</b>", markup: "html" }],
     });
     expect(result.batchCount).toBe(1);
-    expect(result.warnings?.get("a")).toEqual(['"edge" must be translated as "bordure"']);
+    expect(keptWarnings(result).get("a")).toEqual(['"edge" must be translated as "bordure"']);
   });
 });
 
@@ -491,7 +491,7 @@ describe("catalog glossary output check", () => {
         ["b", "la bordure"],
       ]),
     );
-    expect(result.warnings).toEqual(new Map([["a", ['"cache" must be translated as "cache"']]]));
+    expect(keptWarnings(result)).toEqual(new Map([["a", ['"cache" must be translated as "cache"']]]));
     expect(model.prompts[1]).not.toContain("the cache");
     expect(model.systems[1]).not.toContain("le stockage");
   });
@@ -506,14 +506,14 @@ describe("catalog glossary output check", () => {
       entries: [{ key: "a", source: "the edge of the cache" }],
     });
     expect(result.translations.has("a")).toBe(false);
-    expect("warnings" in result).toBe(false);
+    expect(keptWarnings(result)).toEqual(new Map());
   });
 
-  it("has no warnings field and the same batchCount for an empty glossary or no matching entry", async () => {
+  it("has no warnings and the same batchCount for an empty glossary or no matching entry", async () => {
     const entries = [{ key: "a", source: "Hello" }];
     for (const g of [EMPTY_GLOSSARY, glossary]) {
       const entriesResult = await translateCatalogEntries({ ...base, glossary: g, translator: replies("@@catalog:0@@\nBonjour"), entries });
-      expect("warnings" in entriesResult).toBe(false);
+      expect(keptWarnings(entriesResult)).toEqual(new Map());
       expect(entriesResult.batchCount).toBe(1);
       const uiResult = await translateUiStringsForLocale({
         ...base,
@@ -522,7 +522,7 @@ describe("catalog glossary output check", () => {
         sourceDict: { a: "Hello" },
         localeDict: { a: "" },
       });
-      expect("warnings" in uiResult).toBe(false);
+      expect(keptWarnings(uiResult)).toEqual(new Map());
       expect(uiResult.batchCount).toBe(1);
     }
   });

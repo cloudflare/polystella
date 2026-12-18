@@ -113,10 +113,6 @@ outcome with the finding's message as its reason. With `partialResults`, a batch
 provider call still fails after its retries fails only its own fields;
 cancellation and permanent provider errors still throw.
 
-`InlineMarkupError.translations` is temporary: a later release replaces
-it with per-message results on the normal result, so don't build
-long-term code on it.
-
 A catalog behaves differently: a message that fails its placeholder
 checks is left out of the result and reported in `tokenFailures`.
 

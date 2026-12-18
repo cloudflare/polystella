@@ -11,6 +11,7 @@ import {
 } from "../src/index.js";
 import { runTranslationValidator } from "../src/validator.js";
 import { markerReply, promptSegments, scriptedTranslator } from "./fixtures/engine/fakes.js";
+import { keptWarnings, outcomeFindings } from "./fixtures/outcomes.js";
 
 const base = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-PT" };
 
@@ -57,8 +58,8 @@ describe("translateSegments with a validator", () => {
         ["button", "Compre já agora mesmo"],
       ]),
       batchCount: 1,
-      findings: [finding],
     });
+    expect(outcomeFindings(result)).toEqual([finding]);
     expect(validator.inputs).toHaveLength(1);
     expect(checkedIds(validator.inputs[0])).toEqual([
       ["title", "Spring catalogue", "Catálogo de primavera"],
@@ -75,7 +76,7 @@ describe("translateSegments with a validator", () => {
     const result = await translateSegments({ ...base, maxRetries: 1, translator, segments, validator });
 
     expect(result.translations.get("button")).toBe("Comprar");
-    expect(result.findings).toEqual([]);
+    expect(outcomeFindings(result)).toEqual([]);
     expect(promptSegments(translator.calls[1]?.userPrompt ?? "").map(({ id }) => id)).toEqual(["button"]);
     expect(translator.calls[1]?.systemPrompt).toContain(
       "- Segment button\n  Previous answer: Compre já agora mesmo\n  Problem: longer than 12 characters",
@@ -147,8 +148,8 @@ describe("translateSegments with a validator", () => {
     const withEmpty = await translateSegments({ ...base, maxRetries: 1, translator: checked, segments, validator: () => [] });
 
     expect(without).toMatchObject({ translations: withEmpty.translations, batchCount: 1 });
-    expect("findings" in without).toBe(false);
-    expect(withEmpty.findings).toEqual([]);
+    expect(outcomeFindings(without)).toEqual([]);
+    expect(outcomeFindings(withEmpty)).toEqual([]);
     expect(checked.calls).toEqual(plain.calls);
   });
 
@@ -264,8 +265,8 @@ describe("catalog translation with a validator", () => {
       ]),
       tokenFailures: [],
       batchCount: 1,
-      findings: [finding],
     });
+    expect(outcomeFindings(result)).toEqual([finding]);
     expect(checkedIds(validator.inputs[0])).toEqual([
       ["shop.title", "Spring catalogue", "Catálogo de primavera"],
       ["shop.buy", "Buy now", "Compre já agora mesmo"],
@@ -280,7 +281,7 @@ describe("catalog translation with a validator", () => {
 
     expect(result.translations.get("shop.buy")).toBe("Comprar");
     expect(result.tokenFailures).toEqual([]);
-    expect(result.findings).toEqual([]);
+    expect(outcomeFindings(result)).toEqual([]);
     expect(promptSegments(translator.calls[1]?.userPrompt ?? "").map(({ id }) => id)).toEqual(["catalog:1"]);
     expect(translator.calls[1]?.systemPrompt).toContain("Previous answer: Compre já agora mesmo\n  Problem: longer than 12 characters");
     expect(checkedIds(validator.inputs[1])).toEqual([["shop.buy", "Buy now", "Comprar"]]);
@@ -300,7 +301,7 @@ describe("catalog translation with a validator", () => {
 
     expect(result.dict).toEqual({ "shop.title": "Catálogo de primavera", "shop.greeting": "Olá {{name}}" });
     expect(result.tokenFailures).toEqual([{ key: "shop.buy", missing: [], spurious: [], problems: ["longer than 12 characters"] }]);
-    expect(result.findings).toEqual([blocked]);
+    expect(outcomeFindings(result)).toEqual([blocked]);
 
     // With the default `maxRetries: 0` a blocked message is not retried.
     const once = scriptedTranslator([reply]);
@@ -355,7 +356,7 @@ describe("catalog translation with a validator", () => {
       validator,
     });
     expect(result.tokenFailures.map(({ key }) => key)).toEqual(["shop.buy"]);
-    expect(result.warnings).toBeUndefined();
+    expect(keptWarnings(result)).toEqual(new Map());
   });
 
   it("changes nothing without a validator, or with one that finds nothing", async () => {
@@ -365,8 +366,8 @@ describe("catalog translation with a validator", () => {
     const withEmpty = await translateCatalogEntries({ ...base, translator: checked, entries, validator: () => [] });
 
     expect(without).toMatchObject({ translations: withEmpty.translations, tokenFailures: [], batchCount: 1 });
-    expect("findings" in without).toBe(false);
-    expect(withEmpty.findings).toEqual([]);
+    expect(outcomeFindings(without)).toEqual([]);
+    expect(outcomeFindings(withEmpty)).toEqual([]);
     expect(checked.calls).toEqual(plain.calls);
   });
 
@@ -435,7 +436,7 @@ describe("translateSegments with a validator: more paths", () => {
     expect(translator.calls).toHaveLength(3);
     expect(validator.inputs).toHaveLength(1);
     expect(checkedIds(validator.inputs[0])?.map(([id]) => id)).toEqual(["title", "button", "note"]);
-    expect(result.findings).toEqual([finding]);
+    expect(outcomeFindings(result)).toEqual([finding]);
   });
 
   it("resends a markup failure and a blocked segment together, and the recheck sees both", async () => {
@@ -509,7 +510,7 @@ describe("translateSegments with a validator: more paths", () => {
     const prompt = translator.calls[1]?.systemPrompt ?? "";
     expect(prompt).toContain("Problem: too long; banned word");
     expect(prompt).not.toContain("consider a verb");
-    expect(result.findings).toEqual([
+    expect(outcomeFindings(result)).toEqual([
       { id: "title", severity: "advisory", message: "ok but dull" },
       { id: "button", severity: "advisory", message: "short now" },
     ]);
@@ -524,13 +525,13 @@ describe("translateSegments with a validator: more paths", () => {
       segments,
       validator: () => [finding],
     });
-    expect(result.findings).toEqual([finding]);
+    expect(outcomeFindings(result)).toEqual([finding]);
   });
 
   it("returns an empty findings list for no segments, without calling the validator", async () => {
     const validator = vi.fn<TranslationValidator>(() => []);
     const result = await translateSegments({ ...base, maxRetries: 1, translator: scriptedTranslator([]), segments: [], validator });
-    expect(result).toEqual({ translations: new Map(), batchCount: 0, findings: [], outcomes: new Map(), usage: new Map() });
+    expect(result).toEqual({ translations: new Map(), batchCount: 0, outcomes: new Map(), usage: new Map() });
     expect(validator).not.toHaveBeenCalled();
   });
 });
@@ -563,7 +564,7 @@ describe("catalog translation with a validator: more paths", () => {
       ["shop.buy"],
       ["shop.greeting"],
     ]);
-    expect(result.findings?.map(({ id }) => id)).toEqual(["shop.title", "shop.buy", "shop.greeting"]);
+    expect(outcomeFindings(result).map(({ id }) => id)).toEqual(["shop.title", "shop.buy", "shop.greeting"]);
   });
 
   it("drops a blocked message's findings when its retry then fails a message check", async () => {
@@ -575,7 +576,7 @@ describe("catalog translation with a validator: more paths", () => {
     expect(validator.inputs).toHaveLength(1);
     expect(result.tokenFailures).toMatchObject([{ key: "shop.greeting", missing: ["name"] }]);
     expect(result.translations.has("shop.greeting")).toBe(false);
-    expect(result.findings).toEqual([advisory]);
+    expect(outcomeFindings(result)).toEqual([advisory]);
   });
 
   it("joins several blocking messages for one key in the correction", async () => {
@@ -592,14 +593,14 @@ describe("catalog translation with a validator: more paths", () => {
 
     expect(translator.calls[1]?.systemPrompt).toContain("Problem: too long; banned word");
     expect(translator.calls[1]?.systemPrompt).not.toContain("consider a verb");
-    expect(result.findings).toEqual([]);
+    expect(outcomeFindings(result)).toEqual([]);
     expect(result.translations.get("shop.buy")).toBe("Comprar");
   });
 
   it("accepts a plain-array validator, and returns empty findings when every message is already filled", async () => {
     const finding: TranslationFinding = { id: "shop.title", severity: "advisory", message: "x" };
     const result = await translateCatalogEntries({ ...base, translator: scriptedTranslator([reply]), entries, validator: () => [finding] });
-    expect(result.findings).toEqual([finding]);
+    expect(outcomeFindings(result)).toEqual([finding]);
 
     const filled = await translateUiStringsForLocale({
       ...base,
@@ -613,7 +614,6 @@ describe("catalog translation with a validator: more paths", () => {
       filled: [],
       tokenFailures: [],
       batchCount: 0,
-      findings: [],
       outcomes: new Map(),
       usage: new Map(),
     });
@@ -634,6 +634,6 @@ describe("catalog translation with a validator: more paths", () => {
     const cleaned = "{count, plural, one {# artigo} other {# artigos}}";
     expect(checkedIds(validator.inputs[0])).toEqual([["cart.count", source, cleaned]]);
     expect(result.translations.get("cart.count")).toBe(cleaned);
-    expect(result.findings).toHaveLength(1);
+    expect(outcomeFindings(result)).toHaveLength(1);
   });
 });

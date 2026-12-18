@@ -306,20 +306,17 @@ describe("partial failure", () => {
     // The host knows these fields hold HTML, so their tags are checked after the one resend.
     const source = JSON.stringify(BASKET_MESSAGES);
     const { parsed, segments } = select(source, ["basket.*"]);
+    const options = { ...base, maxRetries: 1, segments: segments.map((s): Segment => ({ ...s, markup: "html" })) };
     const jsonTranslator = answering(reply);
-    const error = await translateSegments({
-      ...base,
-      maxRetries: 1,
-      translator: jsonTranslator,
-      segments: segments.map((s) => ({ ...s, markup: "html" })),
-    }).then(
+    const error = await translateSegments({ ...options, translator: jsonTranslator }).then(
       () => undefined,
       (rejection: unknown) => rejection,
     );
     if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
     expect(error.corrections.map(({ id }) => id)).toEqual(["basket.greeting"]);
     expect(jsonTranslator.calls).toHaveLength(2);
-    const delivered = JSON.parse(jsonAdapter.applyTranslations(parsed, source, error.translations));
+    const { translations } = await translateSegments({ ...options, translator: answering(reply), partialResults: true });
+    const delivered = JSON.parse(jsonAdapter.applyTranslations(parsed, source, translations));
     expect(delivered).toEqual({ ...BASKET_MESSAGES, basket: { title: "PT:Your basket", greeting: "Hello <b>{{name}}</b>" } });
   });
 
@@ -331,8 +328,9 @@ describe("partial failure", () => {
     };
     const source = JSON.stringify(record);
     const { parsed, segments } = select(source, ["**"]);
-    const translator = answering(replyBreaking((text) => text.startsWith("Ships"), "Envia hoje."));
-    const error = await translateSegments({ ...base, translator, segments: segments.map((s) => ({ ...s, markup: "html" })) }).then(
+    const options = { ...base, segments: segments.map((s): Segment => ({ ...s, markup: "html" })) };
+    const breaking = () => answering(replyBreaking((text) => text.startsWith("Ships"), "Envia hoje."));
+    const error = await translateSegments({ ...options, translator: breaking() }).then(
       () => undefined,
       (rejection: unknown) => rejection,
     );
@@ -342,8 +340,10 @@ describe("partial failure", () => {
     expect(error.corrections).toHaveLength(1);
     expect(failure?.id).toBe('["shipping.note"]');
     expect(readAtPath(parsed, parsePath(failure?.id ?? "").segments as PathSegment[])).toBe(record["shipping.note"]);
-    expect([...error.translations.keys()]).toEqual(["shipping.note", "sections[0].blurb"]);
-    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, error.translations))).toEqual({
+    const { translations, outcomes } = await translateSegments({ ...options, translator: breaking(), partialResults: true });
+    expect(outcomes?.get('["shipping.note"]')).toMatchObject({ status: "failed" });
+    expect([...translations.keys()]).toEqual(["shipping.note", "sections[0].blurb"]);
+    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, translations))).toEqual({
       ...record,
       shipping: { note: "PT:Free <i>delivery</i>." },
       sections: [{ blurb: "PT:Short <em>verses</em>." }],
@@ -359,7 +359,8 @@ describe("partial failure with a strict glossary", () => {
     const source = JSON.stringify(record);
     const { parsed, segments } = select(source, ["**"]);
     const translator = answering(prefixReply("PT:"));
-    const error = await translateSegments({ ...base, maxRetries: 1, glossary, translator, segments }).then(
+    const options = { ...base, maxRetries: 1, glossary, segments };
+    const error = await translateSegments({ ...options, translator }).then(
       () => undefined,
       (rejection: unknown) => rejection,
     );
@@ -368,21 +369,27 @@ describe("partial failure with a strict glossary", () => {
     expect(error.name).toBe("GlossaryMismatchError");
     expect(translator.calls).toHaveLength(2);
     expect(error.corrections.map(({ id }) => id)).toEqual(['["shipping.note"]']);
-    expect(Object.fromEntries(error.translations)).toEqual({ blurb: "PT:Warm light" });
-    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, error.translations))).toEqual({ ...record, blurb: "PT:Warm light" });
+    const { translations, outcomes } = await translateSegments({
+      ...options,
+      translator: answering(prefixReply("PT:")),
+      partialResults: true,
+    });
+    expect(outcomes?.get('["shipping.note"]')).toMatchObject({ status: "failed", reasons: ['"edge" must be translated as "borda"'] });
+    expect(Object.fromEntries(translations)).toEqual({ blurb: "PT:Warm light" });
+    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, translations))).toEqual({ ...record, blurb: "PT:Warm light" });
   });
 
   it("names every field still failing when markup and glossary fail on different fields", async () => {
     const record = { title: "The edge", note: "Ships <b>today</b>.", blurb: "Warm light" };
     const source = JSON.stringify(record);
     const { parsed, segments } = select(source, ["**"]);
-    const translator = answering(replyBreaking((text) => text.startsWith("Ships"), "Envia hoje."));
-    const error = await translateSegments({
+    const breaking = () => answering(replyBreaking((text) => text.startsWith("Ships"), "Envia hoje."));
+    const options = {
       ...base,
       glossary,
-      translator,
-      segments: segments.map((segment) => (segment.id === "note" ? { ...segment, markup: "html" as const } : segment)),
-    }).then(
+      segments: segments.map((segment): Segment => (segment.id === "note" ? { ...segment, markup: "html" } : segment)),
+    };
+    const error = await translateSegments({ ...options, translator: breaking() }).then(
       () => undefined,
       (rejection: unknown) => rejection,
     );
@@ -390,39 +397,39 @@ describe("partial failure with a strict glossary", () => {
 
     expect(error.name).toBe("InlineMarkupError");
     expect(error.corrections.map(({ id }) => id)).toEqual(["note", "title"]);
-    expect(Object.fromEntries(error.translations)).toEqual({ blurb: "PT:Warm light" });
-    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, error.translations))).toEqual({ ...record, blurb: "PT:Warm light" });
+    const { translations, outcomes } = await translateSegments({ ...options, translator: breaking(), partialResults: true });
+    expect([...(outcomes ?? [])].filter(([, { status }]) => status === "failed").map(([id]) => id)).toEqual(["title", "note"]);
+    expect(Object.fromEntries(translations)).toEqual({ blurb: "PT:Warm light" });
+    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, translations))).toEqual({ ...record, blurb: "PT:Warm light" });
   });
 });
 
 describe("partial failure with a host validator", () => {
-  it("hands back only fields a validator has accepted, never a resent one it hasn't rechecked", async () => {
+  it("hands back only fields that passed every check, a field the validator blocked failed with its finding", async () => {
     const record = { title: "Reading lamp", blurb: "Warm light", note: "Ships <b>today</b>." };
     const source = JSON.stringify(record);
     const { parsed, segments } = select(source, ["**"]);
     const translator = answering(replyBreaking((text) => text.startsWith("Ships"), "Envia hoje."));
     let validatorCalls = 0;
-    const error = await translateSegments({
+    const { translations, outcomes } = await translateSegments({
       ...base,
       translator,
-      segments: segments.map((segment) => (segment.id === "note" ? { ...segment, markup: "html" as const } : segment)),
-      // Blocks the blurb once; the resend fixes it, but the note's markup fails again before the recheck.
-      validator: ({ translations }) => {
+      segments: segments.map((segment): Segment => (segment.id === "note" ? { ...segment, markup: "html" } : segment)),
+      validator: ({ translations: checked }) => {
         validatorCalls += 1;
-        return translations.some(({ segment }) => segment.id === "blurb")
+        return checked.some(({ segment }) => segment.id === "blurb")
           ? [{ id: "blurb", severity: "blocking", message: "Too literal." }]
           : [];
       },
-    }).then(
-      () => undefined,
-      (rejection: unknown) => rejection,
-    );
-    if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
+      partialResults: true,
+    });
 
+    // The note's broken markup keeps it from the validator.
     expect(validatorCalls).toBe(1);
-    expect(error.corrections.map(({ id }) => id)).toEqual(["note"]);
-    expect(Object.fromEntries(error.translations)).toEqual({ title: "PT:Reading lamp" });
-    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, error.translations))).toEqual({ ...record, title: "PT:Reading lamp" });
+    expect(outcomes?.get("blurb")).toMatchObject({ status: "failed", reasons: ["Too literal."] });
+    expect(outcomes?.get("note")).toMatchObject({ status: "failed" });
+    expect(Object.fromEntries(translations)).toEqual({ title: "PT:Reading lamp" });
+    expect(JSON.parse(jsonAdapter.applyTranslations(parsed, source, translations))).toEqual({ ...record, title: "PT:Reading lamp" });
   });
 });
 
