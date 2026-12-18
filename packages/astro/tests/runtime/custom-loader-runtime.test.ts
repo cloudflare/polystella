@@ -291,6 +291,21 @@ describe("createCustomLoaderSibling — translation flow", () => {
     expect(typeof a.aiTranslatedAt).toBe("string");
   });
 
+  it("logs glossary warnings through the loader's logger", async () => {
+    const glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { Hello: { translation: "Olá", warnOnly: true } } };
+    setRuntimeBridge(makeBridge({ glossariesByLocale: new Map([["pt-BR", glossary]]) }));
+    const sibling = createCustomLoaderSibling({ marker: makeMarker(), locale: "pt-BR" });
+    const spy = makeStoreSpy();
+    const ctx = makeCtx(spy.store);
+    const warn = vi.spyOn(ctx.logger, "warn");
+    await sibling.load(ctx);
+
+    expect(warn.mock.calls.map(([message]) => message)).toEqual([
+      expect.stringContaining('kept with glossary warnings: "Hello" must be translated as "Olá"'),
+    ]);
+    expect((spy.sets[0]?.data as Record<string, unknown>).title).toBe("X:Hello");
+  });
+
   it("records ai-translated outcomes in the report sink", async () => {
     const bridge = makeBridge();
     setRuntimeBridge(bridge);

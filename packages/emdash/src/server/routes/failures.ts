@@ -74,6 +74,7 @@ function safeTranslationFailure(message: string): boolean {
     message.startsWith("[polystella] unexpected Workers AI response shape ") ||
     message.startsWith("[polystella] unexpected Workers AI binding response shape ") ||
     message.startsWith("[polystella] model changed inline markup in ") ||
+    message.startsWith("[polystella] translation missed glossary entries in ") ||
     message.startsWith("[polystella] prompt for segment ") ||
     message.startsWith("[polystella] message validation failed for ") ||
     message.startsWith("[polystella-emdash] missing translation for internal segment ") ||

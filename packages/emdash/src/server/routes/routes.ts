@@ -318,6 +318,7 @@ export function createPluginRoutes(
                   debug?.record,
                 ),
                 ...(debug === undefined ? {} : { onValidationIssue }),
+                logger: ctx.log,
                 signal: ctx.request.signal,
               });
           for (const [id, text] of result.translations) translations.set(id, text);
@@ -451,8 +452,12 @@ export function createPluginRoutes(
               { surface: "sandbox", locale: targetLocale, price: settings.price, usage },
               debug?.record,
             ),
+            logger: ctx.log,
             signal: ctx.request.signal,
           });
+          for (const [id, problems] of result.warnings ?? []) {
+            debug?.markValidationIssue(`[polystella-emdash] translation kept with glossary warnings: ${problems.join("; ")}`, [id]);
+          }
           const translation = result.translations.get(segment.id);
           if (translation === undefined) {
             const message = "[polystella-emdash] missing translation for sandbox text";

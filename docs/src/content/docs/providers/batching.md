@@ -74,6 +74,16 @@ rule and `glossary.inflectionRules` for other words and languages. Set
 `glossary.matchInflections: true` to let any letters follow every term
 (`Access` then matches "Accessibility"), mainly for non-English sources.
 
+After a batch comes back, each segment is
+[checked](/concepts/glossaries/#checking-the-translation) for the
+preferred translations and do-not-translate terms its source uses. A miss
+on an entry that isn't warn-only (by default, one without `inflections`)
+is sent back once, in the same resend as any markup problems, and fails
+the file if it still misses; a warn-only miss, or one the check can't be
+sure of (a loose `matchInflections` match, or an inflected entry for a
+target language without inflection rules), is kept and logged. The resend happens once whatever `maxRetries`
+says, and only on cache misses.
+
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the
 instructions, matched terms, style rules, notes, document context, section
 headings and segments. A batch over it is split until it fits, and each

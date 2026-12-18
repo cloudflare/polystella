@@ -221,7 +221,8 @@ describe("polystellaEmdash", () => {
           "Cloudflare",
           { term: "R2", ignoreCase: true },
           { term: "D1", ignoreCase: false },
-          { term: "KV", inflections: true },
+          { term: "KV", inflections: true, warnOnly: false },
+          { term: "Pages", warnOnly: true },
         ],
         preferredTranslations: {
           edge: "bord",
@@ -255,6 +256,7 @@ describe("polystellaEmdash", () => {
         "ignoreCase must be a boolean",
       ],
       ["inflections as a string", withGlossary({ doNotTranslate: [{ term: "R2", inflections: "true" }] }), "inflections must be a boolean"],
+      ["warnOnly as a string", withGlossary({ doNotTranslate: [{ term: "R2", warnOnly: "true" }] }), "warnOnly must be a boolean"],
       [
         "an empty translation array",
         withGlossary({ preferredTranslations: { edge: { translation: [] } } }),

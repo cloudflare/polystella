@@ -390,6 +390,40 @@ describe("runTranslateUi", () => {
     }
   });
 
+  it("fills keys whose translation misses a warnOnly glossary entry, and prints the glossary warnings", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: `export default {
+  maxRetries: 0,
+  glossary: { inline: { de: { preferredTranslations: { edge: { translation: "Rand", warnOnly: true } } } } },
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`,
+      files: {
+        "src/content/i18n/en.json": `{\n  "title": "the edge"\n}\n`,
+        "src/content/i18n/de.json": `{\n  "title": ""\n}\n`,
+      },
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ result: { response: "@@catalog:0@@\ndie Kante" }, success: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    try {
+      const warn = vi.fn();
+      const code = await runTranslateUi({ syncOnly: false, help: false }, { cwd, log: vi.fn(), warn, err: vi.fn() });
+      expect(code).toBe(0);
+      const warnings = warn.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(warnings).toContain("de: 1 key(s) filled with glossary warnings:");
+      expect(warnings).toContain('- title: "edge" must be translated as "Rand"');
+      expect(await readFile(path.resolve(cwd, "src/content/i18n/de.json"), "utf8")).toBe('{\n  "title": "die Kante"\n}\n');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("never sends catalog.ignoreKeys entries to the model and keeps them in the written file", async () => {
     const schema = "https://inlang.com/schema/inlang-message-format";
     const cwd = await tmpProjectWithAstroConfig({

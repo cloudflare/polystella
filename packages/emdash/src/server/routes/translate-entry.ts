@@ -389,6 +389,7 @@ export async function executeTranslateEntry(
           price: settings.price,
           usage,
         }),
+        logger: ctx.log,
         signal,
       });
       for (const [id, text] of result.translations) translations.set(id, text);

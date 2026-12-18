@@ -1,3 +1,5 @@
+import { collapseWhitespace, inflectedForms, languageRules, termAppears } from "./glossary-match.js";
+
 /** Sends a style rule only when the batch text mentions one of `terms`, or `pattern` (a JS regex) matches it. */
 export type StyleRuleCondition = { terms: string[] } | { pattern: string };
 
@@ -15,15 +17,22 @@ export interface GlossaryEntryFlags {
   ignoreCase?: boolean | undefined;
   /** Also match the term's other forms from the source language's inflection rules, and let a preferred translation inflect. Default false. */
   inflections?: boolean | undefined;
+  /**
+   * What the output check does when a translation misses this entry: true warns and keeps the translation, false rejects
+   * it and asks the model again. Default: the entry's `inflections` value.
+   */
+  warnOnly?: boolean | undefined;
 }
 
 /** Every key of `GlossaryEntryFlags`, for validators and hashing; add new flags here too. */
-export const GLOSSARY_ENTRY_FLAGS = ["ignoreCase", "inflections"] as const satisfies ReadonlyArray<keyof GlossaryEntryFlags>;
+export const GLOSSARY_ENTRY_FLAGS = ["ignoreCase", "inflections", "warnOnly"] as const satisfies ReadonlyArray<keyof GlossaryEntryFlags>;
 
 // A function of the entry's other flags, so a flag's default can follow another flag.
 const ENTRY_FLAG_DEFAULTS: Record<keyof GlossaryEntryFlags, (flags: GlossaryEntryFlags) => boolean> = {
   ignoreCase: () => false,
   inflections: () => false,
+  // An inflected form is easy to miss, so entries that inflect only warn unless told otherwise.
+  warnOnly: (flags) => entryFlag(flags, "inflections"),
 };
 
 /**
@@ -154,8 +163,6 @@ export interface GlossaryStats {
   sentRules: number;
 }
 
-const WORD_CHARACTER = /[\p{L}\p{N}]/u;
-
 /**
  * Keeps only the `doNotTranslate` terms and `preferredTranslations` whose source term, or an inflected form when the
  * entry's `inflections` is on, appears in `text` at word boundaries: in its exact capitalisation unless the entry sets `ignoreCase`.
@@ -168,16 +175,14 @@ export function selectGlossaryForText(
 ): { glossary: Glossary; stats: GlossaryStats } {
   const spaced = collapseWhitespace(text);
   const lowered = spaced.toLowerCase();
-  const matchInflections = options.matchInflections === true;
-  const rules = inflectionRulesFor(options);
+  const boundary = options.matchInflections === true ? "start" : "word";
+  const rules = languageRules(options.sourceLocale, options.inflectionRules, DEFAULT_GLOSSARY_INFLECTION_RULES);
   // Prefix matching already covers suffixes that only add letters, but not "policy" → "policies".
-  const suffixes = rules.suffixes.filter(([ending]) => !matchInflections || ending !== "");
+  const suffixes = rules.suffixes.filter(([ending]) => boundary === "word" || ending !== "");
   const appears = (term: string, ignoreCase: boolean, inflections: boolean): boolean => {
     const collapsed = collapseWhitespace(term);
-    const forms = inflections ? [collapsed, ...inflectedForms(collapsed, suffixes, rules.words)] : [collapsed];
-    return forms.some((form) =>
-      ignoreCase ? termAppears(lowered, form.toLowerCase(), matchInflections) : termAppears(spaced, form, matchInflections),
-    );
+    const forms = inflections ? [collapsed, ...inflectedForms(collapsed, { suffixes, words: rules.words })] : [collapsed];
+    return forms.some((form) => (ignoreCase ? termAppears(lowered, form.toLowerCase(), boundary) : termAppears(spaced, form, boundary)));
   };
   const entryAppears = (term: string, entry: DoNotTranslateEntry | PreferredTranslation): boolean =>
     appears(term, entryFlag(entry, "ignoreCase"), entryFlag(entry, "inflections"));
@@ -205,59 +210,4 @@ export function selectGlossaryForText(
       sentRules: styleRules.length,
     },
   };
-}
-
-function collapseWhitespace(text: string): string {
-  return text.replace(/\s+/g, " ");
-}
-
-type Suffixes = ReadonlyArray<readonly [string, string]>;
-type WordGroups = ReadonlyArray<ReadonlyArray<string>>;
-
-function inflectionRulesFor({ sourceLocale, inflectionRules }: GlossaryMatchOptions): { suffixes: Suffixes; words: WordGroups } {
-  if (sourceLocale === undefined) return { suffixes: [], words: [] };
-  let language: string;
-  try {
-    language = new Intl.Locale(sourceLocale).language;
-  } catch {
-    return { suffixes: [], words: [] };
-  }
-  const builtIn = Object.hasOwn(DEFAULT_GLOSSARY_INFLECTION_RULES, language) ? DEFAULT_GLOSSARY_INFLECTION_RULES[language] : undefined;
-  const configured = inflectionRules !== undefined && Object.hasOwn(inflectionRules, language) ? inflectionRules[language] : undefined;
-  return { suffixes: configured?.suffixes ?? builtIn?.suffixes ?? [], words: configured?.words ?? builtIn?.words ?? [] };
-}
-
-// A term ending in a digit or symbol, like "R2" or "C++", has no inflections. Rules change the term's last word.
-function inflectedForms(term: string, suffixes: Suffixes, words: WordGroups): string[] {
-  const lastWord = /[\p{L}\p{M}]+$/u.exec(term)?.[0];
-  if (lastWord === undefined) return [];
-  const fromSuffixes = suffixes
-    .filter(([ending]) => ending === "" || term.slice(-ending.length).toLowerCase() === ending)
-    .map(([ending, replacement]) => term.slice(0, term.length - ending.length) + replacement);
-  // Whole words only, so a ["man", "men"] group leaves "human" alone.
-  const lowered = lastWord.toLowerCase();
-  const capitalised = lastWord.charAt(0) !== lowered.charAt(0);
-  const before = term.slice(0, term.length - lastWord.length);
-  const fromWords = words
-    .filter((group) => group.includes(lowered))
-    .flatMap((group) => group.filter((word) => word !== lowered))
-    .map((word) => before + (capitalised ? word.charAt(0).toUpperCase() + word.slice(1) : word));
-  const forms = [...fromSuffixes, ...fromWords];
-  // An ALL CAPS last word also gets ALL CAPS forms ("POLICIES", "CHILDREN") next to the usual "APIs".
-  const allCaps = lastWord.length > 1 && lastWord === lastWord.toUpperCase() && lastWord !== lowered;
-  return allCaps ? [...forms, ...forms.map((form) => before + form.slice(before.length).toUpperCase())] : forms;
-}
-
-// shortcut: CJK and Thai have no spaces, so a term next to another word still counts as bounded only by non-letters; add script-aware boundaries if a non-English source needs them.
-function termAppears(haystack: string, term: string, matchInflections: boolean): boolean {
-  if (term.trim().length === 0) return false;
-  // A term edge that isn't a letter or digit, like ".NET" or "C++", is its own boundary.
-  const checkStart = WORD_CHARACTER.test(term.charAt(0));
-  const checkEnd = !matchInflections && WORD_CHARACTER.test(term.charAt(term.length - 1));
-  for (let index = haystack.indexOf(term); index !== -1; index = haystack.indexOf(term, index + 1)) {
-    if (checkStart && WORD_CHARACTER.test(haystack.charAt(index - 1))) continue;
-    if (checkEnd && WORD_CHARACTER.test(haystack.charAt(index + term.length))) continue;
-    return true;
-  }
-  return false;
 }

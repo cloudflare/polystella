@@ -122,7 +122,7 @@ YAML files below:
 - The bundle may be up to 8 MiB.
 - The bundle replaces local glossary files. Use `overridesDir` or
   `prompt.context` for site-local control.
-- Entries can carry `ignoreCase` and `inflections` flags and
+- Entries can carry `ignoreCase`, `inflections` and `warnOnly` flags and
   [translation arrays](#several-approved-translations), but
   [inflection rules](#inflections) and `matchInflections` stay in the
   site config, next to `bundle`.
@@ -182,8 +182,8 @@ styleRules:
     instruction: Use the formal "você" address consistently.
   - category: numerals
     instruction: Write small numbers as words (e.g. "três" not "3")
-                 when they appear in body prose.
-    example: "três experimentos" not "3 experimentos"
+      when they appear in body prose.
+    example: '"três experimentos" not "3 experimentos"'
 ```
 
 ## How edits propagate
@@ -364,8 +364,9 @@ glossary: {
   matches ALL CAPS forms ("CHILDREN"). Forms don't need to share letters
   (`ir`, `vá`).
 
-Keys are language codes (`es`, not `es-MX`), matched against the source
-locale's language. Each array a language sets replaces its built-in one
+Keys are language codes (`es`, not `es-MX`). The source locale's rules
+find terms in the source text, and the target locale's rules recognise
+inflected renderings when [checking the translation](#checking-the-translation). Each array a language sets replaces its built-in one
 and the other is kept: `en: { words: [...] }` keeps the English
 suffixes, and `en: { suffixes: [] }` turns them off. A language with no
 rules matches exactly. The EmDash plugin takes the same value as
@@ -378,3 +379,94 @@ For inflected source languages, where endings change in too many ways
 to list (German "des Rechenzentrums"), `glossary.matchInflections: true`
 lets any letters follow every term instead, whatever its `inflections`
 flag says. It is looser: `Pro` then matches "Product".
+
+## Checking the translation
+
+After the model answers, each segment's translation is checked against
+the glossary entries its own source text uses:
+
+- A **preferred translation** must appear as one of its approved
+  wordings. With `ignoreCase`, any capitalisation counts. With
+  `inflections`, so does a recognized form: one the target language's
+  inflection rules give for a wording. With `pt: { words: [["ir", "vá"]] }`,
+  `Go → Ir` accepts "Vá agora".
+- A **do-not-translate** term must appear in each spelling the source
+  used. With `ignoreCase`, `Workers` matches "WORKERS" in the source, and
+  the translation must then keep "WORKERS". With `inflections`, target
+  forms of that spelling count too.
+
+`warnOnly` decides what happens on a miss:
+
+| `warnOnly`         | On a miss                                                                                                                                                                                                                                     |
+| :----------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `false`            | The segment is sent back with what was wrong: once for a page or EmDash entry, up to `maxRetries` times for a catalog key. If it still misses, the page's translation fails like any other translation error, or the catalog key stays empty. |
+| `true`             | The translation is kept, and a warning goes to the build log, the `translate-ui` output or the EmDash server log and debug trace.                                                                                                             |
+| left out (default) | Same as the entry's `inflections`: inflected entries warn, others are sent back.                                                                                                                                                              |
+
+```yaml
+preferredTranslations:
+  edge: bordure # sent back if "bordure" is missing
+  policy: { translation: politique, inflections: true } # warns
+  cache: { translation: cache, inflections: true, warnOnly: false } # sent back
+doNotTranslate:
+  - { term: Beta, warnOnly: true } # warns
+```
+
+:::caution[Upgrading]
+Plain entries are strict. After upgrading, a plain preferred translation
+or do-not-translate term that the translation still misses after one
+resend fails that page's translation (`polystella translate` exits with
+code 2), fails the EmDash entry's translation, or leaves the catalog key
+empty. There are two fixes per entry:
+
+- `inflections: true`: a miss only warns by default, and word forms
+  count when the target language has [inflection rules](#inflections).
+- `warnOnly: true`: a miss only warns, and the entry still matches only
+  as written.
+
+Languages that change a word's ending need this most. In German, a plain
+`edge: Rand` rejects "am Ende des Randes", because "Randes" isn't "Rand":
+
+```yaml
+preferredTranslations:
+  edge: { translation: Rand, inflections: true } # warns on a miss
+```
+
+```js title="polystella.config.mjs"
+export default {
+  glossary: {
+    inflectionRules: { de: { suffixes: [["", "es"]] } }, // "Randes" counts
+  },
+};
+```
+:::
+
+Even with `warnOnly: false`, a miss only warns when the check can't be
+sure: the term was found only because `matchInflections` let letters
+follow it, or the entry inflects and the target language has no
+inflection rules.
+
+How a translation is searched depends on the target language's script:
+
+| Target language                                                    | A term counts when                     | Example                          |
+| :----------------------------------------------------------------- | :------------------------------------- | :------------------------------- |
+| Japanese, Chinese, Thai, Khmer, Lao, Burmese (`ja zh th km lo my`) | its text appears anywhere              | `ユーザー` in "ユーザー設定"     |
+| Arabic, Hebrew (`ar he`)                                           | its text appears anywhere              | `الكتاب` in "والكتاب"            |
+| Korean (`ko`)                                                      | it starts a word; particles may follow | `설정` in "설정을", not "재설정" |
+| Every other language                                               | it is a whole word                     | `bordure`, not "bordures"        |
+
+Arabic and Hebrew attach small words and pronouns to a word, so a whole
+word can't be told apart without a dictionary.
+
+`{{name}}` placeholders, tags, inline code, link targets and URLs aren't
+text: a term inside one isn't looked for in the source or counted in the
+translation. So `` Run `edge deploy` `` doesn't need "bordure". In a
+catalog message only the text a reader can see is checked: its
+placeholders, `{name}` included, are skipped, and so are plural branches
+the target language never uses. Every select branch is checked.
+
+The check runs only on cache misses, when the model translates. A page
+served from the cache isn't checked again until its cache key changes
+(its source, the glossary or the model), and `translate-ui` only sends
+empty catalog keys. Markup and placeholder problems are always errors;
+one resend carries them and the glossary misses together.

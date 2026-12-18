@@ -6,6 +6,7 @@ import {
   parseGlossaryBundle,
   parseResponse,
   translateBatch,
+  translateSegments,
   type Segment,
 } from "@cloudflare/polystella-core";
 import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/catalog";
@@ -15,6 +16,8 @@ import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
 import { type Constellation, createConstellation } from "@cloudflare/polystella-constellation/server";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { OUTPUT_CHECK_CASES, outputCheckOutcome } from "../../packages/core/tests/glossary-output-cases.js";
 
 const segment: Segment = { id: "body:0", text: "Hello" };
 
@@ -49,6 +52,12 @@ describe("core in workerd", () => {
     });
 
     expect(result.translations.get("greeting")).toBe("Ola");
+  });
+
+  it("checks glossary terms in translations exactly as on Node", async () => {
+    for (const check of OUTPUT_CHECK_CASES) {
+      expect(await outputCheckOutcome(check, translateSegments, EMPTY_GLOSSARY), check.name).toBe(check.expected);
+    }
   });
 
   it("builds prompts and parses marker responses", () => {

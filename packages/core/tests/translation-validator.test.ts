@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { translateCatalogEntries, translateUiStringsForLocale } from "../src/catalog/translate.js";
+import { translateCatalogEntries, translateUiStringsForLocale, type CatalogTranslationEntry } from "../src/catalog/translate.js";
 import {
   EMPTY_GLOSSARY,
   translateSegments,
@@ -115,6 +115,20 @@ describe("translateSegments with a validator", () => {
     const validator = scriptedValidator();
     await translateSegments({ ...base, translator, segments: mixed, validator });
     expect(validator.inputs.map((input) => input.translations.map(({ segment }) => segment.id))).toEqual([["title", "button"], ["a"]]);
+  });
+
+  it("checks a translation that missed a glossary entry only after its resend", async () => {
+    const glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { catalogue: "catálogo" } };
+    const translator = scriptedTranslator([
+      markerReply([
+        ["title", "Lista de primavera"],
+        ["button", "Comprar"],
+      ]),
+      markerReply([["title", "O catálogo de primavera"]]),
+    ]);
+    const validator = scriptedValidator();
+    await translateSegments({ ...base, glossary, translator, segments, validator });
+    expect(validator.inputs.map((input) => input.translations.map(({ segment }) => segment.id))).toEqual([["button"], ["title"]]);
   });
 
   it("is not called when the reply's markers are wrong", async () => {
@@ -292,6 +306,39 @@ describe("catalog translation with a validator", () => {
       ["shop.title", "shop.buy"],
       ["shop.greeting"],
     ]);
+  });
+
+  it("checks a message that missed a glossary entry only after its retry", async () => {
+    const glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { catalog: "catálogo" } };
+    const terms: CatalogTranslationEntry[] = [
+      { key: "shop.title", source: "Spring catalog" },
+      { key: "shop.buy", source: "Buy now" },
+    ];
+    const translator = scriptedTranslator([
+      markerReply([
+        ["catalog:0", "Lista de primavera"],
+        ["catalog:1", "Comprar"],
+      ]),
+      markerReply([["catalog:0", "O catálogo de primavera"]]),
+    ]);
+    const validator = scriptedValidator();
+    await translateCatalogEntries({ ...base, glossary, translator, entries: terms, validator, maxRetries: 1 });
+    expect(validator.inputs.map((input) => input.translations.map(({ segment }) => segment.id))).toEqual([["shop.buy"], ["shop.title"]]);
+  });
+
+  it("drops glossary warnings for a message the validator blocks", async () => {
+    const glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { buy: { translation: "comprar", warnOnly: true } } };
+    const translator = scriptedTranslator([markerReply([["catalog:0", "Adquirir já"]])]);
+    const validator = scriptedValidator([{ id: "shop.buy", severity: "blocking", message: "too formal" }]);
+    const result = await translateCatalogEntries({
+      ...base,
+      glossary,
+      translator,
+      entries: [{ key: "shop.buy", source: "Buy now" }],
+      validator,
+    });
+    expect(result.tokenFailures.map(({ key }) => key)).toEqual(["shop.buy"]);
+    expect(result.warnings).toBeUndefined();
   });
 
   it("changes nothing without a validator, or with one that finds nothing", async () => {

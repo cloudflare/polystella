@@ -201,8 +201,9 @@ capitalisation unless an entry sets `ignoreCase: true`, and match only
 as written unless it sets `inflections: true` (see
 [Ignore case](/concepts/glossaries/#ignore-case) and
 [Inflections](/concepts/glossaries/#inflections)).
-`glossaryInflectionRules` adds or replaces inflection rules by source
-language, as `suffixes` (`[ending, replacement]` pairs) and `words`
+`glossaryInflectionRules` adds or replaces inflection rules by
+language (the source language to find terms, the target language to
+check translations), as `suffixes` (`[ending, replacement]` pairs) and `words`
 (groups of forms of one word), for example
 `{ es: { suffixes: [["", "s"], ["z", "ces"]] }, en: { words: [["child", "children"]] } }`.
 Set `glossaryMatchInflections: true` to let any letters follow every
@@ -210,6 +211,19 @@ term, so `Access` also matches "Accessibility", whatever an entry's
 `inflections` says; it suits inflected non-English sources. By default
 a term must end at a word boundary. Set both on the plugin options:
 `loadGlossaryDefaults` ignores `matchInflections` and `inflectionRules`.
+
+Each translation is
+[checked](/concepts/glossaries/#checking-the-translation) for the
+preferred translations and do-not-translate terms its source uses. A miss
+is sent back to the model once and fails the request with "translation
+missed glossary entries" if it still misses;
+on an entry with `warnOnly: true` (the default for entries with
+`inflections: true`), or when the check can't be sure (a loose
+`glossaryMatchInflections` match, or an inflected entry for a target
+language without inflection rules), the translation is kept and the
+warning goes to the server log and, with debugging on, the debug trace's validation issues.
+The code-defined glossary page marks entries "warn only" or "reject on
+miss" when `warnOnly` differs from that default.
 
 Every key must match a configured catalog locale. Administrators can
 use each glossary unchanged, append plain-text `notes`, or replace

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { OutputExhaustedError } from "@cloudflare/polystella-core";
+import { EMPTY_GLOSSARY, OutputExhaustedError } from "@cloudflare/polystella-core";
 import { createWorkersAIBindingTranslator, ProviderTimeoutError } from "@cloudflare/polystella-core/providers/workers-ai";
 
 import type { PolystellaEmdashOptions } from "../src/server/options.js";
 import { publicTranslationFailure, translationFailureMessage } from "../src/server/routes/failures.js";
 import { createTranslator } from "../src/server/routes/provider.js";
+import { translateContentFields } from "../src/server/translate-content.js";
 
 describe("publicTranslationFailure", () => {
   it("explains Workers AI timeouts and hides other provider errors", () => {
@@ -18,6 +19,19 @@ describe("publicTranslationFailure", () => {
     );
     expect(publicTranslationFailure(Object.assign(new Error("5007: private detail"), { name: "AiError" }))).toBe(
       "PolyStella translation failed",
+    );
+  });
+
+  it("shows why a translation that still misses a glossary entry failed", async () => {
+    const failure = await translateContentFields({
+      values: { title: "The edge" },
+      translator: { modelId: "test", translate: async () => "@@field:0@@\nLe bord" },
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { edge: "bordure" } },
+      sourceLocale: "en-US",
+      targetLocale: "fr-FR",
+    }).catch((error: unknown) => error);
+    expect(publicTranslationFailure(failure)).toBe(
+      '[polystella] translation missed glossary entries in 1 segment(s), first "field:0": "edge" must be translated as "bordure"',
     );
   });
 
