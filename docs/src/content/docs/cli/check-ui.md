@@ -54,7 +54,9 @@ that doesn't apply to that locale).
 - invalid syntax, with the offset of the problem;
 - an apostrophe that hides a placeholder (`l'{{company}}`; write `l''{{company}}`);
 - a translation whose placeholders, types, select keys or `=N` branches
-  differ from the default-locale string;
+  differ from the default-locale string, including a placeholder written a
+  different number of times, a lost or added `%{name}` or numbered tag
+  (`<0>…</0>`, `<1/>`), and numbered tags paired or nested differently;
 - plural branches the locale never uses, and, in translations, missing ones.
 
 The default-locale file is checked on its own, for syntax and unused

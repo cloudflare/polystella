@@ -151,7 +151,10 @@ Kanuri, not Korean (`ko`).
 - [`check-ui`](/cli/check-ui/) reports invalid syntax, apostrophes that hide a
   placeholder, and translations whose placeholders, select keys, `=N` branches
   or plural categories differ from the default-locale string. The Astro build
-  logs the same findings as warnings.
+  logs the same findings as warnings. A placeholder must appear as many times
+  as in the source, in any order. `%{name}` and numbered tags (`<0>…</0>`,
+  `<1/>`), which your app fills in after formatting, are checked too: same
+  set, and tags paired and nested as in the source.
 - [`translate-ui`](/cli/translate-ui/) tells the model which plural categories
   the target language uses and retries translations that fail the same checks.
 - EmDash rejects catalog overrides that fail the checks on save.

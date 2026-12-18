@@ -19,6 +19,7 @@ import {
   walk,
   type MessageSyntax,
 } from "./message.js";
+import { PERCENT_PLACEHOLDER_RE, placeholderCountProblems } from "./placeholder-checks.js";
 
 const TOKEN_RE = /\{\{(\w+)\}\}/g;
 
@@ -63,7 +64,8 @@ export function validateMessage(template: string, tag: string, syntax: MessageSy
 
 /**
  * Validates a catalog translation against its source message: it parses, uses the same placeholder
- * names and types, keeps select keys and `=N` branches, and uses exactly the target locale's plural
+ * names, types and counts, keeps `%{name}` and numbered tags (`<0>…</0>`, `<1/>`) with the same
+ * pairing and nesting, keeps select keys and `=N` branches, and uses exactly the target locale's plural
  * categories. Sources that are not valid messages fall back to `validateTokenPreservation`; in
  * `"icu"` syntax they are not checked (`validateMessage` reports the source instead).
  */
@@ -101,6 +103,7 @@ export function validateMessageTranslation(
     const to = describeKinds(translated);
     if (from !== to) problems.push(`${placeholderText(name, syntax)} changed from ${from} to ${to}`);
   }
+  problems.push(...placeholderCountProblems(sourceAst, translationAst, syntax));
   problems.push(...branchProblems(translationAst, sourceAst, targetTag, true, syntax));
   return missing.length === 0 && spurious.length === 0 && problems.length === 0
     ? null
@@ -167,8 +170,9 @@ function literalBraceCounts(ast: readonly MessageFormatElement[]): Record<"{" | 
   const counts = { "{": 0, "}": 0 };
   walk(ast, (node) => {
     if (!isLiteralElement(node)) return;
-    // Placeholders hidden by an apostrophe are reported by swallowedPlaceholderProblems.
-    for (const char of node.value.replace(TOKEN_RE, "")) if (char === "{" || char === "}") counts[char]++;
+    // Placeholders hidden by an apostrophe are reported by swallowedPlaceholderProblems, `%{name}` by placeholderCountProblems.
+    for (const char of node.value.replace(TOKEN_RE, "").replace(PERCENT_PLACEHOLDER_RE, ""))
+      if (char === "{" || char === "}") counts[char]++;
   });
   return counts;
 }

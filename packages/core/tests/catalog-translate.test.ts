@@ -648,6 +648,45 @@ describe("validateMessageTranslation", () => {
   it("falls back to token preservation when the source is not a valid message", () => {
     expect(validateMessageTranslation("k", "Hi {{user.name}} {{x}}", "Olá", "pt")).toEqual({ key: "k", missing: ["x"], spurious: [] });
   });
+
+  it("counts placeholders per plural/select branch, so extra target branches pass and a branch that drops one fails", () => {
+    const source = "{{n, plural, one {# book by {{author}}} other {# books by {{author}}}}}";
+    expect(
+      validateMessageTranslation("k", source, "{{n, plural, one {# livro de {{author}}} other {# livros de {{author}}}}}", "pt"),
+    ).toBeNull();
+    expect(validateMessageTranslation("k", source, "{{n, plural, one {# livro de {{author}}} other {# livros}}}", "pt")?.problems).toEqual([
+      "{{author}} appears 1 time in the source but 0 to 1 times in the translation",
+    ]);
+    expect(
+      validateMessageTranslation("k", "{{g, select, a {{{x}}} other {nothing}}}", "{{g, select, a {{{x}}} other {nada}}}", "pt"),
+    ).toBeNull();
+    // `{{n}}` written for `#` is left to the branch checks.
+    expect(
+      validateMessageTranslation("k", source, "{{n, plural, one {{{n}} livro de {{author}}} other {{{n}} livros de {{author}}}}}", "pt"),
+    ).toBeNull();
+  });
+
+  it("checks numbered tags' pairing and placement but not unnumbered tags", () => {
+    expect(validateMessageTranslation("k", "<0>Read <1>this</1></0>", "<0>Leia</0> <1>isto</1>", "pt")?.problems).toEqual([
+      "<1> must be inside <0>…</0>, as in the source",
+    ]);
+    expect(validateMessageTranslation("k", "Read <0>this</0>", "Leia </0>isto<0>", "pt")?.problems).toEqual(["</0> comes before <0>"]);
+    expect(validateMessageTranslation("k", "Line<1/>break", "Linha<1 />quebra", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "Press <b>Save</b>", "Prima Guardar", "pt")).toBeNull();
+    // Tags that don't pair up in the source are only counted.
+    expect(validateMessageTranslation("k", "Press <1> then <2>", "Prima <2> e depois <1>", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "Press <1> then <2>", "Prima <2>", "pt")?.problems).toEqual(["missing <1>"]);
+  });
+
+  it("checks numbered tags in icu syntax, where `%{name}` is a `{name}` placeholder", () => {
+    expect(validateMessageTranslation("k", "Read <0>{name}</0>", "Lies {name}", "de", "icu")?.problems).toEqual([
+      "missing <0>",
+      "missing </0>",
+    ]);
+    expect(validateMessageTranslation("k", "Hi %{name}, {name}", "Hallo %{name}", "de", "icu")?.problems).toEqual([
+      "{name} appears 2 times in the source but 1 time in the translation",
+    ]);
+  });
 });
 
 describe("validateMessage", () => {
@@ -797,5 +836,49 @@ describe("catalog retries with corrections", () => {
     expect(vi.mocked(translator.translate).mock.calls[1]?.[0]).toContain("Problem: missing {{name}}");
     expect(result.translations).toEqual(new Map([["good", "Bom"]]));
     expect(result.tokenFailures).toEqual([{ key: "bad", missing: ["name"], spurious: [] }]);
+  });
+
+  it("resends only messages with broken counts or tags, saying what was wrong", async () => {
+    const translator = makeStubTranslator([
+      markerResponse([
+        [0, "Bom"],
+        [1, "Leia <0>o <1>guia</0></1>"],
+        [2, "{{title}} está pronto. Abrir?"],
+        [3, "Olá %{nome}"],
+      ]),
+      markerResponse([
+        [1, "Leia <0>o <1>guia</1></0>"],
+        [2, "{{title}} está pronto. Abrir {{title}}?"],
+        [3, "Olá %{name}"],
+      ]),
+    ]);
+    const result = await translateCatalogEntries({
+      translator,
+      glossary: EMPTY_GLOSSARY,
+      entries: [
+        { key: "good", source: "Good" },
+        { key: "guide", source: "Read <0>the <1>guide</1></0>" },
+        { key: "ready", source: "{{title}} is ready. Open {{title}}?" },
+        { key: "hello", source: "Hello %{name}" },
+      ],
+      sourceLocale: "en",
+      targetLocale: "pt-PT",
+      maxRetries: 1,
+    });
+
+    const [retrySystem, retryUser] = vi.mocked(translator.translate).mock.calls[1] ?? [];
+    expect(retrySystem).toContain("Problem: </0> closes before </1>; close the inner tag first");
+    expect(retrySystem).toContain("Problem: {{title}} appears 2 times in the source but 1 time in the translation");
+    expect(retrySystem).toContain("Problem: missing %{name}; %{nome} is not in the source");
+    expect(retryUser).not.toContain("@@catalog:0@@");
+    expect(result.tokenFailures).toEqual([]);
+    expect(result.translations).toEqual(
+      new Map([
+        ["good", "Bom"],
+        ["guide", "Leia <0>o <1>guia</1></0>"],
+        ["ready", "{{title}} está pronto. Abrir {{title}}?"],
+        ["hello", "Olá %{name}"],
+      ]),
+    );
   });
 });

@@ -177,18 +177,29 @@ describe("placeholder validation", () => {
     renamed: { missing: ["name"], spurious: ["nome"] },
     lost: { missing: ["name"], spurious: [] },
     extra: { missing: [], spurious: ["count"] },
-    // Repetition counts are not checked.
-    repeatedOnce: null,
+    repeatedOnce: { missing: [], spurious: [], problems: ["{{title}} appears 2 times in the source but 1 time in the translation"] },
+    repeatedExtra: { missing: [], spurious: [], problems: ["{{title}} appears 1 time in the source but 2 times in the translation"] },
     lostIcu: { missing: ["name"], spurious: [], messageSyntax: "icu" },
     pluralMissingCategories: { missing: [], spurious: [], problems: ["{{count}} plural is missing few, many for pl"] },
     pluralUnusedCategory: { missing: [], spurious: [], problems: ["{{count}} plural branch one is never used in ja (use other)"] },
     pluralLostExact: { missing: [], spurious: [], problems: ["{{count}} plural lost exact branch =0"] },
     selectChangedKeys: { missing: [], spurious: [], problems: ["{{format}} select branches must match the source (other, paper)"] },
-    // `%{name}` and numbered `<0>` tags are plain text to the validator.
-    percentLost: null,
-    percentRenamed: null,
-    componentLost: null,
-    componentMisnested: null,
+    percentLost: { missing: [], spurious: [], problems: ["missing %{name}"] },
+    percentRenamed: { missing: [], spurious: [], problems: ["missing %{name}", "%{nome} is not in the source"] },
+    percentExtra: { missing: [], spurious: [], problems: ["%{count} is not in the source"] },
+    percentReordered: null,
+    componentLost: { missing: [], spurious: [], problems: ["missing <0>", "missing </0>"] },
+    componentMisnested: { missing: [], spurious: [], problems: ["</0> closes before </1>; close the inner tag first"] },
+    componentRenumbered: {
+      missing: [],
+      spurious: [],
+      problems: ["missing <0>", "missing </0>", "<1> is not in the source", "</1> is not in the source"],
+    },
+    componentUnclosed: { missing: [], spurious: [], problems: ["missing </0>"] },
+    componentSelfClosingLost: { missing: [], spurious: [], problems: ["missing <1/>"] },
+    componentsReordered: null,
+    pluralExtraCategories: null,
+    prose: null,
   };
 
   it.each(Object.entries(PLACEHOLDER_CASES))("%s", (name, { source, translation, targetLocale, syntax }) => {
