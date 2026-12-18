@@ -207,6 +207,7 @@ const inflectionRulesSchema = z
 const glossaryEntryFlagsShape = {
   ignoreCase: z.boolean().optional(),
   inflections: z.boolean().optional(),
+  warnOnly: z.boolean().optional(),
 } satisfies Record<(typeof GLOSSARY_ENTRY_FLAGS)[number], z.ZodOptional<z.ZodBoolean>>;
 
 const glossaryFileSchema = z

@@ -4,6 +4,7 @@ import pRetry from "p-retry";
 import { packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
 import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
+import { checkGlossaryOutput } from "../glossary-check.js";
 import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import { translateBatch, type TranslateBatchAttemptEvent, type TranslateBatchRetryEvent } from "../translate-batch.js";
 import { isPermanentProviderError, type Translator } from "../translator.js";
@@ -13,6 +14,7 @@ import {
   argumentKinds,
   DEFAULT_MESSAGE_SYNTAX,
   MessageSyntaxError,
+  messageText,
   parseMessage,
   placeholderText,
   removePluralBranches,
@@ -36,7 +38,7 @@ export interface TokenValidationIssue {
   key: string;
   missing: string[];
   spurious: string[];
-  /** Message-structure problems beyond placeholder names (syntax, plural/select branches, types). */
+  /** Problems beyond placeholder names: message structure (syntax, plural/select branches, types) and glossary misses. */
   problems?: string[] | undefined;
   /** Set for `"icu"` messages, so placeholders are described as `{name}`. */
   messageSyntax?: MessageSyntax | undefined;
@@ -356,6 +358,8 @@ export interface TranslateCatalogEntriesResult {
   translations: Map<string, string>;
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
+  /** Key → glossary problems in a translation that was kept (see `TranslateSegmentsResult.warnings`). Present only when there are some. */
+  warnings?: Map<string, string[]>;
 }
 
 export interface TranslateUiStringsOptions extends CatalogTranslationOptions {
@@ -368,6 +372,8 @@ export interface TranslateUiStringsResult {
   filled: string[];
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
+  /** Filled key → glossary problems in its kept translation. Present only when there are some. */
+  warnings?: Map<string, string[]>;
 }
 
 export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
@@ -391,6 +397,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
   });
   const batches = packUiStringBatches(segments, opts);
   const translations = new Map<string, string>();
+  const warnings = new Map<string, string[]>();
 
   for (const segments of batches) {
     opts.signal?.throwIfAborted();
@@ -405,12 +412,15 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
     for (const [id, text] of result.translations) {
       const key = keysById.get(id);
       if (key === undefined) throw new Error(`[polystella] missing catalog key for internal segment id "${id}"`);
-      if (!failedKeys.has(key)) translations.set(key, text);
+      if (failedKeys.has(key)) continue;
+      translations.set(key, text);
+      const problems = result.warnings.get(id);
+      if (problems !== undefined) warnings.set(key, problems);
     }
     tokenFailures.push(...result.tokenFailures);
   }
 
-  return { translations, tokenFailures, batchCount: batches.length };
+  return { translations, tokenFailures, batchCount: batches.length, ...(warnings.size > 0 ? { warnings } : {}) };
 }
 
 export async function translateUiStringsForLocale(opts: TranslateUiStringsOptions): Promise<TranslateUiStringsResult> {
@@ -429,7 +439,13 @@ export async function translateUiStringsForLocale(opts: TranslateUiStringsOption
     }
   }
 
-  return { dict, filled: filled.sort(), tokenFailures: result.tokenFailures, batchCount: result.batchCount };
+  return {
+    dict,
+    filled: filled.sort(),
+    tokenFailures: result.tokenFailures,
+    batchCount: result.batchCount,
+    ...(result.warnings === undefined ? {} : { warnings: result.warnings }),
+  };
 }
 
 function packUiStringBatches(
@@ -477,6 +493,8 @@ type TranslateUiBatchOptions = Pick<
 interface TranslateUiBatchResult {
   translations: Map<string, string>;
   tokenFailures: TokenValidationIssue[];
+  /** Segment id → glossary warnings for accepted translations. */
+  warnings: Map<string, string[]>;
 }
 
 class TokenValidationError extends Error {
@@ -516,6 +534,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   const totalAttempts = Math.max(1, maxRetries + 1);
   // Valid translations are kept across attempts; retries resend only the failed segments, with corrections.
   const accepted = new Map<string, string>();
+  const warnings = new Map<string, string[]>();
   let pending = opts.segments;
   let corrections: TranslationCorrection[] = [];
 
@@ -540,15 +559,42 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
           });
           const issues: TokenValidationIssue[] = [];
           const failed: TranslationCorrection[] = [];
+          const answers = new Map<string, string>();
           for (const segment of pending) {
             const raw = result.get(segment.id);
-            if (raw === undefined) continue;
-            const translation = removeUnusedPluralBranches(raw, opts.targetLocale, opts.messageSyntax);
+            if (raw !== undefined) answers.set(segment.id, removeUnusedPluralBranches(raw, opts.targetLocale, opts.messageSyntax));
+          }
+          // Only the text a reader sees: `{user}` in a message is a placeholder, not the word "user".
+          const readable = (message: string) =>
+            messageText(removeUnusedPluralBranches(message, opts.targetLocale, opts.messageSyntax), opts.messageSyntax);
+          const glossaryProblems = checkGlossaryOutput(
+            opts.glossary,
+            pending.map((segment) => ({ ...segment, text: readable(segment.text) })),
+            new Map([...answers].map(([id, answer]) => [id, readable(answer)])),
+            {
+              sourceLocale: opts.sourceLocale,
+              targetLocale: opts.targetLocale,
+              matchInflections: opts.matchInflections,
+              inflectionRules: opts.inflectionRules,
+            },
+          );
+          for (const segment of pending) {
+            const translation = answers.get(segment.id);
+            if (translation === undefined) continue;
             const key = opts.keysById.get(segment.id);
             if (key === undefined) throw new Error(`[polystella] missing catalog key for internal segment id "${segment.id}"`);
-            const issue = validateMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
+            const { reject = [], warn = [] } = glossaryProblems.get(segment.id) ?? {};
+            const messageIssue = validateMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
+            const issue: TokenValidationIssue | null =
+              reject.length === 0
+                ? messageIssue
+                : {
+                    ...(messageIssue ?? { key, missing: [], spurious: [], messageSyntax: opts.messageSyntax }),
+                    problems: [...(messageIssue?.problems ?? []), ...reject],
+                  };
             if (issue === null) {
               accepted.set(segment.id, translation);
+              if (warn.length > 0) warnings.set(segment.id, warn);
             } else {
               issues.push(issue);
               failed.push({ id: segment.id, translation, problems: describeTokenValidationIssue(issue) });
@@ -586,10 +632,10 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         },
       },
     );
-    return { translations, tokenFailures: [] };
+    return { translations, tokenFailures: [], warnings };
   } catch (error) {
     if (error instanceof TokenValidationError) {
-      return { translations: error.translations, tokenFailures: error.issues };
+      return { translations: error.translations, tokenFailures: error.issues, warnings };
     }
     if (error instanceof RetriableTypeError) throw error.originalError;
     throw error;

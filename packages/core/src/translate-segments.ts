@@ -1,5 +1,6 @@
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "./batch.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
+import { checkGlossaryOutput, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
 import { runWithConcurrency } from "./pool.js";
@@ -30,6 +31,11 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
 export interface TranslateSegmentsResult {
   translations: Map<string, string>;
   batchCount: number;
+  /**
+   * Segment id → glossary problems in a translation that was kept: entries with `warnOnly` (or whose miss can't be
+   * judged for sure) that the translation lacks. Present only when there are some; each is also sent to `logger.warn`.
+   */
+  warnings?: Map<string, string[]>;
 }
 
 export async function translateSegments(options: TranslateSegmentsOptions): Promise<TranslateSegmentsResult> {
@@ -115,17 +121,43 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     return toRun.length;
   };
 
+  // The glossary is checked against the text as sent and answered, before markup is restored.
+  const sent = groupsToUse.flat();
+  const checkGlossary = (only: readonly Segment[]) =>
+    checkGlossaryOutput(rest.glossary, only, translations, {
+      sourceLocale: rest.sourceLocale,
+      targetLocale: rest.targetLocale,
+      matchInflections: rest.matchInflections,
+      inflectionRules: rest.inflectionRules,
+    });
+
   let batchCount = await runBatches(batches, promptInstruction);
-  let corrections = restoreMasked(translations, masks);
+  const glossaryProblems = checkGlossary(sent);
+  const rejections = glossaryRejections(glossaryProblems, translations);
+  const corrections = mergeCorrections(rejections, restoreMasked(translations, masks));
   if (corrections.length > 0) {
-    // One resend of only the segments whose markup came back wrong, with what was wrong.
+    // One resend of only the segments whose markup or glossary terms came back wrong, with what was wrong.
     const failedIds = new Set(corrections.map(({ id }) => id));
-    const resend = packGroupsIntoBatches([groupsToUse.flat().filter(({ id }) => failedIds.has(id))], packOptions);
-    batchCount += await runBatches(resend, joinInstructions(promptInstruction, formatCorrections(corrections)));
-    corrections = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
-    if (corrections.length > 0) throw new InlineMarkupError(corrections);
+    const resent = sent.filter(({ id }) => failedIds.has(id));
+    batchCount += await runBatches(
+      packGroupsIntoBatches([resent], packOptions),
+      joinInstructions(promptInstruction, formatCorrections(corrections)),
+    );
+    for (const id of failedIds) glossaryProblems.delete(id);
+    const recheck = checkGlossary(resent);
+    for (const [id, problems] of recheck) glossaryProblems.set(id, problems);
+    const rejected = glossaryRejections(recheck, translations);
+    const markup = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
+    if (markup.length > 0) throw new InlineMarkupError(markup);
+    if (rejected.length > 0) throw new GlossaryMismatchError(rejected);
   }
-  return { translations, batchCount };
+  const warnings = new Map([...glossaryProblems].filter(([, { warn }]) => warn.length > 0).map(([id, { warn }]) => [id, warn]));
+  for (const [id, problems] of warnings) {
+    logger?.warn(
+      `[polystella] ${sourcePath ?? "translation"} → ${rest.targetLocale}: segment "${id}" kept with glossary warnings: ${problems.join("; ")}`,
+    );
+  }
+  return { translations, batchCount, ...(warnings.size > 0 ? { warnings } : {}) };
 }
 
 /** One segment's prompt is over `maxPromptTokens` on its own, so splitting can't help. */
@@ -151,6 +183,36 @@ export class InlineMarkupError extends Error {
     );
     this.name = "InlineMarkupError";
   }
+}
+
+/** A translation still missed glossary entries whose `warnOnly` is off after being sent back once. */
+class GlossaryMismatchError extends Error {
+  constructor(readonly corrections: readonly TranslationCorrection[]) {
+    const [first] = corrections;
+    super(
+      `[polystella] translation missed glossary entries in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`,
+    );
+    this.name = "GlossaryMismatchError";
+  }
+}
+
+function glossaryRejections(
+  problems: ReadonlyMap<string, GlossaryProblems>,
+  translations: ReadonlyMap<string, string>,
+): TranslationCorrection[] {
+  return [...problems]
+    .filter(([, { reject }]) => reject.length > 0)
+    .map(([id, { reject }]) => ({ id, translation: translations.get(id) ?? "", problems: reject }));
+}
+
+/** One correction per segment, with every problem it had. */
+function mergeCorrections(...lists: TranslationCorrection[][]): TranslationCorrection[] {
+  const byId = new Map<string, TranslationCorrection>();
+  for (const correction of lists.flat()) {
+    const earlier = byId.get(correction.id);
+    byId.set(correction.id, earlier === undefined ? correction : { ...earlier, problems: [...earlier.problems, ...correction.problems] });
+  }
+  return [...byId.values()];
 }
 
 /** Restores markup in place and returns the segments that failed, leaving their masked answers. */

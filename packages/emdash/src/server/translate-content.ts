@@ -2,6 +2,7 @@ import {
   translateSegments,
   type Glossary,
   type GlossaryInflectionRules,
+  type Logger,
   type Segment,
   type TranslateBatchAttemptEvent,
   type Translator,
@@ -159,6 +160,8 @@ interface ContentTranslateOptions {
   promptInstruction?: string | undefined;
   onBatchAttempt?: ((event: TranslateBatchAttemptEvent) => void) | undefined;
   onValidationIssue?: ((segmentIds: string[], message: string) => void) | undefined;
+  /** Receives glossary warnings on translations that were kept, among other notes. */
+  logger?: Logger | undefined;
   signal?: AbortSignal | undefined;
 }
 
@@ -278,7 +281,7 @@ export async function translateContentPart(
 ): Promise<{ translations: Map<string, string>; batchCount: number }> {
   const groups = plan.parts[partIndex];
   if (groups === undefined) throw new ContentTranslationInputError(`part ${partIndex} does not exist`);
-  return translateSegments({
+  const result = await translateSegments({
     translator: options.translator,
     segments: groups.flat(),
     groups,
@@ -290,8 +293,17 @@ export async function translateContentPart(
     concurrency: BATCH_CONCURRENCY,
     ...(options.promptInstruction === undefined ? {} : { promptInstruction: options.promptInstruction }),
     ...(options.onBatchAttempt === undefined ? {} : { onBatchAttempt: options.onBatchAttempt }),
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
+  for (const [id, problems] of result.warnings ?? []) {
+    notifyValidationIssue(
+      options.onValidationIssue,
+      [id],
+      `[polystella-emdash] translation kept with glossary warnings: ${problems.join("; ")}`,
+    );
+  }
+  return result;
 }
 
 /** Builds the patch from every part's translations and checks placeholder tokens survived. */

@@ -286,6 +286,10 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
         }
         deps.warn(`[polystella]   ${progress} — ${job.locale}: these keys were left empty; fix them (or their source string) and re-run.`);
       }
+      if (result.warnings !== undefined) {
+        deps.warn(`[polystella]   ${progress} — ${job.locale}: ${result.warnings.size} key(s) filled with glossary warnings:`);
+        for (const [key, problems] of result.warnings) deps.warn(`      - ${key}: ${problems.join("; ")}`);
+      }
     } catch (error) {
       job.outcome.error = asError(error);
       deps.err(`[polystella] translate-ui: ${progress} — ${job.locale} failed: ${errorMessage(error)}`);

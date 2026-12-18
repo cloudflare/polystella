@@ -184,7 +184,13 @@ describe("CodeGlossaryView", () => {
       createElement(CodeGlossaryView, {
         glossary: {
           ...glossary,
-          doNotTranslate: ["Cloudflare", { term: "R2", ignoreCase: true }, { term: "Worker", inflections: true }],
+          doNotTranslate: [
+            "Cloudflare",
+            { term: "R2", ignoreCase: true },
+            { term: "Worker", inflections: true },
+            { term: "Pages", warnOnly: true },
+            { term: "KV", inflections: true, warnOnly: false },
+          ],
           preferredTranslations: {
             edge: { translation: "Bord", ignoreCase: true },
             Enabled: { translation: ["ativado", "ativada"], inflections: true },
@@ -199,7 +205,9 @@ describe("CodeGlossaryView", () => {
       }),
     );
     expect(html.match(/· ignore case/g)).toHaveLength(2);
-    expect(html.match(/· inflections/g)).toHaveLength(2);
+    expect(html.match(/· inflections/g)).toHaveLength(3);
+    expect(html.match(/· warn only/g)).toHaveLength(1);
+    expect(html.match(/· reject on miss/g)).toHaveLength(1);
     expect(html).toContain("ativado / ativada");
     expect(html).toContain("R2");
     expect(html).toContain("Bord");

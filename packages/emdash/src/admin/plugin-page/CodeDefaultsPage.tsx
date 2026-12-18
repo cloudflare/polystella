@@ -417,6 +417,8 @@ function EntryFlagLabels({ entry }: { entry: string | GlossaryEntryFlags }): Rea
     <>
       {entry.ignoreCase === true ? <span style={mutedStyle}> · ignore case</span> : null}
       {entry.inflections === true ? <span style={mutedStyle}> · inflections</span> : null}
+      {entry.warnOnly === true ? <span style={mutedStyle}> · warn only</span> : null}
+      {entry.warnOnly === false ? <span style={mutedStyle}> · reject on miss</span> : null}
     </>
   );
 }

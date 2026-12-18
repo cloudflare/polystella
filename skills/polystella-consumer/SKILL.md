@@ -369,6 +369,10 @@ with the built-in English suffixes). `glossary.inflectionRules` adds rules per
 source language: `suffixes` as `[ending, replacement]` pairs and `words` as
 groups of forms (`{ es: { suffixes: [["", "s"], ["z", "ces"]] }, en: { words: [["child", "children"]] } }`).
 A preferred `translation` can be a list of equally approved wordings.
+Translations are checked for each term their source uses: a miss is sent
+back once and then fails that file (`polystella translate` exits 2), unless
+the entry sets `warnOnly: true` (the default with `inflections: true`), which
+keeps the translation and logs a warning. Checks run only on cache misses.
 
 Editing a glossary changes that locale's glossary hash and re-translates
 the whole corpus for that locale.

@@ -1,0 +1,146 @@
+import {
+  DEFAULT_GLOSSARY_INFLECTION_RULES,
+  doNotTranslateTerm,
+  entryFlag,
+  preferredTranslationTexts,
+  selectGlossaryForText,
+  type DoNotTranslateEntry,
+  type Glossary,
+  type GlossaryInflectionRules,
+  type PreferredTranslation,
+} from "./glossary.js";
+import {
+  collapseWhitespace,
+  inflectedForms,
+  languageOf,
+  languageRules,
+  termAppears,
+  termSpellings,
+  type Boundary,
+  type LanguageRules,
+} from "./glossary-match.js";
+import type { Segment } from "./segment.js";
+
+// Checks a translation against the glossary entries its source uses. Not exported from the package.
+
+export interface GlossaryCheckOptions {
+  sourceLocale: string;
+  targetLocale: string;
+  matchInflections?: boolean | undefined;
+  inflectionRules?: GlossaryInflectionRules | undefined;
+}
+
+/** What one translation got wrong: `reject` asks the model again, `warn` keeps the translation. */
+export interface GlossaryProblems {
+  reject: string[];
+  warn: string[];
+}
+
+// `{{name}}` tokens (`{{ps_1}}` for masked markup) and tags such as MDX's `<ph id="1">` aren't prose.
+const PLACEHOLDER = /\{\{[^{}]*\}\}|<\/?[A-Za-z][^<>]*>/g;
+const prose = (text: string): string => collapseWhitespace(text.replace(PLACEHOLDER, " "));
+
+// Scripts written without spaces between words, plus Arabic and Hebrew, which attach small words and pronouns to a
+// word (والكتاب). A word boundary can't be told there without a dictionary, so a term counts wherever its text appears.
+const SUBSTRING_LANGUAGES = new Set(["ja", "zh", "th", "km", "lo", "my", "ar", "he"]);
+
+/** How a translation in `targetLocale` is searched for a term: the one place that knows about scripts. */
+function outputBoundary(targetLocale: string): Boundary {
+  const language = languageOf(targetLocale);
+  if (SUBSTRING_LANGUAGES.has(language)) return "none";
+  // Korean attaches particles to the end of a word (설정을), so only the start needs a boundary.
+  if (language === "ko") return "start";
+  return "word";
+}
+
+interface EntryCheck {
+  term: string;
+  entry: DoNotTranslateEntry | PreferredTranslation;
+  /** Approved renderings; undefined for a do-not-translate term. */
+  renderings: readonly string[] | undefined;
+}
+
+/**
+ * For each answered segment, the preferred translations whose source term it uses but whose rendering (or, with
+ * `inflections`, a target-language form of one) its translation lacks, and the do-not-translate terms whose source
+ * spelling the translation lacks. Segments without problems are left out.
+ */
+export function checkGlossaryOutput(
+  glossary: Glossary,
+  segments: readonly Segment[],
+  translations: ReadonlyMap<string, string>,
+  options: GlossaryCheckOptions,
+): Map<string, GlossaryProblems> {
+  const problems = new Map<string, GlossaryProblems>();
+  const answered = segments.filter(({ id }) => translations.has(id));
+  if (answered.length === 0) return problems;
+  // One pass over the whole glossary, then each segment only against the entries the text uses.
+  const used = selectGlossaryForText(glossary, answered.map(({ text }) => text).join("\n"), options).glossary;
+  const checks: EntryCheck[] = [
+    ...used.doNotTranslate.map((entry) => ({ term: doNotTranslateTerm(entry), entry, renderings: undefined })),
+    ...Object.entries(used.preferredTranslations).map(([term, entry]) => ({ term, entry, renderings: preferredTranslationTexts(entry) })),
+  ];
+  if (checks.length === 0) return problems;
+  const sourceRules = languageRules(options.sourceLocale, options.inflectionRules, DEFAULT_GLOSSARY_INFLECTION_RULES);
+  const targetRules = languageRules(options.targetLocale, options.inflectionRules, DEFAULT_GLOSSARY_INFLECTION_RULES);
+  const targetHasRules = targetRules.suffixes.length > 0 || targetRules.words.length > 0;
+  const scriptBoundary = outputBoundary(options.targetLocale);
+
+  for (const segment of answered) {
+    const source = prose(segment.text);
+    const output = prose(translations.get(segment.id) ?? "");
+    const loweredOutput = output.toLowerCase();
+    const found: GlossaryProblems = { reject: [], warn: [] };
+    for (const { term, entry, renderings } of checks) {
+      const match = sourceMatch(source, term, entry, sourceRules, options.matchInflections === true);
+      if (match === undefined) continue;
+      const inflections = entryFlag(entry, "inflections");
+      const formsOf = (text: string): string[] => (inflections ? [text, ...inflectedForms(text, targetRules)] : [text]);
+      // A loose source match ("Access" in "Accessibility") may sit inside a longer word in the translation too.
+      const boundary = match.loose && scriptBoundary === "word" ? "start" : scriptBoundary;
+      const anyForm = inflections ? " (or an inflected form)" : "";
+      let missing: string[];
+      if (renderings === undefined) {
+        // Kept exactly as the source wrote it, whatever `ignoreCase` let the source match.
+        missing = match.spellings
+          .filter((spelling) => !formsOf(spelling).some((form) => termAppears(output, form, boundary)))
+          .map((spelling) => `"${spelling}" must stay exactly as written${anyForm}`);
+      } else {
+        const ignoreCase = entryFlag(entry, "ignoreCase");
+        const present = renderings
+          .map(collapseWhitespace)
+          .flatMap(formsOf)
+          .some((form) => (ignoreCase ? termAppears(loweredOutput, form.toLowerCase(), boundary) : termAppears(output, form, boundary)));
+        const wanted =
+          renderings.length === 1 ? `"${renderings[0]}"` : `one of ${renderings.map((rendering) => `"${rendering}"`).join(", ")}`;
+        missing = present ? [] : [`"${term}" must be translated as ${wanted}${anyForm}`];
+      }
+      if (missing.length === 0) continue;
+      // A loose source match, or an inflected form the target language has no rules to recognise, can't be judged for sure.
+      const warn = entryFlag(entry, "warnOnly") || match.loose || (inflections && !targetHasRules);
+      (warn ? found.warn : found.reject).push(...missing);
+    }
+    if (found.reject.length > 0 || found.warn.length > 0) problems.set(segment.id, found);
+  }
+  return problems;
+}
+
+/** The entry's spellings in `spaced` (already whitespace-collapsed), or undefined when it isn't there; `loose` when only `matchInflections` found it. */
+function sourceMatch(
+  spaced: string,
+  term: string,
+  entry: DoNotTranslateEntry | PreferredTranslation,
+  rules: LanguageRules,
+  matchInflections: boolean,
+): { spellings: string[]; loose: boolean } | undefined {
+  const collapsed = collapseWhitespace(term);
+  const ignoreCase = entryFlag(entry, "ignoreCase");
+  const forms = entryFlag(entry, "inflections") ? [collapsed, ...inflectedForms(collapsed, rules)] : [collapsed];
+  const spellingsAt = (boundary: Boundary): string[] => [
+    ...new Set(forms.flatMap((form) => termSpellings(spaced, form, ignoreCase, boundary))),
+  ];
+  const exact = spellingsAt("word");
+  if (exact.length > 0) return { spellings: exact, loose: false };
+  const loose = matchInflections ? spellingsAt("start") : [];
+  return loose.length > 0 ? { spellings: loose, loose: true } : undefined;
+}

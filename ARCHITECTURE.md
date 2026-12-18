@@ -629,9 +629,10 @@ word, so `man`→`men` never touches `human`) from
 `y`→`ies`) and the `inflectionRules` option, where each array a language
 sets replaces the built-in one. Terms ending in a digit or symbol (`R2`,
 `C++`) get no inflected forms; a language with no rules matches exactly.
-Both flags default off for both lists, and `entryFlag` resolves an
-omitted flag through a per-flag default function so a later flag can
-default from another. The prompt asks for each rendering exactly as
+`ignoreCase` and `inflections` default off for both lists, and
+`entryFlag` resolves an omitted flag through a per-flag default
+function so a later flag can default from another: `warnOnly` defaults
+to the entry's `inflections`. The prompt asks for each rendering exactly as
 written, explaining the `ignore case` and `inflect` marks only when an
 entry in the batch carries them, and lists a `translation` array as
 equally approved renderings; do-not-translate terms are kept as written
@@ -683,6 +684,32 @@ text segment, and splits Markdown block fields with `splitMarkdownText`,
 the adapter's body walker without frontmatter or MDX, to keep the
 Worker bundle small. Placeholders don't change the cache key: cached output is
 the restored text.
+
+**Glossary output check.** `checkGlossaryOutput` (internal,
+`glossary-check.ts`) checks each answered segment against the entries
+its own text uses (not the document context), on the masked text before
+markup is restored, with `{{…}}` tokens and tags blanked out of both
+sides; the catalog first reduces each message to its visible text
+(`messageText`, dropping plural branches the target doesn't use), so
+`{user}` is never the word "user". A preferred translation needs one of its renderings,
+or with `inflections` a form from the target language's rules
+(`glossary-match.ts` shares the matcher with selection); a
+do-not-translate term needs every spelling the source used, so
+`ignoreCase` never lets the case change. Script policy lives only in
+`outputBoundary`: plain substring for `ja zh th km lo my ar he` (Arabic
+and Hebrew attach clitics, `والكتاب`), start boundary for `ko`
+(particles, `설정을`), whole word elsewhere. No `Intl.Segmenter`, so Node
+and workerd agree (the workerd suite runs the same case table). A miss
+rejects unless `warnOnly`, or the source match was loose
+(`matchInflections` only), or the entry inflects and the target has no
+rules; those warn. In `translateSegments`, rejections join the
+inline-markup resend (one resend, problems merged per segment); a
+second miss throws `GlossaryMismatchError` after any `InlineMarkupError`.
+Warnings keep the translation, go to `logger.warn` and come back as
+`warnings` by segment id. `translateCatalogEntries` adds rejections to
+`TokenValidationIssue.problems`, so they use its correction retry and
+`tokenFailures`, and returns kept-key `warnings`. Checks run only on
+cache misses; a cached page is not rechecked.
 
 **Cache-key invariance (v1 trade-off).** `documentContext` and
 `markdown.contextKeys` are NOT in the cache-key hash. Changing

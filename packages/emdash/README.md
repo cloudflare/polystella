@@ -56,7 +56,10 @@ unless an entry sets `ignoreCase: true`; entries with `inflections: true` also
 match other forms (`policy` matches "policies" on an English source), and
 `glossaryInflectionRules` adds suffix and whole-word rules per source language.
 `glossaryMatchInflections: true` lets any letters follow every term, so
-`Access` also matches "Accessibility".
+`Access` also matches "Accessibility". Each translation is checked for the
+terms its source uses: a miss is sent back once and then fails, unless the
+entry sets `warnOnly: true` (the default with `inflections: true`), which keeps
+the translation and logs a warning.
 
 Keep `polystellaEmdashAstro()` after `emdash()`. It binds `Astro.locals.t` and
 `Astro.locals.lhref`, overlays enabled EmDash overrides, and falls back to the

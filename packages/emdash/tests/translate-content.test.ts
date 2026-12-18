@@ -205,6 +205,25 @@ describe("translateContentFields", () => {
     ]);
   });
 
+  it("keeps a translation that misses a warnOnly glossary entry and reports the warning", async () => {
+    const validationIssues: Array<{ segmentIds: string[]; message: string }> = [];
+    const result = await translateContentFields({
+      values: { title: "The edge" },
+      translator: translator("@@field:0@@\nLe bord"),
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { edge: { translation: "bordure", warnOnly: true } } },
+      sourceLocale: "en-US",
+      targetLocale: "fr-FR",
+      onValidationIssue: (segmentIds, message) => validationIssues.push({ segmentIds, message }),
+    });
+    expect(result.patch).toEqual({ title: "Le bord" });
+    expect(validationIssues).toEqual([
+      {
+        segmentIds: ["field:0"],
+        message: '[polystella-emdash] translation kept with glossary warnings: "edge" must be translated as "bordure"',
+      },
+    ]);
+  });
+
   it("rejects placeholder changes and unsupported field values", async () => {
     await expect(
       translateContentFields({
