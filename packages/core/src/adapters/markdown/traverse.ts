@@ -59,6 +59,8 @@ export function inlineSpan(block: TranslatableBlock): { start: number; end: numb
 function plainText(node: unknown): string {
   if (!isMdastLikeNode(node)) return "";
   if ((node.type === "text" || node.type === "inlineCode") && "value" in node && typeof node.value === "string") return node.value;
+  if (node.type === "break") return " ";
+  if (node.type === "image" || node.type === "imageReference") return "alt" in node && typeof node.alt === "string" ? node.alt : "";
   return Array.isArray(node.children) ? node.children.map(plainText).join("") : "";
 }
 

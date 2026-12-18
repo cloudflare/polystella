@@ -79,7 +79,7 @@ const maxPromptTokensSchema = z
   .positive()
   .optional()
   .describe(
-    "Ceiling for one whole prompt (instructions, matched glossary terms, style rules, notes and segments), default 8000. A batch over it is split; a single segment over it fails.",
+    "Ceiling for one whole prompt (instructions, matched glossary terms, style rules, notes, document context, section headings and segments), default 8000. A batch over it is split; a single segment over it fails.",
   );
 
 const pricesSchema = z

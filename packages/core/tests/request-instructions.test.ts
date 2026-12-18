@@ -216,6 +216,11 @@ describe("section headings", () => {
     expect(userPrompt).not.toContain("SECTION HEADINGS");
   });
 
+  it("keeps a hard line break as a space and an image's alt text in a heading", () => {
+    const { segments } = markdownInput("Plans\\\nand prices\n===\n\n## ![Pro plan](pro.png)\n\nText.\n");
+    expect(segments.at(-1)?.headingPath).toEqual(["Plans and prices", "Pro plan"]);
+  });
+
   it("keeps each group's own path when two groups share a batch, and leaves text before the first heading out", async () => {
     const { segments, groups } = markdownInput("Intro.\n\n# Returns\n\nSend it back.\n\n# Shipping\n\nWe ship weekly.\n");
     expect(groups).toHaveLength(3);

@@ -1430,7 +1430,7 @@ their order with repeats removed.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document
-context and segments, estimated at 4 characters per token. After
+context, section headings and segments, estimated at 4 characters per token. After
 packing by `batchInputTokenBudget`, a batch over the ceiling is split
 in half until it fits, each part measured from the exact prompt it
 sends, with its own instructions and context; a single segment over it throws
