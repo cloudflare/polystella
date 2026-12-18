@@ -425,6 +425,7 @@ async function publishRuntimeBridge(opts: {
 function sameCatalogOptions(inline: NonNullable<PolyStellaOptions["catalog"]>, file: CatalogOptions): boolean {
   return (
     JSON.stringify(inline.ignoreKeys ?? []) === JSON.stringify(file.ignoreKeys) &&
-    (inline.messageSyntax ?? "polystella") === file.messageSyntax
+    (inline.messageSyntax ?? "polystella") === file.messageSyntax &&
+    inline.contextFile === file.contextFile
   );
 }

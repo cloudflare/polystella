@@ -191,6 +191,8 @@ export interface CatalogOptions {
   /** `ignoreKeys` compiled; `undefined` when there are none. */
   ignoreKey?: IgnoreKey | undefined;
   messageSyntax: MessageSyntax;
+  /** `catalog.contextFile`: translate-ui's hint file, relative to the project root. */
+  contextFile?: string | undefined;
 }
 
 /** `catalog` options from `cwd`'s `polystella.config.mjs`; defaults when the file doesn't exist. */
@@ -209,17 +211,18 @@ export function resolveCatalogOptions(raw: unknown): CatalogOptions {
   const value = asRecordOrUndefined(raw)?.catalog;
   if (value === undefined) return { ignoreKeys: [], messageSyntax: DEFAULT_MESSAGE_SYNTAX };
   const catalog = requireRecord(value, "catalog");
-  rejectUnknownKeys(catalog, ["ignoreKeys", "messageSyntax"], "catalog");
+  rejectUnknownKeys(catalog, ["ignoreKeys", "messageSyntax", "contextFile"], "catalog");
   const messageSyntax = catalog.messageSyntax ?? DEFAULT_MESSAGE_SYNTAX;
   if (messageSyntax !== "polystella" && messageSyntax !== "icu") {
     throw configurationError("catalog.messageSyntax", 'must be "polystella" or "icu"');
   }
+  const contextFile = catalog.contextFile === undefined ? undefined : requireNonEmptyString(catalog.contextFile, "catalog.contextFile");
   const ignoreKeys = catalog.ignoreKeys ?? [];
   if (!Array.isArray(ignoreKeys) || !ignoreKeys.every((pattern): pattern is string => typeof pattern === "string" && pattern.length > 0)) {
     throw configurationError("catalog.ignoreKeys", "must be an array of non-empty regular expression strings (not RegExp objects)");
   }
   try {
-    return { ignoreKeys, ignoreKey: compileIgnoreKeys(ignoreKeys), messageSyntax };
+    return { ignoreKeys, ignoreKey: compileIgnoreKeys(ignoreKeys), messageSyntax, ...(contextFile === undefined ? {} : { contextFile }) };
   } catch (error) {
     throw configurationError("catalog.ignoreKeys", `contains an invalid regular expression: ${errorMessage(error)}`);
   }

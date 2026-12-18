@@ -182,7 +182,8 @@ function generateCatalogVirtualModuleSource(input: CatalogVirtualModuleInput): s
   return [
     `import { compileIgnoreKeys, flattenCatalog } from ${JSON.stringify(new URL("./runtime.js", import.meta.url).href)};`,
     `const ignoreKey = compileIgnoreKeys(${JSON.stringify(input.ignoreKeys)});`,
-    `const modules = import.meta.glob(${JSON.stringify(`${input.viteBase}/*.json`)}, { import: "default" });`,
+    // Only declared locale files: any other JSON beside them, such as a context file, would ship as a chunk.
+    `const modules = import.meta.glob(${JSON.stringify(Object.values(localeToPath))}, { import: "default" });`,
     `const localeToPath = ${JSON.stringify(localeToPath)};`,
     `export const defaultLocale = ${JSON.stringify(input.defaultLocale)};`,
     `export const locales = ${JSON.stringify(input.locales)};`,

@@ -56,6 +56,8 @@ export interface EmDashCatalogOptions {
   ignoreKeys?: readonly string[] | undefined;
   /** `"polystella"` (default): `{{name}}`. `"icu"`: standard ICU MessageFormat, `{name}`. */
   messageSyntax?: MessageSyntax | undefined;
+  /** Ignored here: `translate-ui` reads it from `polystella.config.mjs`. Accepted so `catalog: polystellaConfig.catalog` validates. */
+  contextFile?: string | undefined;
 }
 
 /** A text path inside a block, or a Markdown string at that path. */
@@ -354,9 +356,12 @@ export function catalogMessageSyntax(options: Pick<PolystellaEmdashOptions, "cat
 function validateCatalogOptions(value: unknown): IgnoreKey | undefined {
   if (value === undefined) return undefined;
   const catalog = readRecord(value, "options.catalog");
-  rejectUnknownKeys(catalog, ["ignoreKeys", "messageSyntax"], "options.catalog");
+  rejectUnknownKeys(catalog, ["ignoreKeys", "messageSyntax", "contextFile"], "options.catalog");
   if (catalog.messageSyntax !== undefined && catalog.messageSyntax !== "polystella" && catalog.messageSyntax !== "icu") {
     fail('options.catalog.messageSyntax must be "polystella" or "icu"');
+  }
+  if (catalog.contextFile !== undefined && (typeof catalog.contextFile !== "string" || catalog.contextFile.length === 0)) {
+    fail("options.catalog.contextFile must be a non-empty string");
   }
   const ignoreKeys = catalog.ignoreKeys ?? [];
   if (!Array.isArray(ignoreKeys) || !ignoreKeys.every((pattern): pattern is string => typeof pattern === "string" && pattern.length > 0)) {
