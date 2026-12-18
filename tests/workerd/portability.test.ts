@@ -144,6 +144,16 @@ describe("adapters in workerd", () => {
     ).toBe("# Ola\n\nUm paragrafo **em negrito**.\n");
     expect(segments.map(({ id }) => id)).toEqual(["body:0", "body:1"]);
   });
+
+  it("sends Markdown section headings as prompt context", () => {
+    const source = "# Install\n\n## Linux > Debian\n\nRun it.\n";
+    const options = { sourcePath: "content/entry.md", translatableKeys: {} };
+    const segments = markdownAdapter.extractSegments(markdownAdapter.parse(source, options.sourcePath), source, options);
+    const { systemPrompt } = buildPrompt({ segments, glossary: EMPTY_GLOSSARY, sourceLocale: "en-US", targetLocale: "pt-BR" });
+
+    expect(segments.at(-1)?.headingPath).toEqual(["Install", "Linux > Debian"]);
+    expect(systemPrompt).toContain('\n  {"headings":["Install","Linux > Debian"],"segments":["body:1","body:2"]}\n]');
+  });
 });
 
 describe("Workers AI providers in workerd", () => {

@@ -33,6 +33,11 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
   validator?: TranslationValidator | undefined;
 }
 
+interface PlannedRequest {
+  batch: Segment[];
+  instruction: string | undefined;
+}
+
 /** Translation map and number of provider batches used. */
 export interface TranslateSegmentsResult {
   translations: Map<string, string>;
@@ -58,6 +63,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     signal,
     concurrency = 1,
     validator,
+    promptInstruction,
     ...rest
   } = options;
   const withFindings = (result: TranslateSegmentsResult, findings: TranslationFinding[]): TranslateSegmentsResult =>
@@ -78,7 +84,8 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     const masked = segment.markup === undefined ? null : maskInlineMarkup(segment.text, segment.markup);
     if (masked === null) return segment;
     masks.set(segment.id, masked);
-    return { id: segment.id, text: masked.text, ...(segment.context === undefined ? {} : { context: segment.context }) };
+    const { markup: _sentMasked, ...sent } = segment;
+    return { ...sent, text: masked.text };
   };
   const groupsToUse = (groups ?? [segments]).map((group) => group.map(toSend));
   const packOptions = {
@@ -88,42 +95,52 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   };
   const batches = packGroupsIntoBatches(groupsToUse, packOptions);
   if (batches.length === 0) return withFindings({ translations: new Map(), batchCount: 0 }, []);
-  const promptInstruction = joinInstructions(rest.promptInstruction, masks.size > 0 ? INLINE_MARKUP_PROMPT_RULE : undefined);
 
+  /** Instructions for exactly this request: the markup rule only when it has placeholders, and only its own corrections. */
+  const instructionFor = (batch: Segment[], corrections: readonly TranslationCorrection[]): string | undefined => {
+    const ids = new Set(batch.map(({ id }) => id));
+    return joinInstructions(
+      promptInstruction,
+      batch.some(({ id }) => masks.has(id)) ? INLINE_MARKUP_PROMPT_RULE : undefined,
+      formatCorrections(corrections.filter(({ id }) => ids.has(id))),
+    );
+  };
   const translations = new Map<string, string>();
-  const runBatch = async (batch: Segment[], batchSignal: AbortSignal | undefined, instruction: string | undefined): Promise<void> => {
+  const runBatch = async ({ batch, instruction }: PlannedRequest, batchSignal: AbortSignal | undefined): Promise<void> => {
     batchSignal?.throwIfAborted();
     const batchResult = await translateBatch({
       ...rest,
       segments: batch,
-      ...(instruction !== undefined ? { promptInstruction: instruction } : {}),
+      promptInstruction: instruction,
       ...(documentContext !== undefined ? { documentContext } : {}),
       ...(batchSignal !== undefined ? { signal: batchSignal } : {}),
     });
     for (const [id, text] of batchResult) translations.set(id, text);
   };
-  const fitPromptCeiling = (batch: Segment[], instruction: string | undefined): Segment[][] => {
+  // Sized from the exact prompt each request sends, so a split half is measured with its own instructions.
+  const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): PlannedRequest[] => {
+    const instruction = instructionFor(batch, corrections);
     const prompt = buildBatchPrompt({ ...rest, segments: batch, documentContext, promptInstruction: instruction });
     const tokens = estimatePromptTokens(prompt);
-    if (tokens <= maxPromptTokens) return [batch];
+    if (tokens <= maxPromptTokens) return [{ batch, instruction }];
     const [only] = batch;
     if (batch.length === 1 && only !== undefined) throw new PromptTooLargeError(only.id, tokens, maxPromptTokens);
     const middle = Math.ceil(batch.length / 2);
-    return [...fitPromptCeiling(batch.slice(0, middle), instruction), ...fitPromptCeiling(batch.slice(middle), instruction)];
+    return [...fitPromptCeiling(batch.slice(0, middle), corrections), ...fitPromptCeiling(batch.slice(middle), corrections)];
   };
   /** Runs the batches, split to fit the prompt ceiling first, and returns how many requests that took. */
-  const runBatches = async (packed: Segment[][], instruction: string | undefined): Promise<number> => {
-    const toRun = packed.flatMap((batch) => fitPromptCeiling(batch, instruction));
+  const runBatches = async (packed: Segment[][], corrections: readonly TranslationCorrection[]): Promise<number> => {
+    const toRun = packed.flatMap((batch) => fitPromptCeiling(batch, corrections));
     if (concurrency <= 1) {
-      for (const batch of toRun) await runBatch(batch, signal, instruction);
+      for (const request of toRun) await runBatch(request, signal);
       return toRun.length;
     }
     // The first failure cancels batches still in flight instead of paying for answers nobody reads.
     const failed = new AbortController();
     const batchSignal = signal === undefined ? failed.signal : AbortSignal.any([signal, failed.signal]);
-    await runWithConcurrency(toRun, concurrency, async (batch) => {
+    await runWithConcurrency(toRun, concurrency, async (request) => {
       try {
-        await runBatch(batch, batchSignal, instruction);
+        await runBatch(request, batchSignal);
       } catch (error) {
         if (!failed.signal.aborted) failed.abort(error);
         throw error;
@@ -158,7 +175,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       inflectionRules: rest.inflectionRules,
     });
 
-  let batchCount = await runBatches(batches, promptInstruction);
+  let batchCount = await runBatches(batches, []);
   let answers = new Map(translations);
   const glossaryProblems = checkGlossary(sent);
   const rejections = glossaryRejections(glossaryProblems, answers);
@@ -174,10 +191,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     // One resend of only the segments whose markup or glossary terms came back wrong, or a blocking finding names, with what was wrong.
     const failedIds = new Set(corrections.map(({ id }) => id));
     const resent = sent.filter(({ id }) => failedIds.has(id));
-    batchCount += await runBatches(
-      packGroupsIntoBatches([resent], packOptions),
-      joinInstructions(promptInstruction, formatCorrections(corrections)),
-    );
+    batchCount += await runBatches(packGroupsIntoBatches([resent], packOptions), corrections);
     answers = new Map(translations);
     for (const id of failedIds) glossaryProblems.delete(id);
     const recheck = checkGlossary(resent);

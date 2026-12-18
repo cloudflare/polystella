@@ -37,15 +37,15 @@ describe("extractSegments — body", () => {
     ]);
   });
 
-  it("emits one segment per heading and counts it in the same body sequence", () => {
+  it("emits one segment per heading and counts it in the same body sequence, each with its section's headings", () => {
     const source = "# Title\n\nBody text.\n\n## Subtitle\n";
     const ast = parseMarkdown(source);
     const segments = extractSegments(ast, noFrontmatterRules, source);
 
     expect(segments).toEqual([
-      { id: "body:0", text: "Title", markup: "markdown" },
-      { id: "body:1", text: "Body text.", markup: "markdown" },
-      { id: "body:2", text: "Subtitle", markup: "markdown" },
+      { id: "body:0", text: "Title", markup: "markdown", headingPath: ["Title"] },
+      { id: "body:1", text: "Body text.", markup: "markdown", headingPath: ["Title"] },
+      { id: "body:2", text: "Subtitle", markup: "markdown", headingPath: ["Title", "Subtitle"] },
     ]);
   });
 

@@ -822,9 +822,9 @@ describe("validateMessage", () => {
 });
 
 describe("withMessageRules", () => {
-  it("adds the apostrophe rule for placeholders and the ICU rule only for branching messages", () => {
+  it("adds the placeholder and apostrophe rules only for placeholders and the ICU rule only for branching messages", () => {
     const plain = withMessageRules(EMPTY_GLOSSARY, ["Hello"], "pl");
-    expect(plain.styleRules.map((rule) => rule.category)).toEqual(["placeholders"]);
+    expect(plain.styleRules).toEqual([]);
 
     const token = withMessageRules(EMPTY_GLOSSARY, ["Hi {{name}}"], "pl");
     expect(token.styleRules.map((rule) => rule.category)).toEqual(["placeholders", "apostrophes"]);

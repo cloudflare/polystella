@@ -35,6 +35,9 @@ document order. The pipeline:
    source-language values of `markdown.contextKeys` (typically
    `title`, `excerpt`). This keeps terminology consistent across
    batches even when the file is split.
+4. Each Markdown body segment carries its **section headings**, so
+   a section split across batches keeps them on every part (see
+   [Section headings](#section-headings)).
 
 The token count is approximated by `text.length / 4`; this is rough
 but conservative enough that real-world batches don't exceed the
@@ -80,8 +83,9 @@ the file if it still misses; a warn-only miss is kept and logged. The resend hap
 says, and only on cache misses.
 
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the
-instructions, matched terms, style rules, notes, document context and
-segments. A batch over it is split until it fits. A single segment that is
+instructions, matched terms, style rules, notes, document context, section
+headings and segments. A batch over it is split until it fits, and each
+part is measured with its own instructions. A single segment that is
 still over it fails with "prompt for segment … is about N tokens, over
 maxPromptTokens"; shorten the style rules or notes, or raise the ceiling.
 
@@ -111,14 +115,12 @@ markdown: {
 ```
 
 With this config, every batch translating a `publications/*` file
-gets a system-prompt prefix like:
+gets a system-prompt block like:
 
 ```text
-You are translating sections of a longer document. Context:
-- Title: "Quantum advantage in shallow circuits"
-- Abstract: "We demonstrate a separation between..."
-
-Maintain consistent terminology across sections.
+DOCUMENT CONTEXT (for terminology only; do not translate this block):
+Title: Quantum advantage in shallow circuits
+Abstract: We demonstrate a separation between...
 ```
 
 `contextKeys` is **NOT** in the cache hash. Adding or removing a
@@ -126,6 +128,35 @@ Maintain consistent terminology across sections.
 keep using their original (or no) context until natural body-edit
 turnover re-translates them. The trade-off is intentional —
 context tuning shouldn't cost a full retranslation.
+
+## Section headings
+
+Markdown body segments are sent with the headings of the section they
+belong to, broadest first, as plain text (link URLs are left out). Each
+batch lists each section once, after the document context:
+
+```text
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Install","Linux > Debian"],"segments":["body:3","body:4"]}
+]
+```
+
+The block is left out when no segment in the batch is under a heading,
+for example in JSON, YAML or TOML files, whose segment ids already show
+each field's key path. An explicit segment context hint wins over the
+headings when they disagree. Headings are not in the cache key, and a
+glossary term that appears only in a heading doesn't pull its preferred
+translation into the prompt.
+
+## Instructions per request
+
+Each request gets only the instructions its own text needs: the rule
+for inline-markup placeholders only when it has some, correction notes
+only when it resends a failed segment, and for UI strings the
+placeholder and plural rules only when its messages use them. Your
+glossary's notes and style rules without `when`, the project context
+and the output format are always sent.
 
 See ARCHITECTURE.md `#translation-batching` for the implementation
 detail.

@@ -322,8 +322,8 @@ describe('default "polystella" behaviour is unchanged', () => {
     ]);
   });
 
-  it("does not add the apostrophe rule for single-brace sources under polystella", () => {
-    expect(withMessageRules(EMPTY_GLOSSARY, ["Hi {name}"], "en").styleRules.map((rule) => rule.category)).toEqual(["placeholders"]);
+  it("adds no placeholder or apostrophe rule for single-brace sources under polystella", () => {
+    expect(withMessageRules(EMPTY_GLOSSARY, ["Hi {name}"], "en").styleRules).toEqual([]);
   });
 });
 

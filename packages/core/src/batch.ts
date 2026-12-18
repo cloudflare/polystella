@@ -11,11 +11,19 @@ const SEGMENT_OVERHEAD_CHARS = 8;
 export function estimateInputTokens(segments: Segment[]): number {
   if (segments.length === 0) return 0;
   let chars = 0;
+  const sections = new Set<string>();
   for (const segment of segments) {
     chars += segment.id.length + segment.text.length + SEGMENT_OVERHEAD_CHARS;
     // A sent hint repeats the id on its own line of the segment context block.
     const hint = segment.context?.trim();
     if (hint) chars += segment.id.length + hint.length + SEGMENT_OVERHEAD_CHARS;
+    // The section headings block sends each heading path once, then the ids under it.
+    if (segment.headingPath !== undefined && segment.headingPath.length > 0) {
+      const headings = JSON.stringify(segment.headingPath);
+      if (!sections.has(headings)) chars += headings.length + SEGMENT_OVERHEAD_CHARS * 4;
+      sections.add(headings);
+      chars += segment.id.length + 3;
+    }
   }
   return Math.ceil(chars / TOKEN_CHAR_RATIO);
 }
@@ -53,7 +61,7 @@ export function packGroupsIntoBatches(groups: Segment[][], options: PackGroupsIn
     if (groupTokens > budget) {
       flushCurrent();
       options.logger?.warn(
-        `[polystella] section in ${options.sourcePath ?? "<unknown>"} exceeds batch input-token budget (${groupTokens} > ${budget}); splitting paragraph-by-paragraph — heading anchor is lost for sub-batches past the first`,
+        `[polystella] section in ${options.sourcePath ?? "<unknown>"} exceeds batch input-token budget (${groupTokens} > ${budget}); splitting paragraph-by-paragraph`,
       );
       for (const segment of group) {
         const segmentTokens = estimateInputTokens([segment]);
