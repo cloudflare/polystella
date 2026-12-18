@@ -38,7 +38,7 @@ PolyStella uses `p-retry` for the translator retry loop:
 
 ```ts
 import pRetry from "p-retry";
-import { isPermanentProviderError, parseResponse } from "@cloudflare/polystella-core";
+import { isOutputExhaustedError, isPermanentProviderError, parseResponse } from "@cloudflare/polystella-core";
 
 const translations = await pRetry(
   async () => {
@@ -47,10 +47,10 @@ const translations = await pRetry(
     return parseResponse(rawText, expectedIds);
   },
   {
-    retries: maxRetries,
+    retries: callsLeftInBudget - 1,
     factor: 2,
     randomize: true,
-    shouldRetry: ({ error }) => !isPermanentProviderError(error),
+    shouldRetry: ({ error }) => !isPermanentProviderError(error) && !isOutputExhaustedError(error),
   },
 );
 ```
@@ -58,6 +58,10 @@ const translations = await pRetry(
 If `translator.translate(...)` throws a `PermanentProviderError`,
 the retry loop short-circuits and propagates the error. The build
 fails fast.
+
+If it throws an `OutputExhaustedError`, the same request is not sent
+again: PolyStella sends smaller requests instead, from the same
+attempt budget (see [Output exhaustion](#output-exhaustion)).
 
 For any other error (network drop, 5xx, malformed model output that
 the parser rejects), the retry loop backs off and tries again. The
