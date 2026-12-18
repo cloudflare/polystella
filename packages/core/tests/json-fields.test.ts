@@ -195,11 +195,20 @@ describe("selecting JSON fields", () => {
     expect(segments.map(({ id }) => id)).toEqual(["title", "list[0]"]);
   });
 
+  it("selects a field once when `*` and `**` spell it differently, keeping the first rule's spelling", () => {
+    const source = JSON.stringify({ "*": "star", " padded ": "spaces", nested: { "*": "deep" } });
+    expect(select(source, ["*", "**"]).segments.map(({ id }) => id)).toEqual(["*", " padded ", 'nested["*"]']);
+    expect(select(source, ["**", "*"]).segments.map(({ id }) => id)).toEqual(['["*"]', '[" padded "]', 'nested["*"]']);
+  });
+
   it("leaves fields under reserved key names untranslated under `**`, instead of failing the document", () => {
     const record = JSON.parse(
       '{"brand":{"constructor":"Acme","name":"Lamp"},"prototype":"Early model","__proto__":{"note":"x"}}',
     ) as unknown;
     expect(select(JSON.stringify(record), ["**"]).segments).toEqual([{ id: "brand.name", text: "Lamp" }]);
+    // A one-level wildcard before `**` reaches the reserved key first.
+    const nested = JSON.stringify({ constructor: { note: "x" }, shop: { note: "Open" } });
+    expect(select(nested, ["*.**"]).segments).toEqual([{ id: "shop.note", text: "Open" }]);
   });
 
   it("round-trips a root string and a root array", async () => {

@@ -1210,8 +1210,10 @@ wildcards `*` and `[*]`, a last `**` (every string below, arrays
 included), quoted keys (`["a.b"]`, a JSON string) and `.` (the
 document itself). Paths from a rule with `**` or a quoted key quote
 every key that would not read back as itself, escaping `@` so an ID
-never breaks a marker line; `**` skips fields under the reserved names
-`parsePath` rejects. Rules with neither keep the older
+never breaks a marker line; such rules skip fields under the reserved
+names `parsePath` rejects. When such a rule is among a document's rules,
+`resolveConcretePaths` deduplicates by field rather than by spelling, so
+`*` and `**` never select one field twice. Rules with neither keep the older
 unquoted form, so their concrete paths, and with them Astro's
 `selectedValuesForHash` and the cache key, stay byte-identical; a
 literal dotted key reached through `*` still reads the nested path.

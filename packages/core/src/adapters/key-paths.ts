@@ -145,9 +145,17 @@ export function expandPath(path: string, data: unknown): string[] {
   const { tokens, quoted } = tokenizePath(path);
   const concrete = tokens.filter((token): token is PathSegment => !isWildcard(token));
   if (concrete.length === tokens.length) return [quoted ? formatQuotedPath(concrete) : path];
+  const expanded = expandTokens(tokens, data, []);
   // Rules without the newer syntax keep their exact concrete paths, which feed Astro's cache key.
-  const format = quoted || tokens.includes(EVERY_STRING) ? formatQuotedPath : formatPath;
-  return expandTokens(tokens, data, []).map(format);
+  if (!quoted && !tokens.includes(EVERY_STRING)) return expanded.map(formatPath);
+  // `parsePath` rejects reserved names, so newer rules leave fields under them untranslated instead of failing the document.
+  return expanded.filter((segments) => !segments.some((segment) => FORBIDDEN_SEGMENT_NAMES.has(String(segment)))).map(formatQuotedPath);
+}
+
+/** True for a rule using `**` or a quoted key, whose concrete paths come out quoted. */
+function usesQuotedForm(rule: string): boolean {
+  const { tokens, quoted } = tokenizePath(rule);
+  return quoted || tokens.includes(EVERY_STRING);
 }
 
 export function readAtPath(node: unknown, segments: readonly PathSegment[]): unknown {
@@ -213,12 +221,16 @@ export function resolveConcretePaths(options: {
   sourcePath: string;
   translatableKeys: Record<string, string[]>;
 }): string[] {
+  const rules = matchingKeyPaths(options.sourcePath, options.translatableKeys);
+  // With a newer rule in play one field can come back in two spellings, so compare the fields themselves.
+  const byField = rules.some(usesQuotedForm);
   const concrete: string[] = [];
   const seen = new Set<string>();
-  for (const rule of matchingKeyPaths(options.sourcePath, options.translatableKeys)) {
+  for (const rule of rules) {
     for (const expanded of expandPath(rule, options.parsed)) {
-      if (seen.has(expanded)) continue;
-      seen.add(expanded);
+      const field = byField ? formatQuotedPath(parsePath(expanded).segments) : expanded;
+      if (seen.has(field)) continue;
+      seen.add(field);
       concrete.push(expanded);
     }
   }
@@ -267,6 +279,5 @@ function stringLeaves(node: unknown, path: PathSegment[]): PathSegment[][] {
   if (typeof node === "string") return [path];
   if (Array.isArray(node)) return node.flatMap((entry, index) => stringLeaves(entry, [...path, index]));
   if (node === null || typeof node !== "object") return [];
-  // `parsePath` rejects reserved names, so `**` leaves fields under them untranslated instead of failing the document.
-  return Object.entries(node).flatMap(([key, value]) => (FORBIDDEN_SEGMENT_NAMES.has(key) ? [] : stringLeaves(value, [...path, key])));
+  return Object.entries(node).flatMap(([key, value]) => stringLeaves(value, [...path, key]));
 }

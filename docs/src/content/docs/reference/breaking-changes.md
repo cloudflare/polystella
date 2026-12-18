@@ -12,6 +12,14 @@ the breaking entries.
 
 ## Unreleased (v0.x)
 
+### `**` in key paths selects every string
+
+In `keys` and `urls` rules, a `**` segment now means every string at
+every depth (see [JSON adapter](/adapters/json/)) and must be the last
+segment. It used to name a key called `**`. To select such a key, quote
+it: `["**"]`. A rule such as `*.x` over a document with a key named
+`**` now fails with `"**" must be the last segment`.
+
 ### Catalog strings are ICU messages
 
 UI-string catalogs now use ICU MessageFormat with double outer braces
