@@ -74,9 +74,9 @@ rule and `glossary.inflectionRules` for other words and languages. Set
 After a batch comes back, each segment is
 [checked](/concepts/glossaries/#checking-the-translation) for the
 preferred translations and do-not-translate terms its source uses. A miss
-on an entry without `warnOnly` is sent back once, in the same resend as
-any markup problems, and fails the file if it still misses; a `warnOnly`
-miss is kept and logged. The resend happens once whatever `maxRetries`
+on an entry that isn't warn-only (by default, one without `inflections`)
+is sent back once, in the same resend as any markup problems, and fails
+the file if it still misses; a warn-only miss is kept and logged. The resend happens once whatever `maxRetries`
 says, and only on cache misses.
 
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the

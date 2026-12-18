@@ -191,6 +191,14 @@ describe("renderings with inflections and target rules", () => {
 });
 
 describe("do-not-translate with ignoreCase and several spellings", () => {
+  it("keeps the source's own spelling when lowercasing lengthens the text (dotted İ)", () => {
+    const glossary = withEntries({ doNotTranslate: [{ term: "Cloudflare", ignoreCase: true }] });
+    expect(check(glossary, "İstanbul uses CLOUDFLARE", "İstanbul CLOUDFLARE kullanıyor", { targetLocale: "tr" })).toBeUndefined();
+    expect(check(glossary, "İstanbul uses CLOUDFLARE", "İstanbul cloudflare kullanıyor", { targetLocale: "tr" })?.reject).toEqual([
+      '"CLOUDFLARE" must stay exactly as written',
+    ]);
+  });
+
   const glossary = withEntries({ doNotTranslate: [{ term: "Workers", ignoreCase: true }] });
 
   it("requires every distinct source spelling", () => {

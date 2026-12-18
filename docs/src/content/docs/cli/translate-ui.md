@@ -140,5 +140,10 @@ pnpm i18n:translate -- --sync-only        # same as `pnpm i18n:sync`
 - `0` — every key was either translated cleanly or intentionally
   left empty.
 - `1` — configuration error.
-- `2` — token-preservation validation never converged for at least
-  one key. The build report logs which key in which locale.
+- `2` — at least one key failed validation after its retries: its
+  placeholders or message structure, or a glossary entry that isn't
+  warn-only (see
+  [Checking the translation](/concepts/glossaries/#checking-the-translation)).
+  The key stays empty, and the output lists which key in which locale.
+  Warn-only glossary misses fill the key, print a warning and don't
+  change the exit code.

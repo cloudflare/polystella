@@ -190,6 +190,8 @@ describe("CodeGlossaryView", () => {
             { term: "Worker", inflections: true },
             { term: "Pages", warnOnly: true },
             { term: "KV", inflections: true, warnOnly: false },
+            { term: "D1", warnOnly: false },
+            { term: "Tunnel", inflections: true, warnOnly: true },
           ],
           preferredTranslations: {
             edge: { translation: "Bord", ignoreCase: true },
@@ -205,7 +207,8 @@ describe("CodeGlossaryView", () => {
       }),
     );
     expect(html.match(/· ignore case/g)).toHaveLength(2);
-    expect(html.match(/· inflections/g)).toHaveLength(3);
+    expect(html.match(/· inflections/g)).toHaveLength(4);
+    // Labelled only where warnOnly differs from its default (the entry's inflections).
     expect(html.match(/· warn only/g)).toHaveLength(1);
     expect(html.match(/· reject on miss/g)).toHaveLength(1);
     expect(html).toContain("ativado / ativada");

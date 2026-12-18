@@ -413,12 +413,14 @@ function DoNotTranslateCard({ terms }: { terms: Glossary["doNotTranslate"] }): R
 
 function EntryFlagLabels({ entry }: { entry: string | GlossaryEntryFlags }): ReactNode {
   if (typeof entry === "string") return null;
+  // Same default as Core's entryFlag: warnOnly follows inflections.
+  const warnOnlyByDefault = entry.inflections === true;
   return (
     <>
       {entry.ignoreCase === true ? <span style={mutedStyle}> · ignore case</span> : null}
       {entry.inflections === true ? <span style={mutedStyle}> · inflections</span> : null}
-      {entry.warnOnly === true ? <span style={mutedStyle}> · warn only</span> : null}
-      {entry.warnOnly === false ? <span style={mutedStyle}> · reject on miss</span> : null}
+      {entry.warnOnly === true && !warnOnlyByDefault ? <span style={mutedStyle}> · warn only</span> : null}
+      {entry.warnOnly === false && warnOnlyByDefault ? <span style={mutedStyle}> · reject on miss</span> : null}
     </>
   );
 }

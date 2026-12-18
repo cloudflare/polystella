@@ -81,11 +81,33 @@ export function termAppears(haystack: string, term: string, boundary: Boundary):
 
 /** Each distinct spelling of `term` in `haystack`, as `haystack` writes it. */
 export function termSpellings(haystack: string, term: string, ignoreCase: boolean, boundary: Boundary): string[] {
-  const searched = ignoreCase ? haystack.toLowerCase() : haystack;
-  // shortcut: when lowercasing changes the text's length (a dotted İ), spellings come from the lowercased text; map offsets if that matters.
-  const written = searched.length === haystack.length ? haystack : searched;
-  const needle = ignoreCase ? term.toLowerCase() : term;
   const spellings = new Set<string>();
-  for (const index of termPositions(searched, needle, boundary)) spellings.add(written.slice(index, index + needle.length));
+  const searched = ignoreCase ? haystack.toLowerCase() : haystack;
+  if (searched.length === haystack.length) {
+    const needle = ignoreCase ? term.toLowerCase() : term;
+    for (const index of termPositions(searched, needle, boundary)) spellings.add(haystack.slice(index, index + needle.length));
+    return [...spellings];
+  }
+  // Lowercasing lengthened the text (İ becomes i + a combining dot), so map each match back to where it came from.
+  const { lowered, from } = lowercaseWithOffsets(haystack);
+  const needle = lowercaseWithOffsets(term).lowered;
+  for (const index of termPositions(lowered, needle, boundary)) {
+    spellings.add(haystack.slice(from[index] ?? 0, from[index + needle.length] ?? haystack.length));
+  }
   return [...spellings];
+}
+
+/** `text` lowercased one character at a time, with the offset in `text` each lowered position came from (plus the end). */
+function lowercaseWithOffsets(text: string): { lowered: string; from: number[] } {
+  let lowered = "";
+  const from: number[] = [];
+  let offset = 0;
+  for (const char of text) {
+    const lower = char.toLowerCase();
+    for (let unit = 0; unit < lower.length; unit++) from.push(offset);
+    lowered += lower;
+    offset += char.length;
+  }
+  from.push(offset);
+  return { lowered, from };
 }
