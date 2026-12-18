@@ -355,6 +355,25 @@ describe("polystellaEmdash", () => {
     ).toThrow("options.provider.timeoutMs must be a positive integer");
   });
 
+  it("keeps the streamed-reply settings, and rejects invalid ones", () => {
+    const streaming = { stream: false, firstTokenTimeoutMs: 90_000, idleTimeoutMs: 45_000 };
+    for (const provider of [
+      { kind: "workers-ai-binding", binding: "AI", ...streaming },
+      { kind: "workers-ai-http", accountIdEnv: "CF_ACCOUNT_ID", apiTokenEnv: "CF_API_TOKEN", ...streaming },
+    ] as const) {
+      const runtimeOptions = polystellaEmdash({ ...validOptions(), provider }).options;
+      if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
+      expect(deserializeOptions(runtimeOptions).provider).toEqual(provider);
+    }
+    const binding = { kind: "workers-ai-binding", binding: "AI" } as const;
+    expect(() => validatePolystellaEmdashOptions({ ...validOptions(), provider: { ...binding, stream: "no" as never } })).toThrow(
+      "options.provider.stream must be true or false",
+    );
+    expect(() => validatePolystellaEmdashOptions({ ...validOptions(), provider: { ...binding, idleTimeoutMs: -1 } })).toThrow(
+      "options.provider.idleTimeoutMs must be a positive integer",
+    );
+  });
+
   describe("models.prices", () => {
     const withModels = (extra: Record<string, unknown>) => ({
       ...validOptions(),

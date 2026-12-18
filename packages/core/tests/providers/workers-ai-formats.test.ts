@@ -24,6 +24,8 @@ const DEEPSEEK = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const GLM = "@cf/zai-org/glm-4.7-flash";
 const LLAMA = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const UNKNOWN = "@cf/example/unknown-model";
+/** What DeepSeek and GLM requests add, since their replies are streamed by default. */
+const STREAMED = { stream_options: { include_usage: true }, stream: true };
 
 type Params = Readonly<Record<string, unknown>> | undefined;
 type Reply = (input: WorkersAIInput) => unknown;
@@ -160,19 +162,17 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
     const thinking = harness(DEEPSEEK, chatReply, { enable_thinking: true });
     for (const { translator } of [plain, effort, thinking]) await translator.translate("system", "user");
 
-    expect(plain.inputs[0]).toEqual({ reasoning_effort: "none", messages: messages("system", "user"), max_completion_tokens: MAX_TOKENS });
-    expect(effort.inputs[0]).toEqual({ reasoning_effort: "low", messages: messages("system", "user"), max_completion_tokens: MAX_TOKENS });
-    expect(thinking.inputs[0]).toEqual({
-      chat_template_kwargs: { enable_thinking: true },
-      messages: messages("system", "user"),
-      max_completion_tokens: MAX_TOKENS,
-    });
+    const request = { ...STREAMED, messages: messages("system", "user"), max_completion_tokens: MAX_TOKENS };
+    expect(plain.inputs[0]).toEqual({ reasoning_effort: "none", ...request });
+    expect(effort.inputs[0]).toEqual({ reasoning_effort: "low", ...request });
+    expect(thinking.inputs[0]).toEqual({ chat_template_kwargs: { enable_thinking: true }, ...request });
   });
 
   it("sends GLM max_tokens with its thinking switch in chat_template_kwargs", async () => {
     const { translator, inputs } = harness(GLM, chatReply, { enable_thinking: false });
     expect(await translator.translate("system", "@@a@@\nHello")).toBe("@@a@@\nPT:Hello");
     expect(inputs[0]).toEqual({
+      ...STREAMED,
       chat_template_kwargs: { enable_thinking: false },
       messages: messages("system", "@@a@@\nHello"),
       max_tokens: MAX_TOKENS,
@@ -266,7 +266,7 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
   ])("keeps DeepSeek's thinking off unless params turn it on (%s)", async (_name, params, expected) => {
     const { translator, inputs } = harness(DEEPSEEK, chatReply, params);
     await translator.translate("system", "user");
-    expect(inputs[0]).toEqual({ ...expected, messages: messages("system", "user"), max_completion_tokens: MAX_TOKENS });
+    expect(inputs[0]).toEqual({ ...STREAMED, ...expected, messages: messages("system", "user"), max_completion_tokens: MAX_TOKENS });
   });
 
   it("passes GPT OSS params through unchanged, a reasoning_effort choice included", async () => {
@@ -319,7 +319,7 @@ describe("Workers AI model formats", () => {
   ])("rejects %s from the binding with a clear error instead of treating it as text", async (_name, result, kind) => {
     const translator = createWorkersAIBindingTranslator({ modelId: GPT_OSS, maxTokens: MAX_TOKENS, run: async () => result() });
     await expect(translateBatch({ ...batch, segments: segments.slice(0, 1), translator, maxRetries: 0 })).rejects.toThrow(
-      `[polystella] unexpected Workers AI binding response shape (model="${GPT_OSS}"): got a ${kind}, not a JSON reply. Streamed replies are not supported.`,
+      `[polystella] unexpected Workers AI binding response shape (model="${GPT_OSS}"): got a ${kind}, not a JSON reply. This request didn't ask for a stream.`,
     );
   });
 

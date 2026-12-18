@@ -4,6 +4,7 @@ import { resolveModelChoice, type ModelChoiceSpec, type ProviderResponseInfo, ty
 import { createProviderHttpError } from "./http-error.js";
 import { outOfTokensError } from "./out-of-tokens.js";
 import { withRequestTimeout } from "./timeout.js";
+import { collectChatStream, type StreamDeadlines } from "./workers-ai-stream.js";
 
 export { ProviderTimeoutError } from "./timeout.js";
 
@@ -35,6 +36,13 @@ function isDeepSeek(modelId: string): boolean {
   return modelId.startsWith("@cf/deepseek-ai/deepseek-v");
 }
 
+/** Families whose streamed replies are collected by default, so deadlines can catch a slow or stalled reply. */
+function streamsByDefault(modelId: string): boolean {
+  return isDeepSeek(modelId) || modelId.startsWith("@cf/zai-org/glm-");
+}
+
+const STREAM_DEFAULTS: StreamDeadlines = { firstTokenMs: 60_000, idleMs: 30_000, totalMs: 600_000 };
+
 interface WorkersAITranslatorOptions {
   modelId: string;
   maxTokens: number;
@@ -43,8 +51,18 @@ interface WorkersAITranslatorOptions {
    * as `chat_template_kwargs.enable_thinking`, the form Workers AI reads. Other keys pass through unchanged.
    */
   params?: Readonly<Record<string, unknown>> | undefined;
-  /** Stop waiting after this many milliseconds and throw `ProviderTimeoutError`. Default: no limit. */
+  /** Stop waiting after this many milliseconds and throw `ProviderTimeoutError`. Default: no limit, or 600,000 for a streamed reply. */
   timeoutMs?: number | undefined;
+  /**
+   * Ask for a streamed reply and collect it into one string, so the deadlines below catch a slow or stalled reply.
+   * Default `true` for DeepSeek (`@cf/deepseek-ai/deepseek-v*`) and GLM (`@cf/zai-org/glm-*`); other models always get
+   * one complete reply.
+   */
+  stream?: boolean | undefined;
+  /** For a streamed reply: throw `ProviderTimeoutError` when no token arrives this many milliseconds after the request. Default 60,000. */
+  firstTokenTimeoutMs?: number | undefined;
+  /** For a streamed reply: throw `ProviderTimeoutError` when this many milliseconds pass between tokens. Default 30,000. */
+  idleTimeoutMs?: number | undefined;
 }
 
 export interface WorkersAIHttpTranslatorOptions extends WorkersAITranslatorOptions {
@@ -64,26 +82,34 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
   const { accountId, apiToken, modelId, maxTokens, endpoint, fetchImpl = fetch } = options;
   const url = endpoint ?? `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${modelId}`;
   const params = workersAIRequestParams(options.params, modelId);
+  const deadlines = streamDeadlines(options);
 
   return {
     modelId,
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
-      const data = await withRequestTimeout(options.timeoutMs, signal, async (requestSignal) => {
+      const request = async (requestSignal: AbortSignal | undefined, jsonReplyStarted?: () => void): Promise<unknown> => {
         const response = await fetchImpl(url, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${apiToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(createInput(modelId, systemPrompt, userPrompt, maxTokens, params)),
+          body: JSON.stringify(createInput(modelId, systemPrompt, userPrompt, maxTokens, params, deadlines !== undefined)),
           ...(requestSignal !== undefined ? { signal: requestSignal } : {}),
         });
         requestSignal?.throwIfAborted();
         if (!response.ok) throw await createProviderHttpError("Workers AI", response, requestSignal);
+        if (deadlines !== undefined && response.headers.get("content-type")?.includes("text/event-stream") === true) return response.body;
+        // A streamed request answered with JSON is read like any other reply.
+        jsonReplyStarted?.();
         const body: unknown = await response.json();
         return body;
-      });
+      };
+      const data =
+        deadlines === undefined
+          ? await withRequestTimeout(options.timeoutMs, signal, request)
+          : await collectChatStream(request, deadlines, signal, modelId);
       signal?.throwIfAborted();
       if (property(data, "success") === false) {
         throw new Error(`[polystella] Workers AI returned errors: ${JSON.stringify(property(data, "errors") ?? [])}`);
@@ -98,17 +124,32 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
 export function createWorkersAIBindingTranslator(options: WorkersAIBindingTranslatorOptions): Translator {
   const { modelId, maxTokens, run } = options;
   const params = workersAIRequestParams(options.params, modelId);
+  const deadlines = streamDeadlines(options);
   return {
     modelId,
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
-      const input = createInput(modelId, systemPrompt, userPrompt, maxTokens, params);
-      const data = await withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input));
+      const input = createInput(modelId, systemPrompt, userPrompt, maxTokens, params, deadlines !== undefined);
+      const data =
+        deadlines === undefined
+          ? await withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input))
+          : await collectChatStream(async () => await run(modelId, input), deadlines, signal, modelId);
       signal?.throwIfAborted();
       onResponse?.(responseInfo(data));
       return normalizeWorkersAIBindingResponse(data, modelId, maxTokens);
     },
   };
+}
+
+/** The deadlines for a streamed reply, or `undefined` when `options` get one complete reply. */
+function streamDeadlines(options: WorkersAITranslatorOptions): StreamDeadlines | undefined {
+  if (options.stream === false || !streamsByDefault(options.modelId)) return undefined;
+  const { firstTokenTimeoutMs = STREAM_DEFAULTS.firstTokenMs, idleTimeoutMs = STREAM_DEFAULTS.idleMs } = options;
+  const { timeoutMs = STREAM_DEFAULTS.totalMs } = options;
+  for (const [name, ms] of Object.entries({ firstTokenTimeoutMs, idleTimeoutMs, timeoutMs })) {
+    if (!(ms > 0)) throw new Error(`[polystella] Workers AI ${name} must be a positive number of milliseconds`);
+  }
+  return { firstTokenMs: firstTokenTimeoutMs, idleMs: idleTimeoutMs, totalMs: timeoutMs };
 }
 
 function createInput(
@@ -117,12 +158,17 @@ function createInput(
   userPrompt: string,
   maxTokens: number,
   params: Readonly<Record<string, unknown>> | undefined,
+  streamed: boolean,
 ): WorkersAIInput {
   const messages: WorkersAIInput["messages"] = [
     { role: "system", content: systemPrompt },
     { role: "user", content: userPrompt },
   ];
-  return isDeepSeek(modelId) ? { ...params, messages, max_completion_tokens: maxTokens } : { ...params, messages, max_tokens: maxTokens };
+  const input = isDeepSeek(modelId)
+    ? { ...params, messages, max_completion_tokens: maxTokens }
+    : { ...params, messages, max_tokens: maxTokens };
+  // Usage comes in a frame after the finish reason only when asked for; `params` can choose otherwise.
+  return streamed ? { stream_options: { include_usage: true }, ...input, stream: true } : input;
 }
 
 /** Why `params` can't be sent, or `undefined` when it can. */
@@ -299,7 +345,7 @@ function normalizeWorkersAIBindingResponse(data: unknown, modelId: string, maxTo
   if (data !== null && typeof data === "object" && !isJsonValue(data)) {
     // A stream or other object would serialize to "{}", which one-segment parsing would accept as a translation.
     throw new Error(
-      `[polystella] unexpected Workers AI binding response shape (model="${modelId}"): got a ${Object.prototype.toString.call(data).slice(8, -1)}, not a JSON reply. Streamed replies are not supported.`,
+      `[polystella] unexpected Workers AI binding response shape (model="${modelId}"): got a ${Object.prototype.toString.call(data).slice(8, -1)}, not a JSON reply. This request didn't ask for a stream.`,
     );
   }
   throwIfOutOfTokens([data], modelId, maxTokens);
