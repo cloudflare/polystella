@@ -827,6 +827,26 @@ keys, both formatters copy ignored entries from the target verbatim
 copy only a top-level `$schema` from the source, placed first. Second
 runs are byte-identical.
 
+<a id="context-files"></a>
+
+**Context files.** `translate-ui` passes segment context from one file
+to `translateUiStringsForLocale`'s `messageContext`: `catalog.contextFile`
+(relative to the project root, must exist) or else
+`<defaultLocale>.context.json` beside the source (silently optional),
+never both (`loadCatalogContext` in `packages/core/src/cli/context-file.ts`).
+`flattenCatalog` reads it, so nested and dotted keys match the catalog's,
+and a malformed file fails with the file and key before the sync step
+(`--sync-only` skips the file).
+Keys with no source message are warned about. The file is never a
+locale: `sync-ui`, `check-ui` and the drift loader read only declared
+`<locale>.json` files, `catalogAstro()` globs exactly those paths (a
+`*.json` glob would bundle every sibling JSON as a chunk), and the
+`i18nLoader()` default pattern `**/!(*.context).json` skips context files.
+A configured file inside the `--base` directory or the default
+`src/content/i18n` must be named `*.context.json` for that reason. Changing a hint does not retranslate:
+`translate-ui` fills only empty values, and hints are not stored with
+translations.
+
 <a id="catalog-messages"></a>
 
 **Message syntax.** Catalog strings are ICU MessageFormat written with

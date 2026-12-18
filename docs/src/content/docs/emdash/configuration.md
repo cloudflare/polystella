@@ -47,7 +47,9 @@ and is preserved by JSON export.
 
 Optional. The same block as `catalog` in `polystella.config.mjs`
 ([Catalog options](/configuration/#catalog-options)). The plugin can't
-read that file, so pass the block here. Import the file to keep one copy:
+read that file, so pass the block here. It accepts `contextFile` but
+ignores it: only `translate-ui` reads context files. Import the file to
+keep one copy:
 
 ```js
 // astro.config.mjs
@@ -434,8 +436,9 @@ replace. Configure collection and field policy in the
 - `catalogs.defaultLocale` must exist in `catalogs.locales`.
 - `catalogs.locales` must contain at least one locale; every catalog
   leaf must be a string, unless `catalog.ignoreKeys` matches it.
-- `catalog.ignoreKeys` must hold valid regular expression strings, and
-  `catalog.messageSyntax` must be `"polystella"` or `"icu"`.
+- `catalog.ignoreKeys` must hold valid regular expression strings,
+  `catalog.messageSyntax` must be `"polystella"` or `"icu"`, and
+  `catalog.contextFile`, when set, must be a non-empty string.
 - `filePath` must be a repository-relative path.
 - `models.allowed` must be non-empty and unique, and must not
   contain `__polystella_code_default__`.

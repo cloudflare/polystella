@@ -610,6 +610,8 @@ describe("polystellaEmdash", () => {
     expect(serialized({}).catalog).toEqual({});
     expect(serialized({ ignoreKeys: [] }).catalog).toEqual({ ignoreKeys: [] });
     expect(serialized({ messageSyntax: "polystella" }).catalog).toEqual({ messageSyntax: "polystella" });
+    // Only translate-ui reads contextFile; the plugin accepts it so a shared catalog block validates.
+    expect(serialized({ messageSyntax: "icu", contextFile: "i18n/hints.json" }).catalog).toEqual({ messageSyntax: "icu" });
   });
 
   it("rejects malformed catalog blocks", () => {
@@ -621,6 +623,7 @@ describe("polystellaEmdash", () => {
     expect(() => invalid({ ignoreKeys: [/plural/] })).toThrow("not RegExp objects");
     expect(() => invalid({ ignoreKeys: [""] })).toThrow("non-empty");
     expect(() => invalid({ ignoreKeys: ["a)|(.*"] })).toThrow("invalid regular expression");
+    expect(() => invalid({ contextFile: "" })).toThrow("options.catalog.contextFile must be a non-empty string");
     expect(() => invalid({})).not.toThrow();
     expect(() => invalid({ ignoreKeys: [] })).not.toThrow();
   });

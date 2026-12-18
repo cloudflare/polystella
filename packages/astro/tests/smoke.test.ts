@@ -456,7 +456,7 @@ describe("smoke: polystella(options) integration end-to-end", () => {
   });
 
   it("reads catalog.ignoreKeys from polystella.config.mjs for the drift check and accepts it in shared options", async () => {
-    const catalog = { ignoreKeys: ["\\$schema"] };
+    const catalog = { ignoreKeys: ["\\$schema"], contextFile: "i18n-context.json" };
     const harness = await makeSmokeFixture({
       files: {
         "polystella.config.mjs": `export default { catalog: ${JSON.stringify(catalog)} };\n`,

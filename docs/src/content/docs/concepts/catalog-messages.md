@@ -154,4 +154,6 @@ Kanuri, not Korean (`ko`).
   logs the same findings as warnings.
 - [`translate-ui`](/cli/translate-ui/) tells the model which plural categories
   the target language uses and retries translations that fail the same checks.
+  A [context file](/cli/translate-ui/#context-files) tells it what a message
+  means when the text alone is ambiguous.
 - EmDash rejects catalog overrides that fail the checks on save.
