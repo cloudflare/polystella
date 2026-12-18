@@ -182,8 +182,8 @@ styleRules:
     instruction: Use the formal "você" address consistently.
   - category: numerals
     instruction: Write small numbers as words (e.g. "três" not "3")
-                 when they appear in body prose.
-    example: "três experimentos" not "3 experimentos"
+      when they appear in body prose.
+    example: '"três experimentos" not "3 experimentos"'
 ```
 
 ## How edits propagate
@@ -432,14 +432,12 @@ preferredTranslations:
   edge: { translation: Rand, inflections: true } # warns on a miss
 ```
 
-```js
-glossary: {
-  inflectionRules: {
-    de: {
-      suffixes: [["", "es"]];
-    }
-  }
-} // "Randes" counts
+```js title="polystella.config.mjs"
+export default {
+  glossary: {
+    inflectionRules: { de: { suffixes: [["", "es"]] } }, // "Randes" counts
+  },
+};
 ```
 :::
 
