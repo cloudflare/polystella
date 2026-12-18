@@ -93,6 +93,23 @@ maxPromptTokens"; shorten the style rules or notes, or raise the ceiling.
 
 None of these settings changes the cache key.
 
+## When the model runs out of output tokens
+
+A reply that stops at the provider's output token limit (`maxTokens`)
+is incomplete, so PolyStella drops it. Sending the same request again
+would stop at the same place, so it sends each half of the batch
+instead, in order, and halves again if needed. Each batch may make
+`maxRetries + 1` calls in total: the first call, retries and these
+smaller requests all count, and the count never restarts for a half.
+Each half gets only the instructions its own text needs.
+For example, with the default `maxRetries: 2`, a batch of four
+segments that runs out can still succeed as two requests of two.
+
+The translation fails when there are no calls left for both halves,
+or when one segment runs out on its own: "model ran out of output
+tokens on segment … alone". Raise `maxTokens` or `maxRetries`, lower
+`batchInputTokenBudget`, or use a model without long reasoning.
+
 ## Cache implications
 
 Batching is invisible to the cache. The cache key is over the whole

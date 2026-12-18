@@ -2,9 +2,10 @@ import pRetry from "p-retry";
 
 import { estimateInputTokens } from "./batch.js";
 import { selectGlossaryForText, type Glossary, type GlossaryInflectionRules, type GlossaryStats } from "./glossary.js";
+import { createAttemptBudget, splitOnOutputExhaustion, type AttemptBudget } from "./output-exhaustion.js";
 import { buildPrompt, parseResponse, type BuiltPrompt } from "./prompt.js";
 import type { Segment } from "./segment.js";
-import { isPermanentProviderError, type ProviderResponseInfo, type Translator } from "./translator.js";
+import { isOutputExhaustedError, isPermanentProviderError, type ProviderResponseInfo, type Translator } from "./translator.js";
 
 /** Options for translating and validating one provider request. */
 export interface TranslateBatchOptions {
@@ -20,6 +21,7 @@ export interface TranslateBatchOptions {
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
   inflectionRules?: GlossaryInflectionRules | undefined;
+  /** Default 0. The batch may make `maxRetries + 1` provider calls, smaller requests after output exhaustion included. */
   maxRetries?: number;
   onRetry?: ((event: TranslateBatchRetryEvent) => void) | undefined;
   onBatchAttempt?: ((event: TranslateBatchAttemptEvent) => void) | undefined;
@@ -29,7 +31,7 @@ export interface TranslateBatchOptions {
   signal?: AbortSignal | undefined;
 }
 
-/** A failed provider attempt that will be retried. */
+/** A failed provider attempt that another follows: a retry, or smaller requests after the model ran out of output tokens. */
 export interface TranslateBatchRetryEvent {
   attempt: number;
   totalAttempts: number;
@@ -80,7 +82,34 @@ export function buildBatchPrompt(
   return { ...buildPrompt({ ...options, glossary: selected.glossary }), glossaryStats: selected.stats };
 }
 
+/**
+ * Translates `segments` in one provider request. When the model runs out of output tokens, sends each half instead,
+ * in order. Every call, retries and smaller requests included, draws on one budget of `maxRetries + 1` calls.
+ */
 export async function translateBatch(options: TranslateBatchOptions): Promise<Map<string, string>> {
+  return translateBatchPerRequest(options, undefined);
+}
+
+/**
+ * `translateBatch` for Core callers whose instructions depend on the segments sent: every request, a smaller one after
+ * output exhaustion included, gets `instructionFor` its own segments. Not part of the public API.
+ */
+export async function translateBatchPerRequest(
+  options: TranslateBatchOptions,
+  instructionFor: ((segments: Segment[]) => string | undefined) | undefined,
+): Promise<Map<string, string>> {
+  const budget = createAttemptBudget(options.maxRetries);
+  return splitOnOutputExhaustion(
+    options.segments,
+    budget,
+    (segments) =>
+      sendBatch({ ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) }, budget),
+    (error) => options.onRetry?.({ attempt: budget.used, totalAttempts: budget.total, error }),
+  );
+}
+
+/** One request, retried within `budget` unless the error is permanent or output exhaustion. */
+async function sendBatch(options: TranslateBatchOptions, budget: AttemptBudget): Promise<Map<string, string>> {
   const {
     translator,
     segments,
@@ -90,7 +119,6 @@ export async function translateBatch(options: TranslateBatchOptions): Promise<Ma
     context,
     documentContext,
     promptInstruction,
-    maxRetries = 0,
     onRetry,
     onBatchAttempt,
     retryMinTimeoutMs = 0,
@@ -112,12 +140,13 @@ export async function translateBatch(options: TranslateBatchOptions): Promise<Ma
     inflectionRules: options.inflectionRules,
   });
   const expectedIds = segments.map((segment) => segment.id);
-  const totalAttempts = Math.max(1, maxRetries + 1);
-  let attempt = 0;
+  const totalAttempts = budget.total;
+  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error);
 
   const runAttempt = async (): Promise<Map<string, string>> => {
     signal?.throwIfAborted();
-    attempt += 1;
+    budget.used += 1;
+    const attempt = budget.used;
     const startedAt = performance.now();
     let response: string | undefined;
     let providerResponse: ProviderResponseInfo | undefined;
@@ -150,15 +179,15 @@ export async function translateBatch(options: TranslateBatchOptions): Promise<Ma
   };
 
   return pRetry(runAttempt, {
-    retries: maxRetries,
+    retries: totalAttempts - budget.used - 1,
     minTimeout: retryMinTimeoutMs,
     factor: retryFactor,
     randomize: retryRandomize,
     ...(signal !== undefined ? { signal } : {}),
-    shouldRetry: ({ error }) => !isPermanentProviderError(error),
-    onFailedAttempt: ({ error, attemptNumber, retriesLeft }) => {
-      if (retriesLeft > 0 && !isPermanentProviderError(error)) {
-        onRetry?.({ attempt: attemptNumber, totalAttempts, error });
+    shouldRetry: ({ error }) => willRetry(error),
+    onFailedAttempt: ({ error, retriesLeft }) => {
+      if (retriesLeft > 0 && willRetry(error)) {
+        onRetry?.({ attempt: budget.used, totalAttempts, error });
       }
     },
   });

@@ -441,6 +441,20 @@ describe("polystellaEmdash", () => {
       expect(codeDefaultThinking(perLocale, "ja-JP")).toBe("none");
       expect(codeDefaultThinking(perLocale, "fr-FR")).toBeNull();
     });
+
+    it("shows DeepSeek's thinking default as it is sent, and other models' params as written", () => {
+      const deepseek = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+      const gptOss = "@cf/openai/gpt-oss-120b";
+      const options = (defaults: string, params?: Record<string, unknown>) =>
+        ({
+          ...validOptions(),
+          models: { allowed: [deepseek, gptOss], defaults, ...(params === undefined ? {} : { params }) },
+        }) as PolystellaEmdashOptions;
+      expect(codeDefaultThinking(options(deepseek), "ja-JP")).toBe("none");
+      expect(codeDefaultThinking(options(deepseek, { [deepseek]: { enable_thinking: true } }), "ja-JP")).toBe("on");
+      expect(codeDefaultThinking(options(gptOss, { [gptOss]: { reasoning_effort: "low" } }), "ja-JP")).toBe("low");
+      expect(codeDefaultThinking(options(gptOss), "ja-JP")).toBeNull();
+    });
   });
 
   it("makes models.defaults optional: the first allowed model is the code fallback", () => {

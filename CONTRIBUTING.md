@@ -170,7 +170,8 @@ Providers implement the `Translator` interface in
 `packages/core/src/translator.ts` and expose transports from
 `packages/core/src/providers/`. Throw `PermanentProviderError` on
 4xx HTTP responses that retries can't fix (400/401/403/404/422); throw
-plain `Error` on anything retriable. See [`ARCHITECTURE.md`](./ARCHITECTURE.md)
+`OutputExhaustedError` when the provider's stop field says the reply hit
+the output token limit; throw plain `Error` on anything retriable. See [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 `#translator-contract` for the detail.
 
 ## Reporting bugs

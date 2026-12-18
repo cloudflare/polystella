@@ -1466,7 +1466,7 @@ describe("EmDash plugin routes", () => {
   });
 
   it("stores a max output tokens override and sends it to the provider", async () => {
-    const maxTokens: number[] = [];
+    const maxTokens: Array<number | undefined> = [];
     const routes = createPluginRoutes(options(), {
       ...dependencies(),
       getEnv: async () => ({
@@ -4783,7 +4783,9 @@ describe("EmDash thinking effort", () => {
   });
 
   it("shows the extra request input in the debug trace, in the form Workers AI receives", async () => {
+    const deepSeek = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
     const configured = options();
+    configured.models.allowed = [...configured.models.allowed, deepSeek];
     configured.models.params = { "model-a": { enable_thinking: false, temperature: 0.2 } };
     const routes = createPluginRoutes(configured, {
       ...dependencies(),
@@ -4800,6 +4802,8 @@ describe("EmDash thinking effort", () => {
       debug: { requestInput: { temperature: 0.2, chat_template_kwargs: { enable_thinking: false } } },
     });
     await expect(sandbox("model-b")).resolves.toMatchObject({ debug: { requestInput: null } });
+    // DeepSeek's thinking default is part of what it receives.
+    await expect(sandbox(deepSeek)).resolves.toMatchObject({ debug: { requestInput: { reasoning_effort: "none" } } });
   });
 
   it("shows the request input in content and catalog debug traces, only to administrators", async () => {

@@ -181,7 +181,7 @@ adding new code that touches one.
 5. **Bridge timing.** `setRuntimeBridge` is called inside `astro:config:setup`; custom-loader siblings read it at content-sync time, which happens between `config:setup` and `build:start`. Translation MUST run in `config:setup` so staged files exist before regular sibling loaders execute. See [#hook-timing](#hook-timing).
 6. **URL-rewrite idempotence.** Both layers (`adapter.rewriteUrls` + `rewriteInternalLinks`) must be safe to apply twice. Overrides re-rewrite without doubling prefixes. See [#url-rewriting](#url-rewriting).
 7. **Path separator convention.** R2 keys use forward slashes (POSIX); local filesystem paths use `path.sep`. Sources are walked relative to project root, then joined per target.
-8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff. See [#translator-contract](#translator-contract).
+8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. See [#translator-contract](#translator-contract).
 9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`.
 
 ---
@@ -533,7 +533,16 @@ server logs show why a reply failed. Workers AI translators also take
 model `params` (extra input such as `reasoning_effort`; keys
 PolyStella sets are rejected; `enable_thinking` is moved into
 `chat_template_kwargs`, because Workers AI ignores it at the top level)
-and `timeoutMs`. A timeout aborts the
+and `timeoutMs`. Requests follow each model's documented schema, chosen
+by model id: DeepSeek gets `max_completion_tokens` and
+`reasoning_effort: "none"` unless `params` set an effort or turn
+thinking on; every other model, GPT OSS included, gets `messages` and
+`max_tokens`. Replies are read by their shape (a chat completion,
+`{ response }`, or Responses-style `output` items in any order), never
+by model or position. Requests
+never carry `response_format` or `guided_json`: a JSON schema would
+fight the marker reply format. A binding result that isn't JSON, such
+as a stream, fails instead of becoming text. A timeout aborts the
 HTTP request; the binding takes no signal, so PolyStella stops waiting
 while the upstream call may continue. `ProviderTimeoutError` is
 retriable.
@@ -542,6 +551,15 @@ Permanent vs retriable (**Invariant 8**):
 
 - `PermanentProviderError` short-circuits `translateBatch`'s retry
   loop. Wraps HTTP 400, 401, 403, 404, 422.
+- `OutputExhaustedError` means the model stopped at its output token
+  limit, so the reply is incomplete. Translators throw it from the
+  provider's own stop field (Workers AI `finish_reason: "length"` or
+  Responses-format `incomplete_details.reason: "max_output_tokens"`,
+  Anthropic `stop_reason: "max_tokens"`), never from error text, and
+  report usage through `onResponse` first. Resending the same request
+  can't help, so `translateBatch` splits it instead
+  ([#translation-batching](#translation-batching)). It stops at once,
+  with `segmentId` set, when one segment runs out on its own.
 - Everything else (5xx, network, parse failures, model hallucinations)
   retries via `p-retry` with exponential backoff. Production callers
   pass `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
@@ -640,14 +658,14 @@ never become output, and glossary selection ignores them.
 
 **Instructions per request.** Each provider request gets only the
 instructions its own segments need, decided after packing,
-prompt-ceiling splits and retry filtering: the inline-markup rule only
+prompt-ceiling splits, output-exhaustion splits and retry filtering: the inline-markup rule only
 when it carries a masked segment, correction notes (markup problems or
 blocking validator findings) only on a resend and only for its own
 segments, and in catalogs the `{{token}}` rule only when its messages
 have placeholders (`%{name}` and numbered tags included), the apostrophe
 rule only for brace placeholders, the ICU rule only when they branch.
-Catalog retries recompute the rules from the
-messages still pending. The caller's `context` and `promptInstruction`,
+Catalog retries and splits recompute the rules from the
+messages each request sends. The caller's `context` and `promptInstruction`,
 style rules without `when`, notes and the marker-protocol `OUTPUT
 FORMAT` are always sent.
 
@@ -655,6 +673,20 @@ FORMAT` are always sent.
 budget; a transient failure on batch 3 of 5 retries only batch 3.
 A `PermanentProviderError` on any batch short-circuits the entire
 `translateSegments` call.
+
+**Output exhaustion splitting.** When a reply stops at the output
+token limit (`OutputExhaustedError`), `translateBatch` drops the
+cut-off reply and sends each half of the batch instead, in order,
+halving again as needed. A batch may make `maxRetries + 1` provider
+calls in total: its first call, retries and these smaller requests all
+draw on that one budget, which never resets for a half. A split
+happens only while the budget has a call left for each half; a spent
+budget stops with the exhaustion error, and one segment that runs out
+on its own stops with an error naming it. Splitting happens after
+grouping and packing and keeps segment order, so **Invariant 2** is
+untouched. Catalog fill counts its corrective retries and its splits
+on the same per-batch budget, and keeps the replies of smaller
+requests that succeeded, so a retry resends only what is missing.
 
 **Sequential within a file.** Batches within a single file run
 sequentially. Parallelism already exists at the (file, locale) pair
