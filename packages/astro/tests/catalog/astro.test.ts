@@ -49,7 +49,8 @@ describe("catalogAstro", () => {
     expect(plugin).toBeDefined();
     expect(plugin?.resolveId?.("polystella:catalog")).toBe("\0polystella:catalog");
     const virtualSource = plugin?.load?.("\0polystella:catalog");
-    expect(virtualSource).toContain('import.meta.glob("/src/i18n/*.json"');
+    // Only declared locales are bundled, so a context file beside them never ships.
+    expect(virtualSource).toContain('import.meta.glob(["/src/i18n/en-US.json","/src/i18n/pt-BR.json"]');
     expect(virtualSource).toContain('export const defaultLocale = "en-US"');
     expect(virtualSource).toContain('export const locales = ["en-US","pt-BR"]');
     expect(virtualSource).toContain('export const noPrefixUrls = ["/api/**"]');

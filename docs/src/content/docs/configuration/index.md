@@ -110,6 +110,14 @@ export default {
   default-locale file, which is copied in first.
 - An invalid pattern fails at config load.
 
+`catalog.contextFile` points `translate-ui` at a file of hints on what
+each message means, relative to the project root. Without it,
+`translate-ui` reads `<defaultLocale>.context.json` beside the source
+catalog when that file exists. A configured file must exist. See
+[Context files](/cli/translate-ui/#context-files). Only the catalog
+commands read it; `polystella()` and the EmDash plugin accept and ignore
+it, so a shared `catalog` block still validates.
+
 ## Branch-aware configuration
 
 PolyStella reads `WORKERS_CI_BRANCH` from the environment. Workers

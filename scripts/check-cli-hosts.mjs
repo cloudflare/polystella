@@ -36,6 +36,14 @@ export async function checkCliHosts(consumerDirectory) {
       "node_modules/ts-only-pkg/src/index.ts": `export const patterns: string[] = ["^ignored$"];\n`,
     },
   });
+  const contextFile = await writeFixture(fixtures, "context-file", {
+    pt: { greeting: "Ola" },
+    files: { "src/content/i18n/en-US.context.json": `${JSON.stringify({ greeting: "A hint", stale: "A hint" })}\n` },
+  });
+  const missingContextFile = await writeFixture(fixtures, "missing-context-file", {
+    pt: { greeting: "Ola" },
+    polystellaConfig: `export default { catalog: { contextFile: "missing.context.json" } };\n`,
+  });
   const invalidConfig = await writeFixture(fixtures, "invalid-config", {
     pt: { greeting: "Ola" },
     polystellaConfig: `export default { catalog: { ignoreKeys: "not-an-array" } };\n`,
@@ -62,6 +70,15 @@ export async function checkCliHosts(consumerDirectory) {
     expectExit(host, ["sync-ui", "--check", "(in sync)"], run(clean, "sync-ui", "--check"), 0);
     expectExit(host, ["sync-ui", "--check", "(drifted)"], run(drifted, "sync-ui", "--check"), 2);
     expectExit(host, ["translate-ui", "(nothing to fill)"], run(clean, "translate-ui"), 0, { stdout: ["no empty placeholders"] });
+    expectExit(host, ["check-ui", "(context file)"], run(contextFile, "check-ui"), 0, { stdout: ["drift check passed"] });
+    expectExit(host, ["sync-ui", "--check", "(context file)"], run(contextFile, "sync-ui", "--check"), 0);
+    expectExit(host, ["translate-ui", "(context file)"], run(contextFile, "translate-ui"), 0, {
+      stdout: ["2 hint(s) from src/content/i18n/en-US.context.json"],
+      stderr: ["not in en-US.json: stale"],
+    });
+    expectExit(host, ["translate-ui", "(missing catalog.contextFile)"], run(missingContextFile, "translate-ui"), 1, {
+      stderr: ["catalog.contextFile missing.context.json does not exist"],
+    });
 
     expectExit(host, ["check-ui", "(Vite-only polystella.config.mjs)"], run(viteOnlyConfig, "check-ui"), 0, {
       stdout: ["drift check passed"],

@@ -33,13 +33,13 @@ import { DEFAULT_CATALOG_BASE, DEFAULT_CATALOG_PATTERN } from "../catalog/consta
 /** Relative to project root. */
 export const DEFAULT_I18N_BASE = DEFAULT_CATALOG_BASE;
 
-/** `**\/*.json` so subdirectory layouts (`nav/en-US.json` etc.) work. */
+/** Every `**\/*.json` (so `nav/en-US.json` works) except `*.context.json` hint files. */
 export const DEFAULT_I18N_PATTERN = DEFAULT_CATALOG_PATTERN;
 
 export interface I18nLoaderOptions {
   /** Default: `./src/content/i18n`. Relative to project root. */
   base?: string;
-  /** Default: `**\/*.json`. */
+  /** Default: `**\/!(*.context).json`, every JSON file except `*.context.json` hint files. */
   pattern?: string;
 }
 

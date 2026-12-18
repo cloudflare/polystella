@@ -6,6 +6,7 @@ import type { Logger } from "./logger.js";
 import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 import { buildBatchPrompt, translateBatch, type TranslateBatchOptions } from "./translate-batch.js";
+import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
 export interface TranslateSegmentsOptions extends TranslateBatchOptions {
@@ -25,6 +26,11 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
    * the Astro build already translates several files at once.
    */
   concurrency?: number;
+  /**
+   * Host check run once over the translations that passed the markup check, and once more over any resent.
+   * Blocking findings join the one inline-markup resend; a segment still blocked after it fails the call.
+   */
+  validator?: TranslationValidator | undefined;
 }
 
 /** Translation map and number of provider batches used. */
@@ -36,6 +42,8 @@ export interface TranslateSegmentsResult {
    * judged for sure) that the translation lacks. Present only when there are some; each is also sent to `logger.warn`.
    */
   warnings?: Map<string, string[]>;
+  /** Advisory findings on the returned translations; set when a `validator` was given. */
+  findings?: TranslationFinding[] | undefined;
 }
 
 export async function translateSegments(options: TranslateSegmentsOptions): Promise<TranslateSegmentsResult> {
@@ -49,8 +57,11 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     sourcePath,
     signal,
     concurrency = 1,
+    validator,
     ...rest
   } = options;
+  const withFindings = (result: TranslateSegmentsResult, findings: TranslationFinding[]): TranslateSegmentsResult =>
+    validator === undefined ? result : { ...result, findings };
 
   signal?.throwIfAborted();
   assertUniqueSegmentIds(segments.map((segment) => segment.id));
@@ -60,7 +71,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       throw new Error("[polystella] translateSegments grouping invariant violated: flat(groups) must equal segments");
     }
   }
-  if (segments.length === 0) return { translations: new Map(), batchCount: 0 };
+  if (segments.length === 0) return withFindings({ translations: new Map(), batchCount: 0 }, []);
 
   const masks = new Map<string, MaskedText>();
   const toSend = (segment: Segment): Segment => {
@@ -76,7 +87,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     ...(sourcePath !== undefined ? { sourcePath } : {}),
   };
   const batches = packGroupsIntoBatches(groupsToUse, packOptions);
-  if (batches.length === 0) return { translations: new Map(), batchCount: 0 };
+  if (batches.length === 0) return withFindings({ translations: new Map(), batchCount: 0 }, []);
   const promptInstruction = joinInstructions(rest.promptInstruction, masks.size > 0 ? INLINE_MARKUP_PROMPT_RULE : undefined);
 
   const translations = new Map<string, string>();
@@ -121,6 +132,22 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     return toRun.length;
   };
 
+  /** Runs the host validator over `candidates`' translations; corrections quote the model's masked answers. */
+  const validate = async (candidates: Segment[], answers: ReadonlyMap<string, string>) => {
+    const checked = candidates.flatMap((segment) => {
+      const translation = translations.get(segment.id);
+      return translation === undefined ? [] : [{ segment, translation }];
+    });
+    if (validator === undefined || checked.length === 0) return { findings: [], corrections: [] };
+    const found = await runTranslationValidator(validator, {
+      translations: checked,
+      sourceLocale: rest.sourceLocale,
+      targetLocale: rest.targetLocale,
+      signal,
+    });
+    const corrections = [...blockingProblems(found)].map(([id, problems]) => ({ id, translation: answers.get(id) ?? "", problems }));
+    return { findings: found, corrections };
+  };
   // The glossary is checked against the text as sent and answered, before markup is restored.
   const sent = groupsToUse.flat();
   const checkGlossary = (only: readonly Segment[]) =>
@@ -132,24 +159,44 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     });
 
   let batchCount = await runBatches(batches, promptInstruction);
+  let answers = new Map(translations);
   const glossaryProblems = checkGlossary(sent);
-  const rejections = glossaryRejections(glossaryProblems, translations);
-  const corrections = mergeCorrections(rejections, restoreMasked(translations, masks));
+  const rejections = glossaryRejections(glossaryProblems, answers);
+  const markup = restoreMasked(translations, masks);
+  const coreFailed = new Set([...markup, ...rejections].map(({ id }) => id));
+  const checked = await validate(
+    segments.filter(({ id }) => !coreFailed.has(id)),
+    answers,
+  );
+  let findings = checked.findings;
+  const corrections = mergeCorrections(rejections, markup, checked.corrections);
   if (corrections.length > 0) {
-    // One resend of only the segments whose markup or glossary terms came back wrong, with what was wrong.
+    // One resend of only the segments whose markup or glossary terms came back wrong, or a blocking finding names, with what was wrong.
     const failedIds = new Set(corrections.map(({ id }) => id));
     const resent = sent.filter(({ id }) => failedIds.has(id));
     batchCount += await runBatches(
       packGroupsIntoBatches([resent], packOptions),
       joinInstructions(promptInstruction, formatCorrections(corrections)),
     );
+    answers = new Map(translations);
     for (const id of failedIds) glossaryProblems.delete(id);
     const recheck = checkGlossary(resent);
     for (const [id, problems] of recheck) glossaryProblems.set(id, problems);
-    const rejected = glossaryRejections(recheck, translations);
-    const markup = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
-    if (markup.length > 0) throw new InlineMarkupError(markup);
+    const rejected = glossaryRejections(recheck, answers);
+    const markupAgain = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
+    if (markupAgain.length > 0) throw new InlineMarkupError(markupAgain);
     if (rejected.length > 0) throw new GlossaryMismatchError(rejected);
+    const rechecked = await validate(
+      segments.filter(({ id }) => failedIds.has(id)),
+      answers,
+    );
+    findings = [...findings.filter(({ id }) => !failedIds.has(id)), ...rechecked.findings];
+    const [blocked] = rechecked.corrections;
+    if (blocked !== undefined) {
+      throw new Error(
+        `[polystella] translation validator blocked ${rechecked.corrections.length} segment(s) after a resend, first "${blocked.id}": ${blocked.problems.join("; ")}`,
+      );
+    }
   }
   const warnings = new Map([...glossaryProblems].filter(([, { warn }]) => warn.length > 0).map(([id, { warn }]) => [id, warn]));
   for (const [id, problems] of warnings) {
@@ -157,7 +204,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       `[polystella] ${sourcePath ?? "translation"} → ${rest.targetLocale}: segment "${id}" kept with glossary warnings: ${problems.join("; ")}`,
     );
   }
-  return { translations, batchCount, ...(warnings.size > 0 ? { warnings } : {}) };
+  return withFindings({ translations, batchCount, ...(warnings.size > 0 ? { warnings } : {}) }, findings);
 }
 
 /** One segment's prompt is over `maxPromptTokens` on its own, so splitting can't help. */

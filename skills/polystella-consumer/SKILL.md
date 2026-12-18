@@ -279,6 +279,17 @@ default `"polystella"` reads `{{name}}`. EmDash can't read that file:
 pass the same block as `catalog` in the `polystellaEmdash()` /
 `polystellaEmdashAstro()` options (`catalog: polystellaConfig.catalog`).
 
+When one source string needs different translations ("Post" as a button
+verb vs. a list noun), give `translate-ui` hints in a context file:
+`<defaultLocale>.context.json` beside the source catalog, or the file
+named by `catalog.contextFile` (relative to the project root; it must
+exist, and the two are never merged). It mirrors the catalog's keys,
+nested or dotted, with a string hint per key; list only keys that need
+one. A malformed file stops `translate-ui` (exit 1); hints for keys not
+in the source are warned about. The file is never a locale: not synced,
+checked, translated or shipped. Editing a hint keeps filled translations;
+clear a target value and rerun `translate-ui` to translate it again.
+
 Catalog files accept two formats, auto-detected per file (all locale
 files must use the same format):
 

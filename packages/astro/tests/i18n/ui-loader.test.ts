@@ -1,3 +1,4 @@
+import picomatch from "picomatch";
 import { describe, expect, it, vi } from "vitest";
 import { buildI18nLoader, DEFAULT_I18N_BASE, DEFAULT_I18N_PATTERN, i18nSchema } from "../../src/i18n/loader.js";
 
@@ -18,6 +19,13 @@ describe("buildI18nLoader", () => {
       pattern: DEFAULT_I18N_PATTERN,
     });
     expect(result).toEqual({ name: "glob-loader" });
+  });
+
+  it("loads every JSON catalog by default except *.context.json hint files", () => {
+    // Astro's glob loader matches with picomatch.
+    const matches = picomatch(DEFAULT_I18N_PATTERN);
+    expect(["en.json", "pt-BR.json", "nav/en-US.json", "app.context-menu.json"].filter((file) => !matches(file))).toEqual([]);
+    expect(["en.context.json", "nav/en-US.context.json"].filter((file) => matches(file))).toEqual([]);
   });
 
   it("propagates a custom base", () => {

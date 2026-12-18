@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
+import { runCheckUi } from "../../src/cli/check-ui.js";
+import { runSyncUi } from "../../src/cli/sync-ui.js";
 import { parseTranslateUiArgs, runTranslateUi } from "../../src/cli/translate-ui.js";
 
 /**
@@ -536,5 +538,242 @@ describe("runTranslateUi", () => {
       expect(usageLines).toEqual([]);
       expect(String(err.mock.calls[0]?.[0])).toContain("provider.prices.fake/model");
     });
+  });
+});
+
+describe("translate-ui context files", () => {
+  const CATALOG = "src/content/i18n";
+  const SENTINEL = "CTX_SENTINEL_9d2c";
+
+  function config(catalog = ""): string {
+    return `export default {
+  maxRetries: 0,
+  ${catalog}
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`;
+  }
+
+  async function translate(cwd: string, flags: { base?: string; locale?: string } = {}) {
+    const bodies: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      bodies.push(String(init?.body));
+      return new Response(JSON.stringify({ result: { response: workersAiResponseFromPrompt(workersAiUserPrompt(init)) }, success: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const [log, warn, err] = [vi.fn(), vi.fn(), vi.fn()];
+      const code = await runTranslateUi({ syncOnly: false, help: false, ...flags }, { cwd, log, warn, err });
+      const text = (fn: typeof log) => fn.mock.calls.map((call) => String(call[0])).join("\n");
+      return { code, requests: bodies.join("\n"), log: text(log), warn: text(warn), err: text(err) };
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  const read = (cwd: string, file: string) => readFile(path.resolve(cwd, file), "utf8");
+
+  it("sends hints from <defaultLocale>.context.json and never writes them to a catalog", async () => {
+    const context = `{ "nav": { "home": "${SENTINEL}: link to the start page" } }\n`;
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(),
+      files: {
+        [`${CATALOG}/en.json`]: `{\n  "nav": {\n    "home": "Home"\n  }\n}\n`,
+        [`${CATALOG}/de.json`]: `{\n  "nav": {\n    "home": ""\n  }\n}\n`,
+        [`${CATALOG}/en.context.json`]: context,
+      },
+    });
+    const result = await translate(cwd);
+    expect(result.code).toBe(0);
+    expect(result.log).toContain(`using 1 hint(s) from ${CATALOG}/en.context.json`);
+    expect(result.requests).toContain("SEGMENT CONTEXT");
+    expect(result.requests).toContain(SENTINEL);
+    expect(await read(cwd, `${CATALOG}/de.json`)).toBe('{\n  "nav": {\n    "home": "translated catalog:0"\n  }\n}\n');
+    expect(await read(cwd, `${CATALOG}/en.json`)).not.toContain(SENTINEL);
+    expect(await read(cwd, `${CATALOG}/en.context.json`)).toBe(context);
+  });
+
+  it("reads only catalog.contextFile when set and never merges the automatic file", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(`catalog: { contextFile: "hints/ui.json" },`),
+      files: {
+        [`${CATALOG}/en.json`]: `{ "home": "Home", "save": "Save" }\n`,
+        [`${CATALOG}/de.json`]: `{ "home": "", "save": "" }\n`,
+        [`${CATALOG}/en.context.json`]: `{ "save": "HINT_FROM_AUTOMATIC_FILE" }\n`,
+        "hints/ui.json": `{ "home": "HINT_FROM_CONFIGURED_FILE" }\n`,
+      },
+    });
+    const result = await translate(cwd);
+    expect(result.code).toBe(0);
+    expect(result.log).toContain("using 1 hint(s) from hints/ui.json");
+    expect(result.requests).toContain("HINT_FROM_CONFIGURED_FILE");
+    expect(result.requests).not.toContain("HINT_FROM_AUTOMATIC_FILE");
+  });
+
+  it("fails before the sync step and any model call when catalog.contextFile does not exist", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(`catalog: { contextFile: "hints/missing.json" },`),
+      files: { [`${CATALOG}/en.json`]: `{ "home": "Home", "save": "Save" }\n`, [`${CATALOG}/de.json`]: `{ "home": "" }\n` },
+    });
+    const result = await translate(cwd);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("catalog.contextFile hints/missing.json does not exist");
+    expect(result.requests).toBe("");
+    expect(await read(cwd, `${CATALOG}/de.json`)).toBe(`{ "home": "" }\n`);
+  });
+
+  it("rejects a malformed context file with its path and key before any model call", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(),
+      files: {
+        [`${CATALOG}/en.json`]: `{ "nav": { "home": "Home" } }\n`,
+        [`${CATALOG}/de.json`]: `{ "nav": { "home": "" } }\n`,
+        [`${CATALOG}/en.context.json`]: `{ "nav": { "home": 3 } }\n`,
+      },
+    });
+    const result = await translate(cwd);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`context file ${CATALOG}/en.context.json: catalog value at "nav.home" must be a string`);
+    expect(result.requests).toBe("");
+  });
+
+  it("warns about hints whose key has no source message", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(),
+      files: {
+        [`${CATALOG}/en.json`]: `{ "nav": { "home": "Home" } }\n`,
+        [`${CATALOG}/de.json`]: `{ "nav": { "home": "" } }\n`,
+        [`${CATALOG}/en.context.json`]: `{ "nav": { "home": "Start page", "contact": "Removed link" }, "footer.note": "Gone" }\n`,
+      },
+    });
+    const result = await translate(cwd);
+    expect(result.code).toBe(0);
+    expect(result.warn).toContain(`${CATALOG}/en.context.json has hints for keys not in en.json: footer.note, nav.contact`);
+  });
+
+  it("keeps filled values when a hint changes; an emptied value is translated again with the new hint", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(),
+      files: {
+        [`${CATALOG}/en.json`]: `{\n  "post": "Post",\n  "save": "Save"\n}\n`,
+        [`${CATALOG}/de.json`]: `{\n  "post": "Pfosten",\n  "save": ""\n}\n`,
+        [`${CATALOG}/en.context.json`]: `{ "post": "NEW_HINT_POST: verb, publish", "save": "NEW_HINT_SAVE: button" }\n`,
+      },
+    });
+    const first = await translate(cwd);
+    expect(first.code).toBe(0);
+    expect(first.requests).toContain("NEW_HINT_SAVE");
+    expect(first.requests).not.toContain("NEW_HINT_POST");
+    expect(await read(cwd, `${CATALOG}/de.json`)).toBe('{\n  "post": "Pfosten",\n  "save": "translated catalog:0"\n}\n');
+
+    await writeFile(path.resolve(cwd, `${CATALOG}/de.json`), '{\n  "post": "",\n  "save": "translated catalog:0"\n}\n', "utf8");
+    const second = await translate(cwd);
+    expect(second.code).toBe(0);
+    expect(second.requests).toContain("NEW_HINT_POST");
+    expect(second.requests).not.toContain("NEW_HINT_SAVE");
+    expect(await read(cwd, `${CATALOG}/de.json`)).toBe('{\n  "post": "translated catalog:0",\n  "save": "translated catalog:0"\n}\n');
+  });
+
+  it("looks for the automatic file beside the source catalog in the --base directory", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(),
+      files: {
+        "locales/en.json": `{ "home": "Home" }\n`,
+        "locales/de.json": `{ "home": "" }\n`,
+        "locales/en.context.json": `{ "home": "HINT_FROM_BASE_DIR" }\n`,
+        [`${CATALOG}/en.context.json`]: `{ "home": "HINT_FROM_DEFAULT_DIR" }\n`,
+      },
+    });
+    const result = await translate(cwd, { base: "locales" });
+    expect(result.code).toBe(0);
+    expect(result.log).toContain("using 1 hint(s) from locales/en.context.json");
+    expect(result.requests).toContain("HINT_FROM_BASE_DIR");
+    expect(result.requests).not.toContain("HINT_FROM_DEFAULT_DIR");
+  });
+
+  it("still sends hints when --locale restricts the run", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de", "fr"],
+      polystellaConfig: config(),
+      files: {
+        [`${CATALOG}/en.json`]: `{ "home": "Home" }\n`,
+        [`${CATALOG}/de.json`]: `{ "home": "" }\n`,
+        [`${CATALOG}/fr.json`]: `{ "home": "" }\n`,
+        [`${CATALOG}/en.context.json`]: `{ "home": "${SENTINEL}" }\n`,
+      },
+    });
+    const result = await translate(cwd, { locale: "fr" });
+    expect(result.code).toBe(0);
+    expect(result.requests).toContain(SENTINEL);
+    expect(await read(cwd, `${CATALOG}/de.json`)).not.toContain("translated");
+    expect(await read(cwd, `${CATALOG}/fr.json`)).toContain("translated catalog:0");
+  });
+
+  it("fails on a malformed context file even when every locale is already complete", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(),
+      files: {
+        [`${CATALOG}/en.json`]: `{ "home": "Home" }\n`,
+        [`${CATALOG}/de.json`]: `{ "home": "Startseite" }\n`,
+        [`${CATALOG}/en.context.json`]: `{ "home": 3 }\n`,
+      },
+    });
+    const result = await translate(cwd);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`context file ${CATALOG}/en.context.json: catalog value at "home" must be a string`);
+    expect(result.requests).toBe("");
+  });
+
+  it("uses an absolute catalog.contextFile outside the project root", async () => {
+    const outside = await mkdtemp(path.join(os.tmpdir(), "polystella-context-outside-"));
+    const hintsFile = path.join(outside, "hints.json");
+    await writeFile(hintsFile, `{ "home": "HINT_FROM_OUTSIDE_ROOT" }\n`, "utf8");
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: config(`catalog: { contextFile: ${JSON.stringify(hintsFile)} },`),
+      files: { [`${CATALOG}/en.json`]: `{ "home": "Home" }\n`, [`${CATALOG}/de.json`]: `{ "home": "" }\n` },
+    });
+    const result = await translate(cwd);
+    expect(result.code).toBe(0);
+    expect(result.log).toContain(`using 1 hint(s) from ${hintsFile}.`);
+    expect(result.requests).toContain("HINT_FROM_OUTSIDE_ROOT");
+  });
+
+  it("is never a locale to sync-ui, check-ui or translate-ui --sync-only", async () => {
+    const files = {
+      [`${CATALOG}/en.json`]: `{\n  "home": "Home"\n}\n`,
+      [`${CATALOG}/de.json`]: `{\n  "home": "Startseite"\n}\n`,
+      [`${CATALOG}/en.context.json`]: `{ "home": "${SENTINEL}", "stale": "${SENTINEL}" }\n`,
+      [`${CATALOG}/de.context.json`]: `{ "unrelated": 1 }\n`,
+    };
+    const cwd = await tmpProjectWithAstroConfig({ defaultLocale: "en", locales: ["en", "de"], files });
+    const err = vi.fn();
+    expect(await runSyncUi({ check: true, help: false }, { cwd, log: vi.fn(), err })).toBe(0);
+    expect(await runSyncUi({ check: false, help: false }, { cwd, log: vi.fn(), err })).toBe(0);
+    expect(await runCheckUi({ help: false }, { cwd, log: vi.fn(), err })).toBe(0);
+    expect(await runTranslateUi({ syncOnly: true, help: false }, { cwd, log: vi.fn(), warn: vi.fn(), err })).toBe(0);
+    expect(err).not.toHaveBeenCalled();
+    for (const [file, contents] of Object.entries(files)) expect(await read(cwd, file)).toBe(contents);
   });
 });

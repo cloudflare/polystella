@@ -21,6 +21,7 @@ import {
   resolveCatalogOptions,
   type CatalogOptions,
 } from "./config.js";
+import { loadCatalogContext } from "./context-file.js";
 import { loadGlossaries } from "./glossary.js";
 import { DEFAULT_CATALOG_BASE, errorMessage } from "./internal.js";
 import { runWithConcurrency } from "../pool.js";
@@ -44,7 +45,10 @@ never translated and stay untouched; catalog.messageSyntax selects
 "polystella" ({{name}}) or "icu" ({name}) messages. Complete locale
 JSONs are skipped before provider setup. Locales with work run in
 parallel up to 3 at a time (also capped by polystella.config.mjs
-\`concurrency\`).
+\`concurrency\`). Hints for the model, keyed like the source catalog,
+come from catalog.contextFile, else <defaultLocale>.context.json beside
+the source. Filled values are kept when a hint changes: empty a value
+to translate it again.
 
 Usage:
   polystella translate-ui [flags]
@@ -62,7 +66,8 @@ Flags:
 Exit codes:
   0  every empty placeholder was filled successfully (and tokens
      preserved); or --sync-only completed cleanly.
-  1  config error (missing astro.config.mjs, no provider, etc).
+  1  config error (missing astro.config.mjs, no provider, a missing
+     or malformed context file, etc).
   2  AI translation failed for at least one (locale, key) pair AND
      the token validator never converged after maxRetries attempts.
      The unaffected pairs ARE still written; only the unresolved
@@ -136,6 +141,22 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
 
   const { ignoreKey } = catalog;
   const baseDir = args.base ?? DEFAULT_CATALOG_BASE;
+  let context: Awaited<ReturnType<typeof loadCatalogContext>>;
+  if (!args.syncOnly) {
+    // Before the sync step, so a broken context file leaves every catalog untouched.
+    try {
+      context = await loadCatalogContext({
+        rootDir: deps.cwd,
+        baseDir,
+        defaultLocale: i18n.defaultLocale,
+        contextFile: catalog.contextFile,
+        ignoreKey,
+      });
+    } catch (error) {
+      deps.err(errorMessage(error));
+      return 1;
+    }
+  }
   let syncResult;
   try {
     syncResult = await applySyncToDisk({
@@ -163,6 +184,17 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
   const sourceFormat = detectCatalogFormat(sourceParsed, ignoreKey);
   const layout = sourceFormat === "flat" ? parseSourceLayout(sourceRaw) : undefined;
   const sourceKeyOrder = layout?.keys ?? Object.keys(sourceDict);
+  if (context !== undefined) {
+    const hintCount = Object.values(context.hints).filter((hint) => hint.trim() !== "").length;
+    deps.log(`[polystella] translate-ui: using ${hintCount} hint(s) from ${context.file}.`);
+    const staleKeys = Object.keys(context.hints)
+      .filter((key) => !Object.hasOwn(sourceDict, key))
+      .sort();
+    if (staleKeys.length > 0) {
+      deps.warn(`[polystella] translate-ui: ${context.file} has hints for keys not in ${i18n.defaultLocale}.json: ${staleKeys.join(", ")}`);
+    }
+  }
+
   const targets = args.locale === undefined ? i18n.locales.filter((locale) => locale !== i18n.defaultLocale) : [args.locale];
   if (targets.length === 0) return 0;
 
@@ -253,6 +285,7 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
         ...(resolved.glossary?.matchInflections === undefined ? {} : { matchInflections: resolved.glossary.matchInflections }),
         ...(resolved.glossary?.inflectionRules === undefined ? {} : { inflectionRules: resolved.glossary.inflectionRules }),
         messageSyntax: catalog.messageSyntax,
+        ...(context === undefined ? {} : { messageContext: context.hints }),
         retryMinTimeoutMs: 250,
         retryFactor: 2,
         retryRandomize: true,
