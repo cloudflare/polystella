@@ -370,9 +370,10 @@ with every locale under `locales` (for example from Constellation). A
 configured locale missing from the bundle logs a warning and translates
 without a glossary.
 
-Each batch's prompt only carries the terms that appear in it. A style
-rule with `when: { terms: [...] }` or `when: { pattern: "<regex>" }` is
-sent only when the batch matches. `doNotTranslate` and
+Each message or group gets only the terms its own text (or the document
+context) uses; in a shared request, an entry only some messages use is
+marked `[only: …]` with their ids (`[except: …]` when most use it). A style rule with `when: { terms: [...] }`
+or `when: { pattern: "<regex>" }` is sent only when a segment or the document context matches. `doNotTranslate` and
 `preferredTranslations` entries match their exact capitalisation; use
 `{ term | translation, ignoreCase: true }` to match any. Entries match only as
 written; `inflections: true` also matches other forms (`policy` → "policies"

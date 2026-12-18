@@ -59,13 +59,16 @@ shows a specific bottleneck; the value isn't sacred.
 
 ## Glossary terms and the prompt ceiling
 
-Each batch's prompt carries only the glossary terms that appear in its
-segments or document context. Matching needs the term's exact
+Each batch's prompt carries only the glossary terms its segments or
+document context use, and an entry only some of its segments use is
+marked as applying to those segments alone (see
+[Which entries each message gets](/concepts/glossaries/#which-entries-each-message-gets)). Matching needs the term's exact
 capitalisation and needs it to start and end at a word boundary, so
 `Access` matches "Cloudflare Access" but not "Accessibility" or "access",
 and `API` doesn't match "rapid". Entries with `ignoreCase: true` match any
 capitalisation. Notes and style rules without `when` are always sent; a
-rule with `when` is sent only when its condition matches the batch (see
+rule with `when` is sent only when its condition matches a segment or the
+document context (see
 [Glossaries](/concepts/glossaries/#conditional-style-rules)). Entries with
 `inflections: true` also match their other forms (`policy` matches
 "policies" on an English source); see

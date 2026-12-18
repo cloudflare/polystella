@@ -1,3 +1,4 @@
+export { selectApplicableGlossary, type ApplicableGlossary } from "./applicable-glossary.js";
 export * from "./batch.js";
 export * from "./cost.js";
 export * from "./glossary.js";
@@ -5,7 +6,7 @@ export { parseGlossaryBundle, validateGlossary, type GlossaryBundle } from "./gl
 export type { InlineMarkup } from "./inline-markup.js";
 export * from "./logger.js";
 export type { TranslationOutcome } from "./outcomes.js";
-export * from "./prompt.js";
+export { buildPrompt, parseResponse, type BuildPromptInput, type BuiltPrompt } from "./prompt.js";
 export type { Segment } from "./segment.js";
 export {
   buildBatchPrompt,

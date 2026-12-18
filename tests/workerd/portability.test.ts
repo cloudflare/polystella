@@ -1,10 +1,12 @@
 import { jsonAdapter, markdownAdapter } from "@cloudflare/polystella-core/adapters";
 import {
+  buildBatchPrompt,
   buildPrompt,
   EMPTY_GLOSSARY,
   packGroupsIntoBatches,
   parseGlossaryBundle,
   parseResponse,
+  selectApplicableGlossary,
   translateBatch,
   translateSegments,
   type Segment,
@@ -58,6 +60,24 @@ describe("core in workerd", () => {
     for (const check of OUTPUT_CHECK_CASES) {
       expect(await outputCheckOutcome(check, translateSegments, EMPTY_GLOSSARY), check.name).toBe(check.expected);
     }
+  });
+
+  it("scopes glossary guidance to the messages that use it", () => {
+    const glossary = { ...EMPTY_GLOSSARY, doNotTranslate: ["Ledger"], preferredTranslations: { draft: "rascunho" } };
+    const segments: Segment[] = [
+      { id: "save", text: "Save to the Ledger" },
+      { id: "discard", text: "Discard the draft", context: "Button that deletes the Ledger draft" },
+    ];
+    const { systemPrompt } = buildBatchPrompt({ segments, glossary, sourceLocale: "en", targetLocale: "pt-PT" });
+
+    expect(systemPrompt).toContain('- Ledger [only: "save"]');
+    expect(systemPrompt).toContain('- draft -> rascunho [only: "discard"]');
+    expect(selectApplicableGlossary(glossary, [segments[1] ?? segment], { sourceLocale: "en" })).toEqual({
+      doNotTranslate: [],
+      preferredTranslations: { draft: "rascunho" },
+      styleRules: [],
+      notes: "",
+    });
   });
 
   it("builds prompts and parses marker responses", () => {

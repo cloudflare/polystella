@@ -1,3 +1,4 @@
+import { applicableBySegment } from "./applicable-glossary.js";
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "./batch.js";
 import type { TokenUsage } from "./cost.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
@@ -8,7 +9,7 @@ import { createAttemptLedger, failureReason, type TranslationOutcome } from "./o
 import { createAttemptBudget, type AttemptBudget } from "./output-exhaustion.js";
 import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
-import { buildBatchPrompt, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
+import { buildBatchPromptFor, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { isPermanentProviderError } from "./translator.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
@@ -115,6 +116,17 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   };
   const batches = packGroupsIntoBatches(groupsToUse, packOptions);
   if (batches.length === 0) return empty();
+  // Chosen once per group (each segment alone without groups), so a group split across requests keeps it in each.
+  const applicable = applicableBySegment(
+    rest.glossary,
+    groups === undefined ? groupsToUse.flat().map((segment) => [segment]) : groupsToUse,
+    {
+      matchInflections: rest.matchInflections,
+      sourceLocale: rest.sourceLocale,
+      inflectionRules: rest.inflectionRules,
+      documentContext,
+    },
+  );
 
   /** Instructions for exactly this request: the markup rule only when it has placeholders, and only its own corrections. */
   const instructionFor = (batch: Segment[], corrections: readonly TranslationCorrection[]): string | undefined => {
@@ -150,6 +162,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
         {
           // A smaller request after output exhaustion gets the instructions its own segments need, and its prompt only shrinks.
           instructionFor: (sent) => instructionFor(sent, corrections),
+          applicable,
           budget,
           onReply: (reply) => {
             for (const [id, text] of reply) translations.set(id, text);
@@ -165,7 +178,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   // Sized from the exact prompt each request sends, so a split half is measured with its own instructions.
   const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): Segment[][] => {
     const instruction = instructionFor(batch, corrections);
-    const prompt = buildBatchPrompt({ ...rest, segments: batch, documentContext, promptInstruction: instruction });
+    const prompt = buildBatchPromptFor({ ...rest, segments: batch, documentContext, promptInstruction: instruction }, applicable);
     const tokens = estimatePromptTokens(prompt);
     if (tokens <= maxPromptTokens) return [batch];
     const [only] = batch;
