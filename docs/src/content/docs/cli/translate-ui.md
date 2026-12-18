@@ -95,7 +95,8 @@ with a short hint as each value. List only the keys that need one:
 - **Errors:** a configured file that doesn't exist, invalid JSON, or a
   value that isn't a string or an object of strings stops the command
   (exit 1) before it syncs or translates anything. The message names the
-  file and the key. `--sync-only` doesn't read the file.
+  file, and the key when one value is wrong. `--sync-only` doesn't read
+  the file.
 - **Stale hints:** a hint whose key has no source message is reported as
   a warning and otherwise ignored.
 - **Never a locale:** the context file is never translated, synced,
