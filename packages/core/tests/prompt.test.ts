@@ -55,6 +55,41 @@ describe("buildPrompt", () => {
     expect(systemPrompt).toContain("  Example: 21.3 -> 21,3");
   });
 
+  it("renders the glossary term block with entry marks and alternatives exactly", () => {
+    const { systemPrompt } = buildPrompt({
+      segments,
+      glossary: {
+        ...EMPTY_GLOSSARY,
+        doNotTranslate: ["Cloudflare", { term: "workers", ignoreCase: true, inflections: true }],
+        preferredTranslations: {
+          edge: "borda",
+          cache: { translation: "cache", ignoreCase: true },
+          Enabled: { translation: ["ativado", "ativada"], inflections: true },
+          policy: { translation: "política", ignoreCase: true, inflections: true },
+        },
+      },
+      sourceLocale: "en-US",
+      targetLocale: "pt-BR",
+    });
+    const start = systemPrompt.indexOf("TERMS THAT MUST NOT BE TRANSLATED");
+    const end = systemPrompt.indexOf("\n\n", systemPrompt.indexOf("PREFERRED TRANSLATIONS"));
+    expect(systemPrompt.slice(start, end)).toBe(
+      [
+        "TERMS THAT MUST NOT BE TRANSLATED (keep each exactly as written in the source text, including capitalisation):",
+        "- Cloudflare",
+        "- workers",
+        "",
+        "PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):",
+        'A rendering marked "ignore case" may change its capitalisation to fit the sentence.',
+        "Inflect a rendering marked \"inflect\" (plural, grammatical case, gender) to fit the sentence; a source term's plural takes the rendering's plural.",
+        "- edge -> borda",
+        "- cache -> cache (ignore case)",
+        "- Enabled -> one of: ativado | ativada (inflect)",
+        "- policy -> política (ignore case, inflect)",
+      ].join("\n"),
+    );
+  });
+
   it("threads trimmed site and document context without changing absent-context bytes", () => {
     const baseline = buildPrompt({ segments, glossary, sourceLocale: "en-US", targetLocale: "pt-BR" });
     const absent = buildPrompt({

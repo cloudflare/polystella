@@ -224,7 +224,9 @@ describe("constellation in workerd", () => {
     expect(await bundle.json()).toEqual({
       site: "blog",
       release: 1,
-      locales: { "de-DE": { version: "1", doNotTranslate: ["Workers"], preferredTranslations: {}, styleRules: [] } },
+      locales: {
+        "de-DE": { version: "1", doNotTranslate: [{ term: "Workers", ignoreCase: true }], preferredTranslations: {}, styleRules: [] },
+      },
     });
     const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([

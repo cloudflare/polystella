@@ -1,5 +1,5 @@
 import { Badge, Button, Input, LayerCard, Select, Tabs, Textarea } from "@cloudflare/kumo";
-import type { Glossary } from "@cloudflare/polystella-core";
+import type { Glossary, GlossaryEntryFlags } from "@cloudflare/polystella-core";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
 import {
@@ -307,9 +307,8 @@ function GlossaryOverview({ glossary }: { glossary: Glossary }): ReactNode {
                   →
                 </span>
                 <span>
-                  {typeof translation === "string" ? translation : translation.translation}
-                  {typeof translation !== "string" && translation.matchCase === true ? <span style={mutedStyle}> · match case</span> : null}
-                  {typeof translation !== "string" && translation.plurals === false ? <span style={mutedStyle}> · no plurals</span> : null}
+                  {typeof translation === "string" ? translation : [translation.translation].flat().join(" / ")}
+                  <EntryFlagLabels entry={translation} />
                 </span>
               </div>
             ))}
@@ -398,8 +397,7 @@ function DoNotTranslateCard({ terms }: { terms: Glossary["doNotTranslate"] }): R
           {shown.map((entry, index) => (
             <Badge key={index} variant="outline">
               {termText(entry)}
-              {typeof entry !== "string" && entry.matchCase === true ? <span style={mutedStyle}> · match case</span> : null}
-              {typeof entry !== "string" && entry.plurals === true ? <span style={mutedStyle}> · plurals</span> : null}
+              <EntryFlagLabels entry={entry} />
             </Badge>
           ))}
           {shown.length < matches.length ? (
@@ -410,6 +408,16 @@ function DoNotTranslateCard({ terms }: { terms: Glossary["doNotTranslate"] }): R
         </div>
       )}
     </OverviewCard>
+  );
+}
+
+function EntryFlagLabels({ entry }: { entry: string | GlossaryEntryFlags }): ReactNode {
+  if (typeof entry === "string") return null;
+  return (
+    <>
+      {entry.ignoreCase === true ? <span style={mutedStyle}> · ignore case</span> : null}
+      {entry.inflections === true ? <span style={mutedStyle}> · inflections</span> : null}
+    </>
   );
 }
 

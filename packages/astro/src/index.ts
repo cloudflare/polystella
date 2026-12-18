@@ -406,7 +406,7 @@ async function publishRuntimeBridge(opts: {
     polystellaVersion: POLYSTELLA_VERSION,
     ...(resolved.prompt?.context !== undefined ? { context: resolved.prompt.context } : {}),
     ...(resolved.glossary?.matchInflections !== undefined ? { matchInflections: resolved.glossary.matchInflections } : {}),
-    ...(resolved.glossary?.pluralRules !== undefined ? { pluralRules: resolved.glossary.pluralRules } : {}),
+    ...(resolved.glossary?.inflectionRules !== undefined ? { inflectionRules: resolved.glossary.inflectionRules } : {}),
     r2,
     ...(resolved.r2?.prefix !== undefined ? { r2Prefix: resolved.r2.prefix } : {}),
     r2ReadOnly: resolved.r2?.readOnly ?? false,

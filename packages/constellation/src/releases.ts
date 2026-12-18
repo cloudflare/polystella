@@ -1,20 +1,19 @@
 import type { Change } from "./changes.js";
 import { effectiveDnt, effectiveRules, effectiveTerms } from "./merge.js";
-import { ALL_LOCALES, type DntEntry, PLURALS_BY_DEFAULT, SHARED, type Term, type Workspace } from "./model.js";
+import { ALL_LOCALES, type DntEntry, pluralsOn, SHARED, type Term, type Workspace } from "./model.js";
 
-/** Only flags that differ from PolyStella's defaults, so entries without any stay plain strings. */
+/** Only flags that differ from PolyStella's defaults (exact case, no inflections), so entries without any stay plain strings. */
 export interface EntryFlags {
-  matchCase?: true;
-  plurals?: boolean;
+  ignoreCase?: true;
+  inflections?: true;
 }
 export type DoNotTranslateEntry = string | ({ term: string } & EntryFlags);
 export type PreferredTranslation = string | ({ translation: string } & EntryFlags);
 
+// The editor stores match case and plurals; the bundle speaks PolyStella's ignoreCase and inflections.
 function flagsOf(entry: DntEntry | Term): EntryFlags | undefined {
-  const byDefault = "source" in entry ? PLURALS_BY_DEFAULT.term : PLURALS_BY_DEFAULT.dnt;
-  const plurals = entry.plurals !== undefined && entry.plurals !== byDefault;
-  if (!entry.matchCase && !plurals) return undefined;
-  return { ...(entry.matchCase ? { matchCase: true } : {}), ...(plurals ? { plurals: !byDefault } : {}) };
+  if (entry.matchCase && !pluralsOn(entry)) return undefined;
+  return { ...(entry.matchCase ? {} : { ignoreCase: true }), ...(pluralsOn(entry) ? { inflections: true } : {}) };
 }
 
 export interface BundleStyleRule {
