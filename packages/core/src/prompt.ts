@@ -50,7 +50,23 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     systemLines.push(trimmedDocContext);
   }
 
-  // JSON-escaped and keyed by this request's ids, so a hint can't pose as a segment or a marker line.
+  // Context is JSON-escaped and keyed by this request's ids, so it can't pose as a segment or a marker line.
+  const sections = new Map<string, { headings: readonly string[]; segments: string[] }>();
+  for (const { id, headingPath } of segments) {
+    if (headingPath === undefined || headingPath.length === 0) continue;
+    const key = JSON.stringify(headingPath);
+    const section = sections.get(key) ?? { headings: headingPath, segments: [] };
+    section.segments.push(id);
+    sections.set(key, section);
+  }
+  if (sections.size > 0) {
+    systemLines.push("");
+    systemLines.push(
+      "SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):",
+    );
+    systemLines.push("[", [...sections.values()].map((section) => `  ${JSON.stringify(section)}`).join(",\n"), "]");
+  }
+
   const hints = segments.flatMap(({ id, context }) => {
     const hint = context?.trim();
     return hint ? [`  ${JSON.stringify(id)}: ${JSON.stringify(hint)}`] : [];
@@ -60,6 +76,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     systemLines.push(
       "SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):",
     );
+    if (sections.size > 0) systemLines.push("Where a note and the section headings suggest different meanings, follow the note.");
     systemLines.push("{", hints.join(",\n"), "}");
   }
 

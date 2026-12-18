@@ -19,13 +19,18 @@ export interface SplitMarkdownText {
  */
 export function splitMarkdownText(source: string): SplitMarkdownText {
   const ast = unified().use(remarkParse).use(remarkGfm).parse(source) as Root;
-  const spans: Array<{ id: string; start: number; end: number }> = [];
-  visitTranslatableBlocks(ast, ({ block, id }) => {
+  const spans: Array<{ id: string; start: number; end: number; headingPath: string[] }> = [];
+  visitTranslatableBlocks(ast, ({ block, id, headingPath }) => {
     const span = inlineSpan(block);
-    if (span !== undefined && span.end > span.start) spans.push({ id, ...span });
+    if (span !== undefined && span.end > span.start) spans.push({ id, ...span, headingPath });
   });
   return {
-    segments: spans.map(({ id, start, end }) => ({ id, text: source.slice(start, end), markup: "markdown" })),
+    segments: spans.map(({ id, start, end, headingPath }) => ({
+      id,
+      text: source.slice(start, end),
+      markup: "markdown",
+      ...(headingPath.length === 0 ? {} : { headingPath }),
+    })),
     apply(translations) {
       let text = source;
       for (const { id, start, end } of [...spans].sort((a, b) => b.start - a.start)) {

@@ -146,8 +146,8 @@ describe("catalog messages", () => {
       { id: "catalog:2", text: "Basket" },
     ]);
     expect(`${call?.systemPrompt}${call?.userPrompt}`).not.toMatch(/book\.actions|shop\.status/);
-    // The placeholder rule is sent even though no message has a placeholder.
-    expect(call?.systemPrompt).toContain("- [placeholders] Preserve every `{{token}}` placeholder verbatim");
+    // No message has a placeholder, so the placeholder rule is left out.
+    expect(call?.systemPrompt).not.toContain("[placeholders]");
   });
 
   it("takes per-message hints by catalog key and sends each under the id that hides its key", async () => {

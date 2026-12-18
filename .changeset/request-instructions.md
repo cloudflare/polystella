@@ -1,0 +1,10 @@
+---
+"@cloudflare/polystella-core": minor
+---
+
+Each model request now explains only what its own text contains, and Markdown text is sent with the headings of its section.
+
+- Instructions are chosen per request, after batching, prompt-ceiling splits and retries: the inline-markup placeholder rule only when the request has placeholders, correction notes (markup problems or blocking validator findings) only on a resend and only for its own segments, and for catalog messages the `{{token}}` rule only when its messages have placeholders (`%{name}` and numbered tags included), the apostrophe rule only for brace placeholders and the ICU rule only when they branch. A catalog retry recomputes these from the messages it resends. `withMessageRules` no longer adds the `{{token}}` rule for sources without placeholders. The project context, `promptInstruction`, glossary notes, style rules without `when` and the output format are always sent.
+- `Segment` gains an optional `headingPath`: the headings of the section the text belongs to, broadest first; a heading inside a blockquote, list item or JSX block applies only within it. The Markdown adapter and `splitMarkdownText` set it on body segments, so it also appears in their output and in `onBatchAttempt` event segments: code that deep-compares those segments needs updating. Astro Markdown pages and EmDash Markdown fields send the headings through this Core change. A `SECTION HEADINGS` block lists each path once with its segment ids, between the document context and the segment context, and is left out when no segment has one. Paths stay with their segments through masking, batching, splits and retries, count toward the batch budget and `maxPromptTokens`, are never translated or returned, and never pull in a preferred translation on their own. When a request has both, one line tells the model a segment context hint wins over the headings.
+- The prompt ceiling now measures each split part from the exact prompt it sends.
+- The cache key and the response marker format are unchanged. Prompts are not part of the cache key, so cached pages keep their current translations until a cache-key input changes.
