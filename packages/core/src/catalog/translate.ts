@@ -337,6 +337,11 @@ export interface CatalogTranslationOptions {
   inflectionRules?: GlossaryInflectionRules | undefined;
   /** Default `"polystella"`. */
   messageSyntax?: MessageSyntax | undefined;
+  /**
+   * Segment context per message: a short hint keyed by catalog key (the dotted key `flattenCatalog` gives a nested file).
+   * Keys with no message in this call are ignored, since a hint for an already translated key is normal.
+   */
+  messageContext?: Readonly<Record<string, string>> | undefined;
   maxRetries?: number | undefined;
   retryMinTimeoutMs?: number | undefined;
   retryFactor?: number | undefined;
@@ -384,10 +389,12 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
   if (entries.length === 0) return { translations: new Map(), tokenFailures, batchCount: 0 };
 
   const keysById = new Map<string, string>();
-  const segments = entries.map(({ key, source }, index) => {
+  const hints = opts.messageContext;
+  const segments = entries.map(({ key, source }, index): Segment => {
     const id = `catalog:${index}`;
     keysById.set(id, key);
-    return { id, text: source };
+    const context: unknown = hints !== undefined && Object.hasOwn(hints, key) ? hints[key] : undefined;
+    return { id, text: source, ...(typeof context === "string" ? { context } : {}) };
   });
   const batches = packUiStringBatches(segments, opts);
   const translations = new Map<string, string>();

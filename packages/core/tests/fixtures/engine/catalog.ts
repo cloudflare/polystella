@@ -12,10 +12,22 @@ export const DUPLICATE_LABEL_TRANSLATIONS: Readonly<Record<string, string>> = {
   "basket.title": "Cesto",
 };
 
-/** Hints a caller would give for the ambiguous keys; Core has no field for them yet. */
+/** Hints a caller gives for the ambiguous keys, keyed by catalog key. */
 export const DUPLICATE_LABEL_HINTS: Readonly<Record<string, string>> = {
   "book.actions.open": "Button that opens a sample chapter.",
   "shop.status.open": "Status: the shop is open right now.",
+};
+
+/** Two "Save" buttons that need different translations. */
+export const SAVE_LABEL_CATALOG = {
+  editor: { toolbar: { save: "Save" } },
+  billing: { card: { save: "Save" } },
+};
+
+/** The hint a caller gives each "Save", written nested like the catalog. */
+export const SAVE_LABEL_HINTS = {
+  editor: { toolbar: { save: "Saves the draft document" } },
+  billing: { card: { save: "Stores the payment card for later" } },
 };
 
 /** A catalog message written as a `text` plus `_context` object, the way some callers attach a hint. */

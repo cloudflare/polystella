@@ -61,7 +61,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     const masked = segment.markup === undefined ? null : maskInlineMarkup(segment.text, segment.markup);
     if (masked === null) return segment;
     masks.set(segment.id, masked);
-    return { id: segment.id, text: masked.text };
+    return { id: segment.id, text: masked.text, ...(segment.context === undefined ? {} : { context: segment.context }) };
   };
   const groupsToUse = (groups ?? [segments]).map((group) => group.map(toSend));
   const packOptions = {

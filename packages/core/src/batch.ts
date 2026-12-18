@@ -13,6 +13,9 @@ export function estimateInputTokens(segments: Segment[]): number {
   let chars = 0;
   for (const segment of segments) {
     chars += segment.id.length + segment.text.length + SEGMENT_OVERHEAD_CHARS;
+    // A sent hint repeats the id on its own line of the segment context block.
+    const hint = segment.context?.trim();
+    if (hint) chars += segment.id.length + hint.length + SEGMENT_OVERHEAD_CHARS;
   }
   return Math.ceil(chars / TOKEN_CHAR_RATIO);
 }
