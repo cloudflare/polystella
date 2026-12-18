@@ -8,7 +8,7 @@ import { S3mini } from "s3mini";
 import { parse as parseYaml } from "yaml";
 
 import { canonicalTermEntry, entryFlags, parseGlossaryBundle, validateGlossary } from "../glossary-schema.js";
-import { doNotTranslateTerm, EMPTY_GLOSSARY, preferredTranslationText, type Glossary, type StyleRule } from "../glossary.js";
+import { doNotTranslateTerm, EMPTY_GLOSSARY, type Glossary, type StyleRule } from "../glossary.js";
 import type { Logger } from "../logger.js";
 
 import type { CatalogGlossaryConfig } from "./config.js";
@@ -415,7 +415,7 @@ export function hashGlossary(glossary: Glossary): string {
     preferredTranslations: Object.fromEntries(
       Object.entries(sortedRecord(glossary.preferredTranslations)).map(([source, target]) => [
         source,
-        canonicalTermEntry("translation", preferredTranslationText(target), entryFlags(target)),
+        canonicalTermEntry("translation", typeof target === "string" ? target : target.translation, entryFlags(target)),
       ]),
     ),
     styleRules: glossary.styleRules.map(canonicaliseStyleRule),

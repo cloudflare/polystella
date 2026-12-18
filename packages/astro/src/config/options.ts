@@ -172,23 +172,41 @@ const matchInflectionsSchema = z
   .boolean()
   .optional()
   .describe(
-    'Let any letters follow a glossary term when deciding whether a batch uses it, so "Access" also matches "Accessibility". Mainly for non-English sources, whose words change endings (German "Rechenzentrums"). Default false: the term must end at a word boundary or at one of its plural forms.',
+    'Let any letters follow a glossary term or its inflected forms when deciding whether a batch uses it, so "Access" also matches "Accessibility", whatever an entry\'s `inflections` flag says. Mainly for non-English sources, whose words change endings (German "Rechenzentrums"). Default false: the term must end at a word boundary.',
   );
 
-const pluralRulesSchema = z
+const lowercase = (value: string) => value === value.toLowerCase();
+
+const inflectionRulesSchema = z
   .record(
     z.string().regex(/^[a-z]{2,3}$/, 'must be a lowercase language code such as "en" or "es"'),
-    z.array(z.tuple([z.string().refine((ending) => ending === ending.toLowerCase(), "must be lowercase"), z.string().min(1)])),
+    z
+      .object({
+        suffixes: z.array(z.tuple([z.string().refine(lowercase, "must be lowercase"), z.string().min(1)])).optional(),
+        words: z
+          .array(
+            z
+              .array(
+                z
+                  .string()
+                  .regex(/^[\p{L}\p{M}]+$/u, "must be a single word")
+                  .refine(lowercase, "must be lowercase"),
+              )
+              .min(2, "must list at least two forms"),
+          )
+          .optional(),
+      })
+      .strict(),
   )
   .optional()
   .describe(
-    'Plural rules by source language, as [ending, replacement] pairs: `{ es: [["", "s"], ["", "es"], ["z", "ces"]] }`. Each language listed replaces its built-in rule; English is built in as `[["", "s"], ["", "es"], ["y", "ies"]]`, and `en: []` turns it off.',
+    'Inflection rules by source language, for glossary entries with `inflections: true`. `suffixes` are [ending, replacement] pairs and `words` are groups of forms of one word: `{ es: { suffixes: [["", "s"], ["z", "ces"]] }, en: { words: [["child", "children"]] } }`. Each array a language sets replaces its built-in one; English is built in as `{ suffixes: [["", "s"], ["", "es"], ["y", "ies"]] }`, and `en: { suffixes: [] }` turns that off.',
   );
 
 // `satisfies` fails to compile when core adds a flag this schema doesn't list yet.
 const glossaryEntryFlagsShape = {
-  matchCase: z.boolean().optional(),
-  plurals: z.boolean().optional(),
+  ignoreCase: z.boolean().optional(),
+  inflections: z.boolean().optional(),
 } satisfies Record<(typeof GLOSSARY_ENTRY_FLAGS)[number], z.ZodOptional<z.ZodBoolean>>;
 
 const glossaryFileSchema = z
@@ -204,7 +222,7 @@ const glossaryFileSchema = z
     r2: z.never().optional(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
-    pluralRules: pluralRulesSchema,
+    inflectionRules: inflectionRulesSchema,
   })
   .strict();
 
@@ -217,7 +235,13 @@ const glossaryInlineSchema = z
         version: z.string().optional(),
         doNotTranslate: z.array(z.union([z.string(), z.object({ term: z.string(), ...glossaryEntryFlagsShape }).strict()])).optional(),
         preferredTranslations: z
-          .record(z.string(), z.union([z.string(), z.object({ translation: z.string(), ...glossaryEntryFlagsShape }).strict()]))
+          .record(
+            z.string(),
+            z.union([
+              z.string(),
+              z.object({ translation: z.union([z.string(), z.tuple([z.string()], z.string())]), ...glossaryEntryFlagsShape }).strict(),
+            ]),
+          )
           .optional(),
         notes: z.string().optional(),
       }),
@@ -226,7 +250,7 @@ const glossaryInlineSchema = z
     r2: z.never().optional(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
-    pluralRules: pluralRulesSchema,
+    inflectionRules: inflectionRulesSchema,
   })
   .strict();
 
@@ -243,7 +267,7 @@ const glossaryHttpSchema = z
     r2: z.never().optional(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
-    pluralRules: pluralRulesSchema,
+    inflectionRules: inflectionRulesSchema,
   })
   .strict();
 
@@ -264,7 +288,7 @@ const glossaryR2Schema = z
       .strict(),
     bundle: z.never().optional(),
     matchInflections: matchInflectionsSchema,
-    pluralRules: pluralRulesSchema,
+    inflectionRules: inflectionRulesSchema,
   })
   .strict();
 
@@ -289,7 +313,7 @@ const glossaryBundleSchema = z
       })
       .strict(),
     matchInflections: matchInflectionsSchema,
-    pluralRules: pluralRulesSchema,
+    inflectionRules: inflectionRulesSchema,
   })
   .strict();
 
@@ -673,6 +697,12 @@ export interface AstroI18nLike {
       };
 }
 
+const RENAMED_GLOSSARY_KEYS = new Map([
+  ["pluralRules", 'pluralRules was renamed to inflectionRules: { <language>: { suffixes: [["", "s"]] } }'],
+  ["matchCase", "matchCase was replaced by ignoreCase: entries match the exact capitalisation unless ignoreCase is true"],
+  ["plurals", "plurals was renamed to inflections"],
+]);
+
 /**
  * Parse user options + derive locales from `config.i18n`. Aggregates
  * all errors into a single throw so the operator fixes everything in
@@ -684,7 +714,11 @@ export function resolveOptions(raw: unknown, astroI18n: AstroI18nLike | undefine
     ? []
     : parsed.error.issues.map((issue) => {
         const path = issue.path.length > 0 ? issue.path.join(".") : "<root>";
-        return `  • ${path}: ${issue.message}`;
+        const hints =
+          issue.code === "unrecognized_keys" && issue.path[0] === "glossary"
+            ? issue.keys.flatMap((key) => RENAMED_GLOSSARY_KEYS.get(key) ?? [])
+            : [];
+        return `  • ${path}: ${[issue.message, ...hints].join("; ")}`;
       });
 
   // A path in both `keys` and `urls` would be double-processed (AI

@@ -179,13 +179,16 @@ describe("CodeGlossaryView", () => {
     expect(html).not.toContain("# kept as written");
   });
 
-  it("marks match-case entries and says when a style rule applies", () => {
+  it("marks entry flags, lists translation arrays and says when a style rule applies", () => {
     const html = renderToStaticMarkup(
       createElement(CodeGlossaryView, {
         glossary: {
           ...glossary,
-          doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }],
-          preferredTranslations: { edge: { translation: "Bord", matchCase: true } },
+          doNotTranslate: ["Cloudflare", { term: "R2", ignoreCase: true }, { term: "Worker", inflections: true }],
+          preferredTranslations: {
+            edge: { translation: "Bord", ignoreCase: true },
+            Enabled: { translation: ["ativado", "ativada"], inflections: true },
+          },
           styleRules: [
             { category: "tiers", instruction: "Keep tier names.", when: { terms: ["Pro", "Free"] } },
             { category: "numbers", instruction: "Comma decimal.", when: { pattern: "\\d+" } },
@@ -195,7 +198,9 @@ describe("CodeGlossaryView", () => {
         source: { format: "json", text: "{}" },
       }),
     );
-    expect(html.match(/· match case/g)).toHaveLength(2);
+    expect(html.match(/· ignore case/g)).toHaveLength(2);
+    expect(html.match(/· inflections/g)).toHaveLength(2);
+    expect(html).toContain("ativado / ativada");
     expect(html).toContain("R2");
     expect(html).toContain("Bord");
     expect(html).toContain("the text mentions Pro, Free");

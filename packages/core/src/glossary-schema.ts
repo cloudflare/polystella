@@ -1,6 +1,6 @@
 import {
   doNotTranslateTerm,
-  GLOSSARY_ENTRY_FLAG_DEFAULTS,
+  entryFlag,
   GLOSSARY_ENTRY_FLAGS,
   type DoNotTranslateEntry,
   type Glossary,
@@ -161,13 +161,33 @@ function parsePreferredTranslations(value: unknown, issues: string[]): Record<st
   return translations;
 }
 
-/** Reads a non-empty string, or an object with the text under `textKey` plus optional boolean `GLOSSARY_ENTRY_FLAGS`. */
+const RENAMED_ENTRY_KEYS = new Map([
+  ["matchCase", "replaced by ignoreCase: entries match the exact capitalisation unless ignoreCase is true"],
+  ["plurals", "renamed to inflections"],
+]);
+
+/**
+ * Reads a non-empty string, or an object with the text under `textKey` plus optional boolean `GLOSSARY_ENTRY_FLAGS`.
+ * A `translation` may also be a non-empty array of equally approved renderings.
+ */
+function parseTermEntry(
+  value: unknown,
+  textKey: "term",
+  path: string,
+  issues: string[],
+): { text: string; flags: GlossaryEntryFlags } | undefined;
+function parseTermEntry(
+  value: unknown,
+  textKey: "translation",
+  path: string,
+  issues: string[],
+): { text: Renderings; flags: GlossaryEntryFlags } | undefined;
 function parseTermEntry(
   value: unknown,
   textKey: "term" | "translation",
   path: string,
   issues: string[],
-): { text: string; flags: GlossaryEntryFlags } | undefined {
+): { text: Renderings; flags: GlossaryEntryFlags } | undefined {
   if (typeof value === "string") {
     const text = nonEmptyString(value, path, issues);
     return text === undefined ? undefined : { text, flags: {} };
@@ -177,8 +197,11 @@ function parseTermEntry(
     issues.push(`  • ${path}: Expected non-empty string or object with ${textKey}`);
     return undefined;
   }
-  rejectUnrecognizedKeys(record, [textKey, ...GLOSSARY_ENTRY_FLAGS], path, issues);
-  const text = nonEmptyString(record[textKey], `${path}.${textKey}`, issues);
+  rejectUnrecognizedKeys(record, [textKey, ...GLOSSARY_ENTRY_FLAGS], path, issues, RENAMED_ENTRY_KEYS);
+  const text =
+    textKey === "translation" && Array.isArray(record.translation)
+      ? nonEmptyStringList(record.translation, `${path}.translation`, issues)
+      : nonEmptyString(record[textKey], `${path}.${textKey}`, issues);
   const flags: GlossaryEntryFlags = {};
   let flagsValid = true;
   for (const flag of GLOSSARY_ENTRY_FLAGS) {
@@ -193,34 +216,49 @@ function parseTermEntry(
   return text === undefined || !flagsValid ? undefined : { text, flags };
 }
 
+type Renderings = string | [string, ...string[]];
+
 /**
  * The one canonical form of a term entry, used by both loading and hashing: the plain string when every flag has its
- * list's default, otherwise the text plus only the flags that differ, in `GLOSSARY_ENTRY_FLAGS` order. Keeps old hashes stable.
+ * default, otherwise the text plus only the flags that differ, in `GLOSSARY_ENTRY_FLAGS` order. Repeated renderings
+ * collapse, and a single one becomes a string, so `[x]` loads and hashes like `x`. Glossaries of plain strings keep old hashes.
  */
 export function canonicalTermEntry(textKey: "term", text: string, flags: GlossaryEntryFlags): DoNotTranslateEntry;
-export function canonicalTermEntry(textKey: "translation", text: string, flags: GlossaryEntryFlags): PreferredTranslation;
+export function canonicalTermEntry(textKey: "translation", text: Renderings, flags: GlossaryEntryFlags): PreferredTranslation;
 export function canonicalTermEntry(
   textKey: "term" | "translation",
-  text: string,
+  text: Renderings,
   flags: GlossaryEntryFlags,
 ): DoNotTranslateEntry | PreferredTranslation {
   const changed: GlossaryEntryFlags = {};
   for (const flag of GLOSSARY_ENTRY_FLAGS) {
-    const fallback = GLOSSARY_ENTRY_FLAG_DEFAULTS[textKey][flag];
-    const value = flags[flag] ?? fallback;
-    if (value !== fallback) changed[flag] = value;
+    const value = flags[flag];
+    // The default given the other flags, since a default may follow another flag.
+    if (value !== undefined && value !== entryFlag({ ...flags, [flag]: undefined }, flag)) changed[flag] = value;
   }
-  if (Object.keys(changed).length === 0) return text;
-  return textKey === "term" ? { term: text, ...changed } : { translation: text, ...changed };
+  // A Set keeps first occurrences in order, so the first rendering stays first.
+  const others = typeof text === "string" ? [] : [...new Set(text)].slice(1);
+  const rendering: Renderings = typeof text === "string" ? text : others.length === 0 ? text[0] : [text[0], ...others];
+  if (typeof rendering !== "string") return { translation: rendering, ...changed };
+  if (Object.keys(changed).length === 0) return rendering;
+  return textKey === "term" ? { term: rendering, ...changed } : { translation: rendering, ...changed };
 }
 
 export function entryFlags(entry: DoNotTranslateEntry | PreferredTranslation): GlossaryEntryFlags {
   return typeof entry === "string" ? {} : entry;
 }
 
-function rejectUnrecognizedKeys(record: Record<string, unknown>, allowed: readonly string[], path: string, issues: string[]): void {
+function rejectUnrecognizedKeys(
+  record: Record<string, unknown>,
+  allowed: readonly string[],
+  path: string,
+  issues: string[],
+  renamed?: ReadonlyMap<string, string>,
+): void {
   for (const key of Object.keys(record)) {
-    if (!allowed.includes(key)) issues.push(`  • ${path}.${key}: Unrecognized key`);
+    if (allowed.includes(key)) continue;
+    const hint = renamed?.get(key);
+    issues.push(`  • ${path}.${key}: Unrecognized key${hint === undefined ? "" : `; ${hint}`}`);
   }
 }
 
@@ -258,6 +296,12 @@ function stringArray(value: unknown, path: string, issues: string[]): string[] {
     if (item !== undefined) strings.push(item);
   }
   return strings;
+}
+
+function nonEmptyStringList(value: unknown[], path: string, issues: string[]): [string, ...string[]] | undefined {
+  const [first, ...rest] = stringArray(value, path, issues);
+  if (value.length === 0) issues.push(`  • ${path}: Expected at least one translation`);
+  return first === undefined || rest.length + 1 !== value.length ? undefined : [first, ...rest];
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

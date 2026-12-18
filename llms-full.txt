@@ -591,7 +591,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 
 - Root, `/server` and `/cloudflare` use Web APIs only; Node imports belong under `src/node/` ([boundary test](../../tests/boundaries/reusable-packages.test.ts), [workerd test](../../tests/workerd/portability.test.ts)).
 - A publish cuts one numbered release per affected site, and a release's snapshot key is never reused: `publish` writes a fresh key.
-- Bundle entries use the object form only when `matchCase` or `plurals` differs from PolyStella's defaults (`PLURALS_BY_DEFAULT`); keep drafts, merge and bundle in agreement.
+- The bundle maps the editor's `matchCase` and `plurals` (`pluralsOn`) to PolyStella's `ignoreCase` and `inflections`, using the object form only when a flag differs from PolyStella's defaults; keep drafts, merge and bundle in agreement.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
 - Changeset: the package is private, so Constellation-only changes get an empty changeset (`pnpm changeset add --empty`) with a one-line description; a change that also touches a public package needs that package's release entry.
@@ -664,7 +664,7 @@ A **translation catalog** maps message keys to text. A **JSON document** can als
 - **Property path** — the sequence of keys leading to a value in structured data. For example, `basket.checkout.label` means the `label` inside `checkout` inside `basket`. A **heading path** lists the headings containing a segment, from broadest to most specific: `["Help center", "Orders", "Returns"]`.
 - **Glossary** — the preferred translation list, do-not-translate list and style rules that guide translation.
 - **Preferred translation** — one or more approved ways to translate a source expression, such as “Enabled” → “ativo” or “ativado”. A **preferred translation list** collects these mappings.
-- **Ignore case** — allow differences in capitalization. Off by default in the proposed design. When enabled, “User settings” can become “Definições do utilizador” without forcing a capital letter in the middle of the sentence.
+- **Ignore case** — allow differences in capitalization. Off by default. When enabled, “User settings” can become “Definições do utilizador” without forcing a capital letter in the middle of the sentence.
 - **Inflection** — a different grammatical form of the same word. For example, “ativa” and “ativos” are forms of “ativo”, and “vá” is a form of “ir” even though they share no letters. “Ativado” and “ligado” are different word choices, even when they describe the same setting. “Atividade” shares a stem with “ativo” but is a different word.
 - **Recognized form** — a form that matches a configured `words` group or `suffixes` rule for an approved word. A rule match is an approximation, not proof of correct grammar. If no rule matches, PolyStella cannot tell from that alone whether the wording is an unfamiliar inflection or a different word.
 - **Warn only** — what happens when output can't be verified: keep it and show a warning instead of rejecting and retrying. Default: on when inflections are on, off otherwise; setting it explicitly wins. Example: with “Enabled” → “ativo” and inflections on, “ligado” is kept with a warning; with inflections off, it is rejected.
@@ -1335,24 +1335,31 @@ once per batch, so one selection covers every group in that batch.
 `buildBatchPrompt` (in `translate-batch.ts`) sends only the
 `doNotTranslate` terms and `preferredTranslations` whose source term
 appears in the batch's segments or document context:
-case-insensitive (exact case for entries with `matchCase: true`),
+exact case (any case for entries with `ignoreCase: true`),
 whitespace-collapsed, starting and ending at a word
 boundary (a term edge that isn't a letter or digit, like `.NET`, is its
-own boundary). An entry with `plurals` on also matches its plural
-forms: the source language (`Intl.Locale(sourceLocale).language`) picks
-`[ending, replacement]` pairs from `DEFAULT_GLOSSARY_PLURAL_RULES`
-(built-in `en`: `s`, `es`, `y`→`ies`) merged with the `pluralRules`
-option, which replaces a language's rule. Terms ending in a digit or
-symbol (`R2`, `C++`) get no plural forms; a language with no rule
-matches exactly. `plurals` defaults on for `preferredTranslations` and
-off for `doNotTranslate` (`GLOSSARY_ENTRY_FLAG_DEFAULTS`), so product
-names stay exact unless tagged. The prompt tells the model to inflect
-preferred renderings to fit the sentence. `matchInflections` drops the
-end boundary altogether (`Access` matches "Accessibility"), mainly for
-inflected non-English sources. `matchInflections` and `pluralRules` are
-config options, not part of `Glossary`, so `hashGlossary` ignores them.
+own boundary). An entry with `inflections: true` also matches its
+inflected forms: the source language (`Intl.Locale(sourceLocale).language`)
+picks `suffixes` (`[ending, replacement]` pairs on the term's end) and
+`words` (unordered groups of whole forms, swapped at the term's last
+word, so `man`→`men` never touches `human`) from
+`DEFAULT_GLOSSARY_INFLECTION_RULES` (built-in `en` suffixes: `s`, `es`,
+`y`→`ies`) and the `inflectionRules` option, where each array a language
+sets replaces the built-in one. Terms ending in a digit or symbol (`R2`,
+`C++`) get no inflected forms; a language with no rules matches exactly.
+Both flags default off for both lists, and `entryFlag` resolves an
+omitted flag through a per-flag default function so a later flag can
+default from another. The prompt asks for each rendering exactly as
+written, explaining the `ignore case` and `inflect` marks only when an
+entry in the batch carries them, and lists a `translation` array as
+equally approved renderings; do-not-translate terms are kept as written
+in the source text. `matchInflections` drops the end boundary for every
+entry and form (`Access` matches "Accessibility"), whatever an entry's
+`inflections` says, mainly for inflected non-English sources.
+`matchInflections` and `inflectionRules` are config options, not part
+of `Glossary`, so `hashGlossary` ignores them.
 A style rule with `when: { terms }` is sent
-only when one of its terms matches (same matcher, case-insensitive, no plurals);
+only when one of its terms matches (same matcher, case-insensitive, no inflections);
 `when: { pattern }` tests a JS regex against the raw batch text, and the
 loader rejects invalid patterns. Rules without `when`, and notes, are
 always sent. `GlossaryStats` counts sent terms and rules for debug
@@ -1361,8 +1368,11 @@ match. The cache key still hashes the whole glossary (**Invariant 1**
 untouched); like `documentContext`, the per-batch selection is not in
 the key, so existing cache entries stay valid. `hashGlossary` adds
 `when` and object-form entries only when present, so a glossary without
-them keeps its earlier hash; an entry flag equal to its list's default is
-dropped, so `{ translation: "x", plurals: true }` hashes like `"x"`.
+them keeps its earlier hash; an entry flag equal to its default is
+dropped and a one-item `translation` array becomes a string, so
+`{ translation: ["x"], inflections: false }` hashes like `"x"`. Flags
+are written in `GLOSSARY_ENTRY_FLAGS` order and array renderings keep
+their order with repeats removed.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document
@@ -2113,12 +2123,13 @@ without a glossary.
 Each batch's prompt only carries the terms that appear in it. A style
 rule with `when: { terms: [...] }` or `when: { pattern: "<regex>" }` is
 sent only when the batch matches. `doNotTranslate` and
-`preferredTranslations` entries can use `{ term | translation, matchCase: true }`
-to need exact capitalisation. On an English source, preferred translations
-also match plurals (`policy` → "policies"); `doNotTranslate` stays exact.
-Flip either per entry with `plurals: true | false`. Other source languages
-match exactly unless `glossary.pluralRules` gives them `[ending, replacement]`
-pairs (`{ es: [["", "s"], ["z", "ces"]] }`).
+`preferredTranslations` entries match their exact capitalisation; use
+`{ term | translation, ignoreCase: true }` to match any. Entries match only as
+written; `inflections: true` also matches other forms (`policy` → "policies"
+with the built-in English suffixes). `glossary.inflectionRules` adds rules per
+source language: `suffixes` as `[ending, replacement]` pairs and `words` as
+groups of forms (`{ es: { suffixes: [["", "s"], ["z", "ces"]] }, en: { words: [["child", "children"]] } }`).
+A preferred `translation` can be a list of equally approved wordings.
 
 Editing a glossary changes that locale's glossary hash and re-translates
 the whole corpus for that locale.

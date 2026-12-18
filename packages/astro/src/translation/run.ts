@@ -824,7 +824,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
           ...(resolved.provider?.batchInputTokenBudget !== undefined ? { inputTokenBudget: resolved.provider.batchInputTokenBudget } : {}),
           ...(resolved.provider?.maxPromptTokens !== undefined ? { maxPromptTokens: resolved.provider.maxPromptTokens } : {}),
           ...(resolved.glossary?.matchInflections !== undefined ? { matchInflections: resolved.glossary.matchInflections } : {}),
-          ...(resolved.glossary?.pluralRules !== undefined ? { pluralRules: resolved.glossary.pluralRules } : {}),
+          ...(resolved.glossary?.inflectionRules !== undefined ? { inflectionRules: resolved.glossary.inflectionRules } : {}),
           logger,
           sourcePath: source.relativePath,
           apply: (translations) =>

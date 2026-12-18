@@ -1,4 +1,4 @@
-import { doNotTranslateTerm, entryFlag, preferredTranslationText, type Glossary } from "./glossary.js";
+import { doNotTranslateTerm, entryFlag, preferredTranslationTexts, type Glossary } from "./glossary.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 
 const MARKER = "@@";
@@ -52,7 +52,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
 
   if (glossary.doNotTranslate.length > 0) {
     systemLines.push("");
-    systemLines.push("TERMS THAT MUST NOT BE TRANSLATED (preserve verbatim, including capitalisation):");
+    systemLines.push("TERMS THAT MUST NOT BE TRANSLATED (keep each exactly as written in the source text, including capitalisation):");
     for (const entry of glossary.doNotTranslate) {
       systemLines.push(`- ${doNotTranslateTerm(entry)}`);
     }
@@ -61,13 +61,24 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   const preferred = Object.entries(glossary.preferredTranslations);
   if (preferred.length > 0) {
     systemLines.push("");
-    systemLines.push("PREFERRED TRANSLATIONS (use these renderings, case-insensitive, when the source term appears):");
-    systemLines.push(
-      "Inflect each rendering (plural, grammatical case, gender) to fit the sentence; a source term's plural takes the rendering's plural.",
-    );
+    systemLines.push("PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):");
+    // Explain each mark only when an entry in this batch carries it.
+    if (preferred.some(([, target]) => entryFlag(target, "ignoreCase"))) {
+      systemLines.push('A rendering marked "ignore case" may change its capitalisation to fit the sentence.');
+    }
+    if (preferred.some(([, target]) => entryFlag(target, "inflections"))) {
+      systemLines.push(
+        "Inflect a rendering marked \"inflect\" (plural, grammatical case, gender) to fit the sentence; a source term's plural takes the rendering's plural.",
+      );
+    }
     for (const [source, target] of preferred) {
-      // The heading says case-insensitive, so flag the entries that aren't.
-      systemLines.push(`- ${source} -> ${preferredTranslationText(target)}${entryFlag(target, "matchCase") ? " (match case)" : ""}`);
+      const renderings = preferredTranslationTexts(target);
+      const marks = [entryFlag(target, "ignoreCase") ? "ignore case" : "", entryFlag(target, "inflections") ? "inflect" : ""].filter(
+        (mark) => mark.length > 0,
+      );
+      systemLines.push(
+        `- ${source} -> ${renderings.length > 1 ? "one of: " : ""}${renderings.join(" | ")}${marks.length > 0 ? ` (${marks.join(", ")})` : ""}`,
+      );
     }
   }
 

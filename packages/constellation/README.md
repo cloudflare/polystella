@@ -178,15 +178,18 @@ Send the token as `Authorization: Bearer <token>`. The response:
   "locales": {
     "de-DE": {
       "version": "3",
-      "doNotTranslate": ["Workers", { "term": "API", "matchCase": true }, { "term": "Worker", "plurals": true }],
-      "preferredTranslations": { "data center": "Rechenzentrum", "zone": { "translation": "Zone", "plurals": false } },
+      "doNotTranslate": [{ "term": "Workers", "ignoreCase": true }, "API", { "term": "Worker", "ignoreCase": true, "inflections": true }],
+      "preferredTranslations": {
+        "data center": { "translation": "Rechenzentrum", "ignoreCase": true, "inflections": true },
+        "Zone": { "translation": "Zone", "inflections": true }
+      },
       "styleRules": [{ "category": "Numbers", "instruction": "Use a comma as the decimal separator.", "when": { "pattern": "\\d" } }]
     }
   }
 }
 ```
 
-An entry switches to its object form only when it sets **Match case** or a **Plurals** value that differs from PolyStella's default: plurals are matched for terminology and not for Do not translate.
+Entries carry PolyStella's flags only where they differ from its defaults (exact case, no inflections): an entry without **Match case** gets `ignoreCase: true`, and an entry whose **Plurals** setting is on (preferred translations by default, Do not translate when set) gets `inflections: true`. An entry with Match case and Plurals off stays a plain string.
 
 ## Formats
 

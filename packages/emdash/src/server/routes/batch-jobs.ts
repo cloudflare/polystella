@@ -483,7 +483,7 @@ export function createBatchJobRoutes(
             translator: settings.translator,
             glossary: settings.glossary,
             matchInflections: settings.matchInflections,
-            pluralRules: settings.pluralRules,
+            inflectionRules: settings.inflectionRules,
             sourceLocale: localeTag(options, options.catalogs.defaultLocale),
             targetLocale: localeTag(options, message.locale),
             ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),

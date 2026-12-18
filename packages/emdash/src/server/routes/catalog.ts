@@ -134,7 +134,7 @@ export function createCatalogRoutes(
             translator: settings.translator,
             glossary: settings.glossary,
             matchInflections: settings.matchInflections,
-            pluralRules: settings.pluralRules,
+            inflectionRules: settings.inflectionRules,
             sourceLocale: localeTag(options, options.catalogs.defaultLocale),
             targetLocale: localeTag(options, locale),
             maxRetries: 2,

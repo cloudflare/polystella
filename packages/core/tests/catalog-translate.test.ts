@@ -205,7 +205,7 @@ describe("translateUiStringsForLocale", () => {
   it.each([
     ["en-US", true],
     ["de-DE", false],
-  ])("sends a plural-only glossary term to the prompt for a %s source: %s", async (sourceLocale, sent) => {
+  ])("sends a glossary term found only in an inflected form to the prompt for a %s source: %s", async (sourceLocale, sent) => {
     const systems: string[] = [];
     const translator: Translator = {
       modelId: "stub/ui",
@@ -216,7 +216,7 @@ describe("translateUiStringsForLocale", () => {
     };
     await translateUiStringsForLocale({
       translator,
-      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { policy: "politique" } },
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { policy: { translation: "politique", inflections: true } } },
       sourceDict: { a: "Our policies" },
       localeDict: { a: "" },
       sourceLocale,
@@ -225,7 +225,7 @@ describe("translateUiStringsForLocale", () => {
     expect(systems[0]?.includes("- policy -> politique") ?? false).toBe(sent);
   });
 
-  it("lets pluralRules replace the built-in English rule on the catalog path", async () => {
+  it("lets inflectionRules replace the built-in English suffixes on the catalog path", async () => {
     const systems: string[] = [];
     const translator: Translator = {
       modelId: "stub/ui",
@@ -236,12 +236,12 @@ describe("translateUiStringsForLocale", () => {
     };
     await translateUiStringsForLocale({
       translator,
-      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { policy: "politique" } },
+      glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { policy: { translation: "politique", inflections: true } } },
       sourceDict: { a: "Our policies" },
       localeDict: { a: "" },
       sourceLocale: "en-US",
       targetLocale: "fr-FR",
-      pluralRules: { en: [["", "s"]] },
+      inflectionRules: { en: { suffixes: [["", "s"]] } },
     });
     expect(systems[0]).not.toContain("- policy -> politique");
   });
