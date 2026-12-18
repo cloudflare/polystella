@@ -1392,6 +1392,32 @@ the adapter's body walker without frontmatter or MDX, to keep the
 Worker bundle small. Placeholders don't change the cache key: cached output is
 the restored text.
 
+**Host validators.** `translateSegments` and the catalog fill take an
+optional `validator` (`TranslationValidator` in `src/validator.ts`): a
+host's own check, such as a banned-word list or a length limit for
+buttons. Wordlists and policies stay with the host. It runs after Core's
+checks pass (markers, inline markup, message checks), once per pass
+rather than once per segment, so a host can check a whole response in
+one go (one wordlist scan or one judge request): `translateSegments`
+calls it once over every translation that passed, and once more over
+any resent; the catalog fill calls it once per model response. It gets
+the source `Segment`s (on the catalog path `id` is the catalog key, not
+`catalog:N`), the translations, both locales and the `signal`; Core
+checks the signal again when it returns. Each `TranslationFinding` names
+an id, a `severity` and a `message`, plus an optional `rule`. `advisory`
+keeps the text and reaches the caller in the result's optional
+`findings`. `blocking` fails that segment: on the segment path it joins
+the one inline-markup resend (quoting the masked answer, so URLs never
+reach the model) and a segment still blocked fails the call with an
+error naming it; on the catalog path it feeds the selective retry with
+the message as the correction, and a message still blocked stays out of
+the translations and is listed in `tokenFailures`. A throwing validator
+fails the call without a provider retry: a broken host check should
+not silently pass text, and retrying would pay for the same answers. A
+finding for an id the validator was not given is an error. No validator,
+no call: results have no `findings` field. Validators are not in the
+cache key.
+
 **Cache-key invariance (v1 trade-off).** `documentContext` and
 `markdown.contextKeys` are NOT in the cache-key hash. Changing
 `contextKeys` from `["title"]` to `["title", "excerpt"]` does not

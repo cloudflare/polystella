@@ -9,3 +9,4 @@ export type { Segment } from "./segment.js";
 export * from "./translate-batch.js";
 export * from "./translate-segments.js";
 export * from "./translator.js";
+export type { TranslationFinding, TranslationValidator, TranslationValidatorInput } from "./validator.js";
