@@ -58,8 +58,10 @@ match other forms (`policy` matches "policies" on an English source), and
 `glossaryMatchInflections: true` lets any letters follow every term, so
 `Access` also matches "Accessibility". Each translation is checked for the
 terms its source uses: a miss is sent back once and then fails, unless the
-entry sets `warnOnly: true` (the default with `inflections: true`), which keeps
-the translation and logs a warning.
+entry sets `warnOnly: true` (the default with `inflections: true`) or the check
+can't be sure (a loose `glossaryMatchInflections` match, or an inflected entry
+for a target language without inflection rules). Those keep the translation and
+log a warning.
 
 Keep `polystellaEmdashAstro()` after `emdash()`. It binds `Astro.locals.t` and
 `Astro.locals.lhref`, overlays enabled EmDash overrides, and falls back to the

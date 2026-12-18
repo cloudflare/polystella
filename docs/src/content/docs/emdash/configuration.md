@@ -211,8 +211,10 @@ preferred translations and do-not-translate terms its source uses. A miss
 is sent back to the model once and fails the request with "translation
 missed glossary entries" if it still misses;
 on an entry with `warnOnly: true` (the default for entries with
-`inflections: true`) the translation is kept and the warning goes to the
-server log and, with debugging on, the debug trace's validation issues.
+`inflections: true`), or when the check can't be sure (a loose
+`glossaryMatchInflections` match, or an inflected entry for a target
+language without inflection rules), the translation is kept and the
+warning goes to the server log and, with debugging on, the debug trace's validation issues.
 The code-defined glossary page marks entries "warn only" or "reject on
 miss" when `warnOnly` differs from that default.
 

@@ -193,5 +193,7 @@ pnpm i18n:translate -- --sync-only        # same as `pnpm i18n:sync`
   warn-only (see
   [Checking the translation](/concepts/glossaries/#checking-the-translation)).
   The key stays empty, and the output lists which key in which locale.
-  Warn-only glossary misses fill the key, print a warning and don't
-  change the exit code.
+  Warn-only glossary misses, and misses the check can't be sure of (a
+  loose `matchInflections` match, or an inflected entry for a target
+  language without inflection rules), fill the key, print a warning and
+  don't change the exit code.
