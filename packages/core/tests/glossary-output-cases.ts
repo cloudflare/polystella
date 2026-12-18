@@ -34,6 +34,22 @@ export const OUTPUT_CHECK_CASES: readonly OutputCheckCase[] = [
     expected: "pass",
   },
   {
+    name: "unmasked text: a term only inside a double-backtick code span",
+    targetLocale: "fr",
+    source: "Run ``edge `deploy` now`` to publish",
+    output: "Lancez ``edge `deploy` now`` pour publier",
+    glossary: preferred({ edge: "bordure" }),
+    expected: "pass",
+  },
+  {
+    name: "unmasked text: an unclosed backtick leaves the rest as text",
+    targetLocale: "fr",
+    source: "Run `deploy at the edge",
+    output: "Lancez `deploy au bord",
+    glossary: preferred({ edge: "bordure" }),
+    expected: "reject",
+  },
+  {
     name: "unmasked text: a term in prose beside inline code",
     targetLocale: "fr",
     source: "Run `edge deploy` at the edge",

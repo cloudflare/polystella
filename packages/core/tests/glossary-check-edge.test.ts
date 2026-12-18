@@ -556,3 +556,16 @@ describe("catalog glossary output check", () => {
     expect(dropped.translations.get("k")).toBe("{count, plural, other {# 個}}");
   });
 });
+
+describe("glossary check on backtick-heavy text", () => {
+  it("finishes in linear time on long runs of backticks", () => {
+    const text = `${"`".repeat(50_000)}${"edge ".repeat(10_000)}${"` `` ".repeat(10_000)}`;
+    const problems = checkGlossaryOutput(
+      { ...EMPTY_GLOSSARY, preferredTranslations: { edge: "bordure" } },
+      [{ id: "s", text }],
+      new Map([["s", text]]),
+      { sourceLocale: "en", targetLocale: "fr" },
+    );
+    expect(problems.get("s")?.reject).toEqual(['"edge" must be translated as "bordure"']);
+  });
+});

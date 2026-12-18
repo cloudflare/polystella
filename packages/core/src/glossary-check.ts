@@ -36,11 +36,37 @@ export interface GlossaryProblems {
   warn: string[];
 }
 
-// Not prose: code spans, link targets and URLs (left unmasked in `.mdx` text), `{{name}}` tokens (`{{ps_1}}` for masked
-// markup) and tags such as MDX's `<ph id="1">`. A term only there needs no rendering.
-const NOT_PROSE =
-  /(`+)(?!`)[\s\S]*?[^`]\1(?!`)|\]\([^()\s]*(?:\s+"[^"]*")?\)|\b(?:https?:\/\/|mailto:)[^\s<>()]+|\{\{[^{}]*\}\}|<\/?[A-Za-z][^<>]*>/g;
-const prose = (text: string): string => collapseWhitespace(text.replace(NOT_PROSE, " "));
+// Not prose: link targets and URLs (left unmasked in `.mdx` text), `{{name}}` tokens (`{{ps_1}}` for masked markup) and
+// tags such as MDX's `<ph id="1">`. A term only there, or in a code span, needs no rendering.
+const NOT_PROSE = /\]\([^()\s]*(?:\s+"[^"]*")?\)|\b(?:https?:\/\/|mailto:)[^\s<>()]+|\{\{[^{}]*\}\}|<\/?[A-Za-z][^<>]*>/g;
+const prose = (text: string): string => collapseWhitespace(blankCodeSpans(text).replace(NOT_PROSE, " "));
+
+/** Blanks each code span: a backtick run up to the next run of the same length, as Markdown reads it, in linear time. */
+function blankCodeSpans(text: string): string {
+  const runs = Array.from(text.matchAll(/`+/g), (match) => ({ start: match.index, end: match.index + match[0].length }));
+  // Run indices by length, read front to back, so each closing run is found without rescanning.
+  const byLength = new Map<number, { indices: number[]; next: number }>();
+  for (const [index, { start, end }] of runs.entries()) {
+    const same = byLength.get(end - start);
+    if (same === undefined) byLength.set(end - start, { indices: [index], next: 0 });
+    else same.indices.push(index);
+  }
+  let blanked = "";
+  let copied = 0;
+  for (let index = 0; index < runs.length; index += 1) {
+    const open = runs[index];
+    const same = open === undefined ? undefined : byLength.get(open.end - open.start);
+    if (open === undefined || same === undefined) continue;
+    while ((same.indices[same.next] ?? Infinity) <= index) same.next += 1;
+    const closeIndex = same.indices[same.next];
+    const close = closeIndex === undefined ? undefined : runs[closeIndex];
+    if (closeIndex === undefined || close === undefined) continue;
+    blanked += `${text.slice(copied, open.start)} `;
+    copied = close.end;
+    index = closeIndex;
+  }
+  return blanked + text.slice(copied);
+}
 
 // Scripts written without spaces between words, plus Arabic and Hebrew, which attach small words and pronouns to a
 // word (والكتاب). A word boundary can't be told there without a dictionary, so a term counts wherever its text appears.
