@@ -27,7 +27,7 @@ describe("plain text", () => {
     const translator = scriptedTranslator([`${markerReply([["text", MULTI_PARAGRAPH_TRANSLATION]])}\n\n`]);
     const result = await translateSegments({ ...base, translator, segments: [{ id: "text", text: MULTI_PARAGRAPH_TEXT }] });
 
-    expect(result).toEqual({ translations: new Map([["text", MULTI_PARAGRAPH_TRANSLATION]]), batchCount: 1 });
+    expect(result).toMatchObject({ translations: new Map([["text", MULTI_PARAGRAPH_TRANSLATION]]), batchCount: 1 });
     expect(translator.calls[0]?.userPrompt.endsWith(`@@text@@\n${MULTI_PARAGRAPH_TEXT}`)).toBe(true);
   });
 
@@ -159,7 +159,7 @@ describe("partial results and retries", () => {
 });
 
 describe("model attribution and usage", () => {
-  it("returns translations only; the model and usage reach callers through attempt events", async () => {
+  it("returns each segment's model and attempts and the usage per model, and attempt events still carry them", async () => {
     const info = { finishReason: "stop", inputTokens: 40, outputTokens: 12 };
     const translator = scriptedTranslator([new Error("busy"), prefixReply("PT:")], { modelId: "test/primary", info });
     const events: TranslateBatchAttemptEvent[] = [];
@@ -171,7 +171,13 @@ describe("model attribution and usage", () => {
       onBatchAttempt: (event) => events.push(event),
     });
 
-    expect(Object.keys(result).sort()).toEqual(["batchCount", "translations"]);
+    expect(Object.keys(result).sort()).toEqual(["batchCount", "outcomes", "translations", "usage"]);
+    expect(result.outcomes?.get("a")).toEqual({ status: "translated", translation: "PT:Open", modelId: "test/primary", attempts: 2 });
+    expect(result.usage).toEqual(
+      new Map([
+        ["test/primary", { calls: 2, inputTokens: 80, cachedInputTokens: 0, outputTokens: 24, reasoningTokens: 0, unreportedCalls: 0 }],
+      ]),
+    );
     expect(
       events.map(({ attempt, totalAttempts, modelId, providerResponse, error }) => ({
         attempt,

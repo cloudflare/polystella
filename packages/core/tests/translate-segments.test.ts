@@ -52,7 +52,7 @@ describe("translateSegments", () => {
     ]);
 
     const empty = await translateSegments({ ...commonOptions, translator, segments: [] });
-    expect(empty).toEqual({ translations: new Map(), batchCount: 0 });
+    expect(empty).toEqual({ translations: new Map(), batchCount: 0, outcomes: new Map(), usage: new Map() });
     expect(translator.calls).toHaveLength(1);
   });
 
@@ -245,7 +245,15 @@ describe("InlineMarkupError.translations", () => {
     const groups = ids.map((id) => [markupSegment(id)]);
     const { translator, calls } = translatorBreaking((id) => id.startsWith("bad"));
     const error = await caught(
-      translateSegments({ ...commonOptions, translator, segments: groups.flat(), groups, inputTokenBudget: 4, concurrency: 3 }),
+      translateSegments({
+        ...commonOptions,
+        maxRetries: 1,
+        translator,
+        segments: groups.flat(),
+        groups,
+        inputTokenBudget: 4,
+        concurrency: 3,
+      }),
     );
     if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
 
@@ -262,7 +270,15 @@ describe("InlineMarkupError.translations", () => {
     // `fixed` fails the first pass only; `stuck` fails both.
     const { translator, calls } = translatorBreaking((id, call) => id === "stuck" || (id === "fixed" && call <= 3));
     const error = await caught(
-      translateSegments({ ...commonOptions, translator, segments: groups.flat(), groups, inputTokenBudget: 4, concurrency: 2 }),
+      translateSegments({
+        ...commonOptions,
+        maxRetries: 1,
+        translator,
+        segments: groups.flat(),
+        groups,
+        inputTokenBudget: 4,
+        concurrency: 2,
+      }),
     );
     if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
 

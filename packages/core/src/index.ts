@@ -4,6 +4,7 @@ export * from "./glossary.js";
 export { parseGlossaryBundle, validateGlossary, type GlossaryBundle } from "./glossary-schema.js";
 export type { InlineMarkup } from "./inline-markup.js";
 export * from "./logger.js";
+export type { TranslationOutcome } from "./outcomes.js";
 export * from "./prompt.js";
 export type { Segment } from "./segment.js";
 export {

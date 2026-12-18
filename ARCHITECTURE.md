@@ -509,11 +509,13 @@ any model call; the Astro wrapper skips such a file instead. A catalog
 needs no selection. A JSON field that fails keeps its source text
 (`applyTranslations` leaves any field without a translation as it
 was) and is reported by its key path; a failed catalog message is left
-out (`tokenFailures`). In `translateSegments`, an inline-markup
-failure or a strict glossary miss is reported per field, by
-`InlineMarkupError` or its subclass `GlossaryMismatchError` (see [inline
-markup placeholders](#translation-batching)); a field a host validator
-still blocks after the resend fails the whole call. Fields named
+out (`tokenFailures`). In `translateSegments`, a field still failing
+its markup, glossary or host validator check when its batch's budget is
+spent is reported per field: with `partialResults` as a failed
+[outcome](#translator-contract) while the other fields come back in
+`translations`, otherwise by `InlineMarkupError`, its subclass
+`GlossaryMismatchError` (see [inline markup
+placeholders](#translation-batching)) or a validator error. Fields named
 `text` or `_context` have no special meaning; hints travel on
 `Segment.context`. A root string, replaced whole, gets no
 `topLevelAdditions`, so no AI marker.
@@ -600,6 +602,31 @@ Permanent vs retriable (**Invariant 8**):
   pass `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
 - Don't widen the permanent set without thinking about what flaky
   responses might wrongly skip retry.
+
+**Recovery and outcomes.** A reply that can't be parsed (a missing
+marker, a body that isn't JSON, a stream that ended early) is discarded
+whole and retried; Core never guesses where one segment's text ends.
+Only parsed replies to smaller requests after output exhaustion
+survive. A parsed reply's segments that fail a check (placeholders,
+inline markup, a strict glossary entry, a blocking validator finding)
+are resent alone, with what was wrong, while the batch's budget has a
+call left; the others are kept. `translateSegments`,
+`translateCatalogEntries` and `translateUiStringsForLocale` return
+`outcomes`, one [`TranslationOutcome`](./UBIQUITOUS_LANGUAGE.md#translation-outcome)
+per segment or catalog key: `translated` with the text and the model
+whose reply was kept, or `failed` with readable `reasons`; both carry
+`attempts` (provider calls that carried it, across retries, splits and
+resends), glossary `warnings` and validator `findings`. `usage` sums
+token usage per model over every call. A provider error becomes the
+first line of its message, so response bodies and raw replies stay out.
+By default a failure still throws as before. With `partialResults`
+([partial result](./UBIQUITOUS_LANGUAGE.md#partial-result)), a segment
+still failing when its budget is spent, or a batch whose provider call
+still fails, becomes a failed outcome and the rest is returned.
+Cancellation, `PermanentProviderError`, `PromptTooLargeError` and a
+validator that throws or returns invalid findings throw either way.
+The catalog fill leaves failed messages out with or without it; the
+flag only stops a provider failure from throwing away other batches.
 
 **Model resolution.** `resolveModelId(spec, locale)` returns either the
 string `spec` directly or `spec[locale] ?? spec.default`. The result
@@ -704,10 +731,17 @@ messages each request sends. The caller's `context` and `promptInstruction`,
 style rules without `when`, notes and the marker-protocol `OUTPUT
 FORMAT` are always sent.
 
-**Per-batch retry isolation.** Each batch has its own `p-retry`
-budget; a transient failure on batch 3 of 5 retries only batch 3.
-A `PermanentProviderError` on any batch short-circuits the entire
-`translateSegments` call.
+**Per-batch retry isolation.** Each batch has its own budget of
+`maxRetries + 1` provider calls, made once after packing and the
+prompt-ceiling split; a transient failure on batch 3 of 5 retries only
+batch 3. Its retries, output-exhaustion splits and corrective resends
+all draw on that budget, and it never resets, so there is no second
+retry loop inside a `translateSegments` call: with `maxRetries: 0` a
+failed check gets no resend, and `maxRetries: 2` means at most 3 calls.
+Astro's `.mdx` apply retry is separate: when MDX placeholders don't
+come back, it reruns the whole call with a fresh budget, as before. A `PermanentProviderError` on
+any batch short-circuits the entire `translateSegments` call, with or
+without `partialResults`.
 
 **Output exhaustion splitting.** When a reply stops at the output
 token limit (`OutputExhaustedError`), `translateBatch` drops the
@@ -719,9 +753,10 @@ happens only while the budget has a call left for each half; a spent
 budget stops with the exhaustion error, and one segment that runs out
 on its own stops with an error naming it. Splitting happens after
 grouping and packing and keeps segment order, so **Invariant 2** is
-untouched. Catalog fill counts its corrective retries and its splits
-on the same per-batch budget, and keeps the replies of smaller
-requests that succeeded, so a retry resends only what is missing.
+untouched. `translateSegments` and the catalog fill count their
+corrective resends and their splits on the same per-batch budget, and
+keep the replies of smaller requests that succeeded, so a retry resends
+only what is missing.
 
 **Sequential within a file.** Batches within a single file run
 sequentially. Parallelism already exists at the (file, locale) pair
@@ -798,14 +833,13 @@ checks that every placeholder came back once, that each closing
 placeholder still follows its opening one without crossing another
 pair, and that a pair that wrapped text still does. Only requests that
 carry a masked segment get the placeholder rule. Segments that fail
-are resent once, alone, with the problems listed (the catalog's
-corrections pattern); a second failure throws `InlineMarkupError`,
-listing the failed segments in `corrections` and every other segment's
-checked translation in `translations`, so a caller can keep those and
-leave the failed segments as they were. With a `validator`, every
-resent segment is left out of `translations` too: the validator has not
-rechecked it yet. This
-is a single validation resend, not a provider retry layer. The Markdown
+are resent alone, with the problems listed (the catalog's corrections
+pattern), while their batch's budget has a call left. A segment still
+failing when it is spent throws `InlineMarkupError`, listing the failed
+segments in `corrections` and every other segment's checked
+translation in `translations`; with `partialResults` it becomes a
+failed outcome instead. Resends draw on the batch's one budget, so
+they are passes, not a second retry layer. The Markdown
 adapter sets `markup: "markdown"` on `.md` body segments; MDX keeps its
 own `<ph>` placeholders for inline JSX. EmDash sets `"html"` on every
 text segment, and splits Markdown block fields with `splitMarkdownText`,
@@ -830,15 +864,16 @@ and Hebrew attach clitics, `والكتاب`), start boundary for `ko`
 and workerd agree (the workerd suite runs the same case table). A miss
 rejects unless `warnOnly`, or the source match was loose
 (`matchInflections` only), or the entry inflects and the target has no
-rules; those warn. In `translateSegments`, rejections join the
-inline-markup resend (one resend, problems merged per segment); a
-second miss throws `GlossaryMismatchError`, unless a markup failure
-throws `InlineMarkupError` first. Either one lists every segment still
-failing, of both kinds, in `corrections` and leaves them out of
-`translations`; `GlossaryMismatchError` extends `InlineMarkupError`, so
-one check keeps the passed segments.
+rules; those warn. In `translateSegments`, rejections join the same
+corrective resends (problems merged per segment); a miss still there
+when the budget is spent throws `GlossaryMismatchError`, unless a
+markup failure throws `InlineMarkupError` first. Either one lists every
+segment still failing, of both kinds, in `corrections` and leaves them
+out of `translations`; `GlossaryMismatchError` extends
+`InlineMarkupError`, so one check keeps the passed segments. With
+`partialResults`, each one is a failed outcome instead.
 Warnings keep the translation, go to `logger.warn` and come back as
-`warnings` by segment id. `translateCatalogEntries` adds rejections to
+`warnings` by segment id and on its outcome. `translateCatalogEntries` adds rejections to
 `TokenValidationIssue.problems`, so they use its correction retry and
 `tokenFailures`, and returns kept-key `warnings`. Checks run only on
 cache misses; a cached page is not rechecked.
@@ -850,19 +885,20 @@ buttons. Wordlists and policies stay with the host. It runs after Core's
 checks pass (markers, inline markup, message and glossary checks), once per pass
 rather than once per segment, so a host can check a whole response in
 one go (one wordlist scan or one judge request): `translateSegments`
-calls it once over every translation that passed, and once more over
-any resent; the catalog fill calls it once per model response. It gets
+calls it once per pass over that pass's translations that passed; the
+catalog fill calls it once per model response. It gets
 the source `Segment`s (on the catalog path `id` is the catalog key, not
 `catalog:N`), the translations, both locales and the `signal`; Core
 checks the signal again when it returns. Each `TranslationFinding` names
 an id, a `severity` and a `message`, plus an optional `rule`. `advisory`
 keeps the text and reaches the caller in the result's optional
-`findings`. `blocking` fails that segment: on the segment path it joins
-the one inline-markup resend (Core quotes the masked answer, so URLs
-reach the model only if a finding's own message quotes them) and a
-segment still blocked fails the call with an error naming it; a segment
-resent for its markup is validated only after that resend, so a
-blocking finding on it fails the call. On the catalog path it feeds the
+`findings` and on the segment's outcome. `blocking` fails that segment:
+on the segment path it joins the corrective resends (Core quotes the
+masked answer, so URLs reach the model only if a finding's own message
+quotes them) and a segment still blocked when the budget is spent fails
+the call with an error naming it, or with `partialResults` becomes a
+failed outcome with the finding's message as its reason; a segment
+resent for its markup is validated once its markup passes. On the catalog path it feeds the
 selective retry (up to `maxRetries`, none by default) with the message
 as the correction, and a message still blocked stays out of the
 translations and is listed in `tokenFailures`. A throwing validator
@@ -1092,7 +1128,10 @@ attempts; a retry resends only the failed segments, with a
 answer and the validator's problem. A token-invalid translation after all
 retries leaves the key empty and reports it — a broken `{{year}}`
 placeholder breaks the page at runtime, so "obviously untranslated" is
-safer than "subtly broken".
+safer than "subtly broken". With `partialResults`, a batch whose
+provider call still fails keeps the messages it already accepted and
+reports the rest as failed outcomes instead of throwing; the CLI does
+not set it, so `translate-ui` behaves as before.
 
 **Parallel locale execution.** `translate-ui` first scans every target
 locale JSON and logs skip/queue progress (`[n/total]`). Only queued

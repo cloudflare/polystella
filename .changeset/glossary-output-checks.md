@@ -6,7 +6,7 @@
 
 Translations are now checked for the glossary's preferred translations and do-not-translate terms. This ships in the same release as the `ignoreCase` and `inflections` flags.
 
-**Upgrade note (breaking):** after upgrading, a plain preferred translation or do-not-translate term that the translation still misses after one resend fails that file's translation (`polystella translate` exits with code 2), fails the EmDash entry's translation, or leaves the catalog key empty (`translate-ui` exits with code 2). There are two fixes per entry:
+**Upgrade note (breaking):** after upgrading, a plain preferred translation or do-not-translate term that the translation still misses after its resends fails that file's translation (`polystella translate` exits with code 2), fails the EmDash entry's translation, or leaves the catalog key empty (`translate-ui` exits with code 2). There are two fixes per entry:
 
 - `inflections: true`: a miss only warns by default, and word forms count when the target language has inflection rules.
 - `warnOnly: true`: a miss only warns, and the entry still matches only as written.

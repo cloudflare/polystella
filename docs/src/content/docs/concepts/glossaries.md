@@ -469,4 +469,4 @@ The check runs only on cache misses, when the model translates. A page
 served from the cache isn't checked again until its cache key changes
 (its source, the glossary or the model), and `translate-ui` only sends
 empty catalog keys. Markup and placeholder problems are always errors;
-one resend carries them and the glossary misses together.
+the same resends carry them and the glossary misses together.

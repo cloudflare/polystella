@@ -446,6 +446,8 @@ export function createPluginRoutes(
             inflectionRules: settings.inflectionRules,
             sourceLocale: localeTag(options, options.catalogs.defaultLocale),
             targetLocale: localeTag(options, targetLocale),
+            // One call for a retry or a corrective resend, as content translation gets.
+            maxRetries: 1,
             ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),
             onBatchAttempt: providerCallListener(
               ctx.log,

@@ -10,7 +10,8 @@ const withEntries = (entries: Partial<Pick<Glossary, "doNotTranslate" | "preferr
   ...EMPTY_GLOSSARY,
   ...entries,
 });
-const base = { sourceLocale: "en", targetLocale: "fr" };
+// Corrective resends draw on the batch budget, so allow one.
+const base = { sourceLocale: "en", targetLocale: "fr", maxRetries: 1 };
 
 /** A model that gives each answer in turn, repeating the last, and records every system and user prompt. */
 function replies(...answers: string[]): Translator & { prompts: string[]; systems: string[] } {

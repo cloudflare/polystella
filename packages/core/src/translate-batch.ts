@@ -87,23 +87,36 @@ export function buildBatchPrompt(
  * in order. Every call, retries and smaller requests included, draws on one budget of `maxRetries + 1` calls.
  */
 export async function translateBatch(options: TranslateBatchOptions): Promise<Map<string, string>> {
-  return translateBatchPerRequest(options, undefined);
+  return translateBatchPerRequest(options, {});
 }
 
-/**
- * `translateBatch` for Core callers whose instructions depend on the segments sent: every request, a smaller one after
- * output exhaustion included, gets `instructionFor` its own segments. Not part of the public API.
- */
+/** How a Core caller runs one batch. Not part of the public API. */
+export interface BatchRequestControls {
+  /** Instructions for each request's own segments, a smaller one after output exhaustion included. */
+  instructionFor?: ((segments: Segment[]) => string | undefined) | undefined;
+  /** The batch's budget, when its corrective resends draw on it too; default a new one of `maxRetries + 1` calls. */
+  budget?: AttemptBudget | undefined;
+  /** Each reply that parsed, so a smaller request that succeeded is kept when a later one fails. */
+  onReply?: ((translations: ReadonlyMap<string, string>) => void) | undefined;
+}
+
+/** `translateBatch` with `controls`. Not part of the public API. */
 export async function translateBatchPerRequest(
   options: TranslateBatchOptions,
-  instructionFor: ((segments: Segment[]) => string | undefined) | undefined,
+  controls: BatchRequestControls,
 ): Promise<Map<string, string>> {
-  const budget = createAttemptBudget(options.maxRetries);
+  const { instructionFor, budget = createAttemptBudget(options.maxRetries), onReply } = controls;
   return splitOnOutputExhaustion(
     options.segments,
     budget,
-    (segments) =>
-      sendBatch({ ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) }, budget),
+    async (segments) => {
+      const reply = await sendBatch(
+        { ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) },
+        budget,
+      );
+      onReply?.(reply);
+      return reply;
+    },
     (error) => options.onRetry?.({ attempt: budget.used, totalAttempts: budget.total, error }),
   );
 }
@@ -141,7 +154,8 @@ async function sendBatch(options: TranslateBatchOptions, budget: AttemptBudget):
   });
   const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = budget.total;
-  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error);
+  // Requests sharing a budget can run at once, so each retry rechecks it rather than trusting `retries` alone.
+  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error) && budget.used < budget.total;
 
   const runAttempt = async (): Promise<Map<string, string>> => {
     signal?.throwIfAborted();

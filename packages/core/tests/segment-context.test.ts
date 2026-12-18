@@ -120,7 +120,7 @@ describe("segment context through translateSegments", () => {
     const translator = scriptedTranslator([prefixReply("PT:"), prefixReply("PT:"), prefixReply("PT:")]);
     const result = await translateSegments({ ...base, translator, segments, maxPromptTokens });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       translations: new Map([
         ["draft", "PT:Save"],
         ["card", "PT:Save"],
@@ -137,6 +137,7 @@ describe("segment context through translateSegments", () => {
     const translator = scriptedTranslator([markerReply([["link", "Leia o guia"]]), markerReply([["link", "Leia o {{ps_1}}guia{{ps_2}}"]])]);
     const result = await translateSegments({
       ...base,
+      maxRetries: 1,
       translator,
       segments: [{ id: "link", text: "Read the [guide](https://example.com/guide)", markup: "markdown", context: hint }],
     });
@@ -255,7 +256,7 @@ describe("message context for catalogs", () => {
     ]);
     const result = await translateCatalogEntries({ ...base, translator, entries, messageContext, maxRetries: 1 });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       translations: new Map([
         ["editor.toolbar.save", "Guardar"],
         ["billing.card.save", "Memorizar"],

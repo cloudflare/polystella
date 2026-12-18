@@ -31,7 +31,8 @@ const withEntries = (entries: Partial<Pick<Glossary, "doNotTranslate" | "preferr
   ...EMPTY_GLOSSARY,
   ...entries,
 });
-const base = { sourceLocale: "en", targetLocale: "fr" };
+// Corrective resends draw on the batch budget, so allow one.
+const base = { sourceLocale: "en", targetLocale: "fr", maxRetries: 1 };
 
 describe("glossary output check by target script", () => {
   it.each(OUTPUT_CHECK_CASES)("$name: $expected", async (check) => {

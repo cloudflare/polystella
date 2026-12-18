@@ -78,11 +78,14 @@ After a batch comes back, each segment is
 [checked](/concepts/glossaries/#checking-the-translation) for the
 preferred translations and do-not-translate terms its source uses. A miss
 on an entry that isn't warn-only (by default, one without `inflections`)
-is sent back once, in the same resend as any markup problems, and fails
-the file if it still misses; a warn-only miss, or one the check can't be
-sure of (a loose `matchInflections` match, or an inflected entry for a
-target language without inflection rules), is kept and logged. The resend happens once whatever `maxRetries`
-says, and only on cache misses.
+is sent back alone with what was wrong, in the same resend as any markup
+problems, and fails the file if it still misses; a warn-only miss, or one
+the check can't be sure of (a loose `matchInflections` match, or an
+inflected entry for a target language without inflection rules), is kept
+and logged. The other segments of the batch are kept. Resends count
+toward the batch's `maxRetries + 1` calls, so the default `maxRetries: 2`
+allows up to two rounds of corrections and `maxRetries: 0` allows none.
+They happen only on cache misses.
 
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the
 instructions, matched terms, style rules, notes, document context, section
@@ -99,8 +102,9 @@ A reply that stops at the provider's output token limit (`maxTokens`)
 is incomplete, so PolyStella drops it. Sending the same request again
 would stop at the same place, so it sends each half of the batch
 instead, in order, and halves again if needed. Each batch may make
-`maxRetries + 1` calls in total: the first call, retries and these
-smaller requests all count, and the count never restarts for a half.
+`maxRetries + 1` calls in total: the first call, retries, these
+smaller requests and resends with corrections all count, and the count
+never restarts for a half.
 Each half gets only the instructions its own text needs.
 For example, with the default `maxRetries: 2`, a batch of four
 segments that runs out can still succeed as two requests of two.

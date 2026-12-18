@@ -1207,7 +1207,15 @@ describe("EmDash plugin routes", () => {
       error: expect.stringMatching(/no segment markers.*Diagnostic ID:/),
       debug: {
         error: expect.stringMatching(/Diagnostic ID:/),
-        batches: [{ attempts: [{ response: "private model response @@", error: expect.stringContaining("no segment markers") }] }],
+        // Content translation gets one retry, so a malformed reply is sent again once.
+        batches: [
+          {
+            attempts: [
+              { response: "private model response @@", error: expect.stringContaining("no segment markers") },
+              { response: "private model response @@", error: expect.stringContaining("no segment markers") },
+            ],
+          },
+        ],
       },
     });
     if (failed.patch !== null || !("error" in failed)) throw new Error("expected debug translation failure");

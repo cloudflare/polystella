@@ -291,6 +291,8 @@ export async function translateContentPart(
     sourceLocale: options.sourceLocale,
     targetLocale: options.targetLocale,
     concurrency: BATCH_CONCURRENCY,
+    // One call for a retry or a corrective resend, as before the budget was shared.
+    maxRetries: 1,
     ...(options.promptInstruction === undefined ? {} : { promptInstruction: options.promptInstruction }),
     ...(options.onBatchAttempt === undefined ? {} : { onBatchAttempt: options.onBatchAttempt }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),

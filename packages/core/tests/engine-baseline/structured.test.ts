@@ -150,7 +150,7 @@ describe("catalog messages", () => {
     const translator = scriptedTranslator([duplicateLabelReply]);
     const result = await translateUiStringsForLocale({ ...base, translator, sourceDict: duplicateLabels, localeDict: {} });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       dict: DUPLICATE_LABEL_TRANSLATIONS,
       filled: Object.keys(DUPLICATE_LABEL_TRANSLATIONS).sort(),
       tokenFailures: [],
@@ -239,7 +239,7 @@ describe("placeholder validation", () => {
     const translator = scriptedTranslator([firstReply, markerReply([["catalog:0", PLACEHOLDER_CASES.kept.translation]])]);
     const result = await translateCatalogEntries({ ...base, translator, entries, maxRetries: 1 });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       translations: new Map([
         ["basket", "O seu cesto"],
         ["greeting", PLACEHOLDER_CASES.kept.translation],
@@ -251,7 +251,7 @@ describe("placeholder validation", () => {
     expect(translator.calls[1]?.systemPrompt).toContain("missing {{name}}");
 
     const once = await translateCatalogEntries({ ...base, translator: scriptedTranslator([firstReply]), entries });
-    expect(once).toEqual({
+    expect(once).toMatchObject({
       translations: new Map([["basket", "O seu cesto"]]),
       tokenFailures: [{ key: "greeting", missing: ["name"], spurious: ["nome"] }],
       batchCount: 1,

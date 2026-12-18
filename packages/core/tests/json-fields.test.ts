@@ -309,6 +309,7 @@ describe("partial failure", () => {
     const jsonTranslator = answering(reply);
     const error = await translateSegments({
       ...base,
+      maxRetries: 1,
       translator: jsonTranslator,
       segments: segments.map((s) => ({ ...s, markup: "html" })),
     }).then(
@@ -358,7 +359,7 @@ describe("partial failure with a strict glossary", () => {
     const source = JSON.stringify(record);
     const { parsed, segments } = select(source, ["**"]);
     const translator = answering(prefixReply("PT:"));
-    const error = await translateSegments({ ...base, glossary, translator, segments }).then(
+    const error = await translateSegments({ ...base, maxRetries: 1, glossary, translator, segments }).then(
       () => undefined,
       (rejection: unknown) => rejection,
     );
