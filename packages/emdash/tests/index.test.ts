@@ -410,7 +410,7 @@ describe("polystellaEmdash", () => {
       expect(codeDefaultThinking(perLocale, "fr-FR")).toBeNull();
     });
 
-    it("shows the thinking a model family gets by default, as it is sent", () => {
+    it("shows DeepSeek's thinking default as it is sent, and other models' params as written", () => {
       const deepseek = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
       const gptOss = "@cf/openai/gpt-oss-120b";
       const options = (defaults: string, params?: Record<string, unknown>) =>

@@ -77,7 +77,7 @@ const messages = (system: string, user: string) => [
   { role: "system", content: system },
   { role: "user", content: user },
 ];
-const userContent = (input: WorkersAIInput) => (input.input ?? input.messages)?.find(({ role }) => role === "user")?.content ?? "";
+const userContent = (input: WorkersAIInput) => input.messages.find(({ role }) => role === "user")?.content ?? "";
 const sentIds = (input: WorkersAIInput) => promptSegments(userContent(input)).map(({ id }) => id);
 const translated = (input: WorkersAIInput) => markerReply(promptSegments(userContent(input)).map(({ id, text }) => [id, `PT:${text}`]));
 
@@ -103,7 +103,7 @@ const batch = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-
 
 describe.each(transports)("Workers AI model formats over %s", (_transport, harness) => {
   it.each(["reasoning first", "message first"] as const)(
-    "sends GPT OSS a Responses-format request and reads the message item with its usage (%s)",
+    "sends GPT OSS the documented chat request and reads a Responses-style reply's message item with its usage (%s)",
     async (order) => {
       const { translator, inputs } = harness(GPT_OSS, (input) => responsesReply(translated(input), order));
       const reported: Array<ProviderResponseInfo | undefined> = [];
@@ -114,8 +114,8 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
         onBatchAttempt: ({ providerResponse }) => reported.push(providerResponse),
       });
 
-      expect(Object.keys(inputs[0] ?? {})).toEqual(["input", "max_output_tokens"]);
-      expect(inputs[0]).toMatchObject({ input: messages(expect.any(String), expect.any(String)), max_output_tokens: MAX_TOKENS });
+      expect(Object.keys(inputs[0] ?? {})).toEqual(["messages", "max_tokens"]);
+      expect(inputs[0]).toMatchObject({ messages: messages(expect.any(String), expect.any(String)), max_tokens: MAX_TOKENS });
       expect([...translations]).toEqual([
         ["a", "PT:Open daily."],
         ["b", "PT:Closed on Mondays."],
@@ -196,7 +196,7 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
     }
   });
 
-  it.each([UNKNOWN, "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"])(
+  it.each([UNKNOWN, GPT_OSS, "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"])(
     "sends %s the generic request, byte for byte as before",
     async (modelId) => {
       const { translator, sent } = harness(modelId, chatReply, { temperature: 0.2, chat_template_kwargs: { clear_thinking: true } });
@@ -269,31 +269,13 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
     expect(inputs[0]).toEqual({ ...expected, messages: messages("system", "user"), max_completion_tokens: MAX_TOKENS });
   });
 
-  it("sends GPT OSS a reasoning_effort choice as reasoning.effort, which a Responses-format request reads", async () => {
+  it("passes GPT OSS params through unchanged, a reasoning_effort choice included", async () => {
     const { translator, inputs } = harness(GPT_OSS, (input) => responsesReply(translated(input)), {
-      reasoning: { effort: "high", summary: "auto" },
       reasoning_effort: "low",
-    });
-    await translator.translate("system", "user");
-    expect(inputs[0]).toEqual({
-      reasoning: { effort: "low", summary: "auto" },
-      input: messages("system", "user"),
-      max_output_tokens: MAX_TOKENS,
-    });
-  });
-
-  it("passes GPT OSS params through next to input and max_output_tokens", async () => {
-    const { translator, inputs } = harness(GPT_OSS, (input) => responsesReply(translated(input)), {
-      reasoning: { effort: "low" },
       temperature: 0.1,
     });
     await translator.translate("system", "user");
-    expect(inputs[0]).toEqual({
-      reasoning: { effort: "low" },
-      temperature: 0.1,
-      input: messages("system", "user"),
-      max_output_tokens: MAX_TOKENS,
-    });
+    expect(inputs[0]).toEqual({ reasoning_effort: "low", temperature: 0.1, messages: messages("system", "user"), max_tokens: MAX_TOKENS });
   });
 });
 
@@ -319,11 +301,10 @@ describe("Workers AI model formats", () => {
     expect(await translator.translate("system", "user")).toBe("@@a@@\nPT:Open daily.");
   });
 
-  it("shows each family's thinking fields in the params it reports, and nothing extra without a model", () => {
+  it("shows DeepSeek's thinking default in the params it reports, and nothing extra for other models", () => {
     expect(workersAIRequestParams(undefined, DEEPSEEK)).toEqual({ reasoning_effort: "none" });
     expect(workersAIRequestParams({ enable_thinking: true }, DEEPSEEK)).toEqual({ chat_template_kwargs: { enable_thinking: true } });
-    expect(workersAIRequestParams({ reasoning_effort: "medium" }, GPT_OSS)).toEqual({ reasoning: { effort: "medium" } });
-    expect(workersAIRequestParams({ reasoning_effort: "medium" })).toEqual({ reasoning_effort: "medium" });
+    expect(workersAIRequestParams({ reasoning_effort: "medium" }, GPT_OSS)).toEqual({ reasoning_effort: "medium" });
     expect(workersAIRequestParams(undefined)).toBeUndefined();
     expect(workersAIRequestParams(undefined, GLM)).toBeUndefined();
     expect(workersAIParamsProblem({ response_format: { type: "json_object" } })).toBe('cannot set "response_format"; PolyStella sets it');

@@ -106,7 +106,7 @@ retried as is: PolyStella sends smaller requests instead (see
 [Batching](/providers/batching/#when-the-model-runs-out-of-output-tokens)).
 The built-in providers throw it from the provider's own stop field
 (Workers AI `finish_reason: "length"`, or
-`incomplete_details.reason: "max_output_tokens"` for GPT OSS; Anthropic
+a Responses-style `incomplete_details.reason: "max_output_tokens"`; Anthropic
 `stop_reason: "max_tokens"`), never from error text. A custom
 provider should do the same, and report usage through `onResponse`
 first:

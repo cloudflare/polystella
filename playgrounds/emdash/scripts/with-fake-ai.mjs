@@ -39,9 +39,9 @@ async function startFakeAi() {
         return;
       }
       const payload = JSON.parse(await readBody(req));
-      // GPT OSS requests carry the messages as `input`; each model family names its token limit differently.
-      const messages = [payload.input, payload.messages].find(Array.isArray) ?? [];
-      const maxTokens = payload.max_tokens ?? payload.max_completion_tokens ?? payload.max_output_tokens;
+      const messages = Array.isArray(payload.messages) ? payload.messages : [];
+      // DeepSeek requests carry the limit as max_completion_tokens.
+      const maxTokens = payload.max_tokens ?? payload.max_completion_tokens;
       const delay = Number(process.env.POLYSTELLA_FAKE_AI_DELAY_MS ?? 0);
       if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       const minTokens = Number(process.env.POLYSTELLA_FAKE_AI_MIN_TOKENS ?? 0);

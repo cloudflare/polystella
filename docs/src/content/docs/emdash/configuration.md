@@ -130,16 +130,13 @@ params: {
 },
 ```
 
-Keys must be allowed models. `messages`, `input`, `prompt`,
-`max_tokens`, `max_completion_tokens`, `max_output_tokens`, `stream`,
-`response_format` and `guided_json` are set by PolyStella and are
-rejected. Params apply to both the binding and HTTP providers. Each
-model family gets its own request format
-([Workers AI model formats](/providers/workers-ai/#model-formats)):
-DeepSeek, for example, gets `reasoning_effort: "none"` unless its
-params or the admin's thinking choice set an effort or turn thinking
-on, and a `reasoning_effort` for GPT OSS is sent as `reasoning.effort`.
-The code default shown in **Translation settings** includes these.
+Keys must be allowed models. `messages`, `prompt`, `max_tokens`,
+`max_completion_tokens`, `stream`, `response_format` and `guided_json`
+are set by PolyStella and are rejected. Params apply to both the
+binding and HTTP providers. DeepSeek gets `reasoning_effort: "none"`
+unless its params or the admin's thinking choice set an effort or turn
+thinking on ([Workers AI model formats](/providers/workers-ai/#model-formats)),
+and the code default shown in **Translation settings** includes it.
 
 ### Admin thinking choice
 
@@ -458,9 +455,9 @@ replace. Configure collection and field policy in the
   `title`, `cta.label` or `cards[].title`, and not target the reserved
   `block` or `span` types.
 - Every `models.params` key must be in `models.allowed`, and its object
-  must not set a field PolyStella sets (`messages`, `input`, `prompt`,
-  `max_tokens`, `max_completion_tokens`, `max_output_tokens`, `stream`,
-  `response_format` or `guided_json`). `enable_thinking` must be `true`
+  must not set a field PolyStella sets (`messages`, `prompt`,
+  `max_tokens`, `max_completion_tokens`, `stream`, `response_format` or
+  `guided_json`). `enable_thinking` must be `true`
   or `false`, here and in `models.defaults` entries, and can't also be
   set in that model's `chat_template_kwargs`.
 - Provider env/binding names and `batchQueueBinding` must be valid

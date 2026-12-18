@@ -223,12 +223,12 @@ describe("request shapes", () => {
   ];
 
   it.each([
-    ["a model without its own format", MODEL, { messages, max_tokens: MAX_TOKENS }],
+    ["an unknown model", MODEL, { messages, max_tokens: MAX_TOKENS }],
     ["GLM", "@cf/zai-org/glm-5.3", { messages, max_tokens: MAX_TOKENS }],
     ["Llama", "@cf/meta/llama-4-scout-17b-16e-instruct", { messages, max_tokens: MAX_TOKENS }],
     ["DeepSeek", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", { reasoning_effort: "none", messages, max_completion_tokens: MAX_TOKENS }],
-    ["GPT OSS", "@cf/openai/gpt-oss-120b", { input: messages, max_output_tokens: MAX_TOKENS }],
-  ])("Workers AI sends %s its own request format, over HTTP and the binding", async (_family, modelId, expected) => {
+    ["GPT OSS", "@cf/openai/gpt-oss-120b", { messages, max_tokens: MAX_TOKENS }],
+  ])("Workers AI sends %s the request its schema documents, over HTTP and the binding", async (_family, modelId, expected) => {
     const run = vi.fn(async (_model: string, _input: WorkersAIInput) => CHAT_COMPLETION);
     await createWorkersAIBindingTranslator({ modelId, maxTokens: MAX_TOKENS, run }).translate("system", "user");
     const fetchImpl = fakeFetch(() => jsonResponse(workersAIEnvelope(CHAT_COMPLETION)));
@@ -241,7 +241,7 @@ describe("request shapes", () => {
     expect(JSON.parse(String(fetchImpl.requests[0]?.init?.body))).toEqual(expected);
   });
 
-  it.each(["max_completion_tokens", "max_output_tokens", "stream", "prompt", "input", "response_format", "guided_json"])(
+  it.each(["max_completion_tokens", "stream", "prompt", "response_format", "guided_json"])(
     "Workers AI rejects params that set %s",
     (key) => {
       expect(() =>

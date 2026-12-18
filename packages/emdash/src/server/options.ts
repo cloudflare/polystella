@@ -506,11 +506,9 @@ export function codeModelParams(
 /** The thinking the code sets for a locale's fallback model, for display; `null` when the code leaves it to the model. */
 export function codeDefaultThinking(options: PolystellaEmdashOptions, locale: string): string | null {
   const model = codeFallbackModel(options, locale);
-  // As sent, so the model family's own defaults show too.
+  // As sent, so DeepSeek's thinking default shows too.
   const params = workersAIRequestParams(codeModelParams(options, model, locale), model);
-  const reasoning = params?.reasoning;
-  const effort = params?.reasoning_effort ?? (isPlainRecord(reasoning) ? reasoning.effort : undefined);
-  if (typeof effort === "string") return effort;
+  if (typeof params?.reasoning_effort === "string") return params.reasoning_effort;
   const kwargs = params?.chat_template_kwargs;
   const enabled = isPlainRecord(kwargs) ? kwargs.enable_thinking : undefined;
   return enabled === false ? "none" : enabled === true ? "on" : null;

@@ -45,7 +45,7 @@ function bindingThatFits(fits: number) {
     modelId: MODEL,
     maxTokens: MAX_TOKENS,
     run: async (_model, input) => {
-      const sent = promptSegments(input.messages?.find(({ role }) => role === "user")?.content ?? "");
+      const sent = promptSegments(input.messages.find(({ role }) => role === "user")?.content ?? "");
       requests.push(ids(sent));
       if (sent.length > fits) return CHAT_COMPLETION_CUT_OFF;
       const content = markerReply(sent.map(({ id, text }) => [id, `PT:${text}`]));
@@ -433,7 +433,7 @@ describe("edge cases", () => {
       modelId: MODEL,
       maxTokens: MAX_TOKENS,
       run: async (_model, input) => {
-        const sent = promptSegments(input.messages?.find(({ role }) => role === "user")?.content ?? "");
+        const sent = promptSegments(input.messages.find(({ role }) => role === "user")?.content ?? "");
         requests.push(ids(sent));
         // Only the batch holding s2 and s3 together runs out, so only it splits.
         if (ids(sent).includes("s2") && ids(sent).includes("s3")) return CHAT_COMPLETION_CUT_OFF;

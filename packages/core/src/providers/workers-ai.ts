@@ -7,17 +7,11 @@ import { withRequestTimeout } from "./timeout.js";
 
 export { ProviderTimeoutError } from "./timeout.js";
 
-/**
- * One request in the format the model family takes: GPT OSS gets the system and user messages as Responses-format
- * `input` with `max_output_tokens`; DeepSeek gets `messages` with `max_completion_tokens`; every other model gets
- * `messages` with `max_tokens`.
- */
 export interface WorkersAIInput {
-  messages?: Array<{ role: "system" | "user"; content: string }> | undefined;
-  input?: Array<{ role: "system" | "user"; content: string }> | undefined;
+  messages: Array<{ role: "system" | "user"; content: string }>;
+  /** The output token limit; DeepSeek gets `max_completion_tokens` instead, as its schema documents. */
   max_tokens?: number | undefined;
   max_completion_tokens?: number | undefined;
-  max_output_tokens?: number | undefined;
   /** Model-specific parameters from `params`, such as `chat_template_kwargs`. */
   [parameter: string]: unknown;
 }
@@ -28,23 +22,17 @@ export interface WorkersAIInput {
  */
 export const RESERVED_WORKERS_AI_PARAMS: readonly string[] = [
   "messages",
-  "input",
   "prompt",
   "max_tokens",
   "max_completion_tokens",
-  "max_output_tokens",
   "stream",
   "response_format",
   "guided_json",
 ];
 
-type RequestFormat = "responses" | "deepseek" | "chat";
-
-/** The request format a model family takes, by model id; models without their own format get plain chat. */
-function requestFormat(modelId: string): RequestFormat {
-  if (modelId.startsWith("@cf/openai/gpt-oss-")) return "responses";
-  if (modelId.startsWith("@cf/deepseek-ai/deepseek-v")) return "deepseek";
-  return "chat";
+/** DeepSeek models whose schema documents `max_completion_tokens` (with `max_tokens` deprecated) and `reasoning_effort`. */
+function isDeepSeek(modelId: string): boolean {
+  return modelId.startsWith("@cf/deepseek-ai/deepseek-v");
 }
 
 interface WorkersAITranslatorOptions {
@@ -130,18 +118,11 @@ function createInput(
   maxTokens: number,
   params: Readonly<Record<string, unknown>> | undefined,
 ): WorkersAIInput {
-  const messages: Array<{ role: "system" | "user"; content: string }> = [
+  const messages: WorkersAIInput["messages"] = [
     { role: "system", content: systemPrompt },
     { role: "user", content: userPrompt },
   ];
-  switch (requestFormat(modelId)) {
-    case "responses":
-      return { ...params, input: messages, max_output_tokens: maxTokens };
-    case "deepseek":
-      return { ...params, messages, max_completion_tokens: maxTokens };
-    case "chat":
-      return { ...params, messages, max_tokens: maxTokens };
-  }
+  return isDeepSeek(modelId) ? { ...params, messages, max_completion_tokens: maxTokens } : { ...params, messages, max_tokens: maxTokens };
 }
 
 /** Why `params` can't be sent, or `undefined` when it can. */
@@ -177,7 +158,7 @@ export function workersAIParamsForLocale(
 /**
  * `params` in the form the translators send them to `modelId`. Throws on params `workersAIParamsProblem` rejects.
  * DeepSeek thinks by default, which translation doesn't need, so it gets `reasoning_effort: "none"` unless `params`
- * set an effort or turn thinking on. GPT OSS reads the catalog's `reasoning_effort` choice as `reasoning.effort`.
+ * set an effort or turn thinking on.
  */
 export function workersAIRequestParams(
   params: Readonly<Record<string, unknown>> | undefined,
@@ -186,14 +167,8 @@ export function workersAIRequestParams(
   const problem = workersAIParamsProblem(params);
   if (problem !== undefined) throw new Error(`[polystella] Workers AI params ${problem}`);
   const sent = withThinkingInKwargs(params);
-  const format = modelId === undefined ? undefined : requestFormat(modelId);
-  if (format === "responses" && sent !== undefined && Object.hasOwn(sent, "reasoning_effort")) {
-    const { reasoning_effort: effort, ...rest } = sent;
-    const reasoning = property(rest, "reasoning");
-    return { ...rest, reasoning: { ...(reasoning !== null && typeof reasoning === "object" ? reasoning : {}), effort } };
-  }
   const thinkingOn = property(property(sent, "chat_template_kwargs"), "enable_thinking") === true;
-  if (format !== "deepseek" || property(sent, "reasoning_effort") !== undefined || thinkingOn) return sent;
+  if (modelId === undefined || !isDeepSeek(modelId) || property(sent, "reasoning_effort") !== undefined || thinkingOn) return sent;
   return { reasoning_effort: "none", ...sent };
 }
 
@@ -295,7 +270,7 @@ export function workersAIPriceLookup(source: WorkersAICatalogSource): ModelPrice
     workersAIModelPrice((await fetchWorkersAIModels(modelId, source)).find((entry) => property(entry, "name") === modelId));
 }
 
-// Replies are read by their shape, not by the model's request format, so a model that answers in another shape still works.
+// Replies are read by their shape, not by model id, so whichever shape a model answers in still works.
 function normalizeWorkersAIHttpResponse(data: unknown, modelId: string, maxTokens: number): string {
   const result = property(data, "result");
   throwIfOutOfTokens([result, data], modelId, maxTokens);

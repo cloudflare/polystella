@@ -105,32 +105,31 @@ The `default` key is consulted for any locale not in the map.
 
 ## Model formats
 
-Workers AI model families take different request fields. PolyStella
-picks the format from the model id, over HTTP and the binding alike:
+PolyStella sends the request fields each model's schema documents,
+chosen by model id, over HTTP and the binding alike:
 
-| Models                                     | Request                                                                                                               |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| GPT OSS (`@cf/openai/gpt-oss-*`)           | Responses format: the system and user messages as `input`, plus `max_output_tokens`                                   |
-| DeepSeek (`@cf/deepseek-ai/deepseek-v*`)   | `messages`, `max_completion_tokens`, and `reasoning_effort: "none"` unless `params` set an effort or turn thinking on |
-| Every other model, including GLM and Llama | `messages` and `max_tokens`                                                                                           |
+| Models                                              | Request                                                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| DeepSeek (`@cf/deepseek-ai/deepseek-v*`)            | `messages`, `max_completion_tokens`, and `reasoning_effort: "none"` unless `params` set an effort or turn thinking on |
+| Every other model, including GPT OSS, GLM and Llama | `messages` and `max_tokens`                                                                                           |
 
 DeepSeek thinks by default, which translation doesn't need, so
 PolyStella turns it off. Set `reasoning_effort`, or
 `enable_thinking: true`, in that model's `params` to choose otherwise.
-GPT OSS always thinks; a `reasoning_effort` in its `params` is sent as
-`reasoning.effort`, the field a Responses-format request reads.
 
 Replies are read by their shape, whatever the model: a chat completion
-(`choices[0].message.content`), a `{ response }` value, or Responses
-`output` items, where PolyStella reads the `message` item wherever it
-sits and skips reasoning items. Usage comes from either shape.
+(`choices[0].message.content`), a `{ response }` value, or
+Responses-style `output` items, where PolyStella reads the `message`
+item wherever it sits and skips reasoning items. Usage comes from
+either shape, and a Responses-style reply stopped at
+`max_output_tokens` counts as running out of output.
 
 PolyStella never sends `response_format` or `guided_json`: its prompt
 asks for marker lines, and a JSON schema would fight that. `params`
 can't set them, or any other field PolyStella sets (`messages`,
-`input`, `prompt`, `max_tokens`, `max_completion_tokens`,
-`max_output_tokens`, `stream`). Streamed replies aren't supported yet:
-a binding that returns a stream fails with a clear error.
+`prompt`, `max_tokens`, `max_completion_tokens`, `stream`). Streamed
+replies aren't supported yet: a binding that returns a stream fails
+with a clear error.
 
 ## Endpoint override
 

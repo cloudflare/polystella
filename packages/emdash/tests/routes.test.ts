@@ -1013,7 +1013,7 @@ describe("EmDash plugin routes", () => {
       getEnv: async () => ({
         AI: {
           run: async (_model: string, input: WorkersAIInput) => {
-            translatedTexts.push((input.messages ?? []).map((message) => message.content).join("\n"));
+            translatedTexts.push(input.messages.map((message) => message.content).join("\n"));
             return { response: "@@field:0@@\nTitre traduit" };
           },
         },
@@ -1076,7 +1076,7 @@ describe("EmDash plugin routes", () => {
       getEnv: async () => ({
         AI: {
           run: async (_model: string, input: WorkersAIInput) => {
-            translatedTexts.push((input.messages ?? []).map((message) => message.content).join("\n"));
+            translatedTexts.push(input.messages.map((message) => message.content).join("\n"));
             return { response: "@@field:0@@\nTitre traduit" };
           },
         },
@@ -1340,7 +1340,7 @@ describe("EmDash plugin routes", () => {
       getEnv: async () => ({
         AI: {
           run: async (model: string, input: WorkersAIInput) => {
-            calls.push({ model, system: input.messages?.[0]?.content ?? "" });
+            calls.push({ model, system: input.messages[0]?.content ?? "" });
             return { response: "@@catalog:0@@\nBonjour" };
           },
         },
@@ -1657,7 +1657,7 @@ describe("EmDash plugin routes", () => {
       getEnv: async () => ({
         AI: {
           run: async (_model: string, input: WorkersAIInput) => {
-            systems.push(input.messages?.[0]?.content ?? "");
+            systems.push(input.messages[0]?.content ?? "");
             return { response: "@@catalog:0@@\nHola" };
           },
         },
@@ -2081,7 +2081,7 @@ describe("EmDash plugin routes", () => {
       getEnv: async () => ({
         AI: {
           run: async (_model: string, input: WorkersAIInput) => {
-            seen.push((input.messages ?? []).map((message) => message.content).join("\n"));
+            seen.push(input.messages.map((message) => message.content).join("\n"));
             return { response: "@@catalog:0@@\nSalut" };
           },
         },
@@ -2246,7 +2246,7 @@ describe("EmDash plugin routes", () => {
       getEnv: async () => ({
         AI: {
           run: async (_model: string, input: WorkersAIInput) => {
-            systems.push(input.messages?.[0]?.content ?? "");
+            systems.push(input.messages[0]?.content ?? "");
             return { response: "@@catalog:0@@\nl''équipe {company}" };
           },
         },
@@ -4112,10 +4112,10 @@ describe("EmDash batch queue routes", () => {
 
       const [before, after] = inputs;
       expect(before?.model).toBe("model-b");
-      expect(before?.input.messages?.[0]?.content).not.toContain("Be formal.");
+      expect(before?.input.messages[0]?.content).not.toContain("Be formal.");
       expect(after?.model).toBe("model-a");
       expect(after?.input).toMatchObject({ max_tokens: 1234, reasoning_effort: "high" });
-      const system = after?.input.messages?.[0]?.content ?? "";
+      const system = after?.input.messages[0]?.content ?? "";
       expect(system).toContain("Keep product names unchanged.");
       expect(system.indexOf("Be formal.")).toBeGreaterThan(system.indexOf("Keep product names unchanged."));
     });
