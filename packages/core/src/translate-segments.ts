@@ -1,3 +1,4 @@
+import { applicableBySegment } from "./applicable-glossary.js";
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "./batch.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
 import { checkGlossaryOutput, type GlossaryProblems } from "./glossary-check.js";
@@ -5,7 +6,7 @@ import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type 
 import type { Logger } from "./logger.js";
 import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
-import { buildBatchPrompt, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
+import { buildBatchPromptFor, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
@@ -90,6 +91,17 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   };
   const batches = packGroupsIntoBatches(groupsToUse, packOptions);
   if (batches.length === 0) return withFindings({ translations: new Map(), batchCount: 0 }, []);
+  // Chosen once per group (each segment alone without groups), so a group split across requests keeps it in each.
+  const applicable = applicableBySegment(
+    rest.glossary,
+    groups === undefined ? groupsToUse.flat().map((segment) => [segment]) : groupsToUse,
+    {
+      matchInflections: rest.matchInflections,
+      sourceLocale: rest.sourceLocale,
+      inflectionRules: rest.inflectionRules,
+      documentContext,
+    },
+  );
 
   /** Instructions for exactly this request: the markup rule only when it has placeholders, and only its own corrections. */
   const instructionFor = (batch: Segment[], corrections: readonly TranslationCorrection[]): string | undefined => {
@@ -116,13 +128,14 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
         ...(batchSignal !== undefined ? { signal: batchSignal } : {}),
       },
       (segments) => instructionFor(segments, corrections),
+      applicable,
     );
     for (const [id, text] of batchResult) translations.set(id, text);
   };
   // Sized from the exact prompt each request sends, so a split half is measured with its own instructions.
   const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): Segment[][] => {
     const instruction = instructionFor(batch, corrections);
-    const prompt = buildBatchPrompt({ ...rest, segments: batch, documentContext, promptInstruction: instruction });
+    const prompt = buildBatchPromptFor({ ...rest, segments: batch, documentContext, promptInstruction: instruction }, applicable);
     const tokens = estimatePromptTokens(prompt);
     if (tokens <= maxPromptTokens) return [batch];
     const [only] = batch;

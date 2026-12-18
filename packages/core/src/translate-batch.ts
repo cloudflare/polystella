@@ -1,9 +1,16 @@
 import pRetry from "p-retry";
 
+import { applicableBySegment, type ApplicableGlossary } from "./applicable-glossary.js";
 import { estimateInputTokens } from "./batch.js";
-import { selectGlossaryForText, type Glossary, type GlossaryInflectionRules, type GlossaryStats } from "./glossary.js";
+import {
+  doNotTranslateTerm,
+  preferredTranslationTexts,
+  type Glossary,
+  type GlossaryInflectionRules,
+  type GlossaryStats,
+} from "./glossary.js";
 import { createAttemptBudget, splitOnOutputExhaustion, type AttemptBudget } from "./output-exhaustion.js";
-import { buildPrompt, parseResponse, type BuiltPrompt } from "./prompt.js";
+import { buildScopedPrompt, parseResponse, type BuiltPrompt } from "./prompt.js";
 import type { Segment } from "./segment.js";
 import { isOutputExhaustedError, isPermanentProviderError, type ProviderResponseInfo, type Translator } from "./translator.js";
 
@@ -58,28 +65,70 @@ export interface TranslateBatchAttemptEvent {
   error?: unknown;
 }
 
-/** The prompt one batch sends: only the glossary terms that appear in its segments or document context. */
-export function buildBatchPrompt(
-  options: Pick<
-    TranslateBatchOptions,
-    | "segments"
-    | "glossary"
-    | "sourceLocale"
-    | "targetLocale"
-    | "context"
-    | "documentContext"
-    | "promptInstruction"
-    | "matchInflections"
-    | "inflectionRules"
-  >,
+type BatchPromptOptions = Pick<
+  TranslateBatchOptions,
+  | "segments"
+  | "glossary"
+  | "sourceLocale"
+  | "targetLocale"
+  | "context"
+  | "documentContext"
+  | "promptInstruction"
+  | "matchInflections"
+  | "inflectionRules"
+>;
+
+/**
+ * The prompt one batch sends. Each segment is its own message: it gets the glossary entries its text or the document
+ * context uses, and an entry only some segments use names them.
+ */
+export function buildBatchPrompt(options: BatchPromptOptions): BuiltPrompt & { glossaryStats: GlossaryStats } {
+  return buildBatchPromptFor(options, applicablePerSegment(options));
+}
+
+/** `buildBatchPrompt` with each segment's applicable glossary already chosen, as for a group. Not exported from the package. */
+export function buildBatchPromptFor(
+  options: BatchPromptOptions,
+  applicable: ReadonlyMap<string, ApplicableGlossary>,
 ): BuiltPrompt & { glossaryStats: GlossaryStats } {
-  const text = [...options.segments.map((segment) => segment.text), options.documentContext ?? ""].join("\n");
-  const selected = selectGlossaryForText(options.glossary, text, {
-    matchInflections: options.matchInflections,
-    sourceLocale: options.sourceLocale,
-    inflectionRules: options.inflectionRules,
-  });
-  return { ...buildPrompt({ ...options, glossary: selected.glossary }), glossaryStats: selected.stats };
+  return { ...buildScopedPrompt(options, applicable), glossaryStats: sentGlossaryStats(options.glossary, options.segments, applicable) };
+}
+
+function applicablePerSegment(options: BatchPromptOptions): Map<string, ApplicableGlossary> {
+  return applicableBySegment(
+    options.glossary,
+    options.segments.map((segment) => [segment]),
+    {
+      matchInflections: options.matchInflections,
+      sourceLocale: options.sourceLocale,
+      inflectionRules: options.inflectionRules,
+      documentContext: options.documentContext,
+    },
+  );
+}
+
+function sentGlossaryStats(
+  glossary: Glossary,
+  segments: readonly Segment[],
+  applicable: ReadonlyMap<string, ApplicableGlossary>,
+): GlossaryStats {
+  const units = new Set(segments.flatMap(({ id }) => applicable.get(id) ?? []));
+  const terms = new Set([...units].flatMap((unit) => unit.doNotTranslate.map(doNotTranslateTerm)));
+  const preferred = new Map([...units].flatMap((unit) => Object.entries(unit.preferredTranslations)));
+  const rules = new Set([...units].flatMap((unit) => unit.styleRules));
+  return {
+    totalTerms: glossary.doNotTranslate.length + Object.keys(glossary.preferredTranslations).length,
+    sentTerms: terms.size + preferred.size,
+    sentCharacters:
+      [...terms].reduce((total, term) => total + term.length, 0) +
+      [...preferred].reduce(
+        (total, [source, target]) =>
+          total + source.length + preferredTranslationTexts(target).reduce((length, text) => length + text.length, 0),
+        0,
+      ),
+    totalRules: glossary.styleRules.length,
+    sentRules: rules.size,
+  };
 }
 
 /**
@@ -92,24 +141,34 @@ export async function translateBatch(options: TranslateBatchOptions): Promise<Ma
 
 /**
  * `translateBatch` for Core callers whose instructions depend on the segments sent: every request, a smaller one after
- * output exhaustion included, gets `instructionFor` its own segments. Not part of the public API.
+ * output exhaustion included, gets `instructionFor` its own segments, and each segment's glossary from `applicable`
+ * (chosen per group) when given. Not part of the public API.
  */
 export async function translateBatchPerRequest(
   options: TranslateBatchOptions,
   instructionFor: ((segments: Segment[]) => string | undefined) | undefined,
+  applicable?: ReadonlyMap<string, ApplicableGlossary>,
 ): Promise<Map<string, string>> {
   const budget = createAttemptBudget(options.maxRetries);
   return splitOnOutputExhaustion(
     options.segments,
     budget,
     (segments) =>
-      sendBatch({ ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) }, budget),
+      sendBatch(
+        { ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) },
+        budget,
+        applicable,
+      ),
     (error) => options.onRetry?.({ attempt: budget.used, totalAttempts: budget.total, error }),
   );
 }
 
 /** One request, retried within `budget` unless the error is permanent or output exhaustion. */
-async function sendBatch(options: TranslateBatchOptions, budget: AttemptBudget): Promise<Map<string, string>> {
+async function sendBatch(
+  options: TranslateBatchOptions,
+  budget: AttemptBudget,
+  applicable: ReadonlyMap<string, ApplicableGlossary> | undefined,
+): Promise<Map<string, string>> {
   const {
     translator,
     segments,
@@ -128,7 +187,7 @@ async function sendBatch(options: TranslateBatchOptions, budget: AttemptBudget):
   } = options;
   if (segments.length === 0) return new Map();
 
-  const { systemPrompt, userPrompt, glossaryStats } = buildBatchPrompt({
+  const promptOptions: BatchPromptOptions = {
     segments,
     glossary,
     sourceLocale,
@@ -138,7 +197,8 @@ async function sendBatch(options: TranslateBatchOptions, budget: AttemptBudget):
     promptInstruction,
     matchInflections: options.matchInflections,
     inflectionRules: options.inflectionRules,
-  });
+  };
+  const { systemPrompt, userPrompt, glossaryStats } = buildBatchPromptFor(promptOptions, applicable ?? applicablePerSegment(promptOptions));
   const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = budget.total;
   const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error);

@@ -1,3 +1,4 @@
+import { requestGlossary, type ApplicableGlossary } from "./applicable-glossary.js";
 import { doNotTranslateTerm, entryFlag, preferredTranslationTexts, type Glossary } from "./glossary.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 
@@ -28,9 +29,19 @@ export interface BuiltPrompt {
   userPrompt: string;
 }
 
+/** Every entry of `input.glossary` applies to every segment. */
 export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
-  const { segments, glossary, sourceLocale, targetLocale, context, documentContext, promptInstruction } = input;
+  return buildScopedPrompt(input);
+}
+
+/**
+ * `buildPrompt`, with each glossary entry shown only for the segments whose message or group uses it, by `applicable`.
+ * Not exported from the package.
+ */
+export function buildScopedPrompt(input: BuildPromptInput, applicable?: ReadonlyMap<string, ApplicableGlossary>): BuiltPrompt {
+  const { segments, sourceLocale, targetLocale, context, documentContext, promptInstruction } = input;
   assertUniqueSegmentIds(segments.map((segment) => segment.id));
+  const glossary = requestGlossary(input.glossary, segments, applicable);
   const sourceName = localeName(sourceLocale);
   const targetName = localeName(targetLocale);
 
@@ -80,34 +91,50 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
     systemLines.push("{", hints.join(",\n"), "}");
   }
 
+  // Whichever list is shorter: the segments an entry applies to, or those it doesn't. JSON-escaped like the hints.
+  const scope = ({ only }: { only: readonly string[] }): string => {
+    if (only.length === 0) return "";
+    const inverted = only.length * 2 > segments.length;
+    const used = new Set(only);
+    const ids = inverted ? segments.map(({ id }) => id).filter((id) => !used.has(id)) : only;
+    return ` [${inverted ? "except" : "only"}: ${ids.map((id) => JSON.stringify(id)).join(", ")}]`;
+  };
+  if ([...glossary.doNotTranslate, ...glossary.preferredTranslations, ...glossary.styleRules].some(({ only }) => only.length > 0)) {
+    systemLines.push("");
+    systemLines.push(
+      "A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.",
+    );
+  }
+
   if (glossary.doNotTranslate.length > 0) {
     systemLines.push("");
     systemLines.push("TERMS THAT MUST NOT BE TRANSLATED (keep each exactly as written in the source text, including capitalisation):");
-    for (const entry of glossary.doNotTranslate) {
-      systemLines.push(`- ${doNotTranslateTerm(entry)}`);
+    for (const item of glossary.doNotTranslate) {
+      systemLines.push(`- ${doNotTranslateTerm(item.entry)}${scope(item)}`);
     }
   }
 
-  const preferred = Object.entries(glossary.preferredTranslations);
+  const preferred = glossary.preferredTranslations;
   if (preferred.length > 0) {
     systemLines.push("");
     systemLines.push("PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):");
     // Explain each mark only when an entry in this batch carries it.
-    if (preferred.some(([, target]) => entryFlag(target, "ignoreCase"))) {
+    if (preferred.some(({ target }) => entryFlag(target, "ignoreCase"))) {
       systemLines.push('A rendering marked "ignore case" may change its capitalisation to fit the sentence.');
     }
-    if (preferred.some(([, target]) => entryFlag(target, "inflections"))) {
+    if (preferred.some(({ target }) => entryFlag(target, "inflections"))) {
       systemLines.push(
         "Inflect a rendering marked \"inflect\" (plural, grammatical case, gender) to fit the sentence; a source term's plural takes the rendering's plural.",
       );
     }
-    for (const [source, target] of preferred) {
+    for (const item of preferred) {
+      const { source, target } = item;
       const renderings = preferredTranslationTexts(target);
       const marks = [entryFlag(target, "ignoreCase") ? "ignore case" : "", entryFlag(target, "inflections") ? "inflect" : ""].filter(
         (mark) => mark.length > 0,
       );
       systemLines.push(
-        `- ${source} -> ${renderings.length > 1 ? "one of: " : ""}${renderings.join(" | ")}${marks.length > 0 ? ` (${marks.join(", ")})` : ""}`,
+        `- ${source} -> ${renderings.length > 1 ? "one of: " : ""}${renderings.join(" | ")}${marks.length > 0 ? ` (${marks.join(", ")})` : ""}${scope(item)}`,
       );
     }
   }
@@ -115,8 +142,9 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (glossary.styleRules.length > 0) {
     systemLines.push("");
     systemLines.push("STYLE RULES (apply these throughout):");
-    for (const rule of glossary.styleRules) {
-      systemLines.push(`- [${rule.category}] ${rule.instruction}`);
+    for (const item of glossary.styleRules) {
+      const { rule } = item;
+      systemLines.push(`- [${rule.category}] ${rule.instruction}${scope(item)}`);
       if (rule.example !== undefined) {
         systemLines.push(`  Example: ${rule.example}`);
       }
