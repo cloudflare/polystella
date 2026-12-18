@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { checkCatalogMessages } from "../src/cli/drift.js";
 import { EMPTY_GLOSSARY, PermanentProviderError, type Translator } from "../src/index.js";
 import {
   extractTokens,
@@ -648,6 +649,166 @@ describe("validateMessageTranslation", () => {
   it("falls back to token preservation when the source is not a valid message", () => {
     expect(validateMessageTranslation("k", "Hi {{user.name}} {{x}}", "Olá", "pt")).toEqual({ key: "k", missing: ["x"], spurious: [] });
   });
+
+  it("counts placeholders per plural/select branch, so extra target branches pass and a branch that drops one fails", () => {
+    const source = "{{n, plural, one {# book by {{author}}} other {# books by {{author}}}}}";
+    expect(
+      validateMessageTranslation("k", source, "{{n, plural, one {# livro de {{author}}} other {# livros de {{author}}}}}", "pt"),
+    ).toBeNull();
+    expect(validateMessageTranslation("k", source, "{{n, plural, one {# livro de {{author}}} other {# livros}}}", "pt")?.problems).toEqual([
+      "{{author}} appears 1 time in the source but 0 to 1 times in the translation",
+    ]);
+    expect(
+      validateMessageTranslation("k", "{{g, select, a {{{x}}} other {nothing}}}", "{{g, select, a {{{x}}} other {nada}}}", "pt"),
+    ).toBeNull();
+    // `{{n}}` written for `#` is left to the branch checks.
+    expect(
+      validateMessageTranslation("k", source, "{{n, plural, one {{{n}} livro de {{author}}} other {{{n}} livros de {{author}}}}}", "pt"),
+    ).toBeNull();
+  });
+
+  it("counts only branches the target renders: not source categories it never uses, nor `=N` branches the translation adds", () => {
+    const source = "{{n, plural, one {A file} other {{{x}} files}}}";
+    expect(validateMessageTranslation("k", source, "{{n, plural, other {{{x}} 件}}}", "ja")).toBeNull();
+    expect(validateMessageTranslation("k", source, "{{n, plural, other {件}}}", "ja")?.missing).toEqual(["x"]);
+    expect(
+      validateMessageTranslation("k", "{{n, plural, one {<0>A file</0>} other {files}}}", "{{n, plural, other {ファイル}}}", "ja"),
+    ).toBeNull();
+    const kept = "{{n, plural, one {# file {{p}}} other {# files {{p}}}}}";
+    expect(
+      validateMessageTranslation("k", kept, "{{n, plural, =0 {nada} one {# ficheiro {{p}}} other {# ficheiros {{p}}}}}", "pt"),
+    ).toBeNull();
+    const exact = "{{n, plural, =0 {Empty {{p}}} other {# files {{p}}}}}";
+    expect(validateMessageTranslation("k", exact, "{{n, plural, =0 {空} other {{{p}} の # 件}}}", "ja")?.problems).toEqual([
+      "{{p}} appears 1 time in the source but 0 to 1 times in the translation",
+    ]);
+  });
+
+  it("checks numbered tags' pairing and placement but not unnumbered tags", () => {
+    expect(validateMessageTranslation("k", "<0>Read <1>this</1></0>", "<0>Leia</0> <1>isto</1>", "pt")?.problems).toEqual([
+      "<1> must be inside <0>…</0>, as in the source",
+    ]);
+    expect(validateMessageTranslation("k", "Read <0>this</0>", "Leia </0>isto<0>", "pt")?.problems).toEqual(["</0> comes before <0>"]);
+    expect(validateMessageTranslation("k", "Line<1/>break", "Linha<1 />quebra", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "Press <b>Save</b>", "Prima Guardar", "pt")).toBeNull();
+    // Tags that don't pair up in the source are only counted.
+    expect(validateMessageTranslation("k", "Press <1> then <2>", "Prima <2> e depois <1>", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "Press <1> then <2>", "Prima <2>", "pt")?.problems).toEqual(["missing <1>"]);
+  });
+
+  it("counts placeholders in nested plurals and in `=N` branches the translation adds", () => {
+    const source =
+      "{{a, plural, one {{{b, plural, one {# x {{p}}} other {# xs {{p}}}}}} other {{{b, plural, one {# y {{p}}} other {# ys {{p}}}}}}}}";
+    expect(validateMessageTranslation("k", source, source, "en")).toBeNull();
+    const innerDropped = source.replace("other {# ys {{p}}}", "other {# ys}");
+    expect(validateMessageTranslation("k", source, innerDropped, "en")?.problems).toEqual([
+      "{{p}} appears 1 time in the source but 0 to 1 times in the translation",
+    ]);
+    const exact = "{{n, plural, one {# file {{p}}} other {# files {{p}}}}}";
+    expect(
+      validateMessageTranslation("k", exact, "{{n, plural, =0 {nada {{p}}} one {# ficheiro {{p}}} other {# ficheiros {{p}}}}}", "pt"),
+    ).toBeNull();
+    expect(
+      validateMessageTranslation(
+        "k",
+        "{{n, plural, one {<0>#</0> x} other {<0>#</0> xs}}}",
+        "{{n, plural, =1 {<0>um</0> x} one {<0>#</0> x} other {<0>#</0> xs}}}",
+        "pt",
+      ),
+    ).toBeNull();
+  });
+
+  it("counts placeholders in select branches that only some branches use", () => {
+    const source = "{{g, select, a {Hi {{x}}} other {Hi}}}";
+    expect(validateMessageTranslation("k", source, "{{g, select, a {Oi {{x}}} other {Oi}}}", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", source, "{{g, select, a {Oi {{x}}} other {Oi {{x}}}}}", "pt")?.problems).toEqual([
+      "{{x}} appears 0 to 1 times in the source but 1 time in the translation",
+    ]);
+    expect(
+      validateMessageTranslation("k", "{{g, select, a {Hi {{x}}} other {Hi {{x}}}}}", "{{g, select, a {Oi} other {Oi {{x}}}}}", "pt")
+        ?.problems,
+    ).toEqual(["{{x}} appears 1 time in the source but 0 to 1 times in the translation"]);
+  });
+
+  it("counts repeated number and date placeholders per rendering", () => {
+    expect(validateMessageTranslation("k", "{{n, number}} of {{n, number}}", "{{n, number}} de {{n, number}}", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "{{n, number}} of {{n, number}}", "{{n, number}}", "pt")?.problems).toEqual([
+      "{{n}} appears 2 times in the source but 1 time in the translation",
+    ]);
+    expect(validateMessageTranslation("k", "{{d, date, short}} {{d, date, short}}", "{{d, date, short}}", "pt")?.problems).toEqual([
+      "{{d}} appears 2 times in the source but 1 time in the translation",
+    ]);
+  });
+
+  it("checks numbered tags inside plural branches against the target's extra categories", () => {
+    const source = "{{n, plural, one {<0>#</0> file} other {<0>#</0> files}}}";
+    const polish = "{{n, plural, one {<0>#</0> plik} few {<0>#</0> pliki} many {<0>#</0> plików} other {<0>#</0> pliku}}}";
+    expect(validateMessageTranslation("k", source, polish, "pl")).toBeNull();
+    expect(validateMessageTranslation("k", source, polish.replace("few {<0>#</0>", "few {#"), "pl")?.problems).toEqual([
+      "<0>…</0> appears 1 time in the source but 0 to 1 times in the translation",
+    ]);
+    const icu = "{n, plural, one {<0>#</0> file} other {<0>#</0> files}}";
+    expect(
+      validateMessageTranslation(
+        "k",
+        icu,
+        "{n, plural, one {<0>#</0> plik} few {<0>#</0> pliki} many {<0>#</0> plików} other {<0>#</0> pliku}}",
+        "pl",
+        "icu",
+      ),
+    ).toBeNull();
+    expect(
+      validateMessageTranslation(
+        "k",
+        icu,
+        "{n, plural, one {<0>#</0> plik} few {# pliki} many {<0>#</0> plików} other {<0>#</0> pliku}}",
+        "pl",
+        "icu",
+      )?.problems,
+    ).toEqual(["<0>…</0> appears 1 time in the source but 0 to 1 times in the translation"]);
+  });
+
+  it("lets tags move around but not in or out of the tag that wraps them in the source", () => {
+    expect(validateMessageTranslation("k", "<0>a</0> <1>b</1>", "<1>b</1> <0>a</0>", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "<0>a</0> <1>b</1>", "<0>a <1>b</1></0>", "pt")?.problems).toEqual([
+      "<1> must be outside any tag, as in the source",
+    ]);
+    expect(validateMessageTranslation("k", "<0>a <1>b</1></0>", "<1>b <0>a</0></1>", "pt")?.problems).toEqual([
+      "<0> must be outside any tag, as in the source",
+      "<1> must be inside <0>…</0>, as in the source",
+    ]);
+    // A tag that wraps a plural in the source may be written inside its branches.
+    expect(
+      validateMessageTranslation("k", "<0>{{n, plural, one {a} other {b}}}</0>", "{{n, plural, one {<0>a</0>} other {<0>b</0>}}}", "pt"),
+    ).toBeNull();
+  });
+
+  it("reads `%{name}` and tags through apostrophes the way the message parser does", () => {
+    expect(validateMessageTranslation("k", "It's %{x}", "É %{x}", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "Type '<0>' to start", "Digite '<0>' para iniciar", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "Type '<0>' to start", "Digite para iniciar", "pt")?.problems).toEqual(["missing <0>"]);
+    expect(validateMessageTranslation("k", "Use %{x} and {braces}", "Utilisez %{x} et {braces}", "fr")).toBeNull();
+    expect(validateMessageTranslation("k", "Hola %{nombre_é}", "Olá", "pt")?.problems).toEqual(["missing %{nombre_é}"]);
+    expect(validateMessageTranslation("k", "100% of %{x}", "100% de %{x} %{x}", "pt")?.problems).toEqual([
+      "%{x} appears 1 time in the source but 2 times in the translation",
+    ]);
+  });
+
+  it("does not read prose as placeholders", () => {
+    expect(validateMessageTranslation("k", "if a < b then <0>x</0>", "se a < b então <0>x</0>", "pt")).toBeNull();
+    expect(validateMessageTranslation("k", "a <0 b < 1> c", "a <0 b < 1> c", "pt")).toBeNull();
+  });
+
+  it("keeps the token-only check for sources that are not valid messages, even with tags and `%{name}`", () => {
+    expect(validateMessageTranslation("k", "{{n, plural, one {x}} <0>x</0> %{a}", "Oi <0>x</0>", "pt")).toBeNull();
+  });
+
+  it("checks numbered tags in icu syntax, where `%{name}` is a `{name}` placeholder", () => {
+    expect(validateMessageTranslation("k", "Read <0>{name}</0>", "Lies {name}", "de", "icu")?.problems).toEqual(["missing <0>…</0>"]);
+    expect(validateMessageTranslation("k", "Hi %{name}, {name}", "Hallo %{name}", "de", "icu")?.problems).toEqual([
+      "{name} appears 2 times in the source but 1 time in the translation",
+    ]);
+  });
 });
 
 describe("validateMessage", () => {
@@ -797,5 +958,68 @@ describe("catalog retries with corrections", () => {
     expect(vi.mocked(translator.translate).mock.calls[1]?.[0]).toContain("Problem: missing {{name}}");
     expect(result.translations).toEqual(new Map([["good", "Bom"]]));
     expect(result.tokenFailures).toEqual([{ key: "bad", missing: ["name"], spurious: [] }]);
+  });
+
+  it("resends only messages with broken counts or tags, saying what was wrong", async () => {
+    const translator = makeStubTranslator([
+      markerResponse([
+        [0, "Bom"],
+        [1, "Leia <0>o <1>guia</0></1>"],
+        [2, "{{title}} está pronto. Abrir?"],
+        [3, "Olá %{nome}"],
+      ]),
+      markerResponse([
+        [1, "Leia <0>o <1>guia</1></0>"],
+        [2, "{{title}} está pronto. Abrir {{title}}?"],
+        [3, "Olá %{name}"],
+      ]),
+    ]);
+    const result = await translateCatalogEntries({
+      translator,
+      glossary: EMPTY_GLOSSARY,
+      entries: [
+        { key: "good", source: "Good" },
+        { key: "guide", source: "Read <0>the <1>guide</1></0>" },
+        { key: "ready", source: "{{title}} is ready. Open {{title}}?" },
+        { key: "hello", source: "Hello %{name}" },
+      ],
+      sourceLocale: "en",
+      targetLocale: "pt-PT",
+      maxRetries: 1,
+    });
+
+    const [retrySystem, retryUser] = vi.mocked(translator.translate).mock.calls[1] ?? [];
+    expect(retrySystem).toContain("Problem: </0> closes before </1>; close the inner tag first");
+    expect(retrySystem).toContain("Problem: {{title}} appears 2 times in the source but 1 time in the translation");
+    expect(retrySystem).toContain("Problem: missing %{name}; %{nome} is not in the source");
+    expect(retryUser).not.toContain("@@catalog:0@@");
+    expect(result.tokenFailures).toEqual([]);
+    expect(result.translations).toEqual(
+      new Map([
+        ["good", "Bom"],
+        ["guide", "Leia <0>o <1>guia</1></0>"],
+        ["ready", "{{title}} está pronto. Abrir {{title}}?"],
+        ["hello", "Olá %{name}"],
+      ]),
+    );
+  });
+});
+
+describe("checkCatalogMessages placeholder counts", () => {
+  it("reports a repeated placeholder or numbered tag the translation lost, per locale", () => {
+    expect(
+      checkCatalogMessages({
+        defaultLocale: "en",
+        locales: ["en", "pt", "de"],
+        dictionaries: {
+          en: { twice: "{{x}} and {{x}}", link: "Read <0>this</0> %{name}" },
+          pt: { twice: "{{x}}", link: "Leia <0>isto %{name}" },
+          de: { twice: "{{x}} und {{x}}", link: "<0>Das</0> lesen, %{name}" },
+        },
+      }),
+    ).toEqual([
+      { locale: "pt", key: "twice", problems: ["{{x}} appears 2 times in the source but 1 time in the translation"] },
+      { locale: "pt", key: "link", problems: ["missing </0>"] },
+    ]);
   });
 });

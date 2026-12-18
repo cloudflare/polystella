@@ -38,8 +38,10 @@ polystella translate-ui [flags]
    `provider.batchInputTokenBudget` and 25 UI strings per request.
    Batches for a locale run sequentially.
 4. Validate every translation against its source
-   [message](/concepts/catalog-messages/): it must parse, keep the
-   placeholders, select keys and `=N` branches, add no stray `{` or `}`
+   [message](/concepts/catalog-messages/): it must parse, keep every
+   placeholder as many times as the source (in any order), keep `%{name}`
+   and numbered tags (`<0>…</0>`, `<1/>`) paired and nested as in the
+   source, keep select keys and `=N` branches, add no stray `{` or `}`
    (a doubled `}}}}` would show on the page), and write the target
    language's plural categories, which the prompt lists. Categories only
    exact millions select (`many` in French, Spanish, Italian) are

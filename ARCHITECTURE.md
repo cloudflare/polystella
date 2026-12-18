@@ -868,11 +868,18 @@ R2 keys and file names keep the locale code.
 
 **Translation validation.** Validated post-translation by
 `validateMessageTranslation`: the output must parse, keep placeholder
-names and types, keep select keys and `=N` branches, add no literal
+names, types and counts, keep `%{name}` and numbered tags (`<0>…</0>`,
+`<1/>`, found only in plain text) with the same pairing and enclosing
+tag, keep select keys and `=N` branches, add no literal
 braces the source lacks (`}}}}` parses as a placeholder plus a visible
 `}`), and use exactly
 the target locale's plural categories (`#` is not required in every
-branch). Sources that are not valid messages fall back to the legacy
+branch). Counts are per rendering (fewest to most across plural/select
+branches, in `packages/core/src/catalog/placeholder-checks.ts`), so extra
+target-language branches pass and a branch that drops a placeholder
+fails; order is free. Source categories the target never uses and `=N`
+branches the translation adds are skipped by both the count and the tag
+nesting checks. Sources that are not valid messages fall back to the legacy
 `{{\w+}}` set comparison (`validateTokenPreservation`, still used for
 EmDash content fields). The prompt gets an ICU rule listing the target
 categories only for batches that contain plural/select. Required
