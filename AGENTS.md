@@ -37,7 +37,7 @@ Hard contracts — link back to `ARCHITECTURE.md` whenever code touches one.
 5. **Bridge timing** — translation runs in `astro:config:setup`, not `build:start`. [→ #hook-timing](./ARCHITECTURE.md#hook-timing)
 6. **URL-rewrite idempotence** — both layers are safe to apply twice. [→ #url-rewriting](./ARCHITECTURE.md#url-rewriting)
 7. **Path separators** — R2 keys use `/`; local filesystem paths use `path.sep`.
-8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
+8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. Output exhaustion (`OutputExhaustedError`) is its own class: never resent as is, but split into smaller requests within the batch's one attempt budget. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
 9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`.
 
 ## Boundaries & operational rules

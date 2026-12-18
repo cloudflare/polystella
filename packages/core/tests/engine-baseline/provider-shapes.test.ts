@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { EMPTY_GLOSSARY, PermanentProviderError, translateBatch, type ProviderResponseInfo, type Translator } from "../../src/index.js";
+import {
+  EMPTY_GLOSSARY,
+  isOutputExhaustedError,
+  OutputExhaustedError,
+  PermanentProviderError,
+  translateBatch,
+  type ProviderResponseInfo,
+  type Translator,
+} from "../../src/index.js";
 import { createAnthropicTranslator } from "../../src/providers/anthropic.js";
 import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator, type WorkersAIInput } from "../../src/providers/workers-ai.js";
 import { byteStream, fakeFetch, jsonResponse, sseResponse } from "../fixtures/engine/fakes.js";
@@ -139,32 +147,40 @@ describe("Responses-style output items (not supported yet)", () => {
 });
 
 describe("replies cut off at the output token limit", () => {
+  const expectOutputExhausted = (error: unknown) => {
+    expect(error).toBeInstanceOf(OutputExhaustedError);
+    expect(isOutputExhaustedError(error)).toBe(true);
+    expect(error).not.toBeInstanceOf(PermanentProviderError);
+    expect(error).toMatchObject({ message: OUT_OF_TOKENS, modelId: MODEL, maxTokens: MAX_TOKENS, segmentId: undefined });
+  };
+
   it.each([
     ["Workers AI HTTP", () => httpTranslator(() => jsonResponse(workersAIEnvelope(CHAT_COMPLETION_CUT_OFF)))],
     ["Workers AI HTTP without an envelope", () => httpTranslator(() => jsonResponse(CHAT_COMPLETION_CUT_OFF))],
     ["Workers AI binding", () => bindingTranslator(() => CHAT_COMPLETION_CUT_OFF)],
-  ])("%s throws a plain Error after reporting finish_reason length", async (_name, create) => {
+  ])("%s throws OutputExhaustedError after reporting finish_reason length", async (_name, create) => {
     const { error, reported } = await callOnce(create());
-    expect(error).toBeInstanceOf(Error);
-    expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
-    expect(error).toHaveProperty("message", OUT_OF_TOKENS);
+    expectOutputExhausted(error);
     expect(reported).toEqual([{ finishReason: "length", inputTokens: 120, outputTokens: 64 }]);
   });
 
-  it("Anthropic throws the same plain Error after reporting stop_reason max_tokens", async () => {
+  it("Anthropic throws OutputExhaustedError after reporting stop_reason max_tokens", async () => {
     const { error, reported } = await callOnce(anthropicTranslator(() => jsonResponse(ANTHROPIC_CUT_OFF)));
-    expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
-    expect(error).toHaveProperty("message", OUT_OF_TOKENS);
+    expectOutputExhausted(error);
     expect(reported).toEqual([{ finishReason: "max_tokens", inputTokens: 120, outputTokens: 8 }]);
   });
 
-  it("translateBatch retries the same request unchanged, then fails", async () => {
+  it("translateBatch never resends the cut-off request: one segment stops at once with an error naming it", async () => {
     const run = vi.fn(async (_model: string, _input: WorkersAIInput) => CHAT_COMPLETION_CUT_OFF);
     const translator = createWorkersAIBindingTranslator({ modelId: MODEL, maxTokens: MAX_TOKENS, run });
-    await expect(translateBatch({ ...batchOptions, translator, maxRetries: 2 })).rejects.toThrow(OUT_OF_TOKENS);
-    expect(run).toHaveBeenCalledTimes(3);
-    const [first, ...rest] = run.mock.calls.map(([, input]) => input);
-    for (const input of rest) expect(input).toEqual(first);
+    const error: unknown = await translateBatch({ ...batchOptions, translator, maxRetries: 2 }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(OutputExhaustedError);
+    expect(error).toMatchObject({
+      message: `[polystella] model ran out of output tokens on segment "notice" alone (model="${MODEL}", max_tokens=${MAX_TOKENS}). Raise the output token limit, shorten the text, or use a model without long reasoning.`,
+      segmentId: "notice",
+      cause: expect.any(OutputExhaustedError),
+    });
+    expect(run).toHaveBeenCalledOnce();
   });
 });
 

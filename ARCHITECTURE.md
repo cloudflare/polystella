@@ -179,7 +179,7 @@ adding new code that touches one.
 5. **Bridge timing.** `setRuntimeBridge` is called inside `astro:config:setup`; custom-loader siblings read it at content-sync time, which happens between `config:setup` and `build:start`. Translation MUST run in `config:setup` so staged files exist before regular sibling loaders execute. See [#hook-timing](#hook-timing).
 6. **URL-rewrite idempotence.** Both layers (`adapter.rewriteUrls` + `rewriteInternalLinks`) must be safe to apply twice. Overrides re-rewrite without doubling prefixes. See [#url-rewriting](#url-rewriting).
 7. **Path separator convention.** R2 keys use forward slashes (POSIX); local filesystem paths use `path.sep`. Sources are walked relative to project root, then joined per target.
-8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff. See [#translator-contract](#translator-contract).
+8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. See [#translator-contract](#translator-contract).
 9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`.
 
 ---
@@ -538,6 +538,14 @@ Permanent vs retriable (**Invariant 8**):
 
 - `PermanentProviderError` short-circuits `translateBatch`'s retry
   loop. Wraps HTTP 400, 401, 403, 404, 422.
+- `OutputExhaustedError` means the model stopped at its output token
+  limit, so the reply is incomplete. Translators throw it from the
+  provider's own stop field (Workers AI `finish_reason: "length"`,
+  Anthropic `stop_reason: "max_tokens"`), never from error text, and
+  report usage through `onResponse` first. Resending the same request
+  can't help, so `translateBatch` splits it instead
+  ([#translation-batching](#translation-batching)). It stops at once,
+  with `segmentId` set, when one segment runs out on its own.
 - Everything else (5xx, network, parse failures, model hallucinations)
   retries via `p-retry` with exponential backoff. Production callers
   pass `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
@@ -599,6 +607,19 @@ without it.
 budget; a transient failure on batch 3 of 5 retries only batch 3.
 A `PermanentProviderError` on any batch short-circuits the entire
 `translateSegments` call.
+
+**Output exhaustion splitting.** When a reply stops at the output
+token limit (`OutputExhaustedError`), `translateBatch` drops the
+cut-off reply and sends each half of the batch instead, in order,
+halving again as needed. A batch may make `maxRetries + 1` provider
+calls in total: its first call, retries and these smaller requests all
+draw on that one budget, which never resets for a half. A split
+happens only while the budget has a call left for each half; a spent
+budget stops with the exhaustion error, and one segment that runs out
+on its own stops with an error naming it. Splitting happens after
+grouping and packing and keeps segment order, so **Invariant 2** is
+untouched. Catalog fill counts its corrective retries and its splits
+on the same per-batch budget.
 
 **Sequential within a file.** Batches within a single file run
 sequentially. Parallelism already exists at the (file, locale) pair

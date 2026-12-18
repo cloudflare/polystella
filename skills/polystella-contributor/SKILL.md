@@ -269,12 +269,13 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses.
+4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch.
 
 5. Add transport tests under `packages/core/tests/providers/` and retain Astro facade parity coverage in `packages/astro/tests/translation/provider.test.ts`:
    - Happy path (mock fetch returns expected shape).
    - Each permanent status → `PermanentProviderError`.
    - 5xx → plain `Error` (retriable).
+   - Reply stopped at the output token limit → `OutputExhaustedError`; an error that only mentions it → not.
    - Network error → plain `Error`.
    - Unexpected response shape → clear error message with raw response preview.
    - `signal` propagation to `fetch`.

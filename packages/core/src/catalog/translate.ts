@@ -4,9 +4,10 @@ import pRetry from "p-retry";
 import { packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
 import type { Glossary, GlossaryPluralRules } from "../glossary.js";
+import { createAttemptBudget, splitOnOutputExhaustion } from "../output-exhaustion.js";
 import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import { translateBatch, type TranslateBatchAttemptEvent, type TranslateBatchRetryEvent } from "../translate-batch.js";
-import { isPermanentProviderError, type Translator } from "../translator.js";
+import { isOutputExhaustedError, isPermanentProviderError, OutputExhaustedError, type Translator } from "../translator.js";
 
 import { pluralCategories, requiredPluralCategories } from "./locale-tags.js";
 import {
@@ -513,7 +514,10 @@ class RetriableTypeError extends Error {
 
 async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promise<TranslateUiBatchResult> {
   const maxRetries = opts.maxRetries ?? 0;
-  const totalAttempts = Math.max(1, maxRetries + 1);
+  // Corrective retries and smaller requests after output exhaustion share this budget of provider calls.
+  const budget = createAttemptBudget(maxRetries);
+  const totalAttempts = budget.total;
+  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error) && budget.used < totalAttempts;
   // Valid translations are kept across attempts; retries resend only the failed segments, with corrections.
   const accepted = new Map<string, string>();
   let pending = opts.segments;
@@ -523,21 +527,28 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
     const translations = await pRetry(
       async () => {
         try {
-          const correctionText = formatCorrections(corrections);
-          const result = await translateBatch({
-            translator: opts.translator,
-            segments: pending,
-            glossary: opts.glossary,
-            sourceLocale: opts.sourceLocale,
-            targetLocale: opts.targetLocale,
-            maxRetries: 0,
-            ...(correctionText === undefined ? {} : { promptInstruction: correctionText }),
-            ...(opts.onBatchAttempt === undefined ? {} : { onBatchAttempt: opts.onBatchAttempt }),
-            ...(opts.context === undefined ? {} : { context: opts.context }),
-            ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
-            ...(opts.pluralRules === undefined ? {} : { pluralRules: opts.pluralRules }),
-            ...(opts.signal === undefined ? {} : { signal: opts.signal }),
-          });
+          const send = (segments: Segment[]) => {
+            budget.used += 1;
+            const ids = new Set(segments.map(({ id }) => id));
+            const correctionText = formatCorrections(corrections.filter(({ id }) => ids.has(id)));
+            return translateBatch({
+              translator: opts.translator,
+              segments,
+              glossary: opts.glossary,
+              sourceLocale: opts.sourceLocale,
+              targetLocale: opts.targetLocale,
+              maxRetries: 0,
+              ...(correctionText === undefined ? {} : { promptInstruction: correctionText }),
+              ...(opts.onBatchAttempt === undefined ? {} : { onBatchAttempt: opts.onBatchAttempt }),
+              ...(opts.context === undefined ? {} : { context: opts.context }),
+              ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
+              ...(opts.pluralRules === undefined ? {} : { pluralRules: opts.pluralRules }),
+              ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+            });
+          };
+          const result = await splitOnOutputExhaustion(pending, budget, send, (error) =>
+            opts.onRetry?.({ attempt: budget.used, totalAttempts, error }),
+          );
           const issues: TokenValidationIssue[] = [];
           const failed: TranslationCorrection[] = [];
           for (const segment of pending) {
@@ -574,11 +585,11 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         factor: opts.retryFactor ?? 2,
         randomize: opts.retryRandomize ?? false,
         ...(opts.signal === undefined ? {} : { signal: opts.signal }),
-        shouldRetry: ({ error }) => !isPermanentProviderError(error),
-        onFailedAttempt: ({ error, attemptNumber, retriesLeft }) => {
-          if (retriesLeft > 0 && !isPermanentProviderError(error)) {
+        shouldRetry: ({ error }) => willRetry(error),
+        onFailedAttempt: ({ error, retriesLeft }) => {
+          if (retriesLeft > 0 && willRetry(error)) {
             opts.onRetry?.({
-              attempt: attemptNumber,
+              attempt: budget.used,
               totalAttempts,
               error: error instanceof RetriableTypeError ? error.originalError : error,
             });
@@ -592,6 +603,11 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       return { translations: error.translations, tokenFailures: error.issues };
     }
     if (error instanceof RetriableTypeError) throw error.originalError;
+    if (isOutputExhaustedError(error) && error.segmentId !== undefined) {
+      // Name the catalog key, not the internal segment id.
+      const segmentId = opts.keysById.get(error.segmentId) ?? error.segmentId;
+      throw new OutputExhaustedError({ modelId: error.modelId, maxTokens: error.maxTokens, segmentId }, { cause: error });
+    }
     throw error;
   }
 }

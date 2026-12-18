@@ -58,7 +58,7 @@ Hard contracts — link back to `ARCHITECTURE.md` whenever code touches one.
 5. **Bridge timing** — translation runs in `astro:config:setup`, not `build:start`. [→ #hook-timing](./ARCHITECTURE.md#hook-timing)
 6. **URL-rewrite idempotence** — both layers are safe to apply twice. [→ #url-rewriting](./ARCHITECTURE.md#url-rewriting)
 7. **Path separators** — R2 keys use `/`; local filesystem paths use `path.sep`.
-8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
+8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. Output exhaustion (`OutputExhaustedError`) is its own class: never resent as is, but split into smaller requests within the batch's one attempt budget. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
 9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`.
 
 ## Boundaries & operational rules
@@ -420,7 +420,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 
 ## Ownership
 
-- **Translation protocol (root entrypoint):** the `Translator` contract and `PermanentProviderError` ([`translator.ts`](./src/translator.ts)), prompts and response parsing ([`prompt.ts`](./src/prompt.ts)), token estimates and batch packing ([`batch.ts`](./src/batch.ts)), one provider request with retries ([`translate-batch.ts`](./src/translate-batch.ts)), and document-level grouping, prompt ceiling and inline-markup resend ([`translate-segments.ts`](./src/translate-segments.ts)).
+- **Translation protocol (root entrypoint):** the `Translator` contract, `PermanentProviderError` and `OutputExhaustedError` ([`translator.ts`](./src/translator.ts)), prompts and response parsing ([`prompt.ts`](./src/prompt.ts)), token estimates and batch packing ([`batch.ts`](./src/batch.ts)), one batch with retries and output-exhaustion splits ([`translate-batch.ts`](./src/translate-batch.ts), [`output-exhaustion.ts`](./src/output-exhaustion.ts)), and document-level grouping, prompt ceiling and inline-markup resend ([`translate-segments.ts`](./src/translate-segments.ts)).
 - **Portable subpaths:** [`adapters/`](./src/adapters/) owns source syntax, [`providers/`](./src/providers/) owns model transport, [`catalog/`](./src/catalog/) owns catalog lookup, message syntax and AI fill.
 - **Node-only [`cli/`](./src/cli/):** the shared `check-ui`, `sync-ui` and `translate-ui` commands, `polystella.config.mjs` loading and glossary I/O. Astro and EmDash ship the `polystella` executables and dispatch here.
 - **Not Core:** hosts own policy. Astro owns options, cache, R2 and URLs; EmDash owns collections, model allowlist and routes ([#package-boundaries](../../ARCHITECTURE.md#package-boundaries)).
@@ -429,10 +429,10 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 ## Common changes
 
 - **Prompt or response format:** edit [`prompt.ts`](./src/prompt.ts); test in [`prompt.test.ts`](./tests/prompt.test.ts). The prompt is not in the cache key, so cached pages keep their old output until [a cache-key input changes](../../ARCHITECTURE.md#cache-key).
-- **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`), grouping, prompt-ceiling splits and the inline-markup resend in `translateSegments`. Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
+- **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`, splits on `OutputExhaustedError` within one `maxRetries + 1` call budget), grouping, prompt-ceiling splits and the inline-markup resend in `translateSegments`. Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts), [`output-exhaustion.test.ts`](./tests/output-exhaustion.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
 - **Portable adapter:** follow the [`FileAdapter`](./src/adapters/adapter.ts) contract; [`json.ts`](./src/adapters/json.ts) is the simplest structured reference, tested in [`structured-adapters.test.ts`](./tests/adapters/structured-adapters.test.ts). Markdown and MDX live in [`adapters/markdown/`](./src/adapters/markdown/) with [`markdown.test.ts`](./tests/adapters/markdown.test.ts) and [`mdx.test.ts`](./tests/adapters/mdx.test.ts). `groupSegments` must flatten back to the same segment objects, and markers go inside `applyTranslations` ([root invariants](../../AGENTS.md#invariants) 2 and 3). A new extension also needs an Astro wrapper registered in [`registry.ts`](../astro/src/parsing/registry.ts), so run `pnpm verify astro` too. Recipe: [#add-adapter](../../skills/polystella-contributor/SKILL.md#add-adapter).
-- **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports; [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
-- **Catalog messages and ICU:** syntax and formatting in [`catalog/message.ts`](./src/catalog/message.ts), plural categories in [`catalog/locale-tags.ts`](./src/catalog/locale-tags.ts), AI fill and validation in [`catalog/translate.ts`](./src/catalog/translate.ts). Catalog fill keeps its own retry with corrections and calls `translateBatch` with `maxRetries: 0`. Test in [`catalog-message.test.ts`](./tests/catalog-message.test.ts), [`catalog-icu-syntax.test.ts`](./tests/catalog-icu-syntax.test.ts) and [`catalog-translate.test.ts`](./tests/catalog-translate.test.ts). See [#ui-strings](../../ARCHITECTURE.md#ui-strings) and [#catalog-messages](../../ARCHITECTURE.md#catalog-messages).
+- **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports; [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses; a reply stopped at the output token limit throws `OutputExhaustedError` from the provider's stop field, never from error text. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
+- **Catalog messages and ICU:** syntax and formatting in [`catalog/message.ts`](./src/catalog/message.ts), plural categories in [`catalog/locale-tags.ts`](./src/catalog/locale-tags.ts), AI fill and validation in [`catalog/translate.ts`](./src/catalog/translate.ts). Catalog fill keeps its own retry with corrections and calls `translateBatch` with `maxRetries: 0`; its corrective retries and output-exhaustion splits share one budget. Test in [`catalog-message.test.ts`](./tests/catalog-message.test.ts), [`catalog-icu-syntax.test.ts`](./tests/catalog-icu-syntax.test.ts) and [`catalog-translate.test.ts`](./tests/catalog-translate.test.ts). See [#ui-strings](../../ARCHITECTURE.md#ui-strings) and [#catalog-messages](../../ARCHITECTURE.md#catalog-messages).
 - **Shared catalog command:** model it on [`check-ui.ts`](./src/cli/check-ui.ts) and register it once in `CATALOG_COMMANDS` in [`run-command.ts`](./src/cli/run-command.ts); both host CLIs read names, help and dispatch from there. Test in [`run-command.test.ts`](./tests/cli/run-command.test.ts) and [`run-command-lazy.test.ts`](./tests/cli/run-command-lazy.test.ts), and add the verb to the packed-host parity list in [`check-cli-hosts.mjs`](../../scripts/check-cli-hosts.mjs). Recipe: [#add-cli-subcommand](../../skills/polystella-contributor/SKILL.md#add-cli-subcommand).
 - **Catalog config (`polystella.config.mjs`):** parse and validate in [`cli/config.ts`](./src/cli/config.ts); test in [`config.test.ts`](./tests/cli/config.test.ts). Astro reuses this loader, so also run `pnpm verify astro`.
 
@@ -790,7 +790,7 @@ adding new code that touches one.
 5. **Bridge timing.** `setRuntimeBridge` is called inside `astro:config:setup`; custom-loader siblings read it at content-sync time, which happens between `config:setup` and `build:start`. Translation MUST run in `config:setup` so staged files exist before regular sibling loaders execute. See [#hook-timing](#hook-timing).
 6. **URL-rewrite idempotence.** Both layers (`adapter.rewriteUrls` + `rewriteInternalLinks`) must be safe to apply twice. Overrides re-rewrite without doubling prefixes. See [#url-rewriting](#url-rewriting).
 7. **Path separator convention.** R2 keys use forward slashes (POSIX); local filesystem paths use `path.sep`. Sources are walked relative to project root, then joined per target.
-8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff. See [#translator-contract](#translator-contract).
+8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. See [#translator-contract](#translator-contract).
 9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`.
 
 ---
@@ -1149,6 +1149,14 @@ Permanent vs retriable (**Invariant 8**):
 
 - `PermanentProviderError` short-circuits `translateBatch`'s retry
   loop. Wraps HTTP 400, 401, 403, 404, 422.
+- `OutputExhaustedError` means the model stopped at its output token
+  limit, so the reply is incomplete. Translators throw it from the
+  provider's own stop field (Workers AI `finish_reason: "length"`,
+  Anthropic `stop_reason: "max_tokens"`), never from error text, and
+  report usage through `onResponse` first. Resending the same request
+  can't help, so `translateBatch` splits it instead
+  ([#translation-batching](#translation-batching)). It stops at once,
+  with `segmentId` set, when one segment runs out on its own.
 - Everything else (5xx, network, parse failures, model hallucinations)
   retries via `p-retry` with exponential backoff. Production callers
   pass `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
@@ -1210,6 +1218,19 @@ without it.
 budget; a transient failure on batch 3 of 5 retries only batch 3.
 A `PermanentProviderError` on any batch short-circuits the entire
 `translateSegments` call.
+
+**Output exhaustion splitting.** When a reply stops at the output
+token limit (`OutputExhaustedError`), `translateBatch` drops the
+cut-off reply and sends each half of the batch instead, in order,
+halving again as needed. A batch may make `maxRetries + 1` provider
+calls in total: its first call, retries and these smaller requests all
+draw on that one budget, which never resets for a half. A split
+happens only while the budget has a call left for each half; a spent
+budget stops with the exhaustion error, and one segment that runs out
+on its own stops with an error naming it. Splitting happens after
+grouping and packing and keeps segment order, so **Invariant 2** is
+untouched. Catalog fill counts its corrective retries and its splits
+on the same per-batch budget.
 
 **Sequential within a file.** Batches within a single file run
 sequentially. Parallelism already exists at the (file, locale) pair
@@ -2370,12 +2391,13 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses.
+4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch.
 
 5. Add transport tests under `packages/core/tests/providers/` and retain Astro facade parity coverage in `packages/astro/tests/translation/provider.test.ts`:
    - Happy path (mock fetch returns expected shape).
    - Each permanent status → `PermanentProviderError`.
    - 5xx → plain `Error` (retriable).
+   - Reply stopped at the output token limit → `OutputExhaustedError`; an error that only mentions it → not.
    - Network error → plain `Error`.
    - Unexpected response shape → clear error message with raw response preview.
    - `signal` propagation to `fetch`.

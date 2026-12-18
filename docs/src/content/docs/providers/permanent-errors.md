@@ -88,7 +88,29 @@ const translator: Translator = {
 ```
 
 The retry loop sees `PermanentProviderError` and stops. Anything
-else gets retried.
+else gets retried, except output exhaustion.
+
+## Output exhaustion
+
+`OutputExhaustedError` means the model stopped at its output token
+limit, so the reply is incomplete. It is neither permanent nor
+retried as is: PolyStella sends smaller requests instead (see
+[Batching](/providers/batching/#when-the-model-runs-out-of-output-tokens)).
+The built-in providers throw it from the provider's own stop field
+(Workers AI `finish_reason: "length"`, Anthropic
+`stop_reason: "max_tokens"`), never from error text. A custom
+provider should do the same, and report usage through `onResponse`
+first:
+
+```ts
+import { OutputExhaustedError, isOutputExhaustedError } from "@cloudflare/polystella-core";
+
+// Inside `translate(...)`, after reporting usage through `onResponse`:
+if (data.stop_reason === "max_tokens") throw new OutputExhaustedError({ modelId: "example-model", maxTokens: 4096 });
+
+// Callers recognise it by type, not by message. `segmentId` names a segment that ran out on its own.
+if (isOutputExhaustedError(error)) console.warn(error.modelId, error.segmentId);
+```
 
 Before the package split this class was a low-level named export from
 `@cloudflare/polystella`. Import it from core now; no compatibility shim

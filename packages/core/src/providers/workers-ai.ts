@@ -279,7 +279,10 @@ function normalizeWorkersAIBindingResponse(data: unknown, modelId: string, maxTo
   );
 }
 
-/** Reasoning models often spend the whole budget before answering; other models drop the last segments. */
+/**
+ * Reads the stop signal of each reply shape Core parses: a chat completion's `choices[0].finish_reason: "length"`.
+ * Reasoning models often spend the whole budget before answering; other models drop the last segments.
+ */
 function throwIfOutOfTokens(choiceLists: unknown[], modelId: string, maxTokens: number): void {
   for (const choices of choiceLists) {
     if (Array.isArray(choices) && property(choices[0], "finish_reason") === "length") throw outOfTokensError(modelId, maxTokens);

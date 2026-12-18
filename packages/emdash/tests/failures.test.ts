@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { OutputExhaustedError } from "@cloudflare/polystella-core";
 import { ProviderTimeoutError } from "@cloudflare/polystella-core/providers/workers-ai";
 
 import type { PolystellaEmdashOptions } from "../src/server/options.js";
@@ -18,6 +19,12 @@ describe("publicTranslationFailure", () => {
     expect(publicTranslationFailure(Object.assign(new Error("5007: private detail"), { name: "AiError" }))).toBe(
       "PolyStella translation failed",
     );
+  });
+
+  it("shows output exhaustion by its error type, not its text", () => {
+    const exhausted = new OutputExhaustedError({ modelId: "m", maxTokens: 256, segmentId: "title" });
+    expect(publicTranslationFailure(exhausted)).toBe(exhausted.message);
+    expect(publicTranslationFailure(new Error(exhausted.message))).toBe("PolyStella translation failed");
   });
 
   it("logs the provider's reply info with the raw error", () => {
