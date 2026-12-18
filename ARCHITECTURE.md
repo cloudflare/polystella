@@ -481,11 +481,11 @@ interface Segment {
 }
 ```
 
-**ID grammar.** Segment IDs are unique within a single file and
-round-trip verbatim through the translator. Markdown uses
-`body:n` / `fm:key` / `fm:key[i]`; structured-data adapters use
-dotted key paths. The grammar only needs to be self-consistent within
-an adapter.
+**ID grammar.** Segment IDs are unique within one translation input
+(for a file adapter, one file) and round-trip verbatim through the
+translator. Markdown uses `body:n` / `fm:key` / `fm:key[i]`;
+structured-data adapters use dotted key paths. The grammar only needs
+to be self-consistent within an adapter.
 
 **Cache-key composition.** Today every adapter feeds the same hash:
 `body + selectedSnapshot + glossaryHash + modelId`. For structured-data
@@ -611,9 +611,12 @@ callers with no outer pool: EmDash content translation sends 3
 batches of one entry at once. The first failure aborts the batches
 still in flight.
 
-**Applicable glossary (per batch).** `buildBatchPrompt` (in `translate-batch.ts`)
-sends only the `doNotTranslate` terms and `preferredTranslations` whose
-source term appears in the batch's segments or document context:
+**Applicable glossary (per batch).** Core currently selects the
+[applicable glossary](./UBIQUITOUS_LANGUAGE.md#applicable-glossary)
+once per batch, so one selection covers every group in that batch.
+`buildBatchPrompt` (in `translate-batch.ts`) sends only the
+`doNotTranslate` terms and `preferredTranslations` whose source term
+appears in the batch's segments or document context:
 case-insensitive (exact case for entries with `matchCase: true`),
 whitespace-collapsed, starting and ending at a word
 boundary (a term edge that isn't a letter or digit, like `.NET`, is its
