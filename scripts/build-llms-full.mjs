@@ -4,7 +4,7 @@
  *
  * `llms-full.txt` is a single-file concatenation of AGENTS.md,
  * PACKAGE_ARCHITECTURE.md, the package contributor guides,
- * ARCHITECTURE.md, and the SKILL.md files.
+ * UBIQUITOUS_LANGUAGE.md, ARCHITECTURE.md, and the SKILL.md files.
  * External retrieval-based agents (per https://llmstxt.org/) can fetch
  * this one file to load the full agent context without crawling the repo.
  *
@@ -36,6 +36,7 @@ export const SOURCES = [
   "AGENTS.md",
   "PACKAGE_ARCHITECTURE.md",
   ...PACKAGE_GUIDES,
+  "UBIQUITOUS_LANGUAGE.md",
   "ARCHITECTURE.md",
   "skills/polystella-consumer/SKILL.md",
   "skills/polystella-contributor/SKILL.md",

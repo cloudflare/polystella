@@ -30,6 +30,7 @@ The private root coordinates those packages, the `docs/` site, and the
 The agent-facing context lives in [`AGENTS.md`](./AGENTS.md). The
 package map lives in [`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md), the
 system-level design rationale lives in [`ARCHITECTURE.md`](./ARCHITECTURE.md),
+the shared vocabulary lives in [`UBIQUITOUS_LANGUAGE.md`](./UBIQUITOUS_LANGUAGE.md),
 and the security design lives in
 [`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md). Read those
 before working on anything non-trivial; they save a lot of back-and-forth.

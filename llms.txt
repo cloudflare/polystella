@@ -19,7 +19,8 @@ The package is dual-audience:
 - [packages/astro/AGENTS.md](packages/astro/AGENTS.md): Astro package contributor guide — options, source preparation, cache and staging, collections, routing, CLI, and focused checks.
 - [packages/emdash/AGENTS.md](packages/emdash/AGENTS.md): EmDash package contributor guide — feature routes, server-owned policy, agent safety, catalog overrides, admin UI, and focused checks.
 - [packages/constellation/AGENTS.md](packages/constellation/AGENTS.md): Constellation contributor guide — portable model/server versus Node/UI, release bundles, migrations, templates, and focused checks.
-- [ARCHITECTURE.md](ARCHITECTURE.md): system design, hard invariants, domain glossary, per-subsystem reference. Stable slug anchors; safe to cross-reference.
+- [UBIQUITOUS_LANGUAGE.md](UBIQUITOUS_LANGUAGE.md): shared product and domain vocabulary (project, content item, segment, glossary, preferred translation, releases, access). Names planned concepts too; not a list of features available today.
+- [ARCHITECTURE.md](ARCHITECTURE.md): system design, hard invariants, implementation terms, per-subsystem reference. Stable slug anchors; safe to cross-reference.
 - [.oss-scanner/threat_model.md](.oss-scanner/threat_model.md): security design, trust boundaries, policy ownership, assumptions, and linked tests (report vulnerabilities via [SECURITY.md](SECURITY.md)).
 - [skills/polystella-consumer/SKILL.md](skills/polystella-consumer/SKILL.md): for agents integrating PolyStella into a downstream Astro project — install, four-file setup, common pitfalls, debug flow.
 - [skills/polystella-contributor/SKILL.md](skills/polystella-contributor/SKILL.md): step-by-step recipes for contributor tasks — add an adapter, add a CLI subcommand, add a translation provider, change the cache contract, debug a regression.
@@ -43,4 +44,4 @@ The package is dual-audience:
 
 ## Optional
 
-- [llms-full.txt](llms-full.txt): full concatenation of AGENTS.md, PACKAGE_ARCHITECTURE.md, the four package contributor guides (`packages/*/AGENTS.md`), ARCHITECTURE.md, and the skill files for retrieval-time loading by external agents.
+- [llms-full.txt](llms-full.txt): full concatenation of AGENTS.md, PACKAGE_ARCHITECTURE.md, the four package contributor guides (`packages/*/AGENTS.md`), UBIQUITOUS_LANGUAGE.md, ARCHITECTURE.md, and the skill files for retrieval-time loading by external agents.
