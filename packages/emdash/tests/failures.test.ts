@@ -87,4 +87,27 @@ describe("createTranslator", () => {
     ]);
     expect(inputs[2]).toMatchObject({ reasoning_effort: "high" });
   });
+
+  it("passes the streamed-reply settings to the translator", async () => {
+    const glm = "@cf/zai-org/glm-4.7-flash";
+    const inputs: unknown[] = [];
+    const env = {
+      AI: { run: async (_model: string, input: unknown) => (inputs.push(input), new ReadableStream({ cancel: () => undefined })) },
+    };
+    const log = { error: () => undefined } as unknown as Parameters<typeof createTranslator>[4];
+    const dependencies = { getEnv: async () => env, now: () => new Date() };
+    const withProvider = (provider: Record<string, unknown>) =>
+      ({
+        provider: { kind: "workers-ai-binding", binding: "AI", ...provider },
+        models: { allowed: [glm], defaults: glm },
+      }) as unknown as PolystellaEmdashOptions;
+
+    const stalled = createTranslator(withProvider({ firstTokenTimeoutMs: 5 }), env, glm, "de-DE", log, dependencies);
+    await expect(stalled.translate("system", "user")).rejects.toThrow("did not answer within 0.005 s: its streamed reply sent no token");
+    expect(inputs[0]).toMatchObject({ stream: true });
+
+    const single = createTranslator(withProvider({ stream: false }), env, glm, "de-DE", log, dependencies);
+    await expect(single.translate("system", "user")).rejects.toThrow("This request didn't ask for a stream.");
+    expect(inputs[1]).not.toHaveProperty("stream");
+  });
 });

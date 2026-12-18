@@ -195,19 +195,33 @@ describe("replies cut off at the output token limit", () => {
   });
 });
 
-describe("streamed server-sent events (not supported yet)", () => {
-  it("Workers AI HTTP fails to parse the event stream as JSON, before reporting anything", async () => {
+describe("streamed server-sent events", () => {
+  it("Workers AI HTTP fails to parse an event stream it didn't ask for as JSON, before reporting anything", async () => {
     const { error, reported } = await callOnce(httpTranslator(() => sseResponse(CHAT_COMPLETION_SSE_CHUNKS)));
     expect(error).toBeInstanceOf(SyntaxError);
     expect(reported).toEqual([]);
   });
 
-  it("Workers AI binding rejects a returned stream with a clear error instead of accepting the text {}", async () => {
+  it("Workers AI binding rejects a stream it didn't ask for with a clear error instead of accepting the text {}", async () => {
     const translator = bindingTranslator(() => byteStream(CHAT_COMPLETION_SSE_CHUNKS));
-    const message = `[polystella] unexpected Workers AI binding response shape (model="${MODEL}"): got a ReadableStream, not a JSON reply. Streamed replies are not supported.`;
+    const message = `[polystella] unexpected Workers AI binding response shape (model="${MODEL}"): got a ReadableStream, not a JSON reply. This request didn't ask for a stream.`;
     const { error } = await callOnce(translator);
     expect(error).toHaveProperty("message", message);
     await expect(translateBatch({ ...batchOptions, translator, maxRetries: 0 })).rejects.toThrow(message);
+  });
+
+  it("Workers AI collects a DeepSeek stream into the reply, with its finish reason and usage, over HTTP and the binding", async () => {
+    const modelId = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+    const fetchImpl = fakeFetch(() => sseResponse(CHAT_COMPLETION_SSE_CHUNKS));
+    const http = createWorkersAIHttpTranslator({ accountId: "acct", apiToken: "token", modelId, maxTokens: MAX_TOKENS, fetchImpl });
+    const run = async () => byteStream(CHAT_COMPLETION_SSE_CHUNKS);
+    const binding = createWorkersAIBindingTranslator({ modelId, maxTokens: MAX_TOKENS, run });
+    for (const translator of [http, binding]) {
+      expect(await callOnce(translator)).toEqual({
+        text: NOTICE_REPLY,
+        reported: [{ finishReason: "stop", inputTokens: 120, outputTokens: 18 }],
+      });
+    }
   });
 
   it("Anthropic fails to parse the event stream as JSON", async () => {
@@ -224,9 +238,13 @@ describe("request shapes", () => {
 
   it.each([
     ["an unknown model", MODEL, { messages, max_tokens: MAX_TOKENS }],
-    ["GLM", "@cf/zai-org/glm-5.3", { messages, max_tokens: MAX_TOKENS }],
+    ["GLM", "@cf/zai-org/glm-5.3", { stream_options: { include_usage: true }, messages, max_tokens: MAX_TOKENS, stream: true }],
     ["Llama", "@cf/meta/llama-4-scout-17b-16e-instruct", { messages, max_tokens: MAX_TOKENS }],
-    ["DeepSeek", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", { reasoning_effort: "none", messages, max_completion_tokens: MAX_TOKENS }],
+    [
+      "DeepSeek",
+      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      { stream_options: { include_usage: true }, reasoning_effort: "none", messages, max_completion_tokens: MAX_TOKENS, stream: true },
+    ],
     ["GPT OSS", "@cf/openai/gpt-oss-120b", { messages, max_tokens: MAX_TOKENS }],
   ])("Workers AI sends %s the request its schema documents, over HTTP and the binding", async (_family, modelId, expected) => {
     const run = vi.fn(async (_model: string, _input: WorkersAIInput) => CHAT_COMPLETION);

@@ -193,6 +193,41 @@ describe("Workers AI providers in workerd", () => {
     });
   });
 
+  it("collects a streamed DeepSeek reply split byte by byte, over the binding and HTTP", async () => {
+    const modelId = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+    const sse = [
+      'data: {"choices":[{"index":0,"delta":{"content":"@@a@@\\nOl"}}]}\r\n\r\n',
+      ": keep-alive\n\n",
+      'data: {"choices":[{"index":0,"delta":{"content":"á"},"finish_reason":"stop"}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}\n\n',
+      "data: [DONE]\n\n",
+    ].join("");
+    const bytes = new TextEncoder().encode(sse);
+    const stream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+          controller.close();
+        },
+      });
+    const reported: unknown[] = [];
+    const run = vi.fn(async () => stream());
+    const binding = createWorkersAIBindingTranslator({ modelId, maxTokens: 64, run });
+    await expect(binding.translate("system", "user", undefined, (info) => reported.push(info))).resolves.toBe("@@a@@\nOlá");
+    expect(run).toHaveBeenCalledWith(modelId, expect.objectContaining({ stream: true, max_completion_tokens: 64 }));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(stream(), { headers: { "Content-Type": "text/event-stream" } })),
+    );
+    const http = createWorkersAIHttpTranslator({ accountId: "account", apiToken: "token", modelId, maxTokens: 64 });
+    await expect(http.translate("system", "user", undefined, (info) => reported.push(info))).resolves.toBe("@@a@@\nOlá");
+    expect(reported).toEqual([
+      { finishReason: "stop", inputTokens: 4, outputTokens: 2 },
+      { finishReason: "stop", inputTokens: 4, outputTokens: 2 },
+    ]);
+  });
+
   it("uses a fake global fetch for the HTTP transport", async () => {
     const fetchMock = vi.fn(async (..._args: Parameters<typeof fetch>) => Response.json({ success: true, result: { response: "Ola" } }));
     vi.stubGlobal("fetch", fetchMock);
