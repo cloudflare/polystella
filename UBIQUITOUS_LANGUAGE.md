@@ -1,0 +1,98 @@
+# PolyStella ubiquitous language
+
+The shared vocabulary for PolyStella contributors, designers and users. Use these terms consistently in conversations, documentation, interfaces and code.
+
+> **Concepts, not a feature list.** This guide names concepts, including planned ones. It is not a list of features available today. For what ships, see the [README](./README.md).
+
+When a concept ships or changes, update its entry here in the same change. Implementation-only terms, such as _marker_, _stage_ and _shim_, live in [`ARCHITECTURE.md`](./ARCHITECTURE.md#glossary).
+
+## Three examples: an article, a button and a museum exhibit
+
+Read down a column to follow one example from project to European Portuguese (`pt-PT`) translation. Read across a row to see what the same term means in different settings.
+
+| Term                  | Markdown article          | App button                     | Museum exhibit                             |
+| --------------------- | ------------------------- | ------------------------------ | ------------------------------------------ |
+| Project               | Bookshop                  | Bookshop                       | City museum                                |
+| Content source        | Help center               | Mobile app labels              | Exhibition guide                           |
+| Content item          | Article: “Return a book”  | Message: `basket.checkout`     | Exhibit record: “The first cameras”        |
+| Segment               | Heading: “Start a return” | Button label: “Go to checkout” | Caption: “Camera with a wooden case”       |
+| Translation (`pt-PT`) | “Iniciar uma devolução”   | “Finalizar a compra”           | “Máquina fotográfica com corpo de madeira” |
+
+**Track the item. Translate its segments.** The bookshop has two content sources in one project. Its article contains many segments, but the button message has just one. The museum tracks an exhibit as one item even though its title, caption and description can be translated separately.
+
+## Content and identity
+
+- **Project** — the boundary for related content, translation settings and access. One installation can serve several projects.
+- **Content source** — a named collection within a project, such as the help center or the mobile app’s interface. It can have its own rules. A source is not necessarily a repository, file format or integration.
+- **Content item** (short form: **item**) — something a project identifies and tracks across changes. Use a specific name like _article_, _product entry_ or _message_ when the type is known.
+- **Revision** — one version of an item. Editing a returns policy creates a new revision, not a new article.
+- <a id="segment"></a>**Segment** — a piece of source text translated independently. One item has one or more segments when it contains translatable text. A segment ID identifies a piece within a translation input. It is not automatically a permanent identity across revisions.
+- **Source locale** and **target locale** — the language and regional conventions we translate from and into. For example, translate from `en-GB` into `pt-PT`. Use _content source_ for a collection and _source locale_ for a language.
+
+### Is a file an item?
+
+Sometimes. The deciding factor is what the team tracks independently.
+
+- **One file, one item:** The bookshop updates the entire returns article together. Rewriting a heading creates a new revision of that article, not a new item.
+- **One file, many items:** A JSON file carries 500 individually tracked messages. Changing `basket.checkout` revises that message, not the other 499.
+- **One item, no file:** A curator edits an exhibit in a content management system. Its record ID identifies the item even if it is never exported as a file.
+- **One request, no managed item:** A visitor asks for a translation of “Where is the exit?” The sentence is a segment. Translating it once does not add it to the exhibition guide.
+
+**Naming convention:** Use _segment_ for text being translated. Use _memory entry_ for a stored source-and-translation pair. Avoid _translation unit_ in general product copy because it can mean either. When discussing an external file format, use that format’s own vocabulary.
+
+### Catalog or JSON document?
+
+A **translation catalog** maps message keys to text. A **JSON document** can also contain application data. Both can be nested. In a bookshop catalog, `returns.title` might be the label “Returns” → “Devoluções”. In a page record, `title` can be translated while `slug` stays `returns` so the URL still works. The intended use, not the `.json` extension, determines which rules apply.
+
+## What guides a translation?
+
+- **Context** — information that explains meaning. “Print a receipt” and “print edition” use _print_ differently. Context helps the translator and does not belong in the displayed label.
+- **Context scope** — how much text an explanation applies to. **Document context** describes the whole guide, **group context** describes a section such as “Returns”, and **segment context** explains one piece of text, such as a button label.
+- **Property path** — the sequence of keys leading to a value in structured data. For example, `basket.checkout.label` means the `label` inside `checkout` inside `basket`. A **heading path** lists the headings containing a segment, from broadest to most specific: `["Help center", "Orders", "Returns"]`.
+- **Glossary** — the preferred translation list, do-not-translate list and style rules that guide translation.
+- **Preferred translation** — one or more approved ways to translate a source expression, such as “Enabled” → “ativo” or “ativado”. A **preferred translation list** collects these mappings.
+- **Ignore case** — allow differences in capitalization. Off by default in the proposed design. When enabled, “User settings” can become “Definições do utilizador” without forcing a capital letter in the middle of the sentence.
+- **Inflection** — a different grammatical form of the same word. For example, “ativa” and “ativos” are forms of “ativo”, and “vá” is a form of “ir” even though they share no letters. “Ativado” and “ligado” are different word choices, even when they describe the same setting. “Atividade” shares a stem with “ativo” but is a different word.
+- **Recognized form** — a form that matches a configured `words` group or `suffixes` rule for an approved word. A rule match is an approximation, not proof of correct grammar. If no rule matches, PolyStella cannot tell from that alone whether the wording is an unfamiliar inflection or a different word.
+- **Warn only** — what happens when output can't be verified: keep it and show a warning instead of rejecting and retrying. Default: on when inflections are on, off otherwise; setting it explicitly wins. Example: with “Enabled” → “ativo” and inflections on, “ligado” is kept with a warning; with inflections off, it is rejected.
+- **Unverified preferred translation** — no approved wording or recognized form was found. Recognition and enforcement are separate: strict enforcement rejects a mismatch, while advisory enforcement keeps the result with a warning. Neither makes an alternative word an inflection.
+- **Inflection rule** — helps identify a variation in the source text. A **suffix rule** replaces a word ending. A **whole-word rule** such as “child → children” matches the named word only. With inflections enabled and that English rule, “Children” activates the preferred translation for “Child” and can become “Crianças”.
+- **Do-not-translate term (DNT)** — a name or expression to preserve, such as the bookshop’s brand name.
+- **Style rule** — an instruction about how to write, such as “Address readers informally.”
+- **Effective glossary** — the rules that apply after shared, project, content-source and locale-specific choices have been combined.
+- **Applicable glossary** — the subset of the effective glossary selected for one message or group, including any unconditional guidance. A checkout label might need the rule for “basket” but not the rule for “author”.
+- <a id="group"></a><a id="batch"></a>**Group** — related segments kept together for context, such as a heading and the paragraphs below it. **Batch** — what fits in one model request. One group can span several batches; one batch can contain several groups. Group boundaries, not batch boundaries, determine section reuse.
+- **Translation cache** — temporary copies of validated results that avoid repeating identical work. If the bookshop sends the same checkout label with the same key, context and rules, the cache can return the earlier translation. Clearing it must not erase editorial decisions.
+- **Translation memory** — a collection of past translations eligible for reuse. A **memory entry** records source text, a translation and the context needed to judge whether reuse is appropriate. A glossary gives instructions; memory gives examples.
+
+## Translating, managing and publishing
+
+- **Translation request** — asks for work to be done. A **one-off request** does not register an item for ongoing management.
+- **Retry** — ask the same model to try again. **Fallback** — ask a different approved model to translate what is still unresolved. A **fallback chain** lists the models in the order to try.
+- **Job** — work that can continue after the request returns. A job may need temporary storage without creating managed content.
+- **Managed content** — items explicitly registered for ongoing tracking, revision and review. The project may supply whole documents or just the segments it wants managed.
+- **Draft** — a proposed change that is not yet published. Say _glossary draft_ or _translation draft_ when the distinction matters.
+- **Approval** — acceptance by an authorized reviewer. Approval and publication are separate decisions.
+- **Glossary release** — a published version of translation rules. A **glossary bundle** delivers those rules to a consumer.
+- **Translation release** — a published version of translated content. An app can download it without starting a translation job.
+
+## Storage and ownership
+
+**Future design, outside v1.** Translating content does not enroll it in ongoing management. The proposed approach is opt-in; storage defaults and retention limits are still open. These are separate decisions:
+
+1. **Authority:** Which system has the final say when edits disagree?
+2. **Representation:** Does Constellation keep a complete original or only selected segments and identifiers?
+3. **Retention:** How long are temporary uploads, past revisions, releases and memory entries kept?
+
+For example, the bookshop can keep the original article in its repository and send only segments for translation. To rebuild the exact article, the project needs the matching source revision or enough saved structure to reconstruct it. Text alone cannot restore layout, links or code. Segments may still contain most of the original text.
+
+## Access
+
+- **User** — a person who signs in to work on a project.
+- **Service account** — a named identity for an automated consumer, such as the bookshop’s build process. It can have different permissions in different projects.
+- **Credential** — proof of identity, such as an API key. Replacing a credential does not replace the service account.
+- **Permission** — an action an identity may take within a scope. Permission to request a translation does not imply permission to download a glossary or publish a release.
+
+## Contributor references
+
+The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. The proposed project and content-source model extends the current site-based glossary model in [Constellation](./packages/constellation/README.md).
