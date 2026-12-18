@@ -76,7 +76,7 @@ for low-level imports that moved out of the Astro package.
 
      extractSegments(parsed, source, opts): Segment[] {
        // Emit { id, text } per translatable unit.
-       // IDs must be unique within a single file.
+       // IDs must be unique within one translation input (here, the file).
        // Empty text → no segment (translating "" is meaningless).
      },
 
