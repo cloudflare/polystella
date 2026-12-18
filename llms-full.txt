@@ -1298,7 +1298,8 @@ token budget alone.
 `packages/core/src/batch.ts`) is a pure function over `Segment[][]`.
 Greedy-fills batches under a soft input-token budget
 (`provider.batchInputTokenBudget`, default `4000`) using
-`Math.ceil((id + text + 8) / 4)` per segment — the `+8` covers the
+`Math.ceil((id + text + 8) / 4)` per segment, plus `id + context + 8`
+characters when it has a segment context hint — the `+8` covers the
 marker line overhead, the `/4` is a pessimistic char→token heuristic
 (under-packs for CJK, which is the safer side of the trade-off).
 When a single group exceeds the budget alone, the function falls back
@@ -1314,6 +1315,22 @@ terminology only; do not translate this block):` preamble. The "do
 not translate this block" clause is load-bearing — small instruct
 models occasionally echo context segments back as translation markers
 without it.
+
+**Segment context.** A `Segment` can carry `context`, a short hint on
+what its text means (two "Save" buttons: one saves a draft, one stores
+a payment card). `buildPrompt` sends the trimmed hints of the request's
+segments as one JSON object keyed by segment id, under a `SEGMENT
+CONTEXT` heading after the document context; JSON escaping keeps a hint
+from posing as a marker line. A request with no hints gets no block, so
+its prompt is unchanged. Hints ride on the segment object, so they
+follow it through masking, packing, prompt-ceiling splits and resends,
+and they count toward `estimateInputTokens` and the prompt ceiling. They
+are never translated or returned, and glossary selection ignores them,
+so a hint alone can't pull in a preferred translation or do-not-translate
+term. Catalog callers pass `messageContext`, hints keyed by catalog key,
+which `translateCatalogEntries` attaches before assigning its `catalog:N`
+ids; keys with no message in the call are ignored. Like
+`documentContext`, hints are not in the cache key.
 
 **Per-batch retry isolation.** Each batch has its own `p-retry`
 budget; a transient failure on batch 3 of 5 retries only batch 3.

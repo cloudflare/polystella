@@ -150,15 +150,19 @@ describe("catalog messages", () => {
     expect(call?.systemPrompt).toContain("- [placeholders] Preserve every `{{token}}` placeholder verbatim");
   });
 
-  it("has no per-message context: a hint on a catalog entry changes nothing in the prompt", async () => {
+  it("takes per-message hints by catalog key and sends each under the id that hides its key", async () => {
+    // Hints ride in the options, keyed like the catalog, not on the entries.
     expectTypeOf<keyof CatalogTranslationEntry>().toEqualTypeOf<"key" | "source">();
-    const plain: CatalogTranslationEntry[] = Object.entries(duplicateLabels).map(([key, source]) => ({ key, source }));
-    const hinted: CatalogTranslationEntry[] = plain.map((entry) => ({ ...entry, context: DUPLICATE_LABEL_HINTS[entry.key] }));
-    const withHints = scriptedTranslator([duplicateLabelReply]);
-    const withoutHints = scriptedTranslator([duplicateLabelReply]);
-    await translateCatalogEntries({ ...base, translator: withHints, entries: hinted });
-    await translateCatalogEntries({ ...base, translator: withoutHints, entries: plain });
-    expect(withHints.calls).toEqual(withoutHints.calls);
+    const entries: CatalogTranslationEntry[] = Object.entries(duplicateLabels).map(([key, source]) => ({ key, source }));
+    const translator = scriptedTranslator([duplicateLabelReply]);
+    const result = await translateCatalogEntries({ ...base, translator, entries, messageContext: DUPLICATE_LABEL_HINTS });
+
+    expect(result.translations).toEqual(new Map(Object.entries(DUPLICATE_LABEL_TRANSLATIONS)));
+    const [call] = translator.calls;
+    expect(call?.systemPrompt).toContain(
+      '{\n  "catalog:0": "Button that opens a sample chapter.",\n  "catalog:1": "Status: the shop is open right now."\n}',
+    );
+    expect(`${call?.systemPrompt}${call?.userPrompt}`).not.toMatch(/book\.actions|shop\.status/);
   });
 
   it("flattens a text-and-_context object into two messages and translates the hint too", async () => {
