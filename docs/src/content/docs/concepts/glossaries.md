@@ -412,6 +412,37 @@ doNotTranslate:
   - { term: Beta, warnOnly: true } # warns
 ```
 
+:::caution[Upgrading]
+Plain entries are strict. After upgrading, a plain preferred translation
+or do-not-translate term that the translation still misses after one
+resend fails that page's translation (`polystella translate` exits with
+code 2), fails the EmDash entry's translation, or leaves the catalog key
+empty. There are two fixes per entry:
+
+- `inflections: true`: a miss only warns by default, and word forms
+  count when the target language has [inflection rules](#inflections).
+- `warnOnly: true`: a miss only warns, and the entry still matches only
+  as written.
+
+Languages that change a word's ending need this most. In German, a plain
+`edge: Rand` rejects "am Ende des Randes", because "Randes" isn't "Rand":
+
+```yaml
+preferredTranslations:
+  edge: { translation: Rand, inflections: true } # warns on a miss
+```
+
+```js
+glossary: {
+  inflectionRules: {
+    de: {
+      suffixes: [["", "es"]];
+    }
+  }
+} // "Randes" counts
+```
+:::
+
 Even with `warnOnly: false`, a miss only warns when the check can't be
 sure: the term was found only because `matchInflections` let letters
 follow it, or the entry inflects and the target language has no
