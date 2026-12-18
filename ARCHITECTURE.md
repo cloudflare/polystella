@@ -619,7 +619,8 @@ budget stops with the exhaustion error, and one segment that runs out
 on its own stops with an error naming it. Splitting happens after
 grouping and packing and keeps segment order, so **Invariant 2** is
 untouched. Catalog fill counts its corrective retries and its splits
-on the same per-batch budget.
+on the same per-batch budget, and keeps the replies of smaller
+requests that succeeded, so a retry resends only what is missing.
 
 **Sequential within a file.** Batches within a single file run
 sequentially. Parallelism already exists at the (file, locale) pair

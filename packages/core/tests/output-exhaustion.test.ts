@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { estimateInputTokens } from "../src/batch.js";
 import { translateCatalogEntries } from "../src/catalog/translate.js";
 import {
   EMPTY_GLOSSARY,
@@ -15,7 +16,13 @@ import {
 import { createAnthropicTranslator } from "../src/providers/anthropic.js";
 import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator } from "../src/providers/workers-ai.js";
 import { fakeFetch, jsonResponse, markerReply, prefixReply, promptSegments, scriptedTranslator } from "./fixtures/engine/fakes.js";
-import { CHAT_COMPLETION, CHAT_COMPLETION_CUT_OFF, workersAIEnvelope } from "./fixtures/engine/provider-responses.js";
+import {
+  ANTHROPIC_CUT_OFF,
+  ANTHROPIC_MESSAGE,
+  CHAT_COMPLETION,
+  CHAT_COMPLETION_CUT_OFF,
+  workersAIEnvelope,
+} from "./fixtures/engine/provider-responses.js";
 
 const MODEL = "test/model";
 const MAX_TOKENS = 512;
@@ -303,5 +310,195 @@ describe("catalog fill", () => {
     expect(error).toBeInstanceOf(OutputExhaustedError);
     expect(error).toMatchObject({ segmentId: "bell.label" });
     expect(error).toHaveProperty("message", expect.stringContaining('on segment "bell.label" alone'));
+  });
+});
+
+describe("provider HTTP transports through translateBatch", () => {
+  const lastUserContent = (init: RequestInit | undefined) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
+    return messages.filter(({ role }) => role === "user").at(-1)?.content ?? "";
+  };
+  const sentIds = (init: RequestInit | undefined) => ids(promptSegments(lastUserContent(init)));
+  const translatedText = (init: RequestInit | undefined) =>
+    markerReply(promptSegments(lastUserContent(init)).map(({ id, text }) => [id, `PT:${text}`]));
+
+  it("splits an Anthropic max_tokens reply into smaller requests and still reports usage for the cut-off attempt", async () => {
+    const fetchImpl = fakeFetch(({ init }) =>
+      sentIds(init).length > 2
+        ? jsonResponse(ANTHROPIC_CUT_OFF)
+        : jsonResponse({ ...ANTHROPIC_MESSAGE, content: [{ type: "text", text: translatedText(init) }] }),
+    );
+    const translator = createAnthropicTranslator({ apiKey: "key", modelId: MODEL, maxTokens: MAX_TOKENS, fetchImpl });
+    const attempts: TranslateBatchAttemptEvent[] = [];
+    const translations = await translateBatch({
+      ...base,
+      translator,
+      segments,
+      maxRetries: 2,
+      onBatchAttempt: (event) => attempts.push(event),
+    });
+
+    expect(fetchImpl.requests.map(({ init }) => sentIds(init))).toEqual([
+      ["a", "b", "c", "d"],
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+    expect([...translations]).toEqual(segments.map(({ id, text }) => [id, `PT:${text}`]));
+    expect(attempts[0]).toMatchObject({ attempt: 1, providerResponse: { finishReason: "max_tokens", outputTokens: 8 } });
+    expect(attempts[0]?.error).toBeInstanceOf(OutputExhaustedError);
+    expect(attempts.slice(1).every(({ error }) => error === undefined)).toBe(true);
+  });
+
+  it("splits a Workers AI HTTP finish_reason length reply the same way", async () => {
+    const fetchImpl = fakeFetch(({ init }) => {
+      if (sentIds(init).length > 2) return jsonResponse(workersAIEnvelope(CHAT_COMPLETION_CUT_OFF));
+      const choices = [{ index: 0, message: { role: "assistant", content: translatedText(init) }, finish_reason: "stop" }];
+      return jsonResponse(workersAIEnvelope({ ...CHAT_COMPLETION, choices }));
+    });
+    const translator = createWorkersAIHttpTranslator({
+      accountId: "acct",
+      apiToken: "token",
+      modelId: MODEL,
+      maxTokens: MAX_TOKENS,
+      fetchImpl,
+    });
+    const translations = await translateBatch({ ...base, translator, segments, maxRetries: 2 });
+
+    expect(fetchImpl.requests.map(({ init }) => sentIds(init))).toEqual([
+      ["a", "b", "c", "d"],
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+    expect([...translations.keys()]).toEqual(ids(segments));
+  });
+});
+
+describe("edge cases", () => {
+  it("attaches the provider response to the final exhaustion error without making it enumerable", async () => {
+    const info = { finishReason: "max_tokens", outputTokens: 9 };
+    const translator = scriptedTranslator([exhausted()], { info });
+    const error: unknown = await translateBatch({ ...base, translator, segments, maxRetries: 0 }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(OutputExhaustedError);
+    expect(error).toHaveProperty("providerResponse", info);
+    expect(Object.keys(error as object)).not.toContain("providerResponse");
+  });
+
+  it.each([3, 5])("splits %i segments with the larger half first, in order", async (count) => {
+    const list = Array.from({ length: count }, (_, index) => ({ id: `s${index}`, text: `Lamp number ${index} is lit.` }));
+    const middle = Math.ceil(count / 2);
+    const { translator, requests } = bindingThatFits(middle);
+    const translations = await translateBatch({ ...base, translator, segments: list, maxRetries: 2 });
+
+    expect(requests).toEqual([ids(list), ids(list.slice(0, middle)), ids(list.slice(middle))]);
+    expect([...translations.keys()]).toEqual(ids(list));
+  });
+
+  it("with the default maxRetries throws the provider's error after one call, naming a segment only when alone", async () => {
+    const multi = scriptedTranslator([exhausted(), prefixReply("PT:")]);
+    const multiError: unknown = await translateBatch({ ...base, translator: multi, segments }).catch((caught: unknown) => caught);
+    expect(multi.calls).toHaveLength(1);
+    expect(multiError).toBeInstanceOf(OutputExhaustedError);
+    expect(multiError).toHaveProperty("segmentId", undefined);
+
+    const single = scriptedTranslator([exhausted(), prefixReply("PT:")]);
+    const singleError: unknown = await translateBatch({ ...base, translator: single, segments: segments.slice(0, 1) }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(single.calls).toHaveLength(1);
+    expect(singleError).toMatchObject({ segmentId: "a" });
+  });
+
+  it("keeps a segmentId the error already carries instead of wrapping it", async () => {
+    const named = new OutputExhaustedError({ modelId: MODEL, maxTokens: MAX_TOKENS, segmentId: "elsewhere" });
+    const error: unknown = await translateBatch({ ...base, translator: scriptedTranslator([named]), segments: segments.slice(0, 1) }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBe(named);
+  });
+
+  it("makes no call when already cancelled", async () => {
+    const translator = scriptedTranslator([prefixReply("PT:")]);
+    await expect(translateBatch({ ...base, translator, segments, signal: AbortSignal.abort(new Error("cancelled")) })).rejects.toThrow(
+      "cancelled",
+    );
+    expect(translator.calls).toHaveLength(0);
+  });
+
+  it("translateSegments splits one batch of several without disturbing the others", async () => {
+    const list = Array.from({ length: 6 }, (_, index) => ({ id: `s${index}`, text: `Lamp number ${index} is lit.` }));
+    const groups = [list.slice(0, 2), list.slice(2, 4), list.slice(4)];
+    const requests: string[][] = [];
+    const translator = createWorkersAIBindingTranslator({
+      modelId: MODEL,
+      maxTokens: MAX_TOKENS,
+      run: async (_model, input) => {
+        const sent = promptSegments(input.messages.find(({ role }) => role === "user")?.content ?? "");
+        requests.push(ids(sent));
+        // Only the batch holding s2 and s3 together runs out, so only it splits.
+        if (ids(sent).includes("s2") && ids(sent).includes("s3")) return CHAT_COMPLETION_CUT_OFF;
+        const content = markerReply(sent.map(({ id, text }) => [id, `PT:${text}`]));
+        return { ...CHAT_COMPLETION, choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }] };
+      },
+    });
+    const result = await translateSegments({
+      ...base,
+      translator,
+      segments: list,
+      groups,
+      inputTokenBudget: estimateInputTokens(groups[0] ?? []),
+      maxRetries: 2,
+      concurrency: 2,
+    });
+
+    expect(result.batchCount).toBe(3);
+    expect([...result.translations.keys()].toSorted()).toEqual(ids(list));
+    expect(result.translations.get("s3")).toBe("PT:Lamp number 3 is lit.");
+    expect(requests).toContainEqual(["s0", "s1"]);
+    expect(requests).toContainEqual(["s4", "s5"]);
+    expect(requests).toContainEqual(["s2"]);
+    expect(requests).toContainEqual(["s3"]);
+  });
+});
+
+describe("isOutputExhaustedError", () => {
+  it("matches on the tag, so a copy from another bundle still counts", () => {
+    expect(isOutputExhaustedError({ _tag: "OutputExhaustedError", modelId: MODEL })).toBe(true);
+    expect(isOutputExhaustedError(new Error("ran out of output tokens"))).toBe(false);
+    expect(isOutputExhaustedError(null)).toBe(false);
+    expect(isOutputExhaustedError("OutputExhaustedError")).toBe(false);
+  });
+});
+
+describe("catalog fill, transient failures", () => {
+  const entries = [
+    { key: "hours.open", source: "Opens at {{time}}" },
+    { key: "hours.close", source: "Closes at {{time}}" },
+    { key: "bell.label", source: "Bell" },
+    { key: "tower.label", source: "Tower" },
+  ];
+
+  it("retries a TypeError from a smaller request within the shared budget, resending only that request", async () => {
+    const translator = scriptedTranslator([
+      exhausted(),
+      prefixReply("PT:"),
+      new TypeError("fetch failed"),
+      prefixReply("PT:"),
+      prefixReply("PT:"),
+    ]);
+    const retries: TranslateBatchRetryEvent[] = [];
+    const result = await translateCatalogEntries({ ...base, entries, translator, maxRetries: 4, onRetry: (event) => retries.push(event) });
+
+    expect(requestIds(translator)).toEqual([
+      ["catalog:0", "catalog:1", "catalog:2", "catalog:3"],
+      ["catalog:0", "catalog:1"],
+      ["catalog:2", "catalog:3"],
+      ["catalog:2", "catalog:3"],
+    ]);
+    expect(retries.map(({ attempt, totalAttempts, error }) => [attempt, totalAttempts, error.message])).toEqual([
+      [1, 5, exhausted().message],
+      [3, 5, "fetch failed"],
+    ]);
+    expect([...result.translations.keys()].toSorted()).toEqual(entries.map(({ key }) => key).toSorted());
   });
 });

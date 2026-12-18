@@ -90,6 +90,10 @@ const translator: Translator = {
 The retry loop sees `PermanentProviderError` and stops. Anything
 else gets retried, except output exhaustion.
 
+Before the package split this class was a low-level named export from
+`@cloudflare/polystella`. Import it from core now; no compatibility shim
+is provided by the Astro package.
+
 ## Output exhaustion
 
 `OutputExhaustedError` means the model stopped at its output token
@@ -111,10 +115,6 @@ if (data.stop_reason === "max_tokens") throw new OutputExhaustedError({ modelId:
 // Callers recognise it by type, not by message. `segmentId` names a segment that ran out on its own.
 if (isOutputExhaustedError(error)) console.warn(error.modelId, error.segmentId);
 ```
-
-Before the package split this class was a low-level named export from
-`@cloudflare/polystella`. Import it from core now; no compatibility shim
-is provided by the Astro package.
 
 ## AbortSignal
 

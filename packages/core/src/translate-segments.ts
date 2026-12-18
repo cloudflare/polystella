@@ -94,7 +94,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     const middle = Math.ceil(batch.length / 2);
     return [...fitPromptCeiling(batch.slice(0, middle), instruction), ...fitPromptCeiling(batch.slice(middle), instruction)];
   };
-  /** Runs the batches, split to fit the prompt ceiling first, and returns how many requests that took. */
+  /** Runs the batches, split to fit the prompt ceiling first, and returns how many batches that took. */
   const runBatches = async (packed: Segment[][], instruction: string | undefined): Promise<number> => {
     const toRun = packed.flatMap((batch) => fitPromptCeiling(batch, instruction));
     if (concurrency <= 1) {

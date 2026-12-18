@@ -520,6 +520,8 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error) && budget.used < totalAttempts;
   // Valid translations are kept across attempts; retries resend only the failed segments, with corrections.
   const accepted = new Map<string, string>();
+  // Replies to pending segments, kept when a later smaller request fails, so the retry sends only what is missing.
+  const received = new Map<string, string>();
   let pending = opts.segments;
   let corrections: TranslationCorrection[] = [];
 
@@ -527,11 +529,11 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
     const translations = await pRetry(
       async () => {
         try {
-          const send = (segments: Segment[]) => {
+          const send = async (segments: Segment[]) => {
             budget.used += 1;
             const ids = new Set(segments.map(({ id }) => id));
             const correctionText = formatCorrections(corrections.filter(({ id }) => ids.has(id)));
-            return translateBatch({
+            const result = await translateBatch({
               translator: opts.translator,
               segments,
               glossary: opts.glossary,
@@ -545,14 +547,17 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
               ...(opts.pluralRules === undefined ? {} : { pluralRules: opts.pluralRules }),
               ...(opts.signal === undefined ? {} : { signal: opts.signal }),
             });
+            for (const [id, text] of result) received.set(id, text);
+            return result;
           };
-          const result = await splitOnOutputExhaustion(pending, budget, send, (error) =>
-            opts.onRetry?.({ attempt: budget.used, totalAttempts, error }),
-          );
+          const unsent = pending.filter(({ id }) => !received.has(id));
+          if (unsent.length > 0) {
+            await splitOnOutputExhaustion(unsent, budget, send, (error) => opts.onRetry?.({ attempt: budget.used, totalAttempts, error }));
+          }
           const issues: TokenValidationIssue[] = [];
           const failed: TranslationCorrection[] = [];
           for (const segment of pending) {
-            const raw = result.get(segment.id);
+            const raw = received.get(segment.id);
             if (raw === undefined) continue;
             const translation = removeUnusedPluralBranches(raw, opts.targetLocale, opts.messageSyntax);
             const key = opts.keysById.get(segment.id);
@@ -569,6 +574,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
             const failedIds = new Set(failed.map(({ id }) => id));
             pending = pending.filter(({ id }) => failedIds.has(id));
             corrections = failed;
+            received.clear();
             throw new TokenValidationError(
               new Map([...accepted, ...failed.map(({ id, translation }): [string, string] => [id, translation])]),
               issues,
