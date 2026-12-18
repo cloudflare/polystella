@@ -21,7 +21,8 @@ The workspace root is private. Dependencies point inward: `astro -> core`,
 ## Authoritative docs
 
 - [`PACKAGE_ARCHITECTURE.md`](./PACKAGE_ARCHITECTURE.md) — package graph, subpaths, task-to-package map, executable boundary checks.
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design, glossary, per-subsystem contracts and footguns (`.mdx` vs `.md`, Workers AI `maxTokens: 8192`, single-layer `{{token}}` retry outside `translateBatch`, `translate-ui` workers catching errors internally, UI sync writer layout, overrides, bulk pre-list, `unref()`'d heartbeat).
+- [`UBIQUITOUS_LANGUAGE.md`](./UBIQUITOUS_LANGUAGE.md) — shared product and domain vocabulary; use its terms in code, docs and messages. It names planned concepts too, so it is not a feature list.
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design, implementation terms, per-subsystem contracts and footguns (`.mdx` vs `.md`, Workers AI `maxTokens: 8192`, single-layer `{{token}}` retry outside `translateBatch`, `translate-ui` workers catching errors internally, UI sync writer layout, overrides, bulk pre-list, `unref()`'d heartbeat).
 - [`.oss-scanner/threat_model.md`](./.oss-scanner/threat_model.md) — security design, policy ownership, assumptions, linked tests; report vulnerabilities via [`SECURITY.md`](./SECURITY.md).
 - [`skills/polystella-contributor/SKILL.md`](./skills/polystella-contributor/SKILL.md) — step-by-step recipes (add adapter, CLI verb, provider, change cache contract, debug translation, UI strings, runtime API, testing).
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md) — setup, commands, PR/changeset workflow, docs/schema checks. Retrieval index: [`llms.txt`](./llms.txt).

@@ -1,6 +1,6 @@
 # PolyStella Architecture
 
-System-level design, hard invariants, domain glossary, and per-subsystem
+System-level design, hard invariants, implementation terms, and per-subsystem
 reference. In-code comments stay tight ("why" only); this file is the
 canonical home for the longer-form context.
 
@@ -24,7 +24,7 @@ section never invalidates an existing link.
 
 - [Overview](#overview)
 - [Package boundaries](#package-boundaries)
-- [Glossary](#glossary)
+- [Implementation terms](#glossary)
 - [Invariants](#invariants)
 - [Pipeline](#pipeline)
 - [Hook timing](#hook-timing)
@@ -141,26 +141,28 @@ the old low-level imports.
 
 ---
 
-## Glossary
+## Implementation terms
 
 <a id="glossary"></a>
 
-| Term                      | Meaning                                                                                                                                                                                                                                    |
-| :------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Adapter**               | A reusable `FileAdapter` implementation owning one file format (markdown, TOML, JSON, YAML). Astro wraps it with host policy as `FileTypeAdapter`. See [adapter contract](#adapter-contract).                                              |
-| **Segment**               | The atomic translatable unit emitted by `adapter.extractSegments`. Has a stable per-file ID (`body:N`, `fm:key`, `fm:key[i]`, or a dotted key path).                                                                                       |
-| **Group**                 | An ordered list of segments inside one section (e.g. all paragraphs under one heading). Produced by `adapter.groupSegments`; the batcher packs groups into batches under a token budget.                                                   |
-| **Batch**                 | One prompt round-trip's worth of segments. Produced by `packGroupsIntoBatches`. Each batch carries its own document-context block.                                                                                                         |
-| **Marker**                | The AI-translation flag (e.g. `aiTranslated: true`) injected into output bytes by `adapter.applyTranslations` before the R2 PUT. Cache hits return the marker verbatim.                                                                    |
-| **Stage**                 | The act of writing translated bytes to `<root>/.astro/i18n-staging/<locale>/<sourcePath>`. Astro's content layer reads from here.                                                                                                          |
-| **Shim**                  | A generated `.astro` file under `<cacheDir>/polystella-shims/` that imports a source page and re-renders it under a locale-prefixed pattern.                                                                                               |
-| **Override**              | A hand-translated file at `i18n/overrides/<locale>/<mirrored-path>` that wins over AI output verbatim. Goes through URL rewriting but never written to R2.                                                                                 |
-| **Drift**                 | A non-default-locale UI-string JSON disagreeing with the default-locale source: missing keys, extra keys, or `""` placeholders where the source is non-empty.                                                                              |
-| **Miss path**             | The code branch in the cache layer when an R2 GET returns nothing. Triggers translator + apply + PUT.                                                                                                                                      |
-| **Live phase / live run** | A run that actually translates (provider configured, `dryRun: false`). The pipeline only walks sources once in this mode.                                                                                                                  |
-| **Bridge**                | `packages/astro/src/runtime/custom-loader-runtime.ts` — the symbol-keyed `globalThis` value holding live JS objects (R2 client, translators, glossaries) across `astro:config:setup` and sibling content collections at content-sync time. |
-| **Sibling collection**    | A per-locale content collection (`publications__pt-BR`, etc.) auto-registered by `polystellaCollections` alongside the user's source collection.                                                                                           |
-| **Branch dispatch**       | The three-mode R2 prefix selection (local / CI main / CI preview) driven by `WORKERS_CI_BRANCH` and `POLYSTELLA_CLI`. See [R2 dispatch](#r2-dispatch).                                                                                     |
+Vocabulary for working on the code. Product and domain terms, such as project, content item, glossary and preferred translation, are defined in [`UBIQUITOUS_LANGUAGE.md`](./UBIQUITOUS_LANGUAGE.md); rows that link there add only the code detail.
+
+| Term                      | Meaning                                                                                                                                                                                                                                                                                 |
+| :------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Adapter**               | A reusable `FileAdapter` implementation owning one file format (markdown, TOML, JSON, YAML). Astro wraps it with host policy as `FileTypeAdapter`. See [adapter contract](#adapter-contract).                                                                                           |
+| **Segment**               | [Shared definition](./UBIQUITOUS_LANGUAGE.md#segment). In code, the `Segment` type in `packages/core/src/segment.ts`, emitted by `adapter.extractSegments`. Its ID is unique within one translation input: `body:N`, `fm:key`, `fm:key[i]`, or a dotted key path.                       |
+| **Group**                 | [Shared definition](./UBIQUITOUS_LANGUAGE.md#group). In code, one section's ordered segments (e.g. all paragraphs under one heading) from `adapter.groupSegments`. Groups must flatten back to the extracted segments (Invariant 2); see [translation batching](#translation-batching). |
+| **Batch**                 | [Shared definition](./UBIQUITOUS_LANGUAGE.md#batch). In code, one prompt round-trip's worth of segments, packed from groups under a token budget by `packGroupsIntoBatches`. Each batch carries its own document-context block.                                                         |
+| **Marker**                | The AI-translation flag (e.g. `aiTranslated: true`) injected into output bytes by `adapter.applyTranslations` before the R2 PUT. Cache hits return the marker verbatim.                                                                                                                 |
+| **Stage**                 | The act of writing translated bytes to `<root>/.astro/i18n-staging/<locale>/<sourcePath>`. Astro's content layer reads from here.                                                                                                                                                       |
+| **Shim**                  | A generated `.astro` file under `<cacheDir>/polystella-shims/` that imports a source page and re-renders it under a locale-prefixed pattern.                                                                                                                                            |
+| **Override**              | A hand-translated file at `i18n/overrides/<locale>/<mirrored-path>` that wins over AI output verbatim. Goes through URL rewriting but never written to R2.                                                                                                                              |
+| **Drift**                 | A non-default-locale UI-string JSON disagreeing with the default-locale source: missing keys, extra keys, or `""` placeholders where the source is non-empty.                                                                                                                           |
+| **Miss path**             | The code branch in the cache layer when an R2 GET returns nothing. Triggers translator + apply + PUT.                                                                                                                                                                                   |
+| **Live phase / live run** | A run that actually translates (provider configured, `dryRun: false`). The pipeline only walks sources once in this mode.                                                                                                                                                               |
+| **Bridge**                | `packages/astro/src/runtime/custom-loader-runtime.ts` — the symbol-keyed `globalThis` value holding live JS objects (R2 client, translators, glossaries) across `astro:config:setup` and sibling content collections at content-sync time.                                              |
+| **Sibling collection**    | A per-locale content collection (`publications__pt-BR`, etc.) auto-registered by `polystellaCollections` alongside the user's source collection.                                                                                                                                        |
+| **Branch dispatch**       | The three-mode R2 prefix selection (local / CI main / CI preview) driven by `WORKERS_CI_BRANCH` and `POLYSTELLA_CLI`. See [R2 dispatch](#r2-dispatch).                                                                                                                                  |
 
 ---
 
@@ -479,11 +481,11 @@ interface Segment {
 }
 ```
 
-**ID grammar.** Segment IDs are unique within a single file and
-round-trip verbatim through the translator. Markdown uses
-`body:n` / `fm:key` / `fm:key[i]`; structured-data adapters use
-dotted key paths. The grammar only needs to be self-consistent within
-an adapter.
+**ID grammar.** Segment IDs are unique within one translation input
+(for a file adapter, one file) and round-trip verbatim through the
+translator. Markdown uses `body:n` / `fm:key` / `fm:key[i]`;
+structured-data adapters use dotted key paths. The grammar only needs
+to be self-consistent within an adapter.
 
 **Cache-key composition.** Today every adapter feeds the same hash:
 `body + selectedSnapshot + glossaryHash + modelId`. For structured-data
@@ -609,9 +611,12 @@ callers with no outer pool: EmDash content translation sends 3
 batches of one entry at once. The first failure aborts the batches
 still in flight.
 
-**Per-batch glossary.** `buildBatchPrompt` (in `translate-batch.ts`)
-sends only the `doNotTranslate` terms and `preferredTranslations` whose
-source term appears in the batch's segments or document context:
+**Applicable glossary (per batch).** Core currently selects the
+[applicable glossary](./UBIQUITOUS_LANGUAGE.md#applicable-glossary)
+once per batch, so one selection covers every group in that batch.
+`buildBatchPrompt` (in `translate-batch.ts`) sends only the
+`doNotTranslate` terms and `preferredTranslations` whose source term
+appears in the batch's segments or document context:
 case-insensitive (exact case for entries with `matchCase: true`),
 whitespace-collapsed, starting and ending at a word
 boundary (a term edge that isn't a letter or digit, like `.NET`, is its
