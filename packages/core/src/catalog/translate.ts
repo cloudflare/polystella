@@ -19,7 +19,7 @@ import {
   walk,
   type MessageSyntax,
 } from "./message.js";
-import { PERCENT_PLACEHOLDER_RE, placeholderCountProblems } from "./placeholder-checks.js";
+import { placeholderCountProblems, withoutPercentPlaceholders } from "./placeholder-checks.js";
 
 const TOKEN_RE = /\{\{(\w+)\}\}/g;
 
@@ -103,7 +103,7 @@ export function validateMessageTranslation(
     const to = describeKinds(translated);
     if (from !== to) problems.push(`${placeholderText(name, syntax)} changed from ${from} to ${to}`);
   }
-  problems.push(...placeholderCountProblems(sourceAst, translationAst, syntax));
+  problems.push(...placeholderCountProblems(sourceAst, translationAst, targetTag, syntax));
   problems.push(...branchProblems(translationAst, sourceAst, targetTag, true, syntax));
   return missing.length === 0 && spurious.length === 0 && problems.length === 0
     ? null
@@ -171,8 +171,7 @@ function literalBraceCounts(ast: readonly MessageFormatElement[]): Record<"{" | 
   walk(ast, (node) => {
     if (!isLiteralElement(node)) return;
     // Placeholders hidden by an apostrophe are reported by swallowedPlaceholderProblems, `%{name}` by placeholderCountProblems.
-    for (const char of node.value.replace(TOKEN_RE, "").replace(PERCENT_PLACEHOLDER_RE, ""))
-      if (char === "{" || char === "}") counts[char]++;
+    for (const char of withoutPercentPlaceholders(node.value.replace(TOKEN_RE, ""))) if (char === "{" || char === "}") counts[char]++;
   });
   return counts;
 }

@@ -154,7 +154,8 @@ Kanuri, not Korean (`ko`).
   logs the same findings as warnings. A placeholder must appear as many times
   as in the source, in any order. `%{name}` and numbered tags (`<0>…</0>`,
   `<1/>`), which your app fills in after formatting, are checked too: same
-  set, and tags paired and nested as in the source.
+  set and counts, and tags paired and nested as in the source. (With
+  `messageSyntax: "icu"`, `%{name}` is `%` followed by a `{name}` placeholder.)
 - [`translate-ui`](/cli/translate-ui/) tells the model which plural categories
   the target language uses and retries translations that fail the same checks.
 - EmDash rejects catalog overrides that fail the checks on save.

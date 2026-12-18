@@ -850,7 +850,8 @@ the target locale's plural categories (`#` is not required in every
 branch). Counts are per rendering (fewest to most across plural/select
 branches, in `packages/core/src/catalog/placeholder-checks.ts`), so extra
 target-language branches pass and a branch that drops a placeholder
-fails; order is free. Sources that are not valid messages fall back to the legacy
+fails; order is free. Source categories the target never uses and `=N`
+branches the translation adds are not counted. Sources that are not valid messages fall back to the legacy
 `{{\w+}}` set comparison (`validateTokenPreservation`, still used for
 EmDash content fields). The prompt gets an ICU rule listing the target
 categories only for batches that contain plural/select. Required

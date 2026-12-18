@@ -1,15 +1,28 @@
-import { isLiteralElement, isPluralElement, isSelectElement, TYPE, type MessageFormatElement } from "@formatjs/icu-messageformat-parser";
+import {
+  isLiteralElement,
+  isPluralElement,
+  isSelectElement,
+  TYPE,
+  type MessageFormatElement,
+  type PluralElement,
+  type SelectElement,
+} from "@formatjs/icu-messageformat-parser";
 
+import { pluralCategories } from "./locale-tags.js";
 import { argumentKinds, placeholderText, walk, type MessageSyntax } from "./message.js";
 
 /** Fewest and most times a placeholder is written in one rendering of a message, across plural/select branches. */
 type Occurrences = readonly [min: number, max: number];
 
-/** `%{name}` in plain text: filled in by the app after formatting, so it is text to the message parser. */
-export const PERCENT_PLACEHOLDER_RE = /%\{\w+\}/g;
+type CountedBranch = (node: PluralElement | SelectElement, key: string) => boolean;
 
 // `%{name}` and numbered component tags (`<0>`, `</0>`, `<1/>`). Prose such as `100%`, `{braces}` or `a < b` never matches.
-const TEXT_PLACEHOLDER_RE = /%\{\w+\}|<\/\d+>|<\d+\s*\/?>/g;
+const TEXT_PLACEHOLDER_RE = /%\{[\p{L}\p{N}_]+\}|<\/\d+>|<\d+\s*\/?>/gu;
+
+/** `text` without its `%{name}` placeholders, which the app fills in after formatting. */
+export function withoutPercentPlaceholders(text: string): string {
+  return text.replace(/%\{[\p{L}\p{N}_]+\}/gu, "");
+}
 
 /**
  * Placeholders the translation writes a different number of times than the source, `%{name}` and
@@ -19,19 +32,33 @@ const TEXT_PLACEHOLDER_RE = /%\{\w+\}|<\/\d+>|<\d+\s*\/?>/g;
 export function placeholderCountProblems(
   source: readonly MessageFormatElement[],
   translation: readonly MessageFormatElement[],
+  targetTag: string,
   syntax: MessageSyntax,
 ): string[] {
   const named = new Set(
     [...argumentKinds(source).keys(), ...argumentKinds(translation).keys()].map((name) => placeholderText(name, syntax)),
   );
   const branching = new Set<string>();
+  const sourceBranches = new Set<string>();
   for (const ast of [source, translation]) {
     walk(ast, (node) => {
-      if (isPluralElement(node) || isSelectElement(node)) branching.add(placeholderText(node.value, syntax));
+      if (!isPluralElement(node) && !isSelectElement(node)) return;
+      branching.add(placeholderText(node.value, syntax));
+      if (ast === source) for (const key of Object.keys(node.options)) sourceBranches.add(`${node.value}\u0000${key}`);
     });
   }
-  const expected = occurrences(source, syntax);
-  const actual = occurrences(translation, syntax);
+  // Count only branches the target renders: not `one` from an English source in Japanese, nor a `=0` the translation added.
+  const cardinal = pluralCategories(targetTag);
+  const ordinal = pluralCategories(targetTag, "ordinal");
+  const targetUses: CountedBranch = (node, key) =>
+    !isPluralElement(node) || key.startsWith("=") || (node.pluralType === "ordinal" ? ordinal : cardinal).includes(key);
+  const expected = occurrences(source, syntax, targetUses);
+  const actual = occurrences(
+    translation,
+    syntax,
+    (node, key) => targetUses(node, key) && (!key.startsWith("=") || sourceBranches.has(`${node.value}\u0000${key}`)),
+  );
+  const counts = (key: string): string => `${expected.get(key) ?? [0, 0]}/${actual.get(key) ?? [0, 0]}`;
   const problems: string[] = [];
   let tagCountsDiffer = false;
   for (const key of new Set([...expected.keys(), ...actual.keys()])) {
@@ -40,14 +67,19 @@ export function placeholderCountProblems(
     const to = actual.get(key) ?? [0, 0];
     if (from[0] === to[0] && from[1] === to[1]) continue;
     if (key.startsWith("<")) tagCountsDiffer = true;
-    if (from[1] > 0 && to[1] > 0) problems.push(`${key} appears ${times(from)} in the source but ${times(to)} in the translation`);
-    else if (!named.has(key)) problems.push(to[1] === 0 ? `missing ${key}` : `${key} is not in the source`);
+    // A tag pair lost or added together is reported once, as `<0>…</0>`.
+    const index = /^<\/?(\d+)>$/.exec(key)?.[1];
+    const pairChanged = index !== undefined && counts(`<${index}>`) === counts(`</${index}>`);
+    if (pairChanged && key.startsWith("</")) continue;
+    const shown = pairChanged ? `<${index}>…</${index}>` : key;
+    if (from[1] > 0 && to[1] > 0) problems.push(`${shown} appears ${times(from)} in the source but ${times(to)} in the translation`);
+    else if (!named.has(key)) problems.push(to[1] === 0 ? `missing ${shown}` : `${shown} is not in the source`);
   }
   if (!tagCountsDiffer) problems.push(...tagNestingProblems(source, translation));
   return problems;
 }
 
-function occurrences(nodes: readonly MessageFormatElement[], syntax: MessageSyntax): Map<string, Occurrences> {
+function occurrences(nodes: readonly MessageFormatElement[], syntax: MessageSyntax, counted: CountedBranch): Map<string, Occurrences> {
   const counts = new Map<string, Occurrences>();
   const add = (key: string, [min, max]: Occurrences): void => {
     const [totalMin, totalMax] = counts.get(key) ?? [0, 0];
@@ -57,7 +89,9 @@ function occurrences(nodes: readonly MessageFormatElement[], syntax: MessageSynt
     if (isLiteralElement(node)) {
       for (const token of textPlaceholders(node.value)) add(token, [1, 1]);
     } else if (isPluralElement(node) || isSelectElement(node)) {
-      const branches = Object.values(node.options).map((option) => occurrences(option.value, syntax));
+      const branches = Object.entries(node.options)
+        .filter(([key]) => counted(node, key))
+        .map(([, option]) => occurrences(option.value, syntax, counted));
       for (const key of new Set(branches.flatMap((branch) => [...branch.keys()]))) {
         const ranges = branches.map((branch) => branch.get(key) ?? [0, 0]);
         add(key, [Math.min(...ranges.map(([min]) => min)), Math.max(...ranges.map(([, max]) => max))]);
