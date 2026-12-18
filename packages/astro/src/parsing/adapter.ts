@@ -219,7 +219,11 @@ export function createStructuredAstroAdapter<TParsed>(
     extensions: adapter.extensions,
     ...(adapter.promptInstruction !== undefined ? { promptInstruction: adapter.promptInstruction } : {}),
     parse: (source, sourcePath) => adapter.parse(source, sourcePath),
-    extractSegments: (parsed, source, options) => adapter.extractSegments(parsed, source, options),
+    // A file with nothing selected stays untranslated; Core's JSON adapter would reject it.
+    extractSegments: (parsed, source, options) =>
+      resolveConcretePaths({ parsed, sourcePath: options.sourcePath, translatableKeys: options.translatableKeys }).length === 0
+        ? []
+        : adapter.extractSegments(parsed, source, options),
     applyTranslations: (parsed, source, translations, options) => adapter.applyTranslations(parsed, source, translations, options),
     selectedValuesForHash(parsed, _source, options) {
       const selected: Record<string, unknown> = {};

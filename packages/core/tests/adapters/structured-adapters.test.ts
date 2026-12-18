@@ -96,3 +96,60 @@ describe("structured wildcard extraction", () => {
     expect(() => jsonAdapter.applyTranslations(parsed, "", new Map([["entry.missing.title", "X"]]))).toThrow(/null\/undefined/);
   });
 });
+
+describe("`**` and quoted keys in YAML and TOML", () => {
+  const sourcePath = "data/doc";
+  const select = (adapter: FileAdapter<unknown>, source: string, fields: string[]) => {
+    const parsed = adapter.parse(source);
+    const segments = adapter.extractSegments(parsed, source, { sourcePath, translatableKeys: { [sourcePath]: fields } });
+    return {
+      parsed,
+      segments,
+      apply: (prefix: string) => adapter.applyTranslations(parsed, source, new Map(segments.map(({ id, text }) => [id, prefix + text]))),
+    };
+  };
+
+  it("replaces a YAML root string, and translates a YAML root sequence, through `**`", () => {
+    const root = select(yamlAdapter as FileAdapter<unknown>, "Welcome\n", ["**"]);
+    expect(root.segments).toEqual([{ id: ".", text: "Welcome" }]);
+    expect(root.apply("PT:")).toBe("PT:Welcome\n");
+
+    const explicit = select(yamlAdapter as FileAdapter<unknown>, "Welcome\n", ["."]);
+    expect(explicit.segments).toEqual([{ id: ".", text: "Welcome" }]);
+
+    const sequence = select(yamlAdapter as FileAdapter<unknown>, "- Open\n- [Closed, 3]\n- label: Shelf\n  count: 2\n", ["**"]);
+    expect(sequence.segments.map(({ id }) => id)).toEqual(["[0]", "[1][0]", "[2].label"]);
+    expect(yamlAdapter.parse(sequence.apply("PT:"))).toEqual(["PT:Open", ["PT:Closed", 3], { label: "PT:Shelf", count: 2 }]);
+  });
+
+  it("reads a YAML quoted dotted key as one key, and `**` ids round-trip", () => {
+    const source = '"a.b": dotted\na:\n  b: nested\n"*": star\n';
+    expect(select(yamlAdapter as FileAdapter<unknown>, source, ['["a.b"]']).segments).toEqual([{ id: '["a.b"]', text: "dotted" }]);
+    const all = select(yamlAdapter as FileAdapter<unknown>, source, ["**"]);
+    expect(all.segments.map(({ id }) => id)).toEqual(['["a.b"]', "a.b", '["*"]']);
+    expect(yamlAdapter.parse(all.apply("PT:"))).toEqual({ "a.b": "PT:dotted", a: { b: "PT:nested" }, "*": "PT:star" });
+  });
+
+  it("selects every TOML string with `**`, nested tables and arrays of tables included", () => {
+    const source = 'title = "Hello"\ncount = 3\ntags = ["x", "y"]\n\n[nested]\nbody = "World"\nflag = true\n\n[[items]]\nname = "First"\n';
+    const all = select(tomlAdapter as FileAdapter<unknown>, source, ["**"]);
+    expect(all.segments.map(({ id }) => id)).toEqual(["title", "tags[0]", "tags[1]", "nested.body", "items[0].name"]);
+    expect(tomlAdapter.parse(all.apply("PT:"))).toEqual({
+      title: "PT:Hello",
+      count: 3,
+      tags: ["PT:x", "PT:y"],
+      nested: { body: "PT:World", flag: true },
+      items: [{ name: "PT:First" }],
+    });
+    expect(select(tomlAdapter as FileAdapter<unknown>, source, ["nested.**"]).segments).toEqual([{ id: "nested.body", text: "World" }]);
+  });
+
+  it("keeps a TOML quoted dotted key apart from the nested table of the same spelling", () => {
+    const source = '"a.b" = "dotted"\n\n[a]\nb = "nested"\n';
+    expect(select(tomlAdapter as FileAdapter<unknown>, source, ['["a.b"]']).segments).toEqual([{ id: '["a.b"]', text: "dotted" }]);
+    expect(select(tomlAdapter as FileAdapter<unknown>, source, ["a.b"]).segments).toEqual([{ id: "a.b", text: "nested" }]);
+    const all = select(tomlAdapter as FileAdapter<unknown>, source, ["**"]);
+    expect(all.segments.map(({ id }) => id)).toEqual(['["a.b"]', "a.b"]);
+    expect(tomlAdapter.parse(all.apply("PT:"))).toEqual({ "a.b": "PT:dotted", a: { b: "PT:nested" } });
+  });
+});

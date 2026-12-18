@@ -86,6 +86,10 @@ const { translations } = await translateSegments({
 const output = jsonAdapter.applyTranslations(parsed, source, translations);
 ```
 
+The [JSON adapter page](/adapters/json/) covers field selection,
+including `**` and quoted keys, and how to keep a failed field's
+source text.
+
 Core's root, catalog, adapters, and providers entrypoints use standard Web
 APIs and work in Workers without `nodejs_compat`. Only core's `/cli` subpath
 is Node.js-only.

@@ -133,6 +133,17 @@ describe("jsonAdapter — extractSegments", () => {
     const segs = jsonAdapter.extractSegments(parsed, SITE_JSON, makeOpts({ "publications/**": ["title"] }));
     expect(segs).toEqual([]);
   });
+
+  it("selects every string with `**` and hashes the same paths", () => {
+    const src = JSON.stringify({ "a.b": "Dotted", meta: { title: "Hello", count: 2 } });
+    const parsed = jsonAdapter.parse(src);
+    const opts = makeOpts({ "site.json": ["**"] });
+    expect(jsonAdapter.extractSegments(parsed, src, opts)).toEqual([
+      { id: '["a.b"]', text: "Dotted" },
+      { id: "meta.title", text: "Hello" },
+    ]);
+    expect(jsonAdapter.selectedValuesForHash(parsed, src, opts)).toEqual({ '["a.b"]': "Dotted", "meta.title": "Hello" });
+  });
 });
 
 describe("jsonAdapter — applyTranslations", () => {

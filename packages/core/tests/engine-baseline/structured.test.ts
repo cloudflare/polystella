@@ -50,7 +50,7 @@ describe("nested JSON through the JSON adapter", () => {
       { id: "sections[0].blurb", text: "Short verses for long evenings." },
       { id: "tags[0]", text: "new" },
       { id: "tags[1]", text: "signed" },
-      // "shipping.note" reads the nested path; the literal dotted key can't be addressed.
+      // "shipping.note" reads the nested path; the literal dotted key needs quoting: ["shipping.note"].
       { id: "shipping.note", text: "Free delivery over 30 euros." },
       { id: "preview.text", text: "Open" },
     ]);
@@ -90,11 +90,23 @@ describe("nested JSON through the JSON adapter", () => {
     ]);
   });
 
-  it("treats `**` as a literal key name and rejects a quoted dotted key", () => {
-    expect(extract(BOOKSHOP_DOCUMENT_SOURCE, ["**"]).segments).toEqual([]);
-    expect(() => extract(BOOKSHOP_DOCUMENT_SOURCE, ['["shipping.note"]'])).toThrow(
-      '[polystella] malformed key path "["shipping.note"]": "["shipping.note"]" must be a non-negative integer or "*"',
-    );
+  it("selects every string at every depth with `**`, and a literal dotted key by quoting it", () => {
+    expect(extract(BOOKSHOP_DOCUMENT_SOURCE, ["**"]).segments).toEqual([
+      { id: "title", text: "Spring catalogue" },
+      { id: "slug", text: "spring-catalogue" },
+      { id: "sections[0].heading", text: "Poetry" },
+      { id: "sections[0].blurb", text: "Short verses for long evenings." },
+      { id: "sections[1].heading", text: "Maps" },
+      { id: "tags[0]", text: "new" },
+      { id: "tags[1]", text: "signed" },
+      { id: '["shipping.note"]', text: "Ships in two days." },
+      { id: "shipping.note", text: "Free delivery over 30 euros." },
+      { id: "preview.text", text: "Open" },
+      { id: "preview._context", text: "Button that opens a sample chapter, not a shop status." },
+    ]);
+    expect(extract(BOOKSHOP_DOCUMENT_SOURCE, ['["shipping.note"]']).segments).toEqual([
+      { id: '["shipping.note"]', text: "Ships in two days." },
+    ]);
   });
 
   it("treats a text-and-_context object as ordinary data, so a wildcard selects the hint as text", () => {
@@ -114,9 +126,14 @@ describe("nested JSON through the JSON adapter", () => {
     expect(JSON.parse(jsonAdapter.applyTranslations(parsed, ROOT_ARRAY_SOURCE, translations))).toEqual(["PT:Open", "PT:Closed", 3, null]);
   });
 
-  it("can't select a root string", () => {
+  it("selects a root string with `**`, under the root path `.`, but not with `*`", () => {
     expect(extract(ROOT_STRING_SOURCE, ["*"]).segments).toEqual([]);
     expect(() => extract(ROOT_STRING_SOURCE, [""])).toThrow("[polystella] empty key path is invalid");
+    const { parsed, segments } = extract(ROOT_STRING_SOURCE, ["**"]);
+    expect(segments).toEqual([{ id: ".", text: "Welcome to the bookshop" }]);
+    expect(jsonAdapter.applyTranslations(parsed, ROOT_STRING_SOURCE, new Map([[".", "Bem-vindo à livraria"]]))).toBe(
+      '"Bem-vindo à livraria"',
+    );
   });
 });
 

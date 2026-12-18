@@ -160,7 +160,11 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     batchCount += await runBatches(resend, joinInstructions(promptInstruction, formatCorrections(corrections)));
     answers = new Map(translations);
     corrections = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
-    if (corrections.length > 0) throw new InlineMarkupError(corrections);
+    if (corrections.length > 0) {
+      // A validator hasn't rechecked the resent segments yet, so only first-pass answers count as passed.
+      const unchecked = validator === undefined ? new Set(corrections.map(({ id }) => id)) : failedIds;
+      throw new InlineMarkupError(corrections, new Map([...translations].filter(([id]) => !unchecked.has(id))));
+    }
     const rechecked = await validate(
       segments.filter(({ id }) => failedIds.has(id)),
       answers,
@@ -192,7 +196,11 @@ export class PromptTooLargeError extends Error {
 
 /** A translation lost, duplicated or reordered the placeholders standing for its inline markup, twice. */
 export class InlineMarkupError extends Error {
-  constructor(readonly corrections: readonly TranslationCorrection[]) {
+  constructor(
+    readonly corrections: readonly TranslationCorrection[],
+    /** Every other segment's checked translation, so a caller can keep them and leave the failed segments as they were. */
+    readonly translations: ReadonlyMap<string, string> = new Map(),
+  ) {
     const [first] = corrections;
     super(
       `[polystella] model changed inline markup in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`,

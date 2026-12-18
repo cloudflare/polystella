@@ -655,7 +655,7 @@ Sometimes. The deciding factor is what the team tracks independently.
 
 ### Catalog or JSON document?
 
-A **translation catalog** maps message keys to text. A **JSON document** can also contain application data. Both can be nested. In a bookshop catalog, `returns.title` might be the label “Returns” → “Devoluções”. In a page record, `title` can be translated while `slug` stays `returns` so the URL still works. The intended use, not the `.json` extension, determines which rules apply.
+A **translation catalog** maps message keys to text. A **JSON document** can also contain application data. Both can be nested. In a bookshop catalog, `returns.title` might be the label “Returns” → “Devoluções”. In a page record, `title` can be translated while `slug` stays `returns` so the URL still works. The intended use, not the `.json` extension, determines which rules apply. A JSON document is translated only at its selected property paths; a field that fails keeps its source text. A catalog needs no selection, and a message that fails is left out.
 
 ## What guides a translation?
 
@@ -1205,6 +1205,32 @@ translator. Markdown uses `body:n` / `fm:key` / `fm:key[i]`;
 structured-data adapters use dotted key paths. The grammar only needs
 to be self-consistent within an adapter.
 
+**Key paths.** `key-paths.ts` parses `a.b`, `items[0]`, the one-level
+wildcards `*` and `[*]`, a last `**` (every string below, arrays
+included), quoted keys (`["a.b"]`, a JSON string) and `.` (the
+document itself). Paths from a rule with `**` or a quoted key quote
+every key that would not read back as itself, escaping `@` so an ID
+never breaks a marker line; `**` skips fields under the reserved names
+`parsePath` rejects. Rules with neither keep the older
+unquoted form, so their concrete paths, and with them Astro's
+`selectedValuesForHash` and the cache key, stay byte-identical; a
+literal dotted key reached through `*` still reads the nested path.
+
+**JSON documents vs catalogs.** The caller picks the path; Core never
+guesses from the data's shape. `jsonAdapter.extractSegments` throws
+when no `translatableKeys` rule selects fields for the document, before
+any model call; the Astro wrapper skips such a file instead. A catalog
+needs no selection. A JSON field that fails keeps its source text
+(`applyTranslations` leaves any field without a translation as it
+was) and is reported by its key path; a failed catalog message is left
+out (`tokenFailures`). In `translateSegments`, only an inline-markup
+failure is reported per field, by `InlineMarkupError` (see [inline
+markup placeholders](#translation-batching)); a field a host validator
+still blocks after the resend fails the whole call. Fields named
+`text` or `_context` have no special meaning; hints travel on
+`Segment.context`. A root string, replaced whole, gets no
+`topLevelAdditions`, so no AI marker.
+
 **Cache-key composition.** Today every adapter feeds the same hash:
 `body + selectedSnapshot + glossaryHash + modelId`. For structured-data
 adapters, hashing the full body is over-conservative — non-translatable
@@ -1410,7 +1436,12 @@ checks that every placeholder came back once, that each closing
 placeholder still follows its opening one without crossing another
 pair, and that a pair that wrapped text still does. Segments that fail
 are resent once, alone, with the problems listed (the catalog's
-corrections pattern); a second failure throws `InlineMarkupError`. This
+corrections pattern); a second failure throws `InlineMarkupError`,
+listing the failed segments in `corrections` and every other segment's
+checked translation in `translations`, so a caller can keep those and
+leave the failed segments as they were. With a `validator`, every
+resent segment is left out of `translations` too: the validator has not
+rechecked it yet. This
 is a single validation resend, not a provider retry layer. The Markdown
 adapter sets `markup: "markdown"` on `.md` body segments; MDX keeps its
 own `<ph>` placeholders for inline JSX. EmDash sets `"html"` on every

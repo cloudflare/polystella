@@ -1,14 +1,32 @@
-import picomatch from "picomatch";
+import { matchingKeyPaths } from "./selection.js";
 
 export type PathSegment = string | number;
 
 const FORBIDDEN_SEGMENT_NAMES = new Set(["__proto__", "prototype", "constructor"]);
-const patternMatcherCache = new Map<string, (path: string) => boolean>();
+/** The document itself, such as a JSON document that is one string. */
+const ROOT_PATH = ".";
+// Symbols, so a quoted key named "*" or "**" never reads as a wildcard.
+const ANY_CHILD = Symbol("*");
+const EVERY_STRING = Symbol("**");
+type PathToken = PathSegment | typeof ANY_CHILD | typeof EVERY_STRING;
 
+/**
+ * `a.b`, `items[0]`, `*` or `[*]` for every child, a last `**` for every string below,
+ * `["a.b"]` for a key containing a dot, and `.` for the document itself.
+ */
 export function parsePath(path: string): { segments: (PathSegment | "*")[]; hasWildcard: boolean } {
+  const { tokens } = tokenizePath(path);
+  return {
+    segments: tokens.map((token) => (token === ANY_CHILD ? "*" : token === EVERY_STRING ? "**" : token)),
+    hasWildcard: tokens.some(isWildcard),
+  };
+}
+
+function tokenizePath(path: string): { tokens: PathToken[]; quoted: boolean } {
   if (path.length === 0) throw new Error(`[polystella] empty key path is invalid`);
-  const segments: (PathSegment | "*")[] = [];
-  let hasWildcard = false;
+  if (path === ROOT_PATH) return { tokens: [], quoted: false };
+  const tokens: PathToken[] = [];
+  let quoted = false;
   let index = 0;
 
   while (index < path.length) {
@@ -16,18 +34,31 @@ export function parsePath(path: string): { segments: (PathSegment | "*")[]; hasW
       throw new Error(`[polystella] malformed key path "${path}": unexpected "." at index ${index}`);
     }
     if (path[index] === "[") {
-      const closeIndex = path.indexOf("]", index);
-      if (closeIndex === -1) {
-        throw new Error(`[polystella] malformed key path "${path}": unclosed "[" at index ${index}`);
-      }
-      const inner = path.slice(index + 1, closeIndex);
-      if (inner === "*") {
-        segments.push("*");
-        hasWildcard = true;
-      } else if (/^\d+$/.test(inner)) {
-        segments.push(Number(inner));
+      let closeIndex: number;
+      if (path[index + 1] === '"') {
+        closeIndex = closingQuoteIndex(path, index + 2) + 1;
+        if (closeIndex === 0 || path[closeIndex] !== "]") {
+          throw new Error(`[polystella] malformed key path "${path}": unclosed quoted key at index ${index}`);
+        }
+        const key = parseQuotedKey(path.slice(index + 1, closeIndex), path);
+        assertSafeSegment(key, path);
+        tokens.push(key);
+        quoted = true;
       } else {
-        throw new Error(`[polystella] malformed key path "${path}": "[${inner}]" must be a non-negative integer or "*"`);
+        closeIndex = path.indexOf("]", index);
+        if (closeIndex === -1) {
+          throw new Error(`[polystella] malformed key path "${path}": unclosed "[" at index ${index}`);
+        }
+        const inner = path.slice(index + 1, closeIndex);
+        if (inner === "*") {
+          tokens.push(ANY_CHILD);
+        } else if (/^\d+$/.test(inner)) {
+          tokens.push(Number(inner));
+        } else {
+          throw new Error(
+            `[polystella] malformed key path "${path}": "[${inner}]" must be a non-negative integer or "*", or a quoted key such as ["a.b"]`,
+          );
+        }
       }
       index = closeIndex + 1;
       if (index < path.length && path[index] !== "[") {
@@ -46,11 +77,12 @@ export function parsePath(path: string): { segments: (PathSegment | "*")[]; hasW
       throw new Error(`[polystella] malformed key path "${path}": empty segment near index ${index}`);
     }
     if (key === "*") {
-      segments.push("*");
-      hasWildcard = true;
+      tokens.push(ANY_CHILD);
+    } else if (key === "**") {
+      tokens.push(EVERY_STRING);
     } else {
       assertSafeSegment(key, path);
-      segments.push(key);
+      tokens.push(key);
     }
     index = end;
     if (index < path.length && path[index] === ".") {
@@ -59,7 +91,27 @@ export function parsePath(path: string): { segments: (PathSegment | "*")[]; hasW
     }
   }
 
-  return { segments, hasWildcard };
+  const everyString = tokens.indexOf(EVERY_STRING);
+  if (everyString !== -1 && everyString !== tokens.length - 1) {
+    throw new Error(`[polystella] malformed key path "${path}": "**" must be the last segment`);
+  }
+  return { tokens, quoted };
+}
+
+function closingQuoteIndex(path: string, start: number): number {
+  for (let index = start; index < path.length; index++) {
+    if (path[index] === "\\") index++;
+    else if (path[index] === '"') return index;
+  }
+  return -1;
+}
+
+function parseQuotedKey(literal: string, path: string): string {
+  try {
+    return JSON.parse(literal) as string;
+  } catch {
+    throw new Error(`[polystella] malformed key path "${path}": ${literal} is not a valid JSON string`);
+  }
 }
 
 export function formatPath(segments: readonly PathSegment[]): string {
@@ -72,9 +124,30 @@ export function formatPath(segments: readonly PathSegment[]): string {
   return output;
 }
 
+/** Like `formatPath`, but quotes any key that would not read back as itself, so the path round-trips through `parsePath`. */
+function formatQuotedPath(segments: readonly PathSegment[]): string {
+  if (segments.length === 0) return ROOT_PATH;
+  let output = "";
+  for (const segment of segments) {
+    if (typeof segment === "number") output += `[${segment}]`;
+    // `@` is escaped too: a segment id can't contain the `@@` marker character.
+    else if (needsQuotes(segment)) output += `[${JSON.stringify(segment).replaceAll("@", "\\u0040")}]`;
+    else output += output.length === 0 ? segment : `.${segment}`;
+  }
+  return output;
+}
+
+function needsQuotes(key: string): boolean {
+  return key.length === 0 || key === "*" || key === "**" || key.trim() !== key || /[.[\]@\p{Cc}]/u.test(key);
+}
+
 export function expandPath(path: string, data: unknown): string[] {
-  const { segments, hasWildcard } = parsePath(path);
-  return hasWildcard ? expandSegments(segments, data, []) : [path];
+  const { tokens, quoted } = tokenizePath(path);
+  const concrete = tokens.filter((token): token is PathSegment => !isWildcard(token));
+  if (concrete.length === tokens.length) return [quoted ? formatQuotedPath(concrete) : path];
+  // Rules without the newer syntax keep their exact concrete paths, which feed Astro's cache key.
+  const format = quoted || tokens.includes(EVERY_STRING) ? formatQuotedPath : formatPath;
+  return expandTokens(tokens, data, []).map(format);
 }
 
 export function readAtPath(node: unknown, segments: readonly PathSegment[]): unknown {
@@ -140,17 +213,9 @@ export function resolveConcretePaths(options: {
   sourcePath: string;
   translatableKeys: Record<string, string[]>;
 }): string[] {
-  const matchedRules: string[] = [];
-  for (const [pattern, paths] of Object.entries(options.translatableKeys)) {
-    if (!getMatcher(pattern)(options.sourcePath)) continue;
-    for (const path of paths) {
-      if (!matchedRules.includes(path)) matchedRules.push(path);
-    }
-  }
-
   const concrete: string[] = [];
   const seen = new Set<string>();
-  for (const rule of matchedRules) {
+  for (const rule of matchingKeyPaths(options.sourcePath, options.translatableKeys)) {
     for (const expanded of expandPath(rule, options.parsed)) {
       if (seen.has(expanded)) continue;
       seen.add(expanded);
@@ -169,34 +234,39 @@ function assertSafeSegment(segment: string, path: string): void {
   }
 }
 
-function expandSegments(segments: readonly (PathSegment | "*")[], node: unknown, path: PathSegment[]): string[] {
-  if (segments.length === 0) return [formatPath(path)];
-  const [head, ...rest] = segments;
-  if (head === "*") {
+function isWildcard(token: PathToken): token is typeof ANY_CHILD | typeof EVERY_STRING {
+  return token === ANY_CHILD || token === EVERY_STRING;
+}
+
+function expandTokens(tokens: readonly PathToken[], node: unknown, path: PathSegment[]): PathSegment[][] {
+  if (tokens.length === 0) return [path];
+  const [head, ...rest] = tokens;
+  if (head === EVERY_STRING) return stringLeaves(node, path);
+  if (head === ANY_CHILD) {
     if (node === null || node === undefined) return [];
     if (Array.isArray(node)) {
-      return node.flatMap((entry, index) => expandSegments(rest, entry, [...path, index]));
+      return node.flatMap((entry, index) => expandTokens(rest, entry, [...path, index]));
     }
     if (typeof node === "object") {
-      return Object.keys(node).flatMap((key) => expandSegments(rest, (node as Record<string, unknown>)[key], [...path, key]));
+      return Object.keys(node).flatMap((key) => expandTokens(rest, (node as Record<string, unknown>)[key], [...path, key]));
     }
     return [];
   }
-  if (head === undefined) return [formatPath(path)];
+  if (head === undefined) return [path];
   if (node === null || node === undefined) {
-    return [formatPath([...path, head, ...rest.filter((segment): segment is PathSegment => segment !== "*")])];
+    return [[...path, head, ...rest.filter((token): token is PathSegment => !isWildcard(token))]];
   }
   if (typeof head === "number") {
-    return Array.isArray(node) ? expandSegments(rest, node[head], [...path, head]) : [];
+    return Array.isArray(node) ? expandTokens(rest, node[head], [...path, head]) : [];
   }
   if (typeof node !== "object" || !Object.hasOwn(node, head)) return [];
-  return expandSegments(rest, (node as Record<string, unknown>)[head], [...path, head]);
+  return expandTokens(rest, (node as Record<string, unknown>)[head], [...path, head]);
 }
 
-function getMatcher(pattern: string): (path: string) => boolean {
-  const cached = patternMatcherCache.get(pattern);
-  if (cached !== undefined) return cached;
-  const matcher = picomatch(pattern);
-  patternMatcherCache.set(pattern, matcher);
-  return matcher;
+function stringLeaves(node: unknown, path: PathSegment[]): PathSegment[][] {
+  if (typeof node === "string") return [path];
+  if (Array.isArray(node)) return node.flatMap((entry, index) => stringLeaves(entry, [...path, index]));
+  if (node === null || typeof node !== "object") return [];
+  // `parsePath` rejects reserved names, so `**` leaves fields under them untranslated instead of failing the document.
+  return Object.entries(node).flatMap(([key, value]) => (FORBIDDEN_SEGMENT_NAMES.has(key) ? [] : stringLeaves(value, [...path, key])));
 }
