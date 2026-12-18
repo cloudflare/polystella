@@ -107,13 +107,18 @@ provider should do the same, and report usage through `onResponse`
 first:
 
 ```ts
-import { OutputExhaustedError, isOutputExhaustedError } from "@cloudflare/polystella-core";
+import { OutputExhaustedError, isOutputExhaustedError, translateBatch } from "@cloudflare/polystella-core";
 
 // Inside `translate(...)`, after reporting usage through `onResponse`:
 if (data.stop_reason === "max_tokens") throw new OutputExhaustedError({ modelId: "example-model", maxTokens: 4096 });
 
 // Callers recognise it by type, not by message. `segmentId` names a segment that ran out on its own.
-if (isOutputExhaustedError(error)) console.warn(error.modelId, error.segmentId);
+try {
+  await translateBatch(batchOptions);
+} catch (error) {
+  if (isOutputExhaustedError(error)) console.warn(error.modelId, error.segmentId);
+  throw error;
+}
 ```
 
 ## AbortSignal
