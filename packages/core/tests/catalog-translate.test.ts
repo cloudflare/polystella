@@ -671,6 +671,9 @@ describe("validateMessageTranslation", () => {
     const source = "{{n, plural, one {A file} other {{{x}} files}}}";
     expect(validateMessageTranslation("k", source, "{{n, plural, other {{{x}} 件}}}", "ja")).toBeNull();
     expect(validateMessageTranslation("k", source, "{{n, plural, other {件}}}", "ja")?.missing).toEqual(["x"]);
+    expect(
+      validateMessageTranslation("k", "{{n, plural, one {<0>A file</0>} other {files}}}", "{{n, plural, other {ファイル}}}", "ja"),
+    ).toBeNull();
     const kept = "{{n, plural, one {# file {{p}}} other {# files {{p}}}}}";
     expect(
       validateMessageTranslation("k", kept, "{{n, plural, =0 {nada} one {# ficheiro {{p}}} other {# ficheiros {{p}}}}}", "pt"),

@@ -53,11 +53,9 @@ export function placeholderCountProblems(
   const targetUses: CountedBranch = (node, key) =>
     !isPluralElement(node) || key.startsWith("=") || (node.pluralType === "ordinal" ? ordinal : cardinal).includes(key);
   const expected = occurrences(source, syntax, targetUses);
-  const actual = occurrences(
-    translation,
-    syntax,
-    (node, key) => targetUses(node, key) && (!key.startsWith("=") || sourceBranches.has(`${node.value}\u0000${key}`)),
-  );
+  const translationUses: CountedBranch = (node, key) =>
+    targetUses(node, key) && (!key.startsWith("=") || sourceBranches.has(`${node.value}\u0000${key}`));
+  const actual = occurrences(translation, syntax, translationUses);
   const counts = (key: string): string => `${expected.get(key) ?? [0, 0]}/${actual.get(key) ?? [0, 0]}`;
   const problems: string[] = [];
   let tagCountsDiffer = false;
@@ -75,7 +73,7 @@ export function placeholderCountProblems(
     if (from[1] > 0 && to[1] > 0) problems.push(`${shown} appears ${times(from)} in the source but ${times(to)} in the translation`);
     else if (!named.has(key)) problems.push(to[1] === 0 ? `missing ${shown}` : `${shown} is not in the source`);
   }
-  if (!tagCountsDiffer) problems.push(...tagNestingProblems(source, translation));
+  if (!tagCountsDiffer) problems.push(...tagNestingProblems(tagsInOrder(source, targetUses), tagsInOrder(translation, translationUses)));
   return problems;
 }
 
@@ -111,11 +109,11 @@ function times([min, max]: Occurrences): string {
   return min === max ? `${min} ${min === 1 ? "time" : "times"}` : `${min} to ${max} times`;
 }
 
-function tagNestingProblems(source: readonly MessageFormatElement[], translation: readonly MessageFormatElement[]): string[] {
-  const expected = tagPlacement(source);
+function tagNestingProblems(sourceTags: readonly string[], translationTags: readonly string[]): string[] {
+  const expected = tagPlacement(sourceTags);
   // Tags that don't pair up in the source are checked by count only.
   if (typeof expected === "string") return [];
-  const actual = tagPlacement(translation);
+  const actual = tagPlacement(translationTags);
   if (typeof actual === "string") return [actual];
   const problems: string[] = [];
   for (const [tag, parents] of expected) {
@@ -127,32 +125,36 @@ function tagNestingProblems(source: readonly MessageFormatElement[], translation
   return problems;
 }
 
+/** Numbered tags in text order, from the branches `counted` keeps. */
+function tagsInOrder(nodes: readonly MessageFormatElement[], counted: CountedBranch): string[] {
+  return nodes.flatMap((node) => {
+    if (isLiteralElement(node)) return textPlaceholders(node.value).filter((token) => token.startsWith("<"));
+    if (!isPluralElement(node) && !isSelectElement(node)) return [];
+    return Object.entries(node.options)
+      .filter(([key]) => counted(node, key))
+      .flatMap(([, option]) => tagsInOrder(option.value, counted));
+  });
+}
+
 /** The open tags around each numbered tag (`""` for none), or the first pairing problem. */
-function tagPlacement(ast: readonly MessageFormatElement[]): Map<string, Set<string>> | string {
+function tagPlacement(tags: readonly string[]): Map<string, Set<string>> | string {
   const open: string[] = [];
   const placement = new Map<string, Set<string>>();
-  let problem: string | undefined;
-  walk(ast, (node) => {
-    if (problem !== undefined || !isLiteralElement(node)) return;
-    for (const tag of textPlaceholders(node.value)) {
-      if (!tag.startsWith("<")) continue;
-      if (tag.startsWith("</")) {
-        const inner = open.pop();
-        if (inner !== undefined && closingTag(inner) === tag) continue;
-        problem =
-          inner === undefined
-            ? `${tag} comes before <${tag.slice(2)}`
-            : `${tag} closes before ${closingTag(inner)}; close the inner tag first`;
-        return;
-      }
-      const parents = placement.get(tag) ?? new Set<string>();
-      parents.add(open.at(-1) ?? "");
-      placement.set(tag, parents);
-      if (!tag.endsWith("/>")) open.push(tag);
+  for (const tag of tags) {
+    if (tag.startsWith("</")) {
+      const inner = open.pop();
+      if (inner !== undefined && closingTag(inner) === tag) continue;
+      return inner === undefined
+        ? `${tag} comes before <${tag.slice(2)}`
+        : `${tag} closes before ${closingTag(inner)}; close the inner tag first`;
     }
-  });
+    const parents = placement.get(tag) ?? new Set<string>();
+    parents.add(open.at(-1) ?? "");
+    placement.set(tag, parents);
+    if (!tag.endsWith("/>")) open.push(tag);
+  }
   const unclosed = open.at(-1);
-  return problem ?? (unclosed === undefined ? placement : `${unclosed} is never closed`);
+  return unclosed === undefined ? placement : `${unclosed} is never closed`;
 }
 
 function closingTag(openTag: string): string {
