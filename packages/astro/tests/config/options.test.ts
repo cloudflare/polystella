@@ -218,11 +218,11 @@ describe("resolveOptions — option-surface", () => {
 
   it("accepts a glossary bundle and rejects mixing it with another source", () => {
     const bundle = { url: "https://example.com/blog.json", headers: { "CF-Access-Client-Secret": "secret" } };
-    const pluralRules = { es: [["", "s"]] } as Record<string, [string, string][]>;
-    expect(resolveOptions({ glossary: { bundle, matchInflections: true, pluralRules } }, HAPPY_I18N).glossary).toEqual({
+    const inflectionRules = { es: { suffixes: [["", "s"]] as [string, string][] } };
+    expect(resolveOptions({ glossary: { bundle, matchInflections: true, inflectionRules } }, HAPPY_I18N).glossary).toEqual({
       bundle,
       matchInflections: true,
-      pluralRules,
+      inflectionRules,
     });
     expect(() =>
       resolveOptions({ glossary: { bundle, http: { url: "https://example.com/{locale}.yaml" } } } as Record<string, unknown>, HAPPY_I18N),
@@ -242,42 +242,52 @@ describe("resolveOptions — option-surface", () => {
     expect(() => resolveOptions({ glossary: { file: "./{locale}.yaml", http: undefined } }, HAPPY_I18N)).not.toThrow();
   });
 
-  it("accepts a plurals flag on inline glossary entries and rejects a non-boolean one", () => {
-    const inline = (entry: unknown) => ({ glossary: { inline: { "pt-BR": { doNotTranslate: [entry] } } } });
-    const entry = { term: "Tunnel", plurals: true };
-    expect(resolveOptions(inline(entry), HAPPY_I18N).glossary).toEqual(inline(entry).glossary);
-    expect(() => resolveOptions(inline({ term: "Tunnel", plurals: "yes" }) as Record<string, unknown>, HAPPY_I18N)).toThrowError(
-      /glossary/,
-    );
-    expect(() =>
-      resolveOptions(
-        { glossary: { inline: { "pt-BR": { preferredTranslations: { policy: { translation: "politique", plurals: 1 } } } } } } as Record<
-          string,
-          unknown
-        >,
-        HAPPY_I18N,
-      ),
-    ).toThrowError(/glossary/);
+  it("accepts entry flags and translation arrays on inline glossary entries and rejects invalid ones", () => {
+    const inline = (doNotTranslate: unknown[], preferredTranslations: Record<string, unknown> = {}) =>
+      ({ glossary: { inline: { "pt-BR": { doNotTranslate, preferredTranslations } } } }) as Record<string, unknown>;
+    const valid = inline([{ term: "Tunnel", inflections: true, ignoreCase: true }], {
+      Enabled: { translation: ["ativado", "ativada"], inflections: true },
+    });
+    expect(resolveOptions(valid, HAPPY_I18N).glossary).toEqual(valid.glossary);
+    expect(() => resolveOptions(inline([{ term: "Tunnel", inflections: "yes" }]), HAPPY_I18N)).toThrowError(/glossary/);
+    expect(() => resolveOptions(inline([], { policy: { translation: "politique", ignoreCase: 1 } }), HAPPY_I18N)).toThrowError(/glossary/);
+    expect(() => resolveOptions(inline([], { Enabled: { translation: [] } }), HAPPY_I18N)).toThrowError(/glossary/);
   });
 
-  it("accepts glossary.matchInflections, glossary.pluralRules and provider.maxPromptTokens", () => {
-    const pluralRules = {
-      es: [
-        ["", "s"],
-        ["z", "ces"],
-      ],
-    } as Record<string, [string, string][]>;
-    expect(resolveOptions({ glossary: { file: "./{locale}.yaml", matchInflections: true, pluralRules } }, HAPPY_I18N).glossary).toEqual({
-      file: "./{locale}.yaml",
-      matchInflections: true,
-      pluralRules,
-    });
-    expect(() => resolveOptions({ glossary: { file: "./{locale}.yaml", pluralRules: { "es-MX": [] } } }, HAPPY_I18N)).toThrowError(
-      /glossary/,
+  it("names the new field when a glossary option or entry uses an old name", () => {
+    expect(() =>
+      resolveOptions({ glossary: { file: "./{locale}.yaml", pluralRules: { es: [["", "s"]] } } } as Record<string, unknown>, HAPPY_I18N),
+    ).toThrowError(/glossary: Unrecognized key: "pluralRules"; pluralRules was renamed to inflectionRules/);
+    const inline = (entry: unknown) => ({ glossary: { inline: { "pt-BR": { doNotTranslate: [entry] } } } }) as Record<string, unknown>;
+    expect(() => resolveOptions(inline({ term: "API", matchCase: true }), HAPPY_I18N)).toThrowError(
+      /doNotTranslate\.0: Unrecognized key: "matchCase"; matchCase was replaced by ignoreCase/,
     );
-    expect(() => resolveOptions({ glossary: { file: "./{locale}.yaml", pluralRules: { es: [["z", ""]] } } }, HAPPY_I18N)).toThrowError(
-      /glossary/,
+    expect(() => resolveOptions(inline({ term: "API", plurals: true }), HAPPY_I18N)).toThrowError(/plurals was renamed to inflections/);
+  });
+
+  it("accepts glossary.matchInflections, glossary.inflectionRules and provider.maxPromptTokens", () => {
+    const inflectionRules = {
+      es: {
+        suffixes: [
+          ["", "s"],
+          ["z", "ces"],
+        ] as [string, string][],
+      },
+      pl: { words: [["nowy", "nowa", "nowe"]] },
+    };
+    expect(resolveOptions({ glossary: { file: "./{locale}.yaml", matchInflections: true, inflectionRules } }, HAPPY_I18N).glossary).toEqual(
+      {
+        file: "./{locale}.yaml",
+        matchInflections: true,
+        inflectionRules,
+      },
     );
+    const withRules = (rules: unknown) => ({ glossary: { file: "./{locale}.yaml", inflectionRules: rules } }) as Record<string, unknown>;
+    expect(() => resolveOptions(withRules({ "es-MX": {} }), HAPPY_I18N)).toThrowError(/glossary/);
+    expect(() => resolveOptions(withRules({ es: { suffixes: [["z", ""]] } }), HAPPY_I18N)).toThrowError(/glossary/);
+    expect(() => resolveOptions(withRules({ es: [["", "s"]] }), HAPPY_I18N)).toThrowError(/glossary/);
+    expect(() => resolveOptions(withRules({ en: { words: [["child"]] } }), HAPPY_I18N)).toThrowError(/glossary/);
+    expect(() => resolveOptions(withRules({ en: { words: [["Child", "Children"]] } }), HAPPY_I18N)).toThrowError(/glossary/);
     const provider = { kind: "anthropic", apiKey: "sk-ant-test", model: "claude-3-5-haiku-latest", maxPromptTokens: 12000 } as const;
     expect(resolveOptions({ provider }, HAPPY_I18N).provider).toMatchObject({ maxPromptTokens: 12000 });
     expect(() => resolveOptions({ provider: { ...provider, maxPromptTokens: 0 } }, HAPPY_I18N)).toThrowError(/maxPromptTokens/);

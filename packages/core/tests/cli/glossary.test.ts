@@ -5,6 +5,8 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { EMPTY_GLOSSARY, type PreferredTranslation } from "../../src/glossary.js";
+
 import type { CatalogGlossaryConfig } from "../../src/cli/config.js";
 import {
   assertSingleGlossarySource,
@@ -15,22 +17,22 @@ import {
   validateGlossary,
 } from "../../src/cli/glossary.js";
 
-describe("validateGlossary match case and rule conditions", () => {
-  it("reads match-case entries and when conditions, and reads matchCase: false as a plain string", () => {
+describe("validateGlossary entry flags and rule conditions", () => {
+  it("reads ignore-case entries and when conditions, and reads ignoreCase: false as a plain string", () => {
     const glossary = validateGlossary(
       {
         doNotTranslate: [
           "Workers",
-          { term: "API", matchCase: true },
-          { term: "R2", matchCase: false },
+          { term: "API", ignoreCase: true },
+          { term: "R2", ignoreCase: false },
           "Workers",
-          { term: "D1", matchCase: true },
+          { term: "D1", ignoreCase: true },
           { term: "KV" },
           "KV",
         ],
         preferredTranslations: {
-          Edge: { translation: "Bord", matchCase: true },
-          cache: { translation: "Cache", matchCase: false },
+          Edge: { translation: "Bord", ignoreCase: true },
+          cache: { translation: "Cache", ignoreCase: false },
           blog: { translation: "Blog" },
         },
         styleRules: [
@@ -40,12 +42,12 @@ describe("validateGlossary match case and rule conditions", () => {
       },
       "test",
     );
-    expect(glossary.doNotTranslate).toEqual([{ term: "API", matchCase: true }, { term: "D1", matchCase: true }, "KV", "R2", "Workers"]);
-    expect(validateGlossary({ doNotTranslate: [{ term: "API", matchCase: true }, "API"] }, "test").doNotTranslate).toEqual([
+    expect(glossary.doNotTranslate).toEqual([{ term: "API", ignoreCase: true }, { term: "D1", ignoreCase: true }, "KV", "R2", "Workers"]);
+    expect(validateGlossary({ doNotTranslate: [{ term: "API", ignoreCase: true }, "API"] }, "test").doNotTranslate).toEqual([
       "API",
-      { term: "API", matchCase: true },
+      { term: "API", ignoreCase: true },
     ]);
-    expect(glossary.preferredTranslations).toEqual({ Edge: { translation: "Bord", matchCase: true }, cache: "Cache", blog: "Blog" });
+    expect(glossary.preferredTranslations).toEqual({ Edge: { translation: "Bord", ignoreCase: true }, cache: "Cache", blog: "Blog" });
     expect(glossary.styleRules.map((rule) => rule.when)).toEqual([{ pattern: "\\d" }, { terms: ["Free", "Pro"] }]);
   });
 
@@ -60,43 +62,116 @@ describe("validateGlossary match case and rule conditions", () => {
   });
 
   it.each([
-    [{ doNotTranslate: [{ term: "API", matchCase: "yes" }] }, /doNotTranslate\.0\.matchCase: Expected boolean/],
-    [{ doNotTranslate: [{ term: "API", matchCase: true, note: "x" }] }, /doNotTranslate\.0\.note: Unrecognized key/],
-    [{ preferredTranslations: { Edge: { matchCase: true } } }, /preferredTranslations\.Edge\.translation: Expected non-empty string/],
-  ])("rejects an invalid match-case entry: %j", (raw, error) => {
+    [{ doNotTranslate: [{ term: "API", ignoreCase: "yes" }] }, /doNotTranslate\.0\.ignoreCase: Expected boolean/],
+    [{ doNotTranslate: [{ term: "API", ignoreCase: true, note: "x" }] }, /doNotTranslate\.0\.note: Unrecognized key/],
+    [{ preferredTranslations: { Edge: { ignoreCase: true } } }, /preferredTranslations\.Edge\.translation: Expected non-empty string/],
+    [{ doNotTranslate: [{ term: "API", inflections: "yes" }] }, /doNotTranslate\.0\.inflections: Expected boolean/],
+    [{ preferredTranslations: { Enabled: { translation: [] } } }, /preferredTranslations\.Enabled\.translation: Expected at least one/],
+    [
+      { preferredTranslations: { Enabled: { translation: ["ativo", ""] } } },
+      /preferredTranslations\.Enabled\.translation\.1: Expected non-empty/,
+    ],
+    [{ preferredTranslations: { Enabled: ["ativo", "ativa"] } }, /preferredTranslations\.Enabled: Expected non-empty string or object/],
+  ])("rejects an invalid entry: %j", (raw, error) => {
     expect(() => validateGlossary(raw, "test")).toThrow(error);
   });
 
-  it("keeps a plurals flag only where it differs from its list's default, and hashes defaults like plain strings", () => {
+  it.each([
+    [{ doNotTranslate: [{ term: "API", matchCase: true }] }, /doNotTranslate\.0\.matchCase: Unrecognized key; replaced by ignoreCase/],
+    [
+      { preferredTranslations: { policy: { translation: "politique", plurals: true } } },
+      /policy\.plurals: Unrecognized key; renamed to inflections/,
+    ],
+  ])("names the new flag when an entry uses an old one: %j", (raw, error) => {
+    expect(() => validateGlossary(raw, "test")).toThrow(error);
+  });
+
+  it("keeps a flag only where it differs from its default, and hashes defaults like plain strings", () => {
     const glossary = validateGlossary(
       {
         doNotTranslate: [
-          { term: "Tunnel", plurals: true },
-          { term: "R2", plurals: false },
+          { term: "Tunnel", inflections: true },
+          { term: "R2", inflections: false },
         ],
-        preferredTranslations: { Pro: { translation: "Pro", plurals: false }, policy: { translation: "politique", plurals: true } },
+        preferredTranslations: { Pro: { translation: "Pro", inflections: false }, policy: { translation: "politique", inflections: true } },
       },
       "test",
     );
-    expect(glossary.doNotTranslate).toEqual(["R2", { term: "Tunnel", plurals: true }]);
-    expect(glossary.preferredTranslations).toEqual({ Pro: { translation: "Pro", plurals: false }, policy: "politique" });
-    expect(hashGlossary(validateGlossary({ doNotTranslate: ["R2"], preferredTranslations: { policy: "politique" } }, "test"))).toBe(
-      hashGlossary({ ...glossary, doNotTranslate: ["R2"], preferredTranslations: { policy: { translation: "politique", plurals: true } } }),
-    );
-    expect(hashGlossary(glossary)).not.toBe(hashGlossary({ ...glossary, preferredTranslations: { Pro: "Pro", policy: "politique" } }));
+    expect(glossary.doNotTranslate).toEqual(["R2", { term: "Tunnel", inflections: true }]);
+    expect(glossary.preferredTranslations).toEqual({ Pro: "Pro", policy: { translation: "politique", inflections: true } });
     const plain = validateGlossary({ doNotTranslate: ["R2"], preferredTranslations: { policy: "politique", edge: "bord" } }, "test");
     const explicit = validateGlossary(
       {
-        doNotTranslate: [{ term: "R2", plurals: false, matchCase: false }],
-        preferredTranslations: { policy: { translation: "politique", plurals: true }, edge: { translation: "bord", matchCase: false } },
+        doNotTranslate: [{ term: "R2", inflections: false, ignoreCase: false }],
+        preferredTranslations: { policy: { translation: "politique", inflections: false }, edge: { translation: ["bord", "bord"] } },
       },
       "test",
     );
     expect(explicit).toEqual(plain);
     expect(hashGlossary(explicit)).toBe(hashGlossary(plain));
-    expect(() => validateGlossary({ doNotTranslate: [{ term: "API", plurals: "yes" }] }, "test")).toThrow(
-      /doNotTranslate\.0\.plurals: Expected boolean/,
+  });
+
+  it("reads an array of approved translations, keeping their order and dropping repeats", () => {
+    const glossary = validateGlossary(
+      {
+        preferredTranslations: {
+          Enabled: { translation: ["ativado", "ativada", "ativado", "ativo"], ignoreCase: true },
+          Off: { translation: ["desligado"] },
+        },
+      },
+      "test",
     );
+    expect(glossary.preferredTranslations).toEqual({
+      Enabled: { translation: ["ativado", "ativada", "ativo"], ignoreCase: true },
+      Off: "desligado",
+    });
+  });
+
+  it("hashes translation arrays in canonical form without validating them first", () => {
+    const hash = (translation: PreferredTranslation) =>
+      hashGlossary({ ...EMPTY_GLOSSARY, preferredTranslations: { Enabled: translation } });
+    expect(hash({ translation: ["ativo"] })).toBe(hash("ativo"));
+    expect(hash({ translation: ["ativo", "ativo"] })).toBe(hash("ativo"));
+    expect(hash({ translation: ["ativo", "ativa", "ativo"] })).toBe(hash({ translation: ["ativo", "ativa"] }));
+    expect(hash({ translation: ["ativo", "ativa", "ativo", "ativa"] })).toBe(hash({ translation: ["ativo", "ativa"] }));
+    expect(hash({ translation: ["ativo", "ativo"], ignoreCase: true })).toBe(hash({ translation: "ativo", ignoreCase: true }));
+    expect(hash({ translation: ["ativo", "ativa"], ignoreCase: false, inflections: false })).toBe(
+      hash({ translation: ["ativo", "ativa"] }),
+    );
+    // First occurrence wins the order, and order is part of the hash.
+    expect(hash({ translation: ["ativa", "ativo", "ativa"] })).not.toBe(hash({ translation: ["ativo", "ativa"] }));
+    expect(hash({ translation: ["ativo", "ativa"] })).not.toBe(hash("ativo"));
+    expect(hash({ translation: "ativo", inflections: true })).not.toBe(hash("ativo"));
+  });
+
+  it("changes the hash for entries whose flags or renderings change, whatever the key order", () => {
+    const base = validateGlossary({ doNotTranslate: ["API"], preferredTranslations: { Enabled: "ativado" } }, "test");
+    const hash = hashGlossary(base);
+    // A glossary of plain strings hashes exactly as before entry flags existed.
+    expect(hash).toBe(
+      hashGlossary({ version: "", doNotTranslate: ["API"], preferredTranslations: { Enabled: "ativado" }, styleRules: [], notes: "" }),
+    );
+    const variants = [
+      { doNotTranslate: [{ term: "API", ignoreCase: true }], preferredTranslations: { Enabled: "ativado" } },
+      { doNotTranslate: [{ term: "API", inflections: true }], preferredTranslations: { Enabled: "ativado" } },
+      { doNotTranslate: ["API"], preferredTranslations: { Enabled: { translation: "ativado", ignoreCase: true } } },
+      { doNotTranslate: ["API"], preferredTranslations: { Enabled: { translation: ["ativado", "ativada"] } } },
+      { doNotTranslate: ["API"], preferredTranslations: { Enabled: { translation: ["ativada", "ativado"] } } },
+    ];
+    const hashes = variants.map((raw) => hashGlossary(validateGlossary(raw, "test")));
+    expect(new Set([hash, ...hashes]).size).toBe(variants.length + 1);
+    const reordered = validateGlossary(
+      { preferredTranslations: { Enabled: { inflections: true, ignoreCase: true, translation: "ativado" } }, doNotTranslate: ["API"] },
+      "test",
+    );
+    const ordered = validateGlossary(
+      { doNotTranslate: ["API"], preferredTranslations: { Enabled: { translation: "ativado", ignoreCase: true, inflections: true } } },
+      "test",
+    );
+    expect(hashGlossary(reordered)).toBe(hashGlossary(ordered));
+    expect(
+      hashGlossary({ ...ordered, preferredTranslations: { Enabled: { inflections: true, translation: "ativado", ignoreCase: true } } }),
+    ).toBe(hashGlossary(ordered));
   });
 });
 

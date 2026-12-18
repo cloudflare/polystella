@@ -3,7 +3,7 @@ import pRetry from "p-retry";
 
 import { packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
-import type { Glossary, GlossaryPluralRules } from "../glossary.js";
+import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
 import { createAttemptBudget, splitOnOutputExhaustion } from "../output-exhaustion.js";
 import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import { translateBatch, type TranslateBatchAttemptEvent, type TranslateBatchRetryEvent } from "../translate-batch.js";
@@ -335,9 +335,14 @@ export interface CatalogTranslationOptions {
   /** See `GlossaryMatchOptions`. */
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. */
-  pluralRules?: GlossaryPluralRules | undefined;
+  inflectionRules?: GlossaryInflectionRules | undefined;
   /** Default `"polystella"`. */
   messageSyntax?: MessageSyntax | undefined;
+  /**
+   * Segment context per message: a short hint keyed by catalog key (the dotted key `flattenCatalog` gives a nested file).
+   * Keys with no message in this call are ignored, since a hint for an already translated key is normal.
+   */
+  messageContext?: Readonly<Record<string, string>> | undefined;
   maxRetries?: number | undefined;
   retryMinTimeoutMs?: number | undefined;
   retryFactor?: number | undefined;
@@ -385,10 +390,12 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
   if (entries.length === 0) return { translations: new Map(), tokenFailures, batchCount: 0 };
 
   const keysById = new Map<string, string>();
-  const segments = entries.map(({ key, source }, index) => {
+  const hints = opts.messageContext;
+  const segments = entries.map(({ key, source }, index): Segment => {
     const id = `catalog:${index}`;
     keysById.set(id, key);
-    return { id, text: source };
+    const context: unknown = hints !== undefined && Object.hasOwn(hints, key) ? hints[key] : undefined;
+    return { id, text: source, ...(typeof context === "string" ? { context } : {}) };
   });
   const batches = packUiStringBatches(segments, opts);
   const translations = new Map<string, string>();
@@ -460,7 +467,7 @@ type TranslateUiBatchOptions = Pick<
   | "targetLocale"
   | "context"
   | "matchInflections"
-  | "pluralRules"
+  | "inflectionRules"
   | "maxRetries"
   | "retryMinTimeoutMs"
   | "retryFactor"
@@ -544,7 +551,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
               ...(opts.onBatchAttempt === undefined ? {} : { onBatchAttempt: opts.onBatchAttempt }),
               ...(opts.context === undefined ? {} : { context: opts.context }),
               ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
-              ...(opts.pluralRules === undefined ? {} : { pluralRules: opts.pluralRules }),
+              ...(opts.inflectionRules === undefined ? {} : { inflectionRules: opts.inflectionRules }),
               ...(opts.signal === undefined ? {} : { signal: opts.signal }),
             });
             for (const [id, text] of result) received.set(id, text);

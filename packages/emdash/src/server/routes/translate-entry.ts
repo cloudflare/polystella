@@ -1,4 +1,10 @@
-import { emptyTokenUsage, type Glossary, type GlossaryPluralRules, type ModelPrice, type Translator } from "@cloudflare/polystella-core";
+import {
+  emptyTokenUsage,
+  type Glossary,
+  type GlossaryInflectionRules,
+  type ModelPrice,
+  type Translator,
+} from "@cloudflare/polystella-core";
 import {
   invalidateObjectCache,
   PluginRouteError,
@@ -83,7 +89,7 @@ export interface TranslateEntryHelpers {
     translator: Translator;
     glossary: Glossary;
     matchInflections: boolean;
-    pluralRules: GlossaryPluralRules | undefined;
+    inflectionRules: GlossaryInflectionRules | undefined;
     promptInstruction?: string | undefined;
     price: ModelPrice | undefined;
   }>;
@@ -373,7 +379,7 @@ export async function executeTranslateEntry(
         translator: settings.translator,
         glossary: settings.glossary,
         matchInflections: settings.matchInflections,
-        pluralRules: settings.pluralRules,
+        inflectionRules: settings.inflectionRules,
         sourceLocale: localeTag(options, options.catalogs.defaultLocale),
         targetLocale: localeTag(options, targetLocale),
         ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),

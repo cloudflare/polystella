@@ -588,7 +588,8 @@ token budget alone.
 `packages/core/src/batch.ts`) is a pure function over `Segment[][]`.
 Greedy-fills batches under a soft input-token budget
 (`provider.batchInputTokenBudget`, default `4000`) using
-`Math.ceil((id + text + 8) / 4)` per segment — the `+8` covers the
+`Math.ceil((id + text + 8) / 4)` per segment, plus `id + context + 8`
+characters when it has a segment context hint — the `+8` covers the
 marker line overhead, the `/4` is a pessimistic char→token heuristic
 (under-packs for CJK, which is the safer side of the trade-off).
 When a single group exceeds the budget alone, the function falls back
@@ -604,6 +605,22 @@ terminology only; do not translate this block):` preamble. The "do
 not translate this block" clause is load-bearing — small instruct
 models occasionally echo context segments back as translation markers
 without it.
+
+**Segment context.** A `Segment` can carry `context`, a short hint on
+what its text means (two "Save" buttons: one saves a draft, one stores
+a payment card). `buildPrompt` sends the trimmed hints of the request's
+segments as one JSON object keyed by segment id, under a `SEGMENT
+CONTEXT` heading after the document context; JSON escaping keeps a hint
+from posing as a marker line. A request with no hints gets no block, so
+its prompt is unchanged. Hints ride on the segment object, so they
+follow it through masking, packing, prompt-ceiling splits and resends,
+and they count toward `estimateInputTokens` and the prompt ceiling. They
+are never translated or returned, and glossary selection ignores them,
+so a hint alone can't pull in a preferred translation or do-not-translate
+term. Catalog callers pass `messageContext`, hints keyed by catalog key,
+which `translateCatalogEntries` attaches before assigning its `catalog:N`
+ids; keys with no message in the call are ignored. Like
+`documentContext`, hints are not in the cache key.
 
 **Per-batch retry isolation.** Each batch has its own `p-retry`
 budget; a transient failure on batch 3 of 5 retries only batch 3.
@@ -639,24 +656,31 @@ once per batch, so one selection covers every group in that batch.
 `buildBatchPrompt` (in `translate-batch.ts`) sends only the
 `doNotTranslate` terms and `preferredTranslations` whose source term
 appears in the batch's segments or document context:
-case-insensitive (exact case for entries with `matchCase: true`),
+exact case (any case for entries with `ignoreCase: true`),
 whitespace-collapsed, starting and ending at a word
 boundary (a term edge that isn't a letter or digit, like `.NET`, is its
-own boundary). An entry with `plurals` on also matches its plural
-forms: the source language (`Intl.Locale(sourceLocale).language`) picks
-`[ending, replacement]` pairs from `DEFAULT_GLOSSARY_PLURAL_RULES`
-(built-in `en`: `s`, `es`, `y`→`ies`) merged with the `pluralRules`
-option, which replaces a language's rule. Terms ending in a digit or
-symbol (`R2`, `C++`) get no plural forms; a language with no rule
-matches exactly. `plurals` defaults on for `preferredTranslations` and
-off for `doNotTranslate` (`GLOSSARY_ENTRY_FLAG_DEFAULTS`), so product
-names stay exact unless tagged. The prompt tells the model to inflect
-preferred renderings to fit the sentence. `matchInflections` drops the
-end boundary altogether (`Access` matches "Accessibility"), mainly for
-inflected non-English sources. `matchInflections` and `pluralRules` are
-config options, not part of `Glossary`, so `hashGlossary` ignores them.
+own boundary). An entry with `inflections: true` also matches its
+inflected forms: the source language (`Intl.Locale(sourceLocale).language`)
+picks `suffixes` (`[ending, replacement]` pairs on the term's end) and
+`words` (unordered groups of whole forms, swapped at the term's last
+word, so `man`→`men` never touches `human`) from
+`DEFAULT_GLOSSARY_INFLECTION_RULES` (built-in `en` suffixes: `s`, `es`,
+`y`→`ies`) and the `inflectionRules` option, where each array a language
+sets replaces the built-in one. Terms ending in a digit or symbol (`R2`,
+`C++`) get no inflected forms; a language with no rules matches exactly.
+Both flags default off for both lists, and `entryFlag` resolves an
+omitted flag through a per-flag default function so a later flag can
+default from another. The prompt asks for each rendering exactly as
+written, explaining the `ignore case` and `inflect` marks only when an
+entry in the batch carries them, and lists a `translation` array as
+equally approved renderings; do-not-translate terms are kept as written
+in the source text. `matchInflections` drops the end boundary for every
+entry and form (`Access` matches "Accessibility"), whatever an entry's
+`inflections` says, mainly for inflected non-English sources.
+`matchInflections` and `inflectionRules` are config options, not part
+of `Glossary`, so `hashGlossary` ignores them.
 A style rule with `when: { terms }` is sent
-only when one of its terms matches (same matcher, case-insensitive, no plurals);
+only when one of its terms matches (same matcher, case-insensitive, no inflections);
 `when: { pattern }` tests a JS regex against the raw batch text, and the
 loader rejects invalid patterns. Rules without `when`, and notes, are
 always sent. `GlossaryStats` counts sent terms and rules for debug
@@ -665,8 +689,11 @@ match. The cache key still hashes the whole glossary (**Invariant 1**
 untouched); like `documentContext`, the per-batch selection is not in
 the key, so existing cache entries stay valid. `hashGlossary` adds
 `when` and object-form entries only when present, so a glossary without
-them keeps its earlier hash; an entry flag equal to its list's default is
-dropped, so `{ translation: "x", plurals: true }` hashes like `"x"`.
+them keeps its earlier hash; an entry flag equal to its default is
+dropped and a one-item `translation` array becomes a string, so
+`{ translation: ["x"], inflections: false }` hashes like `"x"`. Flags
+are written in `GLOSSARY_ENTRY_FLAGS` order and array renderings keep
+their order with repeats removed.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document

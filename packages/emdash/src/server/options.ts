@@ -1,10 +1,10 @@
 import {
   GLOSSARY_ENTRY_FLAGS,
-  glossaryPluralRulesProblem,
+  glossaryInflectionRulesProblem,
   modelPriceProblem,
   resolveModelId,
   type Glossary,
-  type GlossaryPluralRules,
+  type GlossaryInflectionRules,
   type ModelChoice,
   type ModelChoiceSpec,
   type ModelPrice,
@@ -92,8 +92,11 @@ export interface PolystellaEmdashOptions {
    * Mainly for non-English sources, whose words change endings. Default false.
    */
   glossaryMatchInflections?: boolean | undefined;
-  /** Plural rules by source language, as `[ending, replacement]` pairs; each language listed replaces its built-in rule. */
-  glossaryPluralRules?: GlossaryPluralRules | undefined;
+  /**
+   * Inflection rules by source language, for glossary entries with `inflections: true`: `suffixes` as `[ending, replacement]`
+   * pairs and `words` as groups of forms of one word. Each array a language sets replaces its built-in one.
+   */
+  glossaryInflectionRules?: GlossaryInflectionRules | undefined;
   rules?: readonly string[] | undefined;
   /**
    * Text paths translated inside custom Portable Text blocks, by block `_type`. `a.b` follows objects, `a[]` walks a list,
@@ -125,7 +128,7 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
       "models",
       "glossaryDefaults",
       "glossaryMatchInflections",
-      "glossaryPluralRules",
+      "glossaryInflectionRules",
       "rules",
       "blockFields",
       "localeTags",
@@ -230,9 +233,9 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
   if (options.glossaryMatchInflections !== undefined && typeof options.glossaryMatchInflections !== "boolean") {
     fail("options.glossaryMatchInflections must be a boolean");
   }
-  if (options.glossaryPluralRules !== undefined) {
-    const problem = glossaryPluralRulesProblem(options.glossaryPluralRules);
-    if (problem !== undefined) fail(`options.glossaryPluralRules: ${problem}`);
+  if (options.glossaryInflectionRules !== undefined) {
+    const problem = glossaryInflectionRulesProblem(options.glossaryInflectionRules);
+    if (problem !== undefined) fail(`options.glossaryInflectionRules: ${problem}`);
   }
 
   if (options.rules !== undefined) readStringArray(options.rules, "options.rules", true);
@@ -320,7 +323,7 @@ export function serializeOptions(options: PolystellaEmdashOptions): SerializedPo
           ),
         }),
     ...(options.glossaryMatchInflections === undefined ? {} : { glossaryMatchInflections: options.glossaryMatchInflections }),
-    ...(options.glossaryPluralRules === undefined ? {} : { glossaryPluralRules: structuredClone(options.glossaryPluralRules) }),
+    ...(options.glossaryInflectionRules === undefined ? {} : { glossaryInflectionRules: structuredClone(options.glossaryInflectionRules) }),
     ...(options.rules === undefined ? {} : { rules: [...options.rules] }),
     ...(options.blockFields === undefined
       ? {}
@@ -449,9 +452,15 @@ function validateProvider(value: unknown): void {
   fail('options.provider.kind must be "workers-ai-binding" or "workers-ai-http"');
 }
 
+const RENAMED_KEYS = new Map([
+  ["glossaryPluralRules", 'was renamed to glossaryInflectionRules: { <language>: { suffixes: [["", "s"]] } }'],
+  ["matchCase", "was replaced by ignoreCase: entries match the exact capitalisation unless ignoreCase is true"],
+  ["plurals", "was renamed to inflections"],
+]);
+
 function rejectUnknownKeys(value: Record<string, unknown>, allowed: readonly string[], label: string): void {
   const unknown = Object.keys(value).find((key) => !allowed.includes(key));
-  if (unknown !== undefined) fail(`${label}.${unknown} is not supported`);
+  if (unknown !== undefined) fail(`${label}.${unknown} ${RENAMED_KEYS.get(unknown) ?? "is not supported"}`);
 }
 
 function readEnvironmentName(value: unknown, label: string): string {
@@ -554,7 +563,11 @@ function readTermEntry(value: unknown, textKey: "term" | "translation", label: s
   }
   const entry = readRecord(value, label);
   rejectUnknownKeys(entry, [textKey, ...GLOSSARY_ENTRY_FLAGS], label);
-  readString(entry[textKey], `${label}.${textKey}`);
+  const text = entry[textKey];
+  if (textKey === "translation" && Array.isArray(text)) {
+    if (text.length === 0) fail(`${label}.translation must list at least one translation`);
+    for (const [index, item] of text.entries()) readString(item, `${label}.translation[${index}]`);
+  } else readString(text, `${label}.${textKey}`);
   for (const flag of GLOSSARY_ENTRY_FLAGS) {
     if (entry[flag] !== undefined && typeof entry[flag] !== "boolean") fail(`${label}.${flag} must be a boolean`);
   }

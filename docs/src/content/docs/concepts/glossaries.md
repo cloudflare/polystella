@@ -122,9 +122,10 @@ YAML files below:
 - The bundle may be up to 8 MiB.
 - The bundle replaces local glossary files. Use `overridesDir` or
   `prompt.context` for site-local control.
-- Entries can carry `matchCase` and `plurals` flags, but
-  [plural rules](#plurals) and `matchInflections` stay in the site
-  config, next to `bundle`.
+- Entries can carry `ignoreCase` and `inflections` flags and
+  [translation arrays](#several-approved-translations), but
+  [inflection rules](#inflections) and `matchInflections` stay in the
+  site config, next to `bundle`.
 
 `GlossaryBundle` and `parseGlossaryBundle` are exported from
 `@cloudflare/polystella-core` for services that produce bundles.
@@ -249,9 +250,9 @@ styleRules:
     when: { terms: [Free, Pro, Business, Enterprise] }
 ```
 
-- `terms` matches like glossary terms: case-insensitive, whole words, so
-  `Pro` doesn't match "Product" (unless `glossary.matchInflections` is on).
-  Plurals don't count: `Pro` doesn't match "Pros".
+- `terms` matches whole words in any capitalisation, so `Pro` matches
+  "PRO" but not "Product" (unless `glossary.matchInflections` is on).
+  Inflections don't count: `Pro` doesn't match "Pros".
 - `pattern` is a JavaScript regular expression without flags, so it is
   case-sensitive and `\p{…}` isn't supported. It is tested against the
   batch's segments and document context joined by newlines, so `^` and
@@ -259,85 +260,121 @@ styleRules:
   fails when the glossary loads.
 - Set exactly one of `terms` or `pattern`. Rules without `when` are always sent.
 
-## Match case
+## Ignore case
 
-Glossary terms match any capitalisation. To match only the exact one,
-use the object form:
-
-```yaml
-doNotTranslate:
-  - Workers # matches "workers", "WORKERS", …
-  - { term: API, matchCase: true } # matches "API" only
-
-preferredTranslations:
-  data center: Rechenzentrum
-  Edge: { translation: Edge, matchCase: true }
-```
-
-`matchCase` is optional: an object without it, or with `matchCase: false`,
-is the same as the plain string. Adding `when` or
-`matchCase` changes the glossary hash; glossaries without them keep the
-hash they had before these fields existed.
-
-## Plurals
-
-When the source language is English, a preferred translation also
-matches the term's plural, and the model is told to inflect the
-rendering to fit the sentence:
-
-| Term          | Also matches                       | Doesn't match         |
-| :------------ | :--------------------------------- | :-------------------- |
-| `Worker`      | Workers, Worker's                  | Workforce, Workerless |
-| `address`     | addresses                          | addressed             |
-| `policy`      | policies                           | policyholder          |
-| `data center` | data centers                       | data-centered         |
-| `R2`, `C++`   | nothing: ends in a digit or symbol | R2s                   |
-
-`doNotTranslate` terms stay exact by default, because product names are
-often ordinary words too ("Workers" the product, "workers" the people).
-Turn plurals on or off per entry with `plurals`:
+Glossary terms match their exact capitalisation. A preferred
+translation is used exactly as written, and a do-not-translate term is
+kept exactly as written in the source text. To match any
+capitalisation, use the object form with `ignoreCase: true`:
 
 ```yaml
 doNotTranslate:
-  - { term: Tunnel, matchCase: true, plurals: true } # also "Tunnels"
+  - API # matches "API" only
+  - { term: Workers, ignoreCase: true } # also "workers", "WORKERS", …
 
 preferredTranslations:
-  Pro: { translation: Pro, plurals: false } # not "Pros"
+  Edge: Edge # matches "Edge" only
+  data center: { translation: Rechenzentrum, ignoreCase: true }
 ```
 
-A `plurals` value equal to its list's default (on for
-`preferredTranslations`, off for `doNotTranslate`) is the same as leaving
-it out and keeps the glossary hash; any other value changes it.
+On a preferred translation, `ignoreCase: true` also lets the model
+adapt the rendering's capitalisation to the sentence, so "Data center"
+at the start of a sentence and "data center" in the middle both get the
+preferred translation. A do-not-translate term keeps whichever spelling
+the source text uses.
 
-The English rule adds `s` or `es`, or swaps a final `y` for `ies`, on the
-last word. Irregular plurals (`index`/`indices`, `child`/`children`)
-and changes inside a word need a second entry.
+`ignoreCase` is optional: an object without it, or with
+`ignoreCase: false`, is the same as the plain string. Adding `when`, a
+flag set to a non-default value, or a second distinct translation
+changes the glossary hash. Flags set to their default and one-item
+translation lists are dropped before hashing, so those entries, and
+glossaries of plain strings, keep the hash they had before these fields
+existed.
 
-Other source languages match exactly until you give them a rule, as
-`[ending, replacement]` pairs in the site config:
+## Several approved translations
+
+A preferred translation can list several equally approved wordings:
+
+```yaml
+preferredTranslations:
+  Enabled: { translation: [ativado, ativada, ativo, ativa] }
+```
+
+The model may use any of them, picking the one that fits the sentence.
+The list needs at least one wording; repeats are dropped, and a list of
+one is the same as the plain string. Order is kept as written.
+
+## Inflections
+
+By default a term matches only as written: `Child` matches "Child" but
+not "Children". Set `inflections: true` on an entry to also match its
+other forms, using the source language's inflection rules. On a
+preferred translation it also tells the model to inflect the rendering
+(plural, grammatical case, gender) to fit the sentence.
+
+English has built-in suffix rules: add `s` or `es`, or swap a final
+`y` for `ies`, at the term's end.
+
+| Term (`inflections: true`) | Also matches                       | Doesn't match         |
+| :------------------------- | :--------------------------------- | :-------------------- |
+| `Worker`                   | Workers, Worker's                  | Workforce, Workerless |
+| `address`                  | addresses                          | addressed             |
+| `policy`                   | policies                           | policyholder          |
+| `data center`              | data centers                       | data-centered         |
+| `R2`, `C++`                | nothing: ends in a digit or symbol | R2s                   |
+
+```yaml
+doNotTranslate:
+  - { term: Tunnel, inflections: true } # also "Tunnels"
+
+preferredTranslations:
+  policy: { translation: politique, inflections: true } # also "policies"
+  Pro: Pro # not "Pros"
+```
+
+`inflections` is off for both lists unless an entry sets it, because
+product names are often ordinary words too ("Workers" the product,
+"workers" the people). `inflections: false` is the same as leaving it
+out and keeps the glossary hash.
+
+Give other forms, and other languages, rules in the site config:
 
 ```js
 glossary: {
   file: "./i18n/glossary/{locale}.yaml",
-  pluralRules: {
-    es: [["", "s"], ["", "es"], ["z", "ces"]], // casa→casas, ciudad→ciudades, luz→luces
-    fr: [["", "s"], ["", "x"], ["al", "aux"]], // chat→chats, bateau→bateaux, journal→journaux
+  inflectionRules: {
+    en: { words: [["child", "children"], ["man", "men"]] },
+    es: { suffixes: [["", "s"], ["", "es"], ["z", "ces"]] }, // casa→casas, ciudad→ciudades, luz→luces
+    pl: { words: [["nowy", "nowa", "nowe"]] },
+    pt: { words: [["ir", "vá"]] },
   },
 }
 ```
 
-`["z", "ces"]` means a term ending in `z` also matches with `ces` in its
-place; an empty ending adds to the end. Endings are lowercase and match
-any capitalisation of the term. Keys are language codes (`es`,
-not `es-MX`), matched against the source locale's language. A language
-you list replaces its built-in rule: `en: [["", "s"]]` keeps only `s`,
-and `en: []` turns English plurals off. The EmDash plugin takes the same
-value as `glossaryPluralRules`. Plural rules and `matchInflections` are
+- **`suffixes`** are `[ending, replacement]` pairs applied to the term's
+  end, in one direction: `["z", "ces"]` means a term ending in `z` also
+  matches with `ces` in its place, and an empty ending adds to the end.
+  Endings are lowercase and match any capitalisation of the term.
+- **`words`** are groups of forms of one word, in any order. A term whose
+  last word is in a group also matches the group's other forms, as whole
+  words only: with `["man", "men"]`, `man` matches "men", but `human`
+  never becomes "humen", and "women" doesn't match `man`. Words are
+  lowercase single words; a capitalised term (`Child`) matches
+  capitalised forms ("Children"), and an ALL CAPS one (`CHILD`) also
+  matches ALL CAPS forms ("CHILDREN"). Forms don't need to share letters
+  (`ir`, `vá`).
+
+Keys are language codes (`es`, not `es-MX`), matched against the source
+locale's language. Each array a language sets replaces its built-in one
+and the other is kept: `en: { words: [...] }` keeps the English
+suffixes, and `en: { suffixes: [] }` turns them off. A language with no
+rules matches exactly. The EmDash plugin takes the same value as
+`glossaryInflectionRules`. Inflection rules and `matchInflections` are
 site config, not glossary content, so changing them doesn't change the
 cache key: pages already in the cache keep their translations until
 their source changes (or you bump the glossary's `version`).
 
-For inflected source languages, where endings change for more than
-plurals (German "des Rechenzentrums"), `glossary.matchInflections: true`
-lets any letters follow a term instead. It is looser: `Pro` then matches
-"Product".
+For inflected source languages, where endings change in too many ways
+to list (German "des Rechenzentrums"), `glossary.matchInflections: true`
+lets any letters follow every term instead, whatever its `inflections`
+flag says. It is looser: `Pro` then matches "Product".

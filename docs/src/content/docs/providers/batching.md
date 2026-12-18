@@ -57,18 +57,19 @@ shows a specific bottleneck; the value isn't sacred.
 ## Glossary terms and the prompt ceiling
 
 Each batch's prompt carries only the glossary terms that appear in its
-segments or document context. Matching ignores case and needs the term to
-start and end at a word boundary, so `Access` matches "Cloudflare Access"
-but not "Accessibility", and `API` doesn't match "rapid". Entries with
-`matchCase: true` need the exact capitalisation. Notes and style rules
-without `when` are always sent; a rule with `when` is sent only when its
-condition matches the batch (see [Glossaries](/concepts/glossaries/#conditional-style-rules)).
-On an English source, preferred translations also match their plurals
-(`policy` matches "policies"); see [Plurals](/concepts/glossaries/#plurals)
-for the rule, the per-entry `plurals` flag and `glossary.pluralRules`
-for other languages. Set `glossary.matchInflections: true` to let any
-letters follow a term (`Access` then matches "Accessibility"), mainly for
-non-English sources.
+segments or document context. Matching needs the term's exact
+capitalisation and needs it to start and end at a word boundary, so
+`Access` matches "Cloudflare Access" but not "Accessibility" or "access",
+and `API` doesn't match "rapid". Entries with `ignoreCase: true` match any
+capitalisation. Notes and style rules without `when` are always sent; a
+rule with `when` is sent only when its condition matches the batch (see
+[Glossaries](/concepts/glossaries/#conditional-style-rules)). Entries with
+`inflections: true` also match their other forms (`policy` matches
+"policies" on an English source); see
+[Inflections](/concepts/glossaries/#inflections) for the built-in English
+rule and `glossary.inflectionRules` for other words and languages. Set
+`glossary.matchInflections: true` to let any letters follow every term
+(`Access` then matches "Accessibility"), mainly for non-English sources.
 
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the
 instructions, matched terms, style rules, notes, document context and

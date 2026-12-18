@@ -187,11 +187,15 @@ describe("server", () => {
     const bundle = await fetchBundle("/glossaries/blog.json", token);
     expect(bundle.body.locales).toMatchObject({
       "de-DE": {
-        doNotTranslate: [{ term: "Worker", plurals: true }, "Page", "Queue"],
+        doNotTranslate: [
+          { term: "Worker", ignoreCase: true, inflections: true },
+          { term: "Page", ignoreCase: true },
+          { term: "Queue", ignoreCase: true },
+        ],
         preferredTranslations: {
-          bot: { translation: "Bot", matchCase: true },
-          edge: "Rand",
-          zone: { translation: "Zone", plurals: false },
+          bot: { translation: "Bot", inflections: true },
+          edge: { translation: "Rand", ignoreCase: true, inflections: true },
+          zone: { translation: "Zone", ignoreCase: true },
         },
       },
     });
@@ -270,7 +274,7 @@ describe("server", () => {
 
     const response = await app.fetch(new Request("https://constellation.test/api/export?format=polystella-yaml&site=blog&locale=de-DE"));
     expect(response.headers.get("content-disposition")).toBe('attachment; filename="blog-de-DE.yaml"');
-    expect(await response.text()).toContain('"data center": "Rechenzentrum"');
+    expect(await response.text()).toContain('"data center":\n    "translation": "Rechenzentrum"');
     const { body } = await call("GET", "/api/state");
     expect(body.formats).toEqual([
       { id: "polystella-yaml", label: "PolyStella glossary (YAML)", import: false, export: true },

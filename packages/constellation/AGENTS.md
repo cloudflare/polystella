@@ -27,7 +27,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 
 - Root, `/server` and `/cloudflare` use Web APIs only; Node imports belong under `src/node/` ([boundary test](../../tests/boundaries/reusable-packages.test.ts), [workerd test](../../tests/workerd/portability.test.ts)).
 - A publish cuts one numbered release per affected site, and a release's snapshot key is never reused: `publish` writes a fresh key.
-- Bundle entries use the object form only when `matchCase` or `plurals` differs from PolyStella's defaults (`PLURALS_BY_DEFAULT`); keep drafts, merge and bundle in agreement.
+- The bundle maps the editor's `matchCase` and `plurals` (`pluralsOn`) to PolyStella's `ignoreCase` and `inflections`, using the object form only when a flag differs from PolyStella's defaults; keep drafts, merge and bundle in agreement.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
 - Changeset: the package is private, so Constellation-only changes get an empty changeset (`pnpm changeset add --empty`) with a one-line description; a change that also touches a public package needs that package's release entry.

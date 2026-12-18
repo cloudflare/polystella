@@ -206,7 +206,7 @@ describe("polystellaEmdash", () => {
     expect(() => validatePolystellaEmdashOptions(options)).toThrow("[polystella-emdash]");
   });
 
-  describe("glossary rule conditions and matchCase", () => {
+  describe("glossary rule conditions and entry flags", () => {
     const withGlossary = (glossary: Record<string, unknown>) => ({
       ...validOptions(),
       glossaryDefaults: {
@@ -215,13 +215,19 @@ describe("polystellaEmdash", () => {
     });
     const withRule = (when: unknown) => withGlossary({ styleRules: [{ category: "tone", instruction: "Formal.", when }] });
 
-    it("accepts when conditions and matchCase entries, and keeps them through serialization", () => {
+    it("accepts when conditions, entry flags and translation arrays, and keeps them through serialization", () => {
       const glossaryDefaults = withGlossary({
-        doNotTranslate: ["Cloudflare", { term: "R2", matchCase: true }, { term: "D1", matchCase: false }, { term: "KV", plurals: true }],
+        doNotTranslate: [
+          "Cloudflare",
+          { term: "R2", ignoreCase: true },
+          { term: "D1", ignoreCase: false },
+          { term: "KV", inflections: true },
+        ],
         preferredTranslations: {
           edge: "bord",
-          Pro: { translation: "Pro", matchCase: true, plurals: false },
+          Pro: { translation: "Pro", ignoreCase: true, inflections: false },
           cache: { translation: "cache" },
+          Enabled: { translation: ["ativado", "ativada"], inflections: true },
         },
         styleRules: [
           { category: "a", instruction: "A.", when: { terms: ["Pro", "Free"] } },
@@ -242,17 +248,32 @@ describe("polystellaEmdash", () => {
       ["neither terms nor pattern", withRule({}), "exactly one of terms or pattern"],
       ["empty terms", withRule({ terms: [] }), "terms must be a non-empty string array"],
       ["an unknown condition key", withRule({ terms: ["a"], flags: "i" }), "flags"],
-      ["matchCase as a string", withGlossary({ doNotTranslate: [{ term: "R2", matchCase: "true" }] }), "matchCase must be a boolean"],
+      ["ignoreCase as a string", withGlossary({ doNotTranslate: [{ term: "R2", ignoreCase: "true" }] }), "ignoreCase must be a boolean"],
       [
-        "matchCase as a string on a translation",
-        withGlossary({ preferredTranslations: { edge: { translation: "bord", matchCase: 1 } } }),
-        "matchCase must be a boolean",
+        "ignoreCase as a number on a translation",
+        withGlossary({ preferredTranslations: { edge: { translation: "bord", ignoreCase: 1 } } }),
+        "ignoreCase must be a boolean",
       ],
-      ["plurals as a string", withGlossary({ doNotTranslate: [{ term: "R2", plurals: "true" }] }), "plurals must be a boolean"],
+      ["inflections as a string", withGlossary({ doNotTranslate: [{ term: "R2", inflections: "true" }] }), "inflections must be a boolean"],
       [
-        "plurals as a number on a translation",
-        withGlossary({ preferredTranslations: { edge: { translation: "bord", plurals: 1 } } }),
-        "plurals must be a boolean",
+        "an empty translation array",
+        withGlossary({ preferredTranslations: { edge: { translation: [] } } }),
+        "preferredTranslations.edge.translation must list at least one translation",
+      ],
+      [
+        "an empty string in a translation array",
+        withGlossary({ preferredTranslations: { edge: { translation: ["bord", ""] } } }),
+        "preferredTranslations.edge.translation[1] must be a non-empty trimmed string",
+      ],
+      [
+        "the old matchCase flag",
+        withGlossary({ doNotTranslate: [{ term: "R2", matchCase: true }] }),
+        "doNotTranslate[0].matchCase was replaced by ignoreCase",
+      ],
+      [
+        "the old plurals flag",
+        withGlossary({ preferredTranslations: { edge: { translation: "bord", plurals: true } } }),
+        "preferredTranslations.edge.plurals was renamed to inflections",
       ],
       ["an unknown term key", withGlossary({ doNotTranslate: [{ term: "R2", note: "x" }] }), "note"],
     ])("rejects %s", (_name, options, message) => {
@@ -263,18 +284,21 @@ describe("polystellaEmdash", () => {
   it("validates model params and timeouts, and keeps them and the glossary match options through serialization", () => {
     const base = validOptions();
     const params = { "model-a": { enable_thinking: false } };
-    const glossaryPluralRules = {
-      es: [
-        ["", "s"],
-        ["z", "ces"],
-      ],
+    const glossaryInflectionRules = {
+      es: {
+        suffixes: [
+          ["", "s"],
+          ["z", "ces"],
+        ],
+      },
+      en: { words: [["child", "children"]] },
     } as const;
     const options: PolystellaEmdashOptions = {
       ...base,
       provider: { kind: "workers-ai-binding", binding: "AI", timeoutMs: 120_000 },
       models: { ...base.models, params },
       glossaryMatchInflections: true,
-      glossaryPluralRules,
+      glossaryInflectionRules,
     };
     const runtimeOptions = polystellaEmdash(options).options;
     if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
@@ -282,10 +306,16 @@ describe("polystellaEmdash", () => {
       provider: { timeoutMs: 120_000 },
       models: { params },
       glossaryMatchInflections: true,
-      glossaryPluralRules,
+      glossaryInflectionRules,
     });
-    expect(() => validatePolystellaEmdashOptions({ ...options, glossaryPluralRules: { es: [["z"]] } })).toThrow(
-      "options.glossaryPluralRules: es[0] must be [ending, replacement]",
+    expect(() => validatePolystellaEmdashOptions({ ...options, glossaryInflectionRules: { es: { suffixes: [["z"]] } } })).toThrow(
+      "options.glossaryInflectionRules: es.suffixes[0] must be [ending, replacement]",
+    );
+    expect(() => validatePolystellaEmdashOptions({ ...options, glossaryInflectionRules: { es: [["", "s"]] } })).toThrow(
+      "options.glossaryInflectionRules: es must be an object with suffixes and/or words",
+    );
+    expect(() => validatePolystellaEmdashOptions({ ...options, glossaryPluralRules: { es: [["", "s"]] } })).toThrow(
+      "options.glossaryPluralRules was renamed to glossaryInflectionRules",
     );
 
     expect(() => validatePolystellaEmdashOptions({ ...options, models: { ...base.models, params: { "model-c": {} } } })).toThrow(

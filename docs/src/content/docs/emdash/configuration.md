@@ -1,6 +1,6 @@
 ---
 title: EmDash configuration
-description: PolystellaEmdashOptions — provider, catalogs, catalog, models, glossaryDefaults, glossaryMatchInflections, glossaryPluralRules, rules, blockFields, localeTags, and batchQueueBinding.
+description: PolystellaEmdashOptions — provider, catalogs, catalog, models, glossaryDefaults, glossaryMatchInflections, glossaryInflectionRules, rules, blockFields, localeTags, and batchQueueBinding.
 aiGenerated: true
 sidebar:
   label: Configuration
@@ -187,17 +187,20 @@ code-defined glossary page requests it, for its one locale.
 
 Glossaries can be large: each translation request carries only the
 terms its text uses, plus the style rules and notes. A locale's
-glossary can be up to 1,000,000 characters. On an English source,
-preferred translations also match their plurals; entries can turn that
-on or off with `plurals` (see [Plurals](/concepts/glossaries/#plurals)).
-`glossaryPluralRules` adds or replaces plural rules by source language,
-as `[ending, replacement]` pairs, for example
-`{ es: [["", "s"], ["", "es"], ["z", "ces"]] }`. Set
-`glossaryMatchInflections: true` to let any letters follow a term, so
-`Access` also matches "Accessibility"; it suits inflected non-English
-sources. By default a term must end at a word boundary or at one of its
-plural forms. Set both on the plugin options: `loadGlossaryDefaults`
-ignores `matchInflections` and `pluralRules`.
+glossary can be up to 1,000,000 characters. Terms match their exact
+capitalisation unless an entry sets `ignoreCase: true`, and match only
+as written unless it sets `inflections: true` (see
+[Ignore case](/concepts/glossaries/#ignore-case) and
+[Inflections](/concepts/glossaries/#inflections)).
+`glossaryInflectionRules` adds or replaces inflection rules by source
+language, as `suffixes` (`[ending, replacement]` pairs) and `words`
+(groups of forms of one word), for example
+`{ es: { suffixes: [["", "s"], ["z", "ces"]] }, en: { words: [["child", "children"]] } }`.
+Set `glossaryMatchInflections: true` to let any letters follow every
+term, so `Access` also matches "Accessibility", whatever an entry's
+`inflections` says; it suits inflected non-English sources. By default
+a term must end at a word boundary. Set both on the plugin options:
+`loadGlossaryDefaults` ignores `matchInflections` and `inflectionRules`.
 
 Every key must match a configured catalog locale. Administrators can
 use each glossary unchanged, append plain-text `notes`, or replace
@@ -441,9 +444,10 @@ replace. Configure collection and field policy in the
 - Every `glossaryDefaults` key must match a configured catalog
   locale, and each glossary must be at most 1,000,000 characters.
 - `glossaryMatchInflections` must be a boolean.
-- `glossaryPluralRules` keys must be lowercase language codes (`es`), each
-  value a list of `[ending, replacement]` string pairs with a non-empty
-  replacement.
+- `glossaryInflectionRules` keys must be lowercase language codes (`es`),
+  each value an object with optional `suffixes` (a list of
+  `[ending, replacement]` string pairs, lowercase ending, non-empty
+  replacement) and `words` (groups of at least two lowercase single words).
 - Every `localeTags` key must match a configured catalog locale, and
   every locale must resolve to a tag `Intl` recognises.
 - Every `blockFields` list must be unique (an empty list turns a default off), hold

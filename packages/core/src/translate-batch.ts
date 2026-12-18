@@ -1,7 +1,7 @@
 import pRetry from "p-retry";
 
 import { estimateInputTokens } from "./batch.js";
-import { selectGlossaryForText, type Glossary, type GlossaryPluralRules, type GlossaryStats } from "./glossary.js";
+import { selectGlossaryForText, type Glossary, type GlossaryInflectionRules, type GlossaryStats } from "./glossary.js";
 import { createAttemptBudget, splitOnOutputExhaustion, type AttemptBudget } from "./output-exhaustion.js";
 import { buildPrompt, parseResponse, type BuiltPrompt } from "./prompt.js";
 import type { Segment } from "./segment.js";
@@ -20,7 +20,7 @@ export interface TranslateBatchOptions {
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
-  pluralRules?: GlossaryPluralRules | undefined;
+  inflectionRules?: GlossaryInflectionRules | undefined;
   /** Default 0. The batch may make `maxRetries + 1` provider calls, smaller requests after output exhaustion included. */
   maxRetries?: number;
   onRetry?: ((event: TranslateBatchRetryEvent) => void) | undefined;
@@ -70,14 +70,14 @@ export function buildBatchPrompt(
     | "documentContext"
     | "promptInstruction"
     | "matchInflections"
-    | "pluralRules"
+    | "inflectionRules"
   >,
 ): BuiltPrompt & { glossaryStats: GlossaryStats } {
   const text = [...options.segments.map((segment) => segment.text), options.documentContext ?? ""].join("\n");
   const selected = selectGlossaryForText(options.glossary, text, {
     matchInflections: options.matchInflections,
     sourceLocale: options.sourceLocale,
-    pluralRules: options.pluralRules,
+    inflectionRules: options.inflectionRules,
   });
   return { ...buildPrompt({ ...options, glossary: selected.glossary }), glossaryStats: selected.stats };
 }
@@ -125,7 +125,7 @@ async function sendBatch(options: TranslateBatchOptions, budget: AttemptBudget):
     documentContext,
     promptInstruction,
     matchInflections: options.matchInflections,
-    pluralRules: options.pluralRules,
+    inflectionRules: options.inflectionRules,
   });
   const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = budget.total;

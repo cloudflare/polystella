@@ -138,8 +138,8 @@ describe("resolveCatalogConfig", () => {
   it("accepts a glossary bundle with headers and rejects unknown bundle keys", () => {
     const bundle = { url: "https://example.com/blog.json", headers: { "CF-Access-Client-Id": "id" } };
     expect(resolveCatalogConfig({ glossary: { bundle } }, i18n).glossary).toEqual({ bundle });
-    const pluralRules = { es: [["", "s"]] };
-    expect(resolveCatalogConfig({ glossary: { bundle, pluralRules } }, i18n).glossary).toEqual({ bundle, pluralRules });
+    const inflectionRules = { es: { suffixes: [["", "s"]] } };
+    expect(resolveCatalogConfig({ glossary: { bundle, inflectionRules } }, i18n).glossary).toEqual({ bundle, inflectionRules });
     expect(() => resolveCatalogConfig({ glossary: { bundle: { url: "https://example.com/blog.json", token: "x" } } }, i18n)).toThrow(
       /glossary.bundle/,
     );
@@ -168,19 +168,31 @@ describe("resolveCatalogConfig", () => {
     );
   });
 
-  it("reads glossary.pluralRules next to the source", () => {
-    const pluralRules = {
-      es: [
-        ["", "s"],
-        ["z", "ces"],
-      ],
+  it("reads glossary.inflectionRules next to the source", () => {
+    const inflectionRules = {
+      es: {
+        suffixes: [
+          ["", "s"],
+          ["z", "ces"],
+        ],
+      },
+      en: { words: [["child", "children"]] },
     };
-    expect(resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", pluralRules } }, i18n).glossary).toEqual({
+    expect(resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", inflectionRules } }, i18n).glossary).toEqual({
       file: "./{locale}.yaml",
-      pluralRules,
+      inflectionRules,
     });
-    expect(() => resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", pluralRules: { "es-MX": [] } } }, i18n)).toThrow(
-      /glossary\.pluralRules: key "es-MX" must be a lowercase language code/,
+    expect(() => resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", inflectionRules: { "es-MX": {} } } }, i18n)).toThrow(
+      /glossary\.inflectionRules: key "es-MX" must be a lowercase language code/,
+    );
+    expect(() => resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", inflectionRules: { es: [["", "s"]] } } }, i18n)).toThrow(
+      /glossary\.inflectionRules: es must be an object with suffixes and\/or words/,
+    );
+  });
+
+  it("names glossary.inflectionRules when a config still uses glossary.pluralRules", () => {
+    expect(() => resolveCatalogConfig({ glossary: { file: "./{locale}.yaml", pluralRules: { es: [["", "s"]] } } }, i18n)).toThrow(
+      /glossary\.pluralRules: was renamed to glossary\.inflectionRules/,
     );
   });
 });

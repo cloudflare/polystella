@@ -51,11 +51,12 @@ request. Remote sources do not require `projectRoot`.
 
 Each translation request carries only the glossary terms its text uses, plus
 the style rules and notes, so code-defined glossaries can be large (up to
-1,000,000 characters per locale). On an English source, preferred
-translations also match their plurals (`policy` matches "policies");
-`glossaryPluralRules` adds rules for other source languages.
-`glossaryMatchInflections: true` lets any letters follow a term, so `Access`
-also matches "Accessibility".
+1,000,000 characters per locale). Terms match their exact capitalisation
+unless an entry sets `ignoreCase: true`; entries with `inflections: true` also
+match other forms (`policy` matches "policies" on an English source), and
+`glossaryInflectionRules` adds suffix and whole-word rules per source language.
+`glossaryMatchInflections: true` lets any letters follow every term, so
+`Access` also matches "Accessibility".
 
 Keep `polystellaEmdashAstro()` after `emdash()`. It binds `Astro.locals.t` and
 `Astro.locals.lhref`, overlays enabled EmDash overrides, and falls back to the

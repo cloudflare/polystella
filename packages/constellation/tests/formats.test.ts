@@ -30,7 +30,7 @@ describe("polystellaYaml", () => {
     expect(file?.content.startsWith("# blog release 5, de-DE\n")).toBe(true);
   });
 
-  it("writes the object forms for non-default match case and plurals, and core accepts them", () => {
+  it("writes PolyStella's ignoreCase and inflections for match case and plurals, and core accepts them", () => {
     const flagged = workspace({
       dnt: [
         dnt("d1", GLOBAL, "Worker", { plurals: true }),
@@ -45,11 +45,15 @@ describe("polystellaYaml", () => {
     });
     const file = polystellaYaml.export?.({ workspace: flagged, releases, site: "blog", locale: "de-DE" });
     const parsed = parse(file?.content ?? "");
-    expect(parsed.doNotTranslate).toEqual([{ term: "Worker", plurals: true }, { term: "API", matchCase: true, plurals: true }, "Pages"]);
+    expect(parsed.doNotTranslate).toEqual([
+      { term: "Worker", ignoreCase: true, inflections: true },
+      { term: "API", inflections: true },
+      { term: "Pages", ignoreCase: true },
+    ]);
     expect(parsed.preferredTranslations).toEqual({
-      zone: { translation: "Zone", plurals: false },
-      Bot: { translation: "Bot", matchCase: true },
-      edge: "Rand",
+      zone: { translation: "Zone", ignoreCase: true },
+      Bot: { translation: "Bot", inflections: true },
+      edge: { translation: "Rand", ignoreCase: true, inflections: true },
     });
     const glossary = validateGlossary(parsed, "export");
     expect(glossary.doNotTranslate).toEqual(expect.arrayContaining(parsed.doNotTranslate));

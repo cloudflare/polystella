@@ -9,37 +9,52 @@ export interface StyleRule {
   when?: StyleRuleCondition | undefined;
 }
 
-/** Optional switches on a term's object form. A flag left out takes its list's default from `GLOSSARY_ENTRY_FLAG_DEFAULTS`. */
+/** Optional switches on a term's object form. A flag left out takes its default; read flags with `entryFlag`. */
 export interface GlossaryEntryFlags {
-  /** Match only the exact capitalisation. */
-  matchCase?: boolean | undefined;
-  /** Also match the term's plural forms, by the source language's plural rules. On for preferred translations, off for doNotTranslate. */
-  plurals?: boolean | undefined;
+  /** Match the source term in any capitalisation, and let a preferred translation's capitalisation fit the sentence. Default false. */
+  ignoreCase?: boolean | undefined;
+  /** Also match the term's other forms from the source language's inflection rules, and let a preferred translation inflect. Default false. */
+  inflections?: boolean | undefined;
 }
 
 /** Every key of `GlossaryEntryFlags`, for validators and hashing; add new flags here too. */
-export const GLOSSARY_ENTRY_FLAGS = ["matchCase", "plurals"] as const satisfies ReadonlyArray<keyof GlossaryEntryFlags>;
+export const GLOSSARY_ENTRY_FLAGS = ["ignoreCase", "inflections"] as const satisfies ReadonlyArray<keyof GlossaryEntryFlags>;
 
-/** Each flag's value when an entry leaves it out, by list: `term` is doNotTranslate, `translation` is preferredTranslations. */
-export const GLOSSARY_ENTRY_FLAG_DEFAULTS = {
-  term: { matchCase: false, plurals: false },
-  translation: { matchCase: false, plurals: true },
-} as const satisfies Record<"term" | "translation", Record<keyof GlossaryEntryFlags, boolean>>;
+// A function of the entry's other flags, so a flag's default can follow another flag.
+const ENTRY_FLAG_DEFAULTS: Record<keyof GlossaryEntryFlags, (flags: GlossaryEntryFlags) => boolean> = {
+  ignoreCase: () => false,
+  inflections: () => false,
+};
 
-/** Language code → `[ending, replacement]` pairs. `["y", "ies"]`: a term ending in "y" also matches with "ies" in its place. */
-export type GlossaryPluralRules = Readonly<Record<string, ReadonlyArray<readonly [string, string]>>>;
+/**
+ * Inflection rules by language code, used for terms with `inflections` on.
+ * `suffixes` are `[ending, replacement]` pairs: `["y", "ies"]` lets a term ending in "y" also match with "ies" in its place.
+ * `words` are groups of forms of one word: `["child", "children"]` lets a term whose last word is one of them match the others.
+ */
+export type GlossaryInflectionRules = Readonly<
+  Record<
+    string,
+    {
+      suffixes?: ReadonlyArray<readonly [string, string]> | undefined;
+      words?: ReadonlyArray<ReadonlyArray<string>> | undefined;
+    }
+  >
+>;
 
-/** Built-in plural rules. A `pluralRules` option entry for the same language replaces its rule. */
-export const DEFAULT_GLOSSARY_PLURAL_RULES: GlossaryPluralRules = {
-  en: [
-    ["", "s"],
-    ["", "es"],
-    ["y", "ies"],
-  ],
+/** Built-in inflection rules. An `inflectionRules` entry for the same language replaces each array it sets. */
+export const DEFAULT_GLOSSARY_INFLECTION_RULES: GlossaryInflectionRules = {
+  en: {
+    suffixes: [
+      ["", "s"],
+      ["", "es"],
+      ["y", "ies"],
+    ],
+  },
 };
 
 export type DoNotTranslateEntry = string | ({ term: string } & GlossaryEntryFlags);
-export type PreferredTranslation = string | ({ translation: string } & GlossaryEntryFlags);
+/** One approved rendering, or several equally approved ones. */
+export type PreferredTranslation = string | ({ translation: string | [string, ...string[]] } & GlossaryEntryFlags);
 
 /** Locale-specific terminology and style constraints supplied to the model. */
 export interface Glossary {
@@ -54,13 +69,16 @@ export function doNotTranslateTerm(entry: DoNotTranslateEntry): string {
   return typeof entry === "string" ? entry : entry.term;
 }
 
-export function preferredTranslationText(value: PreferredTranslation): string {
-  return typeof value === "string" ? value : value.translation;
+/** A preferred translation's approved renderings: one, or several equally approved ones. */
+export function preferredTranslationTexts(value: PreferredTranslation): readonly string[] {
+  const translation = typeof value === "string" ? value : value.translation;
+  return typeof translation === "string" ? [translation] : translation;
 }
 
-/** Whether a term's flag is on; a plain string or a flag left out gets `fallback`. */
-export function entryFlag(entry: DoNotTranslateEntry | PreferredTranslation, flag: keyof GlossaryEntryFlags, fallback = false): boolean {
-  return typeof entry === "string" ? fallback : (entry[flag] ?? fallback);
+/** Whether a term's flag is on. A plain string or a flag left out takes the flag's default. */
+export function entryFlag(entry: string | GlossaryEntryFlags, flag: keyof GlossaryEntryFlags): boolean {
+  const flags = typeof entry === "string" ? {} : entry;
+  return flags[flag] ?? ENTRY_FLAG_DEFAULTS[flag](flags);
 }
 
 export const EMPTY_GLOSSARY: Glossary = {
@@ -73,26 +91,30 @@ export const EMPTY_GLOSSARY: Glossary = {
 
 export interface GlossaryMatchOptions {
   /**
-   * Let any letters follow a term, so `Access` also matches "Accessibility" and German `Rechenzentrum` matches "Rechenzentrums".
-   * Default: the term must end at a word boundary, or at one of its plural forms.
+   * Let any letters follow a term or its inflected forms, so `Access` also matches "Accessibility" and German
+   * `Rechenzentrum` matches "Rechenzentrums", whatever an entry's `inflections` flag says. Default: the term must end at a word boundary.
    */
   matchInflections?: boolean | undefined;
-  /** BCP 47 tag of the text's language; picks the plural rule. Without one, or without a rule for it, terms match exactly. */
+  /** BCP 47 tag of the text's language; picks the inflection rules. Without one, or without rules for it, terms match exactly. */
   sourceLocale?: string | undefined;
-  /** Plural rules by language, replacing the built-in rule for each language listed. */
-  pluralRules?: GlossaryPluralRules | undefined;
+  /** Inflection rules by language, replacing each built-in array that a listed language sets. */
+  inflectionRules?: GlossaryInflectionRules | undefined;
 }
 
-const PLURAL_RULE_LANGUAGE = /^[a-z]{2,3}$/;
+const INFLECTION_RULE_LANGUAGE = /^[a-z]{2,3}$/;
+const SINGLE_WORD = /^[\p{L}\p{M}]+$/u;
 
-/** Why `value` isn't valid `GlossaryPluralRules`, or `undefined` when it is. */
-export function glossaryPluralRulesProblem(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return "must be an object of language code → [ending, replacement] pairs";
-  for (const [language, pairs] of Object.entries(value)) {
-    if (!PLURAL_RULE_LANGUAGE.test(language)) return `key "${language}" must be a lowercase language code such as "en" or "es"`;
-    if (!Array.isArray(pairs)) return `${language} must be an array of [ending, replacement] pairs`;
-    for (const [index, pair] of pairs.entries()) {
+/** Why `value` isn't valid `GlossaryInflectionRules`, or `undefined` when it is. */
+export function glossaryInflectionRulesProblem(value: unknown): string | undefined {
+  if (!isRecord(value)) return "must be an object of language code → { suffixes, words }";
+  for (const [language, rule] of Object.entries(value)) {
+    if (!INFLECTION_RULE_LANGUAGE.test(language)) return `key "${language}" must be a lowercase language code such as "en" or "es"`;
+    if (!isRecord(rule)) return `${language} must be an object with suffixes and/or words, such as { suffixes: [["", "s"]] }`;
+    const unknownKey = Object.keys(rule).find((key) => key !== "suffixes" && key !== "words");
+    if (unknownKey !== undefined) return `${language}.${unknownKey} is not recognized; use suffixes or words`;
+    const { suffixes = [], words = [] } = rule;
+    if (!Array.isArray(suffixes)) return `${language}.suffixes must be an array of [ending, replacement] pairs`;
+    for (const [index, pair] of suffixes.entries()) {
       if (
         !Array.isArray(pair) ||
         pair.length !== 2 ||
@@ -101,11 +123,25 @@ export function glossaryPluralRulesProblem(value: unknown): string | undefined {
         pair[1] === "" ||
         pair[0] !== pair[0].toLowerCase()
       ) {
-        return `${language}[${index}] must be [ending, replacement]: two strings, the ending lowercase and the replacement non-empty`;
+        return `${language}.suffixes[${index}] must be [ending, replacement]: two strings, the ending lowercase and the replacement non-empty`;
+      }
+    }
+    if (!Array.isArray(words)) return `${language}.words must be an array of word groups, such as [["child", "children"]]`;
+    for (const [index, group] of words.entries()) {
+      if (
+        !Array.isArray(group) ||
+        group.length < 2 ||
+        !group.every((word) => typeof word === "string" && SINGLE_WORD.test(word) && word === word.toLowerCase())
+      ) {
+        return `${language}.words[${index}] must list at least two lowercase single words, such as ["child", "children"]`;
       }
     }
   }
   return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** What a batch's prompt carried, for debug traces. */
@@ -121,8 +157,8 @@ export interface GlossaryStats {
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
 
 /**
- * Keeps only the `doNotTranslate` terms and `preferredTranslations` whose source term, or a plural form when the entry's
- * `plurals` is on, appears in `text`: at word boundaries and case-insensitively unless the entry sets `matchCase`.
+ * Keeps only the `doNotTranslate` terms and `preferredTranslations` whose source term, or an inflected form when the
+ * entry's `inflections` is on, appears in `text` at word boundaries: in its exact capitalisation unless the entry sets `ignoreCase`.
  * Style rules stay unless their `when` condition misses; notes always stay.
  */
 export function selectGlossaryForText(
@@ -133,29 +169,32 @@ export function selectGlossaryForText(
   const spaced = collapseWhitespace(text);
   const lowered = spaced.toLowerCase();
   const matchInflections = options.matchInflections === true;
-  // Prefix matching already covers suffix-only plurals, but not "policy" → "policies".
-  const endings = pluralEndings(options).filter(([ending]) => !matchInflections || ending !== "");
-  const appears = (term: string, matchCase = false, plurals = false): boolean => {
+  const rules = inflectionRulesFor(options);
+  // Prefix matching already covers suffixes that only add letters, but not "policy" → "policies".
+  const suffixes = rules.suffixes.filter(([ending]) => !matchInflections || ending !== "");
+  const appears = (term: string, ignoreCase: boolean, inflections: boolean): boolean => {
     const collapsed = collapseWhitespace(term);
-    const forms = plurals ? [collapsed, ...pluralForms(collapsed, endings)] : [collapsed];
+    const forms = inflections ? [collapsed, ...inflectedForms(collapsed, suffixes, rules.words)] : [collapsed];
     return forms.some((form) =>
-      matchCase ? termAppears(spaced, form, matchInflections) : termAppears(lowered, form.toLowerCase(), matchInflections),
+      ignoreCase ? termAppears(lowered, form.toLowerCase(), matchInflections) : termAppears(spaced, form, matchInflections),
     );
   };
-  const { term: termDefaults, translation: translationDefaults } = GLOSSARY_ENTRY_FLAG_DEFAULTS;
-  const doNotTranslate = glossary.doNotTranslate.filter((entry) =>
-    appears(doNotTranslateTerm(entry), entryFlag(entry, "matchCase"), entryFlag(entry, "plurals", termDefaults.plurals)),
-  );
-  const preferred = Object.entries(glossary.preferredTranslations).filter(([source, target]) =>
-    appears(source, entryFlag(target, "matchCase"), entryFlag(target, "plurals", translationDefaults.plurals)),
-  );
+  const entryAppears = (term: string, entry: DoNotTranslateEntry | PreferredTranslation): boolean =>
+    appears(term, entryFlag(entry, "ignoreCase"), entryFlag(entry, "inflections"));
+  const doNotTranslate = glossary.doNotTranslate.filter((entry) => entryAppears(doNotTranslateTerm(entry), entry));
+  const preferred = Object.entries(glossary.preferredTranslations).filter(([source, target]) => entryAppears(source, target));
   // shortcut: patterns are trusted config and run without a time limit; sandbox them if glossaries ever come from untrusted users.
   const styleRules = glossary.styleRules.filter(
-    ({ when }) => when === undefined || ("terms" in when ? when.terms.some((term) => appears(term)) : new RegExp(when.pattern).test(text)),
+    ({ when }) =>
+      when === undefined || ("terms" in when ? when.terms.some((term) => appears(term, true, false)) : new RegExp(when.pattern).test(text)),
   );
   const sentCharacters =
     doNotTranslate.reduce((total, entry) => total + doNotTranslateTerm(entry).length, 0) +
-    preferred.reduce((total, [source, target]) => total + source.length + preferredTranslationText(target).length, 0);
+    preferred.reduce(
+      (total, [source, target]) =>
+        total + source.length + preferredTranslationTexts(target).reduce((length, rendering) => length + rendering.length, 0),
+      0,
+    );
   return {
     glossary: { ...glossary, doNotTranslate, preferredTranslations: Object.fromEntries(preferred), styleRules },
     stats: {
@@ -172,24 +211,41 @@ function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, " ");
 }
 
-function pluralEndings({ sourceLocale, pluralRules }: GlossaryMatchOptions): ReadonlyArray<readonly [string, string]> {
-  if (sourceLocale === undefined) return [];
+type Suffixes = ReadonlyArray<readonly [string, string]>;
+type WordGroups = ReadonlyArray<ReadonlyArray<string>>;
+
+function inflectionRulesFor({ sourceLocale, inflectionRules }: GlossaryMatchOptions): { suffixes: Suffixes; words: WordGroups } {
+  if (sourceLocale === undefined) return { suffixes: [], words: [] };
   let language: string;
   try {
     language = new Intl.Locale(sourceLocale).language;
   } catch {
-    return [];
+    return { suffixes: [], words: [] };
   }
-  const rules = { ...DEFAULT_GLOSSARY_PLURAL_RULES, ...pluralRules };
-  return Object.hasOwn(rules, language) ? (rules[language] ?? []) : [];
+  const builtIn = Object.hasOwn(DEFAULT_GLOSSARY_INFLECTION_RULES, language) ? DEFAULT_GLOSSARY_INFLECTION_RULES[language] : undefined;
+  const configured = inflectionRules !== undefined && Object.hasOwn(inflectionRules, language) ? inflectionRules[language] : undefined;
+  return { suffixes: configured?.suffixes ?? builtIn?.suffixes ?? [], words: configured?.words ?? builtIn?.words ?? [] };
 }
 
-// A term ending in a digit or symbol, like "R2" or "C++", has no plural.
-function pluralForms(term: string, endings: ReadonlyArray<readonly [string, string]>): string[] {
-  if (!/\p{L}$/u.test(term)) return [];
-  return endings
+// A term ending in a digit or symbol, like "R2" or "C++", has no inflections. Rules change the term's last word.
+function inflectedForms(term: string, suffixes: Suffixes, words: WordGroups): string[] {
+  const lastWord = /[\p{L}\p{M}]+$/u.exec(term)?.[0];
+  if (lastWord === undefined) return [];
+  const fromSuffixes = suffixes
     .filter(([ending]) => ending === "" || term.slice(-ending.length).toLowerCase() === ending)
     .map(([ending, replacement]) => term.slice(0, term.length - ending.length) + replacement);
+  // Whole words only, so a ["man", "men"] group leaves "human" alone.
+  const lowered = lastWord.toLowerCase();
+  const capitalised = lastWord.charAt(0) !== lowered.charAt(0);
+  const before = term.slice(0, term.length - lastWord.length);
+  const fromWords = words
+    .filter((group) => group.includes(lowered))
+    .flatMap((group) => group.filter((word) => word !== lowered))
+    .map((word) => before + (capitalised ? word.charAt(0).toUpperCase() + word.slice(1) : word));
+  const forms = [...fromSuffixes, ...fromWords];
+  // An ALL CAPS last word also gets ALL CAPS forms ("POLICIES", "CHILDREN") next to the usual "APIs".
+  const allCaps = lastWord.length > 1 && lastWord === lastWord.toUpperCase() && lastWord !== lowered;
+  return allCaps ? [...forms, ...forms.map((form) => before + form.slice(before.length).toUpperCase())] : forms;
 }
 
 // shortcut: CJK and Thai have no spaces, so a term next to another word still counts as bounded only by non-letters; add script-aware boundaries if a non-English source needs them.

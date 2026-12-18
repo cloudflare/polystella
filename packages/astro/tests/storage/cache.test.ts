@@ -160,9 +160,9 @@ function makeOptions(
   };
 }
 
-describe("translateOrLoadFromCache — glossary plurals", () => {
-  const glossary: Glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { paragraph: "parágrafo" } };
-  const systemPromptFor = async (sourceLocale: string, pluralRules?: TranslateOrLoadOptions["pluralRules"]) => {
+describe("translateOrLoadFromCache — glossary inflections", () => {
+  const glossary: Glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { paragraph: { translation: "parágrafo", inflections: true } } };
+  const systemPromptFor = async (sourceLocale: string, inflectionRules?: TranslateOrLoadOptions["inflectionRules"]) => {
     const systems: string[] = [];
     const translator: Translator = {
       modelId: "stub/echo-1",
@@ -178,20 +178,20 @@ describe("translateOrLoadFromCache — glossary plurals", () => {
         sourceLocale,
         segments: [{ id: "a", text: "Two paragraphs" }],
         apply: () => "translated",
-        ...(pluralRules ? { pluralRules } : {}),
+        ...(inflectionRules ? { inflectionRules } : {}),
       }),
     );
     return systems[0] ?? "";
   };
 
-  it("sends a plural-only term for an English source, and not for a German one", async () => {
+  it("sends a term found only in an inflected form for an English source, and not for a German one", async () => {
     expect(await systemPromptFor("en-US")).toContain("- paragraph -> parágrafo");
     expect(await systemPromptFor("de-DE")).not.toContain("- paragraph -> parágrafo");
   });
 
-  it("passes pluralRules through to the match", async () => {
-    expect(await systemPromptFor("en-US", { en: [] })).not.toContain("- paragraph -> parágrafo");
-    expect(await systemPromptFor("de-DE", { de: [["", "s"]] })).toContain("- paragraph -> parágrafo");
+  it("passes inflectionRules through to the match", async () => {
+    expect(await systemPromptFor("en-US", { en: { suffixes: [] } })).not.toContain("- paragraph -> parágrafo");
+    expect(await systemPromptFor("de-DE", { de: { suffixes: [["", "s"]] } })).toContain("- paragraph -> parágrafo");
   });
 });
 
