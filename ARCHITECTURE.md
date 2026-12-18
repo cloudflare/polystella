@@ -721,7 +721,7 @@ segment; this keeps the cost near the old per-batch pass. The prompt
 merges the selections of a request's segments in glossary order
 (do-not-translate entries by canonical form, so two spellings of one
 term stay apart) and lists each entry once, suffixed `[only: "id", …]`
-when fewer than half of the request's segments use it and
+when at most half of the request's segments use it and
 `[except: …]` otherwise (ids JSON-escaped), with one line explaining
 both; entries every segment uses, rules without `when`, and notes carry
 no suffix. The public `buildPrompt` still
