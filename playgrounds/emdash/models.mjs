@@ -1,4 +1,5 @@
-// Workers AI chat models the playground allows, default first. Each takes `messages` and `max_tokens`, as the plugin sends.
+// Workers AI chat models the playground allows, default first. Each documents `messages` and `max_tokens`, the request the plugin
+// sends models without their own format; GPT OSS and DeepSeek get their own (see the Workers AI provider in Core).
 // Checked on 2026-11-26 against cloudflare-docs src/content/workers-ai-models; models with a planned_deprecation_date are left out.
 export const allowedModels = [
   "@cf/deepseek-ai/deepseek-v4.1-flash-1017",

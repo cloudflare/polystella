@@ -824,7 +824,7 @@ async function translationSettings(
   const translator = createTranslator(options, env, model, locale, log, dependencies, maxTokens, thinking);
   return {
     translator,
-    requestInput: workersAIRequestParams(translatorParams(options, model, locale, thinking)) ?? null,
+    requestInput: workersAIRequestParams(translatorParams(options, model, locale, thinking), model) ?? null,
     glossary,
     matchInflections: options.glossaryMatchInflections === true,
     pluralRules: options.glossaryPluralRules,

@@ -4,7 +4,7 @@
 // Runs the command next to a fake Workers AI endpoint unless POLYSTELLA_AI=real (see .env.example). With no command, it only serves.
 // Each segment is echoed back as "[<locale>] <source text>", which proves the plumbing, not translation quality.
 // POLYSTELLA_FAKE_AI_DELAY_MS slows every reply, so running jobs can be watched. POLYSTELLA_FAKE_AI_MIN_TOKENS makes the
-// fake cut a reply off, like a model out of output tokens, whenever the request's max_tokens is below it.
+// fake cut a reply off, like a model out of output tokens, whenever the request's output token limit is below it.
 
 import { spawn } from "node:child_process";
 import http from "node:http";
@@ -39,11 +39,13 @@ async function startFakeAi() {
         return;
       }
       const payload = JSON.parse(await readBody(req));
-      const messages = Array.isArray(payload.messages) ? payload.messages : [];
+      // GPT OSS requests carry the messages as `input`; each model family names its token limit differently.
+      const messages = [payload.input, payload.messages].find(Array.isArray) ?? [];
+      const maxTokens = payload.max_tokens ?? payload.max_completion_tokens ?? payload.max_output_tokens;
       const delay = Number(process.env.POLYSTELLA_FAKE_AI_DELAY_MS ?? 0);
       if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       const minTokens = Number(process.env.POLYSTELLA_FAKE_AI_MIN_TOKENS ?? 0);
-      if (typeof payload.max_tokens === "number" && payload.max_tokens < minTokens) {
+      if (typeof maxTokens === "number" && maxTokens < minTokens) {
         const choices = [{ index: 0, finish_reason: "length", message: { role: "assistant", content: "" } }];
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ result: { choices }, success: true }));
         return;

@@ -209,7 +209,7 @@ describe("Workers AI translator", () => {
     });
     const t = createTranslator(provider, "pt-BR", { fetchImpl: fetchStub });
     await expect(t.translate("s", "u")).rejects.toThrow(
-      /none of result\.response, result\.choices\[0\]\.message\.content, or choices\[0\]\.message\.content held a usable string or object.*"response":42/s,
+      /none of result\.response, result\.choices\[0\]\.message\.content, choices\[0\]\.message\.content, or an output message item held a usable string or object.*"response":42/s,
     );
   });
 
