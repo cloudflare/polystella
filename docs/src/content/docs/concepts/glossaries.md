@@ -284,9 +284,12 @@ preferred translation. A do-not-translate term keeps whichever spelling
 the source text uses.
 
 `ignoreCase` is optional: an object without it, or with
-`ignoreCase: false`, is the same as the plain string. Adding `when` or
-a flag changes the glossary hash; glossaries without them keep the hash
-they had before these fields existed.
+`ignoreCase: false`, is the same as the plain string. Adding `when`, a
+flag set to a non-default value, or a second distinct translation
+changes the glossary hash. Flags set to their default and one-item
+translation lists are dropped before hashing, so those entries, and
+glossaries of plain strings, keep the hash they had before these fields
+existed.
 
 ## Several approved translations
 
