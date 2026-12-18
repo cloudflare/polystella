@@ -148,9 +148,10 @@ A stream lets PolyStella notice a slow or stalled reply early:
 | Total: the whole request                         | 10 minutes, or `timeoutMs` when set | `timeoutMs`           |
 
 Reasoning tokens count, so a model that thinks before it answers
-doesn't trip the first-token deadline. A deadline that passes cancels
-the request and throws `ProviderTimeoutError`, which is retried like
-any timeout. Cancelling the run stops the stream at once.
+doesn't trip the first-token deadline. A deadline that passes before
+the model finishes cancels the request and throws
+`ProviderTimeoutError`, which is retried like any timeout. Cancelling
+the run stops the stream at once.
 
 A stream that ends or loses its connection before the model's finish
 reason is never used: the request fails and is retried. A stream
