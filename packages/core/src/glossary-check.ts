@@ -36,9 +36,11 @@ export interface GlossaryProblems {
   warn: string[];
 }
 
-// `{{name}}` tokens (`{{ps_1}}` for masked markup) and tags such as MDX's `<ph id="1">` aren't prose.
-const PLACEHOLDER = /\{\{[^{}]*\}\}|<\/?[A-Za-z][^<>]*>/g;
-const prose = (text: string): string => collapseWhitespace(text.replace(PLACEHOLDER, " "));
+// Not prose: code spans, link targets and URLs (left unmasked in `.mdx` text), `{{name}}` tokens (`{{ps_1}}` for masked
+// markup) and tags such as MDX's `<ph id="1">`. A term only there needs no rendering.
+const NOT_PROSE =
+  /(`+)(?!`)[\s\S]*?[^`]\1(?!`)|\]\([^()\s]*(?:\s+"[^"]*")?\)|\b(?:https?:\/\/|mailto:)[^\s<>()]+|\{\{[^{}]*\}\}|<\/?[A-Za-z][^<>]*>/g;
+const prose = (text: string): string => collapseWhitespace(text.replace(NOT_PROSE, " "));
 
 // Scripts written without spaces between words, plus Arabic and Hebrew, which attach small words and pronouns to a
 // word (والكتاب). A word boundary can't be told there without a dictionary, so a term counts wherever its text appears.

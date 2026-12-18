@@ -1423,8 +1423,8 @@ the restored text.
 **Glossary output check.** `checkGlossaryOutput` (internal,
 `glossary-check.ts`) checks each answered segment against the entries
 its own text uses (not the document context), on the masked text before
-markup is restored, with `{{…}}` tokens and tags blanked out of both
-sides; the catalog first reduces each message to its visible text
+markup is restored, with `{{…}}` tokens, tags, code spans, link targets
+and URLs blanked out of both sides (`.mdx` segments aren't masked); the catalog first reduces each message to its visible text
 (`messageText`, dropping plural branches the target doesn't use), so
 `{user}` is never the word "user". A preferred translation needs one of its renderings,
 or with `inflections` a form from the target language's rules

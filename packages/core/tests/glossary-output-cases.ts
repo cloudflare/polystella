@@ -18,6 +18,38 @@ const preferred = (preferredTranslations: Glossary["preferredTranslations"]) => 
 
 export const OUTPUT_CHECK_CASES: readonly OutputCheckCase[] = [
   {
+    name: "unmasked text: a term only inside inline code",
+    targetLocale: "fr",
+    source: "Run `edge deploy` to publish",
+    output: "Lancez `edge deploy` pour publier",
+    glossary: preferred({ edge: "bordure" }),
+    expected: "pass",
+  },
+  {
+    name: "unmasked text: a term only in a link target or a bare URL",
+    targetLocale: "fr",
+    source: "Read the [guide](https://edge.example/start) or https://docs.example/edge",
+    output: "Lisez le [guide](https://edge.example/start) ou https://docs.example/edge",
+    glossary: preferred({ edge: "bordure" }),
+    expected: "pass",
+  },
+  {
+    name: "unmasked text: a term in prose beside inline code",
+    targetLocale: "fr",
+    source: "Run `edge deploy` at the edge",
+    output: "Lancez `edge deploy` au bord",
+    glossary: preferred({ edge: "bordure" }),
+    expected: "reject",
+  },
+  {
+    name: "unmasked text: a do-not-translate term in prose beside inline code",
+    targetLocale: "fr",
+    source: "Workers runs `workers deploy`",
+    output: "Les travailleurs exécutent `workers deploy`",
+    glossary: { doNotTranslate: ["Workers"], preferredTranslations: {} },
+    expected: "reject",
+  },
+  {
     name: "Japanese: a term inside a longer word",
     targetLocale: "ja-JP",
     source: "Open user settings",

@@ -429,8 +429,10 @@ How a translation is searched depends on the target language's script:
 Arabic and Hebrew attach small words and pronouns to a word, so a whole
 word can't be told apart without a dictionary.
 
-Placeholders such as `{name}`, `{{name}}` and tags aren't text: a term
-inside one isn't looked for in the source or counted in the translation.
+Placeholders such as `{name}`, `{{name}}`, tags, inline code, link
+targets and URLs aren't text: a term inside one isn't looked for in the
+source or counted in the translation. So `` Run `edge deploy` `` doesn't
+need "bordure".
 In a catalog message only the text a reader can see is checked, including
 each plural or select branch the target language uses.
 
