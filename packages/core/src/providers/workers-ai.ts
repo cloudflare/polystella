@@ -177,7 +177,7 @@ export function workersAIParamsForLocale(
 /**
  * `params` in the form the translators send them to `modelId`. Throws on params `workersAIParamsProblem` rejects.
  * DeepSeek thinks by default, which translation doesn't need, so it gets `reasoning_effort: "none"` unless `params`
- * choose its thinking.
+ * set an effort or turn thinking on. GPT OSS reads the catalog's `reasoning_effort` choice as `reasoning.effort`.
  */
 export function workersAIRequestParams(
   params: Readonly<Record<string, unknown>> | undefined,
@@ -186,9 +186,14 @@ export function workersAIRequestParams(
   const problem = workersAIParamsProblem(params);
   if (problem !== undefined) throw new Error(`[polystella] Workers AI params ${problem}`);
   const sent = withThinkingInKwargs(params);
-  const choosesThinking =
-    property(sent, "reasoning_effort") !== undefined || property(property(sent, "chat_template_kwargs"), "enable_thinking") !== undefined;
-  if (modelId === undefined || requestFormat(modelId) !== "deepseek" || choosesThinking) return sent;
+  const format = modelId === undefined ? undefined : requestFormat(modelId);
+  if (format === "responses" && sent !== undefined && Object.hasOwn(sent, "reasoning_effort")) {
+    const { reasoning_effort: effort, ...rest } = sent;
+    const reasoning = property(rest, "reasoning");
+    return { ...rest, reasoning: { ...(reasoning !== null && typeof reasoning === "object" ? reasoning : {}), effort } };
+  }
+  const thinkingOn = property(property(sent, "chat_template_kwargs"), "enable_thinking") === true;
+  if (format !== "deepseek" || property(sent, "reasoning_effort") !== undefined || thinkingOn) return sent;
   return { reasoning_effort: "none", ...sent };
 }
 
@@ -211,8 +216,10 @@ function responseInfo(data: unknown): ProviderResponseInfo {
     property(message, "reasoning_content") ?? property(message, "reasoning") ?? responsesText(data, "reasoning", "reasoning_text");
   const usage = property(data, "usage");
   const info: ProviderResponseInfo = {};
-  const finishReason =
-    property(choice, "finish_reason") ?? property(property(data, "incomplete_details"), "reason") ?? property(data, "status");
+  const responsesStop = Array.isArray(property(data, "output"))
+    ? (property(property(data, "incomplete_details"), "reason") ?? property(data, "status"))
+    : undefined;
+  const finishReason = property(choice, "finish_reason") ?? responsesStop;
   if (typeof finishReason === "string") info.finishReason = finishReason;
   if (typeof reasoning === "string") info.reasoningCharacters = reasoning.length;
   const count = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);

@@ -1251,9 +1251,11 @@ PolyStella sets are rejected; `enable_thinking` is moved into
 `chat_template_kwargs`, because Workers AI ignores it at the top level)
 and `timeoutMs`. Each Workers AI model family gets its own request
 format, chosen by model id: GPT OSS gets Responses-format `input` and
-`max_output_tokens`, DeepSeek gets `max_completion_tokens` and
-`reasoning_effort: "none"` unless `params` choose its thinking, and
-every other model keeps the generic `messages` and `max_tokens`. Replies
+`max_output_tokens` (a `reasoning_effort` param becomes
+`reasoning.effort`), DeepSeek gets `max_completion_tokens` and
+`reasoning_effort: "none"` unless `params` set an effort or turn
+thinking on, and every other model keeps the generic `messages` and
+`max_tokens`. Replies
 are read by their shape (a chat completion, `{ response }`, or
 Responses `output` items in any order), never by position. Requests
 never carry `response_format` or `guided_json`: a JSON schema would

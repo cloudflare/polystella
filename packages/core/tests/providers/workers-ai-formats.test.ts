@@ -10,7 +10,13 @@ import {
   type WorkersAIInput,
 } from "../../src/providers/workers-ai.js";
 import { fakeFetch, jsonResponse, markerReply, promptSegments } from "../fixtures/engine/fakes.js";
-import { CHAT_COMPLETION, RESPONSES_OUTPUT, RESPONSES_OUTPUT_CUT_OFF, workersAIEnvelope } from "../fixtures/engine/provider-responses.js";
+import {
+  CHAT_COMPLETION,
+  NOTICE_REPLY,
+  RESPONSES_OUTPUT,
+  RESPONSES_OUTPUT_CUT_OFF,
+  workersAIEnvelope,
+} from "../fixtures/engine/provider-responses.js";
 
 const MAX_TOKENS = 512;
 const GPT_OSS = "@cf/openai/gpt-oss-120b";
@@ -213,6 +219,82 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
       );
     }
   });
+
+  it.each([
+    ["an empty output list", []],
+    ["only a reasoning item", [RESPONSES_OUTPUT.output[0]]],
+    ["a message item with no output_text part", [{ type: "message", role: "assistant", content: [{ type: "refusal", refusal: "no" }] }]],
+  ])("fails with an unexpected-shape error, not empty text, for a Responses reply with %s", async (_name, output) => {
+    const { translator } = harness(GPT_OSS, () => ({ ...RESPONSES_OUTPUT, output }));
+    await expect(translator.translate("system", "user")).rejects.toThrow(/unexpected Workers AI (binding )?response/);
+  });
+
+  it("does not treat an incomplete Responses reply stopped for another reason as output exhaustion", async () => {
+    const reply = { ...RESPONSES_OUTPUT, status: "incomplete", incomplete_details: { reason: "content_filter" } };
+    const { translator } = harness(GPT_OSS, () => reply);
+    const reported: Array<ProviderResponseInfo | undefined> = [];
+    const text = await translator.translate("system", "user", undefined, (info) => reported.push(info));
+
+    expect(text).toBe(NOTICE_REPLY);
+    expect(reported[0]?.finishReason).toBe("content_filter");
+  });
+
+  it("still throws OutputExhaustedError for a chat reply cut off at the limit, even with a completed status field", async () => {
+    const { translator } = harness(GPT_OSS, () => ({
+      ...CHAT_COMPLETION,
+      status: "completed",
+      choices: [{ message: { content: "x" }, finish_reason: "length" }],
+    }));
+    await expect(translator.translate("system", "user")).rejects.toBeInstanceOf(OutputExhaustedError);
+  });
+
+  it("reports a chat reply's own finish reason and usage even when it also carries a Responses status", async () => {
+    const { translator } = harness(LLAMA, (input) => ({ ...chatReply(input), status: "completed" }));
+    const reported: Array<ProviderResponseInfo | undefined> = [];
+    await translator.translate("system", "user", undefined, (info) => reported.push(info));
+    expect(reported).toEqual([{ finishReason: "stop", inputTokens: 120, outputTokens: 18 }]);
+  });
+
+  it.each([
+    ["kwargs on", { chat_template_kwargs: { enable_thinking: true } }, { chat_template_kwargs: { enable_thinking: true } }],
+    [
+      "kwargs off",
+      { chat_template_kwargs: { enable_thinking: false } },
+      { reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } },
+    ],
+    ["a top-level switch off", { enable_thinking: false }, { reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } }],
+  ])("keeps DeepSeek's thinking off unless params turn it on (%s)", async (_name, params, expected) => {
+    const { translator, inputs } = harness(DEEPSEEK, chatReply, params);
+    await translator.translate("system", "user");
+    expect(inputs[0]).toEqual({ ...expected, messages: messages("system", "user"), max_completion_tokens: MAX_TOKENS });
+  });
+
+  it("sends GPT OSS a reasoning_effort choice as reasoning.effort, which a Responses-format request reads", async () => {
+    const { translator, inputs } = harness(GPT_OSS, (input) => responsesReply(translated(input)), {
+      reasoning: { effort: "high", summary: "auto" },
+      reasoning_effort: "low",
+    });
+    await translator.translate("system", "user");
+    expect(inputs[0]).toEqual({
+      reasoning: { effort: "low", summary: "auto" },
+      input: messages("system", "user"),
+      max_output_tokens: MAX_TOKENS,
+    });
+  });
+
+  it("passes GPT OSS params through next to input and max_output_tokens", async () => {
+    const { translator, inputs } = harness(GPT_OSS, (input) => responsesReply(translated(input)), {
+      reasoning: { effort: "low" },
+      temperature: 0.1,
+    });
+    await translator.translate("system", "user");
+    expect(inputs[0]).toEqual({
+      reasoning: { effort: "low" },
+      temperature: 0.1,
+      input: messages("system", "user"),
+      max_output_tokens: MAX_TOKENS,
+    });
+  });
 });
 
 describe("Workers AI model formats", () => {
@@ -237,11 +319,11 @@ describe("Workers AI model formats", () => {
     expect(await translator.translate("system", "user")).toBe("@@a@@\nPT:Open daily.");
   });
 
-  it("shows DeepSeek's thinking default in the params it reports, and nothing extra without a model", () => {
+  it("shows each family's thinking fields in the params it reports, and nothing extra without a model", () => {
     expect(workersAIRequestParams(undefined, DEEPSEEK)).toEqual({ reasoning_effort: "none" });
-    expect(workersAIRequestParams({ chat_template_kwargs: { enable_thinking: false } }, DEEPSEEK)).toEqual({
-      chat_template_kwargs: { enable_thinking: false },
-    });
+    expect(workersAIRequestParams({ enable_thinking: true }, DEEPSEEK)).toEqual({ chat_template_kwargs: { enable_thinking: true } });
+    expect(workersAIRequestParams({ reasoning_effort: "medium" }, GPT_OSS)).toEqual({ reasoning: { effort: "medium" } });
+    expect(workersAIRequestParams({ reasoning_effort: "medium" })).toEqual({ reasoning_effort: "medium" });
     expect(workersAIRequestParams(undefined)).toBeUndefined();
     expect(workersAIRequestParams(undefined, GLM)).toBeUndefined();
     expect(workersAIParamsProblem({ response_format: { type: "json_object" } })).toBe('cannot set "response_format"; PolyStella sets it');
@@ -256,6 +338,48 @@ describe("Workers AI model formats", () => {
     await expect(translateBatch({ ...batch, segments: segments.slice(0, 1), translator, maxRetries: 0 })).rejects.toThrow(
       `[polystella] unexpected Workers AI binding response (model="${GPT_OSS}"): got a ${kind}, not a JSON reply. Streamed replies are not supported.`,
     );
+  });
+
+  it.each([
+    ["null", null],
+    ["a number", 42],
+  ])("fails clearly when the binding returns %s", async (_name, result) => {
+    const translator = createWorkersAIBindingTranslator({ modelId: GPT_OSS, maxTokens: MAX_TOKENS, run: async () => result });
+    await expect(translator.translate("system", "user")).rejects.toThrow(
+      `[polystella] unexpected Workers AI binding response shape (model="${GPT_OSS}")`,
+    );
+  });
+
+  it("accepts a null-prototype plain object from the binding as JSON", async () => {
+    const reply = Object.assign(Object.create(null) as Record<string, unknown>, responsesReply("@@a@@\nPT:Open daily."));
+    const translator = createWorkersAIBindingTranslator({ modelId: GPT_OSS, maxTokens: MAX_TOKENS, run: async () => reply });
+    expect(await translator.translate("system", "user")).toBe("@@a@@\nPT:Open daily.");
+  });
+
+  it("reads a Responses reply at the top level of the HTTP body, without the result envelope", async () => {
+    const fetchImpl = fakeFetch(() => jsonResponse(responsesReply("@@a@@\nPT:Open daily.")));
+    const translator = createWorkersAIHttpTranslator({
+      accountId: "acct",
+      apiToken: "token",
+      modelId: GPT_OSS,
+      maxTokens: MAX_TOKENS,
+      fetchImpl,
+    });
+    const reported: Array<ProviderResponseInfo | undefined> = [];
+    expect(await translator.translate("system", "user", undefined, (info) => reported.push(info))).toBe("@@a@@\nPT:Open daily.");
+    expect(reported[0]).toMatchObject({ finishReason: "completed", inputTokens: 120, outputTokens: 30 });
+  });
+
+  it("throws OutputExhaustedError for a cut-off Responses reply at the top level of the HTTP body", async () => {
+    const fetchImpl = fakeFetch(() => jsonResponse(RESPONSES_OUTPUT_CUT_OFF));
+    const translator = createWorkersAIHttpTranslator({
+      accountId: "acct",
+      apiToken: "token",
+      modelId: GPT_OSS,
+      maxTokens: MAX_TOKENS,
+      fetchImpl,
+    });
+    await expect(translator.translate("system", "user")).rejects.toBeInstanceOf(OutputExhaustedError);
   });
 
   it("aborts an in-flight GPT OSS HTTP request when cancelled", async () => {

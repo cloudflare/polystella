@@ -137,7 +137,9 @@ rejected. Params apply to both the binding and HTTP providers. Each
 model family gets its own request format
 ([Workers AI model formats](/providers/workers-ai/#model-formats)):
 DeepSeek, for example, gets `reasoning_effort: "none"` unless its
-params or the admin's thinking choice set its thinking.
+params or the admin's thinking choice set an effort or turn thinking
+on, and a `reasoning_effort` for GPT OSS is sent as `reasoning.effort`.
+The code default shown in **Translation settings** includes these.
 
 ### Admin thinking choice
 
