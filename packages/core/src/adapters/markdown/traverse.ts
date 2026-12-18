@@ -17,19 +17,31 @@ export type TranslatableBlock = Paragraph | Heading | TableCell;
 interface BlockVisit {
   block: TranslatableBlock;
   id: string;
+  /** Headings of the section the block belongs to, broadest first; a heading ends its own path. Empty before the first heading. */
+  headingPath: string[];
 }
 
 export function visitTranslatableBlocks(ast: Root, visitor: (visit: BlockVisit) => void): void {
   let index = 0;
+  const headings: Array<{ depth: number; text: string }> = [];
   const walk = (node: unknown): void => {
     if (!isMdastLikeNode(node)) return;
     if (TRANSLATABLE_BLOCK_TYPES.has(node.type)) {
-      visitor({ block: node as TranslatableBlock, id: `body:${index}` });
+      const block = node as TranslatableBlock;
+      if (block.type === "heading") {
+        while ((headings.at(-1)?.depth ?? 0) >= block.depth) headings.pop();
+        const text = plainText(block).replace(/\s+/g, " ").trim();
+        if (text.length > 0) headings.push({ depth: block.depth, text });
+      }
+      visitor({ block, id: `body:${index}`, headingPath: headings.map(({ text }) => text) });
       index++;
       return;
     }
     if (RECURSE_INTO_TYPES.has(node.type) && Array.isArray(node.children)) {
+      // A heading inside a quote, list or JSX block covers only the rest of that container.
+      const outer = node.type === "root" ? undefined : [...headings];
       for (const child of node.children) walk(child);
+      if (outer !== undefined) headings.splice(0, headings.length, ...outer);
     }
   };
   walk(ast);
@@ -41,6 +53,13 @@ export function inlineSpan(block: TranslatableBlock): { start: number; end: numb
   const start = first?.position?.start?.offset;
   const end = last?.position?.end?.offset;
   return typeof start === "number" && typeof end === "number" ? { start, end } : undefined;
+}
+
+/** Visible text only: link URLs, raw HTML and MDX expressions stay out of the prompt's heading path. */
+function plainText(node: unknown): string {
+  if (!isMdastLikeNode(node)) return "";
+  if ((node.type === "text" || node.type === "inlineCode") && "value" in node && typeof node.value === "string") return node.value;
+  return Array.isArray(node.children) ? node.children.map(plainText).join("") : "";
 }
 
 function isMdastLikeNode(node: unknown): node is { type: string; children?: unknown[] } {

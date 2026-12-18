@@ -478,6 +478,8 @@ interface FileTypeAdapter<TParsed = unknown> {
 interface Segment {
   id: string; // body:N | fm:key | fm:key[i] | dotted.path
   text: string; // never empty
+  context?: string; // segment context hint, sent beside the text
+  headingPath?: readonly string[]; // section headings, broadest first
 }
 ```
 
@@ -574,14 +576,21 @@ invariant `flat(groups) === segments` (reference-equal,
 order-preserved) is asserted at runtime — this is **Invariant 2**.
 Adapters that don't implement `groupSegments` fall through to a
 single-group default in `translateSegments`, which then packs by
-token budget alone.
+token budget alone. The shared block walker also gives every body
+segment its `headingPath`: the plain text of the headings of the
+section it belongs to, broadest first, the section's own heading last
+(link URLs, raw HTML and MDX expressions left out). A heading inside a
+blockquote, list item or JSX block applies only within that container.
+Text before the first heading gets none. `splitMarkdownText` sets the
+same paths, so EmDash Markdown fields get them too.
 
 **Token-aware packing.** `packGroupsIntoBatches` (in
 `packages/core/src/batch.ts`) is a pure function over `Segment[][]`.
 Greedy-fills batches under a soft input-token budget
 (`provider.batchInputTokenBudget`, default `4000`) using
 `Math.ceil((id + text + 8) / 4)` per segment, plus `id + context + 8`
-characters when it has a segment context hint — the `+8` covers the
+characters when it has a segment context hint and, for heading paths,
+each distinct path once plus the ids listed under it — the `+8` covers the
 marker line overhead, the `/4` is a pessimistic char→token heuristic
 (under-packs for CJK, which is the safer side of the trade-off).
 When a single group exceeds the budget alone, the function falls back
@@ -613,6 +622,34 @@ term. Catalog callers pass `messageContext`, hints keyed by catalog key,
 which `translateCatalogEntries` attaches before assigning its `catalog:N`
 ids; keys with no message in the call are ignored. Like
 `documentContext`, hints are not in the cache key.
+
+**Context levels.** A prompt carries up to three context blocks, in
+this order, each left out when the request has nothing for it:
+`DOCUMENT CONTEXT` (the whole file), `SECTION HEADINGS` (group level)
+and `SEGMENT CONTEXT` (one segment). `SECTION HEADINGS` is a JSON list
+with one entry per distinct `headingPath` in the request,
+`{"headings": [...], "segments": [ids]}`; arrays keep a heading that
+contains `>` or `/` whole. Paths ride on the segment objects like hints,
+so two groups sharing a batch keep their own entries and a split group
+repeats its path on every part. When a request has both hints and
+headings, one line tells the model a note wins over the headings. Field
+paths are not repeated: structured adapters already use the key path as
+the segment id, and catalog keys stay hidden behind `catalog:N`.
+Headings follow the same rules as hints: they count toward the ceiling,
+never become output, and glossary selection ignores them.
+
+**Instructions per request.** Each provider request gets only the
+instructions its own segments need, decided after packing,
+prompt-ceiling splits and retry filtering: the inline-markup rule only
+when it carries a masked segment, correction notes (markup problems or
+blocking validator findings) only on a resend and only for its own
+segments, and in catalogs the `{{token}}` rule only when its messages
+have placeholders (`%{name}` and numbered tags included), the apostrophe
+rule only for brace placeholders, the ICU rule only when they branch.
+Catalog retries recompute the rules from the
+messages still pending. The caller's `context` and `promptInstruction`,
+style rules without `when`, notes and the marker-protocol `OUTPUT
+FORMAT` are always sent.
 
 **Per-batch retry isolation.** Each batch has its own `p-retry`
 budget; a transient failure on batch 3 of 5 retries only batch 3.
@@ -677,7 +714,8 @@ their order with repeats removed.
 prompt: instructions, matched terms, style rules, notes, document
 context and segments, estimated at 4 characters per token. After
 packing by `batchInputTokenBudget`, a batch over the ceiling is split
-in half until it fits; a single segment over it throws
+in half until it fits, each part measured from the exact prompt it
+sends, with its own instructions and context; a single segment over it throws
 `PromptTooLargeError` instead of sending a prompt the model may not fit.
 The EmDash plugin caps only the administrator-typed glossary text
 (10,000 characters); code-defined `glossaryDefaults` get a 1,000,000-
@@ -690,7 +728,8 @@ numbered `{{ps_N}}` placeholders before the model call, so URLs and
 markup never reach the model. After the call, `restoreInlineMarkup`
 checks that every placeholder came back once, that each closing
 placeholder still follows its opening one without crossing another
-pair, and that a pair that wrapped text still does. Segments that fail
+pair, and that a pair that wrapped text still does. Only requests that
+carry a masked segment get the placeholder rule. Segments that fail
 are resent once, alone, with the problems listed (the catalog's
 corrections pattern); a second failure throws `InlineMarkupError`. This
 is a single validation resend, not a provider retry layer. The Markdown
@@ -932,7 +971,10 @@ branches the translation adds are skipped by both the count and the tag
 nesting checks. Sources that are not valid messages fall back to the legacy
 `{{\w+}}` set comparison (`validateTokenPreservation`, still used for
 EmDash content fields). The prompt gets an ICU rule listing the target
-categories only for batches that contain plural/select. Required
+categories only for requests that contain plural/select, the
+`{{token}}` rule only for requests whose messages have placeholders
+(`%{name}` and numbered tags included) and the apostrophe rule only for
+brace placeholders; a retry recomputes them from the messages it resends. Required
 categories are those some count from 0 to 1000 selects, plus `other`,
 so `many` in fr/es/it (exact millions) and decimal-only categories are
 optional. Branches the target never selects (a `one` kept from English
