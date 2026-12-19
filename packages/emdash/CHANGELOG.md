@@ -1,5 +1,96 @@
 # @cloudflare/polystella-emdash
 
+## 0.9.0
+
+### Minor Changes
+
+- [#127](https://github.com/cloudflare/polystella/pull/127) [`de7a9f7`](https://github.com/cloudflare/polystella/commit/de7a9f76e093b69bbadad35ddf4fe151fa1fce08) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Add a `glossary.bundle: { url, headers }` source that fetches one JSON document with every locale's glossary in a single HTTPS request, such as a Constellation release bundle authenticated with Cloudflare Access service-token headers. Each locale under `locales` is validated and hashed like a YAML glossary file, so a change to one locale re-translates only that locale. The optional `site` and `release` fields appear in one log line, and a configured locale missing from the bundle logs a warning and translates without a glossary. It works in Astro builds, `translate-ui`, and EmDash's `loadGlossaryDefaults`. Core now exports `GlossaryBundle`, `parseGlossaryBundle`, and `validateGlossary` from its portable root, so bundle producers can share the schema without Node.js. Bundle entries use the same fields as YAML glossaries (`ignoreCase`, `inflections`, lists of wordings); inflection rules and `matchInflections` stay in the site config.
+
+- [#176](https://github.com/cloudflare/polystella/pull/176) [`52f2c39`](https://github.com/cloudflare/polystella/commit/52f2c392e58a121c7a5a9ee65fb1faf7a3742497) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Glossary terms now match their exact capitalisation, and a preferred translation can list several approved wordings.
+
+  - Matching is case-sensitive by default: `Edge` no longer matches "edge", and `API` no longer matches "api". Add `ignoreCase: true` to an entry to match any capitalisation, for example `{ term: "Workers", ignoreCase: true }`. This changes which entries a batch's prompt carries; check glossaries whose terms are written in a different case from the source text.
+  - The prompt asks the model to use each preferred rendering exactly as written and to keep each do-not-translate term exactly as written in the source text, including capitalisation. Renderings without flags are not inflected; add `inflections: true` to let the model inflect one (plural, grammatical case, gender), and `ignoreCase: true` to let it adapt the capitalisation to the sentence.
+  - A preferred translation's `translation` can be a non-empty list of equally approved wordings, for example `Enabled: { translation: [ativado, ativada] }`; the model picks the one that fits. A single string still works, an empty list is rejected, repeats are dropped and a list of one is the same as the string.
+  - Cache: glossaries made only of plain strings keep their hash, so cached translations stay valid and pick up the new matching when their source or glossary changes. Entries with a flag or a list of wordings hash differently from the plain string; the hash ignores key order and drops flags set to their default.
+
+- [#181](https://github.com/cloudflare/polystella/pull/181) [`7072fc3`](https://github.com/cloudflare/polystella/commit/7072fc38425ca2a2d47563bd589a5e77e3df3df9) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Translations are now checked for the glossary's preferred translations and do-not-translate terms. This ships in the same release as the `ignoreCase` and `inflections` flags.
+
+  **Upgrade note (breaking):** after upgrading, a plain preferred translation or do-not-translate term that the translation still misses after one resend fails that file's translation (`polystella translate` exits with code 2), fails the EmDash entry's translation, or leaves the catalog key empty (`translate-ui` exits with code 2). There are two fixes per entry:
+
+  - `inflections: true`: a miss only warns by default, and word forms count when the target language has inflection rules.
+  - `warnOnly: true`: a miss only warns, and the entry still matches only as written.
+
+  Languages that change a word's ending need this most. In German, a plain `edge: Rand` rejects "am Ende des Randes", because "Randes" isn't "Rand". Use `edge: { translation: Rand, inflections: true }`, and add `inflectionRules: { de: { suffixes: [["", "es"]] } }` so that "Randes" counts.
+
+  - Each segment's translation must contain one of the approved wordings for every preferred translation its source uses (with `inflections: true`, a form from the target language's inflection rules also counts), and every do-not-translate term in the spelling the source used.
+  - A new `warnOnly` entry flag decides what happens on a miss. `false` sends the segment back to the model once, together with any markup corrections, and fails that file's translation like any other translation error (or leaves the catalog key unfilled) if it still misses. `true` keeps the translation and logs a warning. It defaults to the entry's `inflections`, so plain entries are sent back and inflected ones warn. A miss also only warns when the target language has no inflection rules for an inflected entry, or when the term was found only through `matchInflections`.
+  - Japanese, Chinese, Thai, Khmer, Lao, Burmese, Arabic and Hebrew translations are searched as plain text, Korean ones need the term to start a word, and other languages need a whole word.
+  - Warnings reach the Astro build log, the `translate-ui` output and the EmDash server log and debug trace. `translateSegments` results gain an optional `warnings` map by segment id, and `translateCatalogEntries` and `translateUiStringsForLocale` results gain one by key.
+  - Checks run only when the model translates; pages already in the cache aren't rechecked. A glossary that doesn't set `warnOnly`, or sets it to its default, keeps its hash.
+
+- [#128](https://github.com/cloudflare/polystella/pull/128) [`0c2248a`](https://github.com/cloudflare/polystella/commit/0c2248abd66583b824a7308e07992bd13e22fe33) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Glossary entries can now match their other forms, so "data centers" picks up a `data center` preferred translation tagged `inflections: true`.
+
+  - Both object forms accept `inflections: true`, for example `{ term: "Tunnel", inflections: true }` or `policy: { translation: "politique", inflections: true }`. It is off by default for both lists, so entries match only as written unless tagged. `inflections: false` is the same as leaving it out and keeps the glossary hash.
+  - English has built-in suffix rules: `s` or `es` added, or a final `y` swapped for `ies`, on terms ending in a letter.
+  - `glossary.inflectionRules` (Astro and the catalog CLI) and `glossaryInflectionRules` (EmDash) set rules by source language. `suffixes` are `[ending, replacement]` pairs applied to the term's end; `words` are groups of forms of one word, matched as whole words at the term's last word, so `[["man", "men"]]` never turns `human` into "humen". For example `{ es: { suffixes: [["", "s"], ["z", "ces"]] }, en: { words: [["child", "children"]] }, pl: { words: [["nowy", "nowa", "nowe"]] } }`. Each array a language sets replaces its built-in one; `en: { suffixes: [] }` turns the English suffixes off. Other languages match exactly.
+  - The prompt tells the model to inflect the rendering of preferred translations tagged `inflections: true` to fit the sentence.
+  - `matchInflections` / `glossaryMatchInflections` are unchanged: they let any letters follow every term, whatever its `inflections` flag, and are documented as loose matching for inflected non-English sources.
+  - Core exports `DEFAULT_GLOSSARY_INFLECTION_RULES`, `GlossaryInflectionRules` and `glossaryInflectionRulesProblem`; `GlossaryMatchOptions` gains `sourceLocale` and `inflectionRules`, and `TranslateBatchOptions` gains `inflectionRules`.
+
+- [#126](https://github.com/cloudflare/polystella/pull/126) [`f751876`](https://github.com/cloudflare/polystella/commit/f751876c18a51a6df9abaa8438ee0ff0470c8738) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Glossaries can now send style rules only when a batch needs them, and entries can use an object form with per-entry flags.
+
+  - Style rules accept `when: { terms: [...] }` (whole words in any capitalisation, the same word boundaries as glossary terms) or `when: { pattern: "<regex>" }` (a JS regex tested against the batch text). Invalid patterns fail when the glossary loads. Rules without `when` are always sent, as before.
+  - `doNotTranslate` entries accept `{ term, ...flags }` and `preferredTranslations` values accept `{ translation, ...flags }`, with the `ignoreCase` and `inflections` flags. An object without flags is the same as the plain string.
+  - `GlossaryStats` adds `totalRules` and `sentRules`; the EmDash debug view shows how many style rules each batch sent, and the code-defined glossary page shows entry flags and rule conditions.
+  - `Glossary["doNotTranslate"]` and `Glossary["preferredTranslations"]` now allow object entries. Use `doNotTranslateTerm` and `preferredTranslationTexts` to read their text, and `entryFlag(entry, "ignoreCase")` to read a flag (`GLOSSARY_ENTRY_FLAGS` lists them).
+  - Glossaries that use none of these fields keep their exact hash.
+
+- [#186](https://github.com/cloudflare/polystella/pull/186) [`59a0952`](https://github.com/cloudflare/polystella/commit/59a09527f45abb7534a1f39813f2469751a9f51a) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Stream DeepSeek and GLM replies from Workers AI and collect them, with deadlines, over HTTP and the binding. Callers still get one complete reply with its usage.
+
+  - DeepSeek (`@cf/deepseek-ai/deepseek-v*`) and GLM (`@cf/zai-org/glm-*`) requests now ask for a stream (`stream: true`, `stream_options: { include_usage: true }`) by default. Every other model gets the same single-reply request as before.
+  - Usage is read until `[DONE]`; when it comes in several frames, each count keeps its largest value. A reply without usage is still used.
+  - A stream that ends or loses its connection before the model's finish reason is never accepted; the request fails and is retried. A stream that stops at the output token limit throws `OutputExhaustedError`, so the batch is split into smaller requests.
+  - New Workers AI translator options: `stream` (set `false` for the single-reply request), `firstTokenTimeoutMs` (default 60 s) and `idleTimeoutMs` (default 30 s). `timeoutMs` is the total deadline, 10 minutes by default for a streamed reply. A deadline that passes before the model finishes cancels the request and throws the retriable `ProviderTimeoutError`; once the reply has finished, a deadline only ends the short wait for usage. Cancellation stops the stream at once.
+  - EmDash's `provider` option accepts `stream`, `firstTokenTimeoutMs` and `idleTimeoutMs`. Astro builds and the CLI use the defaults.
+
+### Patch Changes
+
+- [#180](https://github.com/cloudflare/polystella/pull/180) [`21db81b`](https://github.com/cloudflare/polystella/commit/21db81b5305ad720d15ef385f096512366f5426b) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - `translate-ui` reads context files: hints that tell the model what a catalog message means, for example `{ "editor": { "post": "Button: publish the draft now" } }`.
+
+  - The hints come from `catalog.contextFile` in `polystella.config.mjs` (relative to the project root; it must exist) or else from `<defaultLocale>.context.json` beside the source catalog, when present. The two are never merged. Keys are nested or dotted, like the catalog, and only keys that need a hint are listed.
+  - A missing configured file, invalid JSON or a non-string value stops `translate-ui` with exit 1 before it changes any file or calls the model, naming the file and the key. Hints for keys with no source message are warned about.
+  - Editing a hint keeps every filled translation. Clear a target value and rerun `translate-ui` to translate it again with the new hint.
+  - A context file is never a locale. `catalogAstro()` now bundles only the declared `<locale>.json` files instead of every JSON file in the catalog directory, and the default `i18nLoader()` pattern (`DEFAULT_CATALOG_PATTERN`) is now `**/!(*.context).json`, so `*.context.json` files are not loaded as entries.
+  - `polystella()` and `polystellaEmdash()` accept `catalog.contextFile` and ignore it, so a shared `catalog` block still validates.
+
+- [#123](https://github.com/cloudflare/polystella/pull/123) [`6ee84cb`](https://github.com/cloudflare/polystella/commit/6ee84cb7def93857bb96e04f43edba0c0764cc4e) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Group server job and browser batch run results and failures into collapsible sections by source entry, showing each entry's title and source slug above its locale results. The server results API and `batch_results` MCP tool now include the source entry's nullable `sourceSlug` on each row.
+
+- [#125](https://github.com/cloudflare/polystella/pull/125) [`d16cd71`](https://github.com/cloudflare/polystella/commit/d16cd71586d5f90bb2b9e9d1d20e433da7a4baea) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Keep the block picker open when choosing **None** or unticking the last block. Remember the empty selection when the picker is reopened and skip that field when translating.
+
+- [#179](https://github.com/cloudflare/polystella/pull/179) [`082c82b`](https://github.com/cloudflare/polystella/commit/082c82bb5934fe8d1007e8d7a2485a2cf9c4fcfb) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Recover when a model runs out of output tokens. Instead of resending the same request and failing again, PolyStella now sends smaller requests.
+
+  - Core exports `OutputExhaustedError` and `isOutputExhaustedError`. The Workers AI (HTTP and binding) and Anthropic translators throw it when the provider's own stop field says the reply hit the output token limit (`finish_reason: "length"`, `stop_reason: "max_tokens"`), after reporting usage. The message is unchanged.
+  - `translateBatch` never resends a cut-off request. It sends each half of the batch instead, in order, and halves again if needed. A batch may make `maxRetries + 1` provider calls in total: the first call, retries and these smaller requests share that budget, and it never restarts for a half. With the default `maxRetries: 2` in Astro and the catalog CLI, four segments that run out together can succeed as two requests of two.
+  - One segment that runs out on its own stops at once with "model ran out of output tokens on segment … alone", and `error.segmentId` names it; catalog fill names the catalog key. A spent budget stops with the original error.
+  - Catalog fill (the `translate-ui` CLI and the EmDash catalog page) counts its corrective retries and its smaller requests on the same per-batch budget. Each smaller request carries only its own corrections, and a retry after a failed smaller request resends only the messages still missing.
+  - `onRetry` also fires before smaller requests are sent, and attempt numbers count every call of the batch. `batchCount` still counts planned batches, not the extra requests.
+  - EmDash recognises output exhaustion by its error type rather than its message, for the `truncated` provider-call event and the message shown to editors. EmDash content translation sets no retries, so it still stops after the first cut-off reply.
+  - No cache key or prompt change.
+
+- [#183](https://github.com/cloudflare/polystella/pull/183) [`0da427e`](https://github.com/cloudflare/polystella/commit/0da427eaf9861cf46ee10d577d8e65609644ab87) Thanks [@diogoascarneiro](https://github.com/diogoascarneiro)! - Send each Workers AI model the request its schema documents, and read whichever reply shape comes back, over HTTP and the binding.
+
+  - DeepSeek (`@cf/deepseek-ai/deepseek-v*`) gets `max_completion_tokens` instead of the deprecated `max_tokens`, and `reasoning_effort: "none"` unless `params` or the EmDash admin's thinking choice set an effort or turn thinking on.
+  - Every other model, GPT OSS, GLM and Llama included, keeps the same `messages` and `max_tokens` request as before, byte for byte.
+  - Replies are read by their shape: a chat completion, `{ response }`, or Responses-style `output` items, where the `message` item is found wherever it sits, reasoning items are skipped, and usage is reported.
+  - A Responses-style reply stopped at the limit (`incomplete_details.reason: "max_output_tokens"`) throws `OutputExhaustedError`, so it is split into smaller requests like any cut-off reply.
+  - A binding that returns a stream, or any other result that isn't JSON, now fails with a clear error instead of becoming the text `{}`.
+  - `params` can no longer set `response_format` or `guided_json`. PolyStella's prompt asks for marker lines, so a JSON schema would only break replies.
+  - `WorkersAIInput.max_tokens` is now optional, because DeepSeek requests carry `max_completion_tokens` instead.
+  - EmDash's debug trace and the code-default thinking shown in Translation settings now show DeepSeek's default as sent.
+
+- Updated dependencies [[`ed3d316`](https://github.com/cloudflare/polystella/commit/ed3d31692fed902a68848254632caeaeb58cc986), [`21db81b`](https://github.com/cloudflare/polystella/commit/21db81b5305ad720d15ef385f096512366f5426b), [`220cda6`](https://github.com/cloudflare/polystella/commit/220cda6c2b91e581889a27a1785ec4b4ff371073), [`de7a9f7`](https://github.com/cloudflare/polystella/commit/de7a9f76e093b69bbadad35ddf4fe151fa1fce08), [`52f2c39`](https://github.com/cloudflare/polystella/commit/52f2c392e58a121c7a5a9ee65fb1faf7a3742497), [`7072fc3`](https://github.com/cloudflare/polystella/commit/7072fc38425ca2a2d47563bd589a5e77e3df3df9), [`8e05490`](https://github.com/cloudflare/polystella/commit/8e0549096e4f9c6be07f2bf2b85917c17e198b72), [`0c2248a`](https://github.com/cloudflare/polystella/commit/0c2248abd66583b824a7308e07992bd13e22fe33), [`f751876`](https://github.com/cloudflare/polystella/commit/f751876c18a51a6df9abaa8438ee0ff0470c8738), [`e5ebec2`](https://github.com/cloudflare/polystella/commit/e5ebec289b5829fed3f241b3265f0d2e35f87112), [`082c82b`](https://github.com/cloudflare/polystella/commit/082c82bb5934fe8d1007e8d7a2485a2cf9c4fcfb), [`8a63f31`](https://github.com/cloudflare/polystella/commit/8a63f319e507a9d88c792dfec6095f40169e5660), [`7767c5a`](https://github.com/cloudflare/polystella/commit/7767c5a68a6a5b4f8bb93d5ec31b05442cff3d41), [`20274d8`](https://github.com/cloudflare/polystella/commit/20274d8a5d4a805a86cd7e2df2695e3bf6366767), [`6cc51dc`](https://github.com/cloudflare/polystella/commit/6cc51dc6b8f2e475749a7d44e31b42e4b87cb18b), [`0da427e`](https://github.com/cloudflare/polystella/commit/0da427eaf9861cf46ee10d577d8e65609644ab87), [`59a0952`](https://github.com/cloudflare/polystella/commit/59a09527f45abb7534a1f39813f2469751a9f51a)]:
+  - @cloudflare/polystella-core@0.10.0
+
 ## 0.8.0
 
 ### Minor Changes
