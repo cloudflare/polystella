@@ -254,9 +254,9 @@ styleRules:
   "PRO" but not "Product" (unless `glossary.matchInflections` is on).
   Inflections don't count: `Pro` doesn't match "Pros".
 - `pattern` is a JavaScript regular expression without flags, so it is
-  case-sensitive and `\p{…}` isn't supported. It is tested against the
-  batch's segments and document context joined by newlines, so `^` and
-  `$` match the start and end of that whole text. An invalid pattern
+  case-sensitive and `\p{…}` isn't supported. It is tested against each
+  segment's text and the document context one at a time, so `^` and `$`
+  match the start and end of one segment. An invalid pattern
   fails when the glossary loads.
 - Set exactly one of `terms` or `pattern`. Rules without `when` are always sent.
 
@@ -379,6 +379,36 @@ For inflected source languages, where endings change in too many ways
 to list (German "des Rechenzentrums"), `glossary.matchInflections: true`
 lets any letters follow every term instead, whatever its `inflections`
 flag says. It is looser: `Pro` then matches "Product".
+
+## Which entries each message gets
+
+Each message or group gets the entries its own text uses. A group is
+what the format keeps together, such as a Markdown heading and the
+paragraphs below it; each catalog key and each segment outside a group
+is its own message. Terms in the document context, such as a page
+title, count for every message. A segment's `context` hint and its
+section headings never count: the model only reads them.
+
+When one request carries several messages, the prompt lists each entry
+once and marks the ones only some messages use, so a rule for one
+label isn't given to the label next to it. `[only: …]` names the
+messages an entry applies to, and `[except: …]` the ones it skips when
+most use it:
+
+```text
+- Ledger [except: "close"]
+- draft -> rascunho [only: "discard"]
+- [tone] Use the informal you.
+```
+
+Style rules without `when` and notes apply to every message. A group
+too large for one request keeps its entries in every request it takes.
+
+`selectApplicableGlossary(glossary, segments, options)` from
+`@cloudflare/polystella-core` returns this selection for one message or
+group, as an `ApplicableGlossary`. It depends only on that text, the
+document context and the entries they use, so the order of messages,
+entries that don't match and the glossary's `version` never change it.
 
 ## Checking the translation
 

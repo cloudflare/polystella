@@ -732,12 +732,37 @@ callers with no outer pool: EmDash content translation sends 3
 batches of one entry at once. The first failure aborts the batches
 still in flight.
 
-**Applicable glossary (per batch).** Core currently selects the
+**Applicable glossary (per message or group).** Core selects the
 [applicable glossary](./UBIQUITOUS_LANGUAGE.md#applicable-glossary)
-once per batch, so one selection covers every group in that batch.
-`buildBatchPrompt` (in `translate-batch.ts`) sends only the
-`doNotTranslate` terms and `preferredTranslations` whose source term
-appears in the batch's segments or document context:
+once per message or group, before batching: `selectApplicableGlossary`
+(root export, `applicable-glossary.ts`) takes one unit's segments and
+returns the entries its text or the document context uses, in
+canonical form (`canonicalTermEntry`), sorted, plus the style rules
+without `when` and the notes. It holds no version and ignores
+`Segment.context` and `headingPath` (context the model only reads), so
+batch order, unrelated entries, a release bump or a hint never change
+it; a later per-message cache key can hash it. `translateSegments`
+selects per group (each segment alone without `groups`) on the text as
+sent, with inline markup masked, so a group split by
+`packGroupsIntoBatches`, the prompt ceiling or an output-exhaustion
+split (`translateBatchPerRequest` passes the map down) keeps its
+selection in every request; `buildBatchPrompt` and `translateBatch` (so the catalog
+fill) treat each segment as its own message, so a catalog key's
+selection depends only on its source. `applicableBySegment` first runs
+one pass over all the units' text joined (a term found in one text is
+found there too) and searches each unit only for what matched, plus
+every `when: { pattern }` rule, since a pattern can anchor to one
+segment; this keeps the cost near the old per-batch pass. The prompt
+merges the selections of a request's segments in glossary order
+(do-not-translate entries by canonical form, so two spellings of one
+term stay apart) and lists each entry once, suffixed `[only: "id", …]`
+when at most half of the request's segments use it and
+`[except: …]` otherwise (ids JSON-escaped), with one line explaining
+both; entries every segment uses, rules without `when`, and notes carry
+no suffix. The public `buildPrompt` still
+applies its whole glossary to every segment. An entry matches a unit
+when its source term appears in one of its segments or the document
+context, each text on its own (never across a join):
 exact case (any case for entries with `ignoreCase: true`),
 whitespace-collapsed, starting and ending at a word
 boundary (a term edge that isn't a letter or digit, like `.NET`, is its
@@ -764,13 +789,14 @@ entry and form (`Access` matches "Accessibility"), whatever an entry's
 of `Glossary`, so `hashGlossary` ignores them.
 A style rule with `when: { terms }` is sent
 only when one of its terms matches (same matcher, case-insensitive, no inflections);
-`when: { pattern }` tests a JS regex against the raw batch text, and the
-loader rejects invalid patterns. Rules without `when`, and notes, are
+`when: { pattern }` tests a JS regex against each segment's raw text and
+the document context, one at a time, and the loader rejects invalid
+patterns. Rules without `when`, and notes, are
 always sent. `GlossaryStats` counts sent terms and rules for debug
 traces. Matching runs on the masked text, so link URLs never
 match. The cache key still hashes the whole glossary (**Invariant 1**
-untouched); like `documentContext`, the per-batch selection is not in
-the key, so existing cache entries stay valid. `hashGlossary` adds
+untouched); like `documentContext`, the per-message selection is not
+in the key, so existing cache entries stay valid. `hashGlossary` adds
 `when` and object-form entries only when present, so a glossary without
 them keeps its earlier hash; an entry flag equal to its default is
 dropped and a one-item `translation` array becomes a string, so
