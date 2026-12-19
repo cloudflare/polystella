@@ -489,6 +489,35 @@ translator. Markdown uses `body:n` / `fm:key` / `fm:key[i]`;
 structured-data adapters use dotted key paths. The grammar only needs
 to be self-consistent within an adapter.
 
+**Key paths.** `key-paths.ts` parses `a.b`, `items[0]`, the one-level
+wildcards `*` and `[*]`, a last `**` (every string below, arrays
+included), quoted keys (`["a.b"]`, a JSON string) and `.` (the
+document itself). Paths from a rule with `**` or a quoted key quote
+every key that would not read back as itself, escaping `@` so an ID
+never breaks a marker line; such rules skip fields under the reserved
+names `parsePath` rejects. When such a rule is among a document's rules,
+`resolveConcretePaths` deduplicates by field rather than by spelling, so
+`*` and `**` never select one field twice. Rules with neither keep the older
+unquoted form, so their concrete paths, and with them Astro's
+`selectedValuesForHash` and the cache key, stay byte-identical; a
+literal dotted key reached through `*` still reads the nested path.
+
+**JSON documents vs catalogs.** The caller picks the path; Core never
+guesses from the data's shape. `jsonAdapter.extractSegments` throws
+when no `translatableKeys` rule selects fields for the document, before
+any model call; the Astro wrapper skips such a file instead. A catalog
+needs no selection. A JSON field that fails keeps its source text
+(`applyTranslations` leaves any field without a translation as it
+was) and is reported by its key path; a failed catalog message is left
+out (`tokenFailures`). In `translateSegments`, an inline-markup
+failure or a strict glossary miss is reported per field, by
+`InlineMarkupError` or its subclass `GlossaryMismatchError` (see [inline
+markup placeholders](#translation-batching)); a field a host validator
+still blocks after the resend fails the whole call. Fields named
+`text` or `_context` have no special meaning; hints travel on
+`Segment.context`. A root string, replaced whole, gets no
+`topLevelAdditions`, so no AI marker.
+
 **Cache-key composition.** Today every adapter feeds the same hash:
 `body + selectedSnapshot + glossaryHash + modelId`. For structured-data
 adapters, hashing the full body is over-conservative — non-translatable
@@ -770,7 +799,12 @@ placeholder still follows its opening one without crossing another
 pair, and that a pair that wrapped text still does. Only requests that
 carry a masked segment get the placeholder rule. Segments that fail
 are resent once, alone, with the problems listed (the catalog's
-corrections pattern); a second failure throws `InlineMarkupError`. This
+corrections pattern); a second failure throws `InlineMarkupError`,
+listing the failed segments in `corrections` and every other segment's
+checked translation in `translations`, so a caller can keep those and
+leave the failed segments as they were. With a `validator`, every
+resent segment is left out of `translations` too: the validator has not
+rechecked it yet. This
 is a single validation resend, not a provider retry layer. The Markdown
 adapter sets `markup: "markdown"` on `.md` body segments; MDX keeps its
 own `<ph>` placeholders for inline JSX. EmDash sets `"html"` on every
@@ -798,7 +832,11 @@ rejects unless `warnOnly`, or the source match was loose
 (`matchInflections` only), or the entry inflects and the target has no
 rules; those warn. In `translateSegments`, rejections join the
 inline-markup resend (one resend, problems merged per segment); a
-second miss throws `GlossaryMismatchError` after any `InlineMarkupError`.
+second miss throws `GlossaryMismatchError`, unless a markup failure
+throws `InlineMarkupError` first. Either one lists every segment still
+failing, of both kinds, in `corrections` and leaves them out of
+`translations`; `GlossaryMismatchError` extends `InlineMarkupError`, so
+one check keeps the passed segments.
 Warnings keep the translation, go to `logger.warn` and come back as
 `warnings` by segment id. `translateCatalogEntries` adds rejections to
 `TokenValidationIssue.problems`, so they use its correction retry and

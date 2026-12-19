@@ -33,9 +33,13 @@ Paths are dotted with bracket access:
 - `items[0]` — specific array element by index.
 - `items[*]` — every element of an array (wildcard).
 - `groups[*].items[*].label` — wildcards compose.
+- `items.**` — every string at every depth below `items`. `**` must be
+  the last segment.
+- `["site.name"]` — a key that contains a dot.
 
 Wildcards expand against the parsed structure into a list of
 concrete paths at extract time. Concrete paths never contain `*`.
+The [JSON adapter page](/adapters/json/) covers the full syntax.
 
 ## Round-trip behaviour
 

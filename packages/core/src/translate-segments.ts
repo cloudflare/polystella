@@ -198,10 +198,15 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     for (const id of failedIds) glossaryProblems.delete(id);
     const recheck = checkGlossary(resent);
     for (const [id, problems] of recheck) glossaryProblems.set(id, problems);
-    const rejected = glossaryRejections(recheck, answers);
     const markupAgain = restoreMasked(translations, new Map([...masks].filter(([id]) => failedIds.has(id))));
-    if (markupAgain.length > 0) throw new InlineMarkupError(markupAgain);
-    if (rejected.length > 0) throw new GlossaryMismatchError(rejected);
+    // Every segment still failing is listed, so a caller keeping the rest never leaves one out unreported.
+    const stillFailed = mergeCorrections(markupAgain, glossaryRejections(recheck, answers));
+    if (stillFailed.length > 0) {
+      // A validator hasn't rechecked the resent segments yet, so only first-pass answers count as passed.
+      const unchecked = validator === undefined ? new Set(stillFailed.map(({ id }) => id)) : failedIds;
+      const kept = new Map([...translations].filter(([id]) => !unchecked.has(id)));
+      throw markupAgain.length > 0 ? new InlineMarkupError(stillFailed, kept) : new GlossaryMismatchError(stillFailed, kept);
+    }
     const rechecked = await validate(
       segments.filter(({ id }) => failedIds.has(id)),
       answers,
@@ -239,7 +244,14 @@ export class PromptTooLargeError extends Error {
 
 /** A translation lost, duplicated or reordered the placeholders standing for its inline markup, twice. */
 export class InlineMarkupError extends Error {
-  constructor(readonly corrections: readonly TranslationCorrection[]) {
+  constructor(
+    readonly corrections: readonly TranslationCorrection[],
+    /**
+     * Every other segment's checked translation, so a caller can keep them and leave the failed segments as they were.
+     * Temporary: a later release replaces it with per-message results on the normal result, so don't build long-term code on it.
+     */
+    readonly translations: ReadonlyMap<string, string> = new Map(),
+  ) {
     const [first] = corrections;
     super(
       `[polystella] model changed inline markup in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`,
@@ -248,13 +260,15 @@ export class InlineMarkupError extends Error {
   }
 }
 
-/** A translation still missed glossary entries whose `warnOnly` is off after being sent back once. */
-class GlossaryMismatchError extends Error {
-  constructor(readonly corrections: readonly TranslationCorrection[]) {
+/**
+ * A translation still missed glossary entries whose `warnOnly` is off after being sent back once.
+ * It extends `InlineMarkupError` so a caller keeping the passed segments handles both failures with one check.
+ */
+class GlossaryMismatchError extends InlineMarkupError {
+  constructor(corrections: readonly TranslationCorrection[], translations: ReadonlyMap<string, string>) {
+    super(corrections, translations);
     const [first] = corrections;
-    super(
-      `[polystella] translation missed glossary entries in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`,
-    );
+    this.message = `[polystella] translation missed glossary entries in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`;
     this.name = "GlossaryMismatchError";
   }
 }

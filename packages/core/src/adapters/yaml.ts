@@ -27,9 +27,11 @@ export const yamlAdapter: FileAdapter<YamlData> = {
   },
 
   applyTranslations(parsed, _source, translations, options = {}) {
-    const output = structuredClone(parsed) as YamlData;
+    let output = structuredClone(parsed) as YamlData;
     for (const [id, translation] of translations) {
-      writeAtPath(output, parsePath(id).segments as PathSegment[], translation);
+      const path = parsePath(id).segments as PathSegment[];
+      if (path.length === 0) output = translation;
+      else writeAtPath(output, path, translation);
     }
     if (options.topLevelAdditions !== undefined) injectTopLevelAdditions(output, options.topLevelAdditions);
     return stringifyYaml(output);

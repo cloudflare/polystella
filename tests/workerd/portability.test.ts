@@ -125,6 +125,31 @@ describe("adapters in workerd", () => {
     expect(JSON.parse(output)).toEqual({ entry: { title: "Ola" } });
   });
 
+  it("selects every JSON string with `**`, quoted dotted keys and a root string", () => {
+    const source = '{"shipping.note":"Today","shipping":{"note":"Free"},"tags":["new",3],"link":"https://example.test/a"}';
+    const options = (fields: string[]) => ({ sourcePath: "data/record.json", translatableKeys: { "data/**": fields } });
+    const parsed = jsonAdapter.parse(source);
+
+    expect(jsonAdapter.extractSegments(parsed, source, options(["**"])).map(({ id }) => id)).toEqual([
+      '["shipping.note"]',
+      "shipping.note",
+      "tags[0]",
+      "link",
+    ]);
+    const output = jsonAdapter.applyTranslations(parsed, source, new Map([['["shipping.note"]', "Hoje"]]));
+    expect(JSON.parse(output)).toEqual({
+      "shipping.note": "Hoje",
+      shipping: { note: "Free" },
+      tags: ["new", 3],
+      link: "https://example.test/a",
+    });
+
+    const root = jsonAdapter.parse('"Hello"');
+    expect(jsonAdapter.extractSegments(root, '"Hello"', options(["**"]))).toEqual([{ id: ".", text: "Hello" }]);
+    expect(jsonAdapter.applyTranslations(root, '"Hello"', new Map([[".", "Ola"]]))).toBe('"Ola"');
+    expect(() => jsonAdapter.extractSegments(parsed, source, options([]))).toThrow("no fields selected");
+  });
+
   it("round-trips Remark Markdown and applies translations", () => {
     const source = "# Hello\n\nA **bold** paragraph.\n";
     const options = { sourcePath: "content/entry.md", translatableKeys: {} };

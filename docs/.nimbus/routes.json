@@ -5,6 +5,7 @@
     "/",
     "/404",
     "/adapters/custom-loader",
+    "/adapters/json",
     "/adapters/markdown",
     "/adapters/mdx",
     "/adapters/toml",

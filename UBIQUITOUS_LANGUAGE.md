@@ -42,7 +42,7 @@ Sometimes. The deciding factor is what the team tracks independently.
 
 ### Catalog or JSON document?
 
-A **translation catalog** maps message keys to text. A **JSON document** can also contain application data. Both can be nested. In a bookshop catalog, `returns.title` might be the label “Returns” → “Devoluções”. In a page record, `title` can be translated while `slug` stays `returns` so the URL still works. The intended use, not the `.json` extension, determines which rules apply.
+A **translation catalog** maps message keys to text. A **JSON document** can also contain application data. Both can be nested. In a bookshop catalog, `returns.title` might be the label “Returns” → “Devoluções”. In a page record, `title` can be translated while `slug` stays `returns` so the URL still works. The intended use, not the `.json` extension, determines which rules apply. A JSON document is translated only at its selected property paths; a field that fails keeps its source text. A catalog needs no selection, and a message that fails is left out.
 
 ## What guides a translation?
 

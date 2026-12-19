@@ -37,7 +37,7 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: "Adapters",
-        items: ["adapters/markdown", "adapters/mdx", "adapters/toml", "adapters/custom-loader"],
+        items: ["adapters/markdown", "adapters/mdx", "adapters/toml", "adapters/json", "adapters/custom-loader"],
       },
       {
         label: "Providers",
