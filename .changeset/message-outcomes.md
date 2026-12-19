@@ -1,5 +1,6 @@
 ---
 "@cloudflare/polystella-core": minor
+"@cloudflare/polystella-astro": patch
 "@cloudflare/polystella-emdash": patch
 ---
 
