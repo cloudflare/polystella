@@ -1325,7 +1325,8 @@ Permanent vs retriable (**Invariant 8**):
 
 **Recovery and outcomes.** A reply that can't be parsed (a missing
 marker, a body that isn't JSON, a stream that ended early) is discarded
-whole and retried; Core never guesses where one segment's text ends.
+whole and retried while the batch's budget has a call left; Core never
+guesses where one segment's text ends.
 Only parsed replies to smaller requests after output exhaustion
 survive. A parsed reply's segments that fail a check (placeholders,
 inline markup, a strict glossary entry, a blocking validator finding)
