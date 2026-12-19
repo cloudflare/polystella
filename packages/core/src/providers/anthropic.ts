@@ -32,7 +32,8 @@ export function createAnthropicTranslator(options: AnthropicTranslatorOptions): 
         ...(signal !== undefined ? { signal } : {}),
       });
       signal?.throwIfAborted();
-      if (!response.ok) throw await createProviderHttpError("Anthropic", response, signal);
+      if (!response.ok)
+        throw await createProviderHttpError("Anthropic", response, signal, { modelId, isUnavailable: anthropicModelUnavailable });
 
       const data: unknown = await response.json();
       signal?.throwIfAborted();
@@ -73,4 +74,10 @@ function responseInfo(data: unknown): ProviderResponseInfo {
 
 function property(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/** The messages endpoint is fixed, so `not_found_error` means the model; `overloaded_error` comes with 529 or 503. */
+function anthropicModelUnavailable(body: unknown): boolean {
+  const type = property(property(body, "error"), "type");
+  return type === "not_found_error" || type === "overloaded_error";
 }

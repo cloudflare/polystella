@@ -9,7 +9,7 @@ import {
   type GlossaryInflectionRules,
   type GlossaryStats,
 } from "./glossary.js";
-import { createAttemptBudget, splitOnOutputExhaustion, type AttemptBudget } from "./output-exhaustion.js";
+import { createAttemptBudget, splitOnOutputExhaustion, switchModelAfter, takeCall, type AttemptBudget } from "./output-exhaustion.js";
 import { buildScopedPrompt, parseResponse, type BuiltPrompt } from "./prompt.js";
 import type { Segment } from "./segment.js";
 import { isOutputExhaustedError, isPermanentProviderError, type ProviderResponseInfo, type Translator } from "./translator.js";
@@ -17,6 +17,13 @@ import { isOutputExhaustedError, isPermanentProviderError, type ProviderResponse
 /** Options for translating and validating one provider request. */
 export interface TranslateBatchOptions {
   translator: Translator;
+  /**
+   * The models tried after `translator`, in order; with it, they form the fallback chain. Each model with another after
+   * it gets two of the batch's calls, its first and one retry, before what is still unresolved moves to the next; the
+   * last gets the calls left. A model whose provider confirms it is unavailable (`ModelUnavailableError`), or that runs
+   * out of output tokens on one segment alone, hands over at once. Default: none, so `translator` gets every call.
+   */
+  fallbackTranslators?: readonly Translator[] | undefined;
   segments: Segment[];
   glossary: Glossary;
   sourceLocale: string;
@@ -28,7 +35,10 @@ export interface TranslateBatchOptions {
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
   inflectionRules?: GlossaryInflectionRules | undefined;
-  /** Default 0. The batch may make `maxRetries + 1` provider calls, smaller requests after output exhaustion included. */
+  /**
+   * Default 0. The batch may make `maxRetries + 1` provider calls, smaller requests after output exhaustion and calls to
+   * fallback models included.
+   */
   maxRetries?: number;
   onRetry?: ((event: TranslateBatchRetryEvent) => void) | undefined;
   onBatchAttempt?: ((event: TranslateBatchAttemptEvent) => void) | undefined;
@@ -156,7 +166,8 @@ export async function translateBatchPerRequest(
   options: TranslateBatchOptions,
   controls: BatchRequestControls,
 ): Promise<Map<string, string>> {
-  const { instructionFor, applicable, budget = createAttemptBudget(options.maxRetries), onReply } = controls;
+  const { instructionFor, applicable, onReply } = controls;
+  const budget = controls.budget ?? createAttemptBudget(options.maxRetries, options.translator, options.fallbackTranslators);
   return splitOnOutputExhaustion(
     options.segments,
     budget,
@@ -173,14 +184,16 @@ export async function translateBatchPerRequest(
   );
 }
 
-/** One request, retried within `budget` unless the error is permanent or output exhaustion. */
+/**
+ * One request, retried within `budget` unless the error is permanent or output exhaustion. Each call goes to the
+ * budget's current model, and an error about that model alone moves it to the next one, which the retry then uses.
+ */
 async function sendBatch(
   options: TranslateBatchOptions,
   budget: AttemptBudget,
   applicable: ReadonlyMap<string, ApplicableGlossary> | undefined,
 ): Promise<Map<string, string>> {
   const {
-    translator,
     segments,
     glossary,
     sourceLocale,
@@ -211,15 +224,20 @@ async function sendBatch(
   const { systemPrompt, userPrompt, glossaryStats } = buildBatchPromptFor(promptOptions, applicable ?? applicablePerSegment(promptOptions));
   const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = budget.total;
-  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error) && budget.used < budget.total;
-  // Requests sharing a budget can run at once, so a retry claims its call as it starts, and stops with the error it
-  // would have retried when another request took the last call first.
+  // Set by each failed attempt that moved the batch to the next model, which retries there whatever the error.
+  let switchedModel = false;
+  const willRetry = (error: unknown) =>
+    budget.used < budget.total && (switchedModel || (!isPermanentProviderError(error) && !isOutputExhaustedError(error)));
+  // Requests sharing a budget can run at once, so a retry claims its call, and with it its model, as it starts, and
+  // stops with the error it would have retried when another request took the last call first.
   let lastError: unknown;
 
   const runAttempt = async (): Promise<Map<string, string>> => {
     signal?.throwIfAborted();
+    switchedModel = false;
     if (lastError !== undefined && budget.used >= budget.total) throw lastError;
-    budget.used += 1;
+    const call = takeCall(budget);
+    const { translator } = call;
     const attempt = budget.used;
     const startedAt = performance.now();
     let response: string | undefined;
@@ -248,6 +266,7 @@ async function sendBatch(
       if (onBatchAttempt !== undefined) {
         notifyBatchAttempt(onBatchAttempt, { ...event(), ...(response === undefined ? {} : { response }), error });
       }
+      switchedModel = signal?.aborted !== true && switchModelAfter(budget, call, error, segments.length);
       lastError = attachProviderResponse(error, providerResponse);
       throw lastError;
     }
@@ -259,6 +278,8 @@ async function sendBatch(
     factor: retryFactor,
     randomize: retryRandomize,
     ...(signal !== undefined ? { signal } : {}),
+    // The next model gets its call without the backoff meant for this one; the budget still counts it.
+    shouldConsumeRetry: () => !switchedModel,
     shouldRetry: ({ error }) => willRetry(error),
     onFailedAttempt: ({ error, retriesLeft }) => {
       if (retriesLeft > 0 && willRetry(error)) {

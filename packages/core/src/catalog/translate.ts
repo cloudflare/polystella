@@ -7,7 +7,7 @@ import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
 import type { TokenUsage } from "../cost.js";
 import { checkGlossaryOutput } from "../glossary-check.js";
 import { createAttemptLedger, failureReason, type TranslationOutcome } from "../outcomes.js";
-import { createAttemptBudget, splitOnOutputExhaustion } from "../output-exhaustion.js";
+import { createAttemptBudget, splitOnOutputExhaustion, switchModelAfter, takeCall } from "../output-exhaustion.js";
 import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import { translateBatch, type TranslateBatchAttemptEvent, type TranslateBatchRetryEvent } from "../translate-batch.js";
 import { isOutputExhaustedError, isPermanentProviderError, OutputExhaustedError, type Translator } from "../translator.js";
@@ -336,6 +336,8 @@ export function withTokenPreservationRule(glossary: Glossary, syntax: MessageSyn
 
 export interface CatalogTranslationOptions {
   translator: Translator;
+  /** The models tried after `translator`, in order: see `TranslateBatchOptions.fallbackTranslators`. */
+  fallbackTranslators?: readonly Translator[] | undefined;
   glossary: Glossary;
   /** BCP 47 tag of the source strings; names the language in the prompt. */
   sourceLocale: string;
@@ -553,6 +555,7 @@ function packUiStringBatches(
 type TranslateUiBatchOptions = Pick<
   CatalogTranslationOptions,
   | "translator"
+  | "fallbackTranslators"
   | "sourceLocale"
   | "targetLocale"
   | "context"
@@ -618,10 +621,13 @@ class RetriableTypeError extends Error {
 
 async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promise<TranslateUiBatchResult> {
   const maxRetries = opts.maxRetries ?? 0;
-  // Corrective retries and smaller requests after output exhaustion share this budget of provider calls.
-  const budget = createAttemptBudget(maxRetries);
+  // Corrective retries, smaller requests after output exhaustion and fallback models share this budget of provider calls.
+  const budget = createAttemptBudget(maxRetries, opts.translator, opts.fallbackTranslators);
   const totalAttempts = budget.total;
-  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error) && budget.used < totalAttempts;
+  // Set by each failed attempt that moved the batch to the next model, which retries there whatever the error.
+  let switchedModel = false;
+  const willRetry = (error: unknown) =>
+    budget.used < totalAttempts && (switchedModel || (!isPermanentProviderError(error) && !isOutputExhaustedError(error)));
   // Valid translations are kept across attempts; retries resend only the failed segments, with corrections.
   const accepted = new Map<string, string>();
   const warnings = new Map<string, string[]>();
@@ -701,14 +707,15 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   try {
     const translations = await pRetry(
       async () => {
+        switchedModel = false;
         try {
           const send = async (segments: Segment[]) => {
-            budget.used += 1;
+            const call = takeCall(budget);
             const ids = new Set(segments.map(({ id }) => id));
             const correctionText = formatCorrections(corrections.filter(({ id }) => ids.has(id)));
             // Rules follow the messages each request sends, so a retry or a smaller request of plain messages drops the ICU rule.
             const result = await translateBatch({
-              translator: opts.translator,
+              translator: call.translator,
               segments,
               glossary: withMessageRules(
                 opts.glossary,
@@ -725,6 +732,9 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
               ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
               ...(opts.inflectionRules === undefined ? {} : { inflectionRules: opts.inflectionRules }),
               ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+            }).catch((error: unknown) => {
+              switchedModel = opts.signal?.aborted !== true && switchModelAfter(budget, call, error, segments.length);
+              throw error;
             });
             for (const [id, text] of result) received.set(id, text);
             return result;
@@ -755,6 +765,8 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         factor: opts.retryFactor ?? 2,
         randomize: opts.retryRandomize ?? false,
         ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+        // The next model gets its call without the backoff meant for this one; the budget still counts it.
+        shouldConsumeRetry: () => !switchedModel,
         shouldRetry: ({ error }) => willRetry(error),
         onFailedAttempt: ({ error, retriesLeft }) => {
           if (retriesLeft > 0 && willRetry(error)) {

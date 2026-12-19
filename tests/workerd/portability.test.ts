@@ -3,6 +3,7 @@ import {
   buildBatchPrompt,
   buildPrompt,
   EMPTY_GLOSSARY,
+  ModelUnavailableError,
   packGroupsIntoBatches,
   parseGlossaryBundle,
   parseResponse,
@@ -10,6 +11,7 @@ import {
   translateBatch,
   translateSegments,
   type Segment,
+  type Translator,
 } from "@cloudflare/polystella-core";
 import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/catalog";
 import { extractTokens, translateCatalogEntries } from "@cloudflare/polystella-core/catalog/translate";
@@ -173,6 +175,64 @@ describe("core in workerd", () => {
     });
     expect([...partial.translations]).toEqual([["ok", "Leia"]]);
     expect(partial.outcomes?.get("cut")).toMatchObject({ status: "failed", attempts: 1, modelId: "test/outcomes" });
+  });
+
+  it("moves unresolved work along a fallback chain within one budget", async () => {
+    const log: string[] = [];
+    const fallback = (modelId: string, reply: (user: string) => string): Translator => ({
+      modelId,
+      translate: async (_system, user, signal) => {
+        signal?.throwIfAborted();
+        log.push(modelId);
+        return reply(user);
+      },
+    });
+    const unknownModel = createWorkersAIHttpTranslator({
+      accountId: "acct",
+      apiToken: "token",
+      modelId: "@cf/test/unknown",
+      maxTokens: 64,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ success: false, errors: [{ code: 5007, message: "No such model" }] }), { status: 400 }),
+    });
+    const catalog = await translateCatalogEntries({
+      translator: unknownModel,
+      fallbackTranslators: [
+        fallback("test/b", (user) => (user.includes("catalog:0") ? "@@catalog:0@@\nGuardar\n\n@@catalog:1@@\nOla" : "@@catalog:1@@\nOla")),
+        fallback("test/c", () => "@@catalog:1@@\nOla {{name}}"),
+      ],
+      glossary: EMPTY_GLOSSARY,
+      entries: [
+        { key: "save", source: "Save" },
+        { key: "greeting", source: "Hello {{name}}" },
+      ],
+      sourceLocale: "en-US",
+      targetLocale: "pt-BR",
+      maxRetries: 3,
+    });
+    expect(log).toEqual(["test/b", "test/b", "test/c"]);
+    expect([...(catalog.outcomes?.values() ?? [])].map(({ status, modelId, attempts }) => [status, modelId, attempts])).toEqual([
+      ["translated", "test/b", 2],
+      ["translated", "test/c", 4],
+    ]);
+    expect([...(catalog.usage?.keys() ?? [])]).toEqual(["@cf/test/unknown", "test/b", "test/c"]);
+
+    const controller = new AbortController();
+    await expect(
+      translateSegments({
+        translator: fallback("test/a", () => {
+          controller.abort(new Error("cancelled"));
+          throw new ModelUnavailableError("test/a");
+        }),
+        fallbackTranslators: [fallback("test/b", () => "@@body:0@@\nOla")],
+        segments: [segment],
+        glossary: EMPTY_GLOSSARY,
+        sourceLocale: "en-US",
+        targetLocale: "pt-BR",
+        maxRetries: 3,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("cancelled");
   });
 });
 
