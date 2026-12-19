@@ -269,7 +269,7 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch.
+4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch. When the provider's error body confirms the model itself is unavailable (unknown, removed, not allowed for the account, out of capacity), pass `createProviderHttpError` a check that reads that structured code, never the message, so the error's `cause` is a `ModelUnavailableError` and a fallback chain moves on ([#translator-contract](../../ARCHITECTURE.md#translator-contract)).
 
 5. Add transport tests under `packages/core/tests/providers/` and retain Astro facade parity coverage in `packages/astro/tests/translation/provider.test.ts`:
    - Happy path (mock fetch returns expected shape).

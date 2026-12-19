@@ -117,6 +117,11 @@ or when one segment runs out on its own: "model ran out of output
 tokens on segment … alone". Raise `maxTokens` or `maxRetries`, lower
 `batchInputTokenBudget`, or use a model without long reasoning.
 
+Callers of Core can also pass a fallback chain (`fallbackTranslators`).
+Its models share the same `maxRetries + 1` calls per batch, never more,
+and take only the work still unresolved, a half that is still missing
+included. See [Fallback models](/providers/permanent-errors/#fallback-models).
+
 ## Cache implications
 
 Batching is invisible to the cache. The cache key is over the whole
