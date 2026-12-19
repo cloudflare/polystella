@@ -777,7 +777,10 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
     if (opts.partialResults === true && !validatorFailed && opts.signal?.aborted !== true && !isPermanentProviderError(failure)) {
       // Replies to smaller requests that parsed before the batch failed are checked like any other; the messages
       // still unanswered fail with their last problems and the error that ended the batch.
-      const { issues, failed } = await checkReceived();
+      // Outside pRetry nothing unwraps a validator error from its stop-retrying wrapper, so unwrap it here.
+      const { issues, failed } = await checkReceived().catch((checkError: unknown) => {
+        throw checkError instanceof StopRetrying ? checkError.originalError : checkError;
+      });
       const answered = new Set(failed.map(({ id }) => id));
       const reason = failureReason(failure);
       const problems = new Map(corrections.map(({ id, problems }) => [id, problems]));

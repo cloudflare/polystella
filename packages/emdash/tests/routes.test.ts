@@ -2543,6 +2543,21 @@ describe("EmDash plugin routes", () => {
     expect(result).not.toHaveProperty("debug");
   });
 
+  it("retries the sandbox once after a reply it can't parse", async () => {
+    let calls = 0;
+    const routes = createPluginRoutes(options(), {
+      ...dependencies(),
+      getEnv: async () => ({
+        AI: { run: async () => ({ response: ++calls === 1 ? "private model response @@" : "@@sandbox:0@@\nBonjour" }) },
+      }),
+    });
+    const result = (await route(routes, "translation-sandbox").handler(
+      context({ targetLocale: "fr-FR", model: "model-a", text: "Hello" }, "POST", createKv(), createStorage()),
+    )) as TranslationSandboxResponse;
+    expect(result.translation).toBe("Bonjour");
+    expect(calls).toBe(2);
+  });
+
   it("adds the sandbox's additional instructions to the prompt without saving them", async () => {
     const prompts: string[] = [];
     const routes = createPluginRoutes(options(), {

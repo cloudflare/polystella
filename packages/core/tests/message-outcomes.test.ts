@@ -751,6 +751,18 @@ describe("a corrective resend split to fit the prompt ceiling", () => {
     expect(a?.status === "failed" ? a.reasons.at(-1) : undefined).toBe("[polystella] Workers AI request failed: 503 Service Unavailable");
   });
 
+  it("lets only one of two failed split requests retry when the budget has one call left", async () => {
+    const translator = scriptedTranslator([longAnswers, unavailable(), unavailable(), prefixReply("PT:"), prefixReply("PT:")], {
+      modelId: MODEL,
+    });
+    const result = await translateSegments({ ...options, maxRetries: 3, translator, concurrency: 2, partialResults: true });
+
+    // One first call, both halves, then one retry: four calls for maxRetries 3, never a fifth.
+    expect(translator.calls).toHaveLength(4);
+    const statuses = [...(result.outcomes?.values() ?? [])].map(({ status }) => status).sort();
+    expect(statuses).toEqual(["failed", "translated"]);
+  });
+
   it("skips a split request whose batch's budget is spent, and its segment keeps its earlier problem", async () => {
     const replies = () => [longAnswers, unavailable(), prefixReply("PT:")];
     const translator = scriptedTranslator(replies(), { modelId: MODEL });
@@ -769,6 +781,39 @@ describe("a corrective resend split to fit the prompt ceiling", () => {
 });
 
 describe("parsed replies to smaller catalog requests", () => {
+  const splitThenFail = () =>
+    scriptedTranslator([
+      new OutputExhaustedError({ modelId: MODEL, maxTokens: 64 }),
+      prefixReply("PT:"),
+      new Error("[polystella] Workers AI request failed: 503 Service Unavailable"),
+    ]);
+  const four = ["One", "Two", "Three", "Four"].map((source, index) => ({ key: `k${index}`, source }));
+
+  it.each([
+    [
+      "throws",
+      () => {
+        throw new TypeError("wordlist missing");
+      },
+      TypeError,
+      "wordlist missing",
+    ],
+    ["returns a finding for an unknown key", () => [{ id: "nope", severity: "blocking" as const, message: "x" }], Error, "nope"],
+  ])("rethrows a validator that %s while checking them, not a stop-retrying wrapper", async (_name, validator, kind, message) => {
+    const run = translateCatalogEntries({
+      ...base,
+      translator: splitThenFail(),
+      entries: four,
+      maxRetries: 2,
+      partialResults: true,
+      validator,
+    });
+    const error = await caught(run);
+    expect(error).toBeInstanceOf(kind);
+    expect(error).not.toHaveProperty("name", "AbortError");
+    expect(String(error)).toContain(message);
+  });
+
   it("keeps the half that answered when the other half's provider call still fails", async () => {
     const four = ["One", "Two", "Three", "Four"].map((source, index) => ({ key: `k${index}`, source }));
     const exhausted = new OutputExhaustedError({ modelId: MODEL, maxTokens: 64 });

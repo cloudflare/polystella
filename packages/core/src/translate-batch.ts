@@ -211,11 +211,14 @@ async function sendBatch(
   const { systemPrompt, userPrompt, glossaryStats } = buildBatchPromptFor(promptOptions, applicable ?? applicablePerSegment(promptOptions));
   const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = budget.total;
-  // Requests sharing a budget can run at once, so each retry rechecks it rather than trusting `retries` alone.
   const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error) && budget.used < budget.total;
+  // Requests sharing a budget can run at once, so a retry claims its call as it starts, and stops with the error it
+  // would have retried when another request took the last call first.
+  let lastError: unknown;
 
   const runAttempt = async (): Promise<Map<string, string>> => {
     signal?.throwIfAborted();
+    if (lastError !== undefined && budget.used >= budget.total) throw lastError;
     budget.used += 1;
     const attempt = budget.used;
     const startedAt = performance.now();
@@ -245,7 +248,8 @@ async function sendBatch(
       if (onBatchAttempt !== undefined) {
         notifyBatchAttempt(onBatchAttempt, { ...event(), ...(response === undefined ? {} : { response }), error });
       }
-      throw attachProviderResponse(error, providerResponse);
+      lastError = attachProviderResponse(error, providerResponse);
+      throw lastError;
     }
   };
 
