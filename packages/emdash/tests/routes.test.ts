@@ -1207,7 +1207,15 @@ describe("EmDash plugin routes", () => {
       error: expect.stringMatching(/no segment markers.*Diagnostic ID:/),
       debug: {
         error: expect.stringMatching(/Diagnostic ID:/),
-        batches: [{ attempts: [{ response: "private model response @@", error: expect.stringContaining("no segment markers") }] }],
+        // Content translation gets one retry, so a malformed reply is sent again once.
+        batches: [
+          {
+            attempts: [
+              { response: "private model response @@", error: expect.stringContaining("no segment markers") },
+              { response: "private model response @@", error: expect.stringContaining("no segment markers") },
+            ],
+          },
+        ],
       },
     });
     if (failed.patch !== null || !("error" in failed)) throw new Error("expected debug translation failure");
@@ -2533,6 +2541,21 @@ describe("EmDash plugin routes", () => {
     expect(result.translation).toBe("Bonjour");
     expect(usedModel).toBe("model-a");
     expect(result).not.toHaveProperty("debug");
+  });
+
+  it("retries the sandbox once after a reply it can't parse", async () => {
+    let calls = 0;
+    const routes = createPluginRoutes(options(), {
+      ...dependencies(),
+      getEnv: async () => ({
+        AI: { run: async () => ({ response: ++calls === 1 ? "private model response @@" : "@@sandbox:0@@\nBonjour" }) },
+      }),
+    });
+    const result = (await route(routes, "translation-sandbox").handler(
+      context({ targetLocale: "fr-FR", model: "model-a", text: "Hello" }, "POST", createKv(), createStorage()),
+    )) as TranslationSandboxResponse;
+    expect(result.translation).toBe("Bonjour");
+    expect(calls).toBe(2);
   });
 
   it("adds the sandbox's additional instructions to the prompt without saving them", async () => {

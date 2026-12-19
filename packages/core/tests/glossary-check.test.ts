@@ -5,6 +5,7 @@ import { hashGlossary } from "../src/cli/glossary.js";
 import { EMPTY_GLOSSARY, entryFlag, translateSegments, type Glossary, type Logger, type Translator } from "../src/index.js";
 
 import { OUTPUT_CHECK_CASES, outputCheckOutcome } from "./glossary-output-cases.js";
+import { keptWarnings } from "./fixtures/outcomes.js";
 
 /** A model that gives each answer in turn, repeating the last, and records every user prompt. */
 function replies(...answers: string[]): Translator & { prompts: string[]; systems: string[] } {
@@ -31,7 +32,8 @@ const withEntries = (entries: Partial<Pick<Glossary, "doNotTranslate" | "preferr
   ...EMPTY_GLOSSARY,
   ...entries,
 });
-const base = { sourceLocale: "en", targetLocale: "fr" };
+// Corrective resends draw on the batch budget, so allow one.
+const base = { sourceLocale: "en", targetLocale: "fr", maxRetries: 1 };
 
 describe("glossary output check by target script", () => {
   it.each(OUTPUT_CHECK_CASES)("$name: $expected", async (check) => {
@@ -47,7 +49,7 @@ describe("translateSegments glossary output check", () => {
     const result = await translateSegments({ ...base, glossary: edge, translator: model, segments: [{ id: "a", text: "the edge" }] });
     expect(result.translations.get("a")).toBe("la bordure");
     expect(result.batchCount).toBe(2);
-    expect(result.warnings).toBeUndefined();
+    expect(keptWarnings(result)).toEqual(new Map());
     expect(model.systems[1]).toContain("Previous answer: le bord");
     expect(model.systems[1]).toContain('Problem: "edge" must be translated as "bordure"');
     expect(model.prompts[1]).toContain("@@a@@");
@@ -73,7 +75,7 @@ describe("translateSegments glossary output check", () => {
     ];
     const result = await translateSegments({ ...base, glossary, translator: model, segments, logger: log, sourcePath: "docs/a.md" });
     expect(result.translations.get("a")).toBe("le bord");
-    expect(result.warnings).toEqual(new Map([["a", ['"edge" must be translated as "bordure"']]]));
+    expect(keptWarnings(result)).toEqual(new Map([["a", ['"edge" must be translated as "bordure"']]]));
     expect(log.warnings).toEqual([
       '[polystella] docs/a.md → fr: segment "a" kept with glossary warnings: "edge" must be translated as "bordure"',
     ]);
@@ -101,7 +103,7 @@ describe("translateSegments glossary output check", () => {
       translator: replies("@@a@@\nTwo policies"),
       segments: [{ id: "a", text: "Deux politique" }],
     });
-    expect(result.warnings).toBeUndefined();
+    expect(keptWarnings(result)).toEqual(new Map());
   });
 
   it("requires every distinct source spelling of a do-not-translate term, with target forms when it inflects", async () => {
@@ -117,9 +119,9 @@ describe("translateSegments glossary output check", () => {
     await expect(run(plain, "Un Worker, deux travailleurs")).rejects.toThrow('"Workers" must stay exactly as written');
     const inflecting = withEntries({ doNotTranslate: [{ term: "Worker", inflections: true, warnOnly: false }] });
     await expect(run(inflecting, "Un Worker, deux Workers")).resolves.toMatchObject({ batchCount: 1 });
-    await expect(run(inflecting, "Un Worker, deux travailleurs")).resolves.toMatchObject({
-      warnings: new Map([["a", ['"Workers" must stay exactly as written (or an inflected form)']]]),
-    });
+    expect(keptWarnings(await run(inflecting, "Un Worker, deux travailleurs"))).toEqual(
+      new Map([["a", ['"Workers" must stay exactly as written (or an inflected form)']]]),
+    );
   });
 
   it("only warns for a term matchInflections found inside a longer source word", async () => {
@@ -132,7 +134,7 @@ describe("translateSegments glossary output check", () => {
       translator: replies("@@a@@\nL'accessibilité compte"),
       segments,
     });
-    expect(loose.warnings).toEqual(new Map([["a", ['"Access" must stay exactly as written']]]));
+    expect(keptWarnings(loose)).toEqual(new Map([["a", ['"Access" must stay exactly as written']]]));
     const kept = await translateSegments({
       ...base,
       glossary,
@@ -140,7 +142,7 @@ describe("translateSegments glossary output check", () => {
       translator: replies("@@a@@\nAccessibility compte"),
       segments,
     });
-    expect(kept.warnings).toBeUndefined();
+    expect(keptWarnings(kept)).toEqual(new Map());
   });
 
   it("checks only terms in a segment's own text, not in the document context", async () => {
@@ -151,7 +153,7 @@ describe("translateSegments glossary output check", () => {
       translator: replies("@@a@@\nBonjour"),
       segments: [{ id: "a", text: "Hello" }],
     });
-    expect(result.warnings).toBeUndefined();
+    expect(keptWarnings(result)).toEqual(new Map());
     expect(result.batchCount).toBe(1);
   });
 
@@ -204,7 +206,7 @@ describe("catalog glossary output check", () => {
       localeDict: { a: "", b: "" },
     });
     expect(result.dict).toEqual({ a: "le stockage", b: "la bordure" });
-    expect(result.warnings).toEqual(new Map([["a", ['"cache" must be translated as "cache"']]]));
+    expect(keptWarnings(result)).toEqual(new Map([["a", ['"cache" must be translated as "cache"']]]));
   });
 });
 

@@ -77,7 +77,7 @@ describe("instructions chosen per request", () => {
       prefixReply("PT:"),
       prefixReply("PT:"),
     ]);
-    const result = await translateSegments({ ...base, translator, segments: marked, ...ONE_SEGMENT_PER_BATCH });
+    const result = await translateSegments({ ...base, maxRetries: 1, translator, segments: marked, ...ONE_SEGMENT_PER_BATCH });
 
     expect(result.batchCount).toBe(4);
     const [firstA, firstC, resendA, resendC] = translator.calls;
@@ -96,7 +96,8 @@ describe("instructions chosen per request", () => {
     const longAnswer = "x".repeat(4000);
     const maxPromptTokens = 1800;
     const translator = scriptedTranslator([placeholderlessReply(longAnswer), prefixReply("PT:"), prefixReply("PT:")]);
-    const result = await translateSegments({ ...base, translator, segments: marked, maxPromptTokens });
+    // The first call and both halves of the resend draw on the batch's one budget.
+    const result = await translateSegments({ ...base, maxRetries: 2, translator, segments: marked, maxPromptTokens });
 
     // Each correction quotes 4000 characters (about 1000 tokens): both in one prompt, or in each half, exceed the ceiling.
     expect(result.batchCount).toBe(3);
@@ -446,7 +447,7 @@ describe("heading paths through translateSegments", () => {
 
   it("keeps a masked segment's headingPath on the first request and on its resend", async () => {
     const translator = scriptedTranslator([placeholderlessReply("Veja."), prefixReply("PT:")]);
-    await translateSegments({ ...base, translator, segments: [marked("a", ["Docs", "Links"])] });
+    await translateSegments({ ...base, maxRetries: 1, translator, segments: [marked("a", ["Docs", "Links"])] });
 
     expect(translator.calls).toHaveLength(2);
     for (const call of translator.calls)

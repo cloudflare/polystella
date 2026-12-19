@@ -56,7 +56,7 @@ describe("inline markup placeholders", () => {
 });
 
 describe("translateSegments with inline markup", () => {
-  const base = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "sv" };
+  const base = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "sv", maxRetries: 1 };
 
   it("resends only segments whose placeholders came back wrong, once, then fails", async () => {
     const calls: Array<{ user: string; system: string }> = [];

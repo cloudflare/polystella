@@ -4,7 +4,9 @@ import pRetry, { AbortError as StopRetrying } from "p-retry";
 import { packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
 import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
+import type { TokenUsage } from "../cost.js";
 import { checkGlossaryOutput } from "../glossary-check.js";
+import { createAttemptLedger, failureReason, type TranslationOutcome } from "../outcomes.js";
 import { createAttemptBudget, splitOnOutputExhaustion } from "../output-exhaustion.js";
 import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import { translateBatch, type TranslateBatchAttemptEvent, type TranslateBatchRetryEvent } from "../translate-batch.js";
@@ -365,6 +367,12 @@ export interface CatalogTranslationOptions {
    * as ids. Blocking findings fail the message and retry it with the finding as the correction.
    */
   validator?: TranslationValidator | undefined;
+  /**
+   * Report a batch whose provider call still fails in `outcomes` instead of throwing: its messages fail and the other
+   * batches are kept. A message that fails its checks is in `tokenFailures` either way. Cancellation,
+   * `PermanentProviderError` and a validator that throws still throw.
+   */
+  partialResults?: boolean | undefined;
 }
 
 export interface TranslateCatalogEntriesOptions extends CatalogTranslationOptions {
@@ -375,10 +383,13 @@ export interface TranslateCatalogEntriesResult {
   translations: Map<string, string>;
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
-  /** Key → glossary problems in a translation that was kept (see `TranslateSegmentsResult.warnings`). Present only when there are some. */
-  warnings?: Map<string, string[]>;
-  /** Each message's findings from its last check; set when a `validator` was given. A message still blocked is also in `tokenFailures`. */
-  findings?: TranslationFinding[] | undefined;
+  /**
+   * Each message's outcome, by catalog key; a message with an empty source has none. A failed message is also in
+   * `tokenFailures`, unless its batch's provider call failed with `partialResults`.
+   */
+  outcomes?: Map<string, TranslationOutcome> | undefined;
+  /** Token usage per model id, summed over every provider call. */
+  usage?: Map<string, TokenUsage> | undefined;
 }
 
 export interface TranslateUiStringsOptions extends CatalogTranslationOptions {
@@ -391,10 +402,10 @@ export interface TranslateUiStringsResult {
   filled: string[];
   tokenFailures: TokenValidationIssue[];
   batchCount: number;
-  /** Filled key → glossary problems in its kept translation. Present only when there are some. */
-  warnings?: Map<string, string[]>;
-  /** See `TranslateCatalogEntriesResult.findings`. */
-  findings?: TranslationFinding[] | undefined;
+  /** Each empty key's outcome; see `TranslateCatalogEntriesResult.outcomes`. */
+  outcomes?: Map<string, TranslationOutcome> | undefined;
+  /** See `TranslateCatalogEntriesResult.usage`. */
+  usage?: Map<string, TokenUsage> | undefined;
 }
 
 export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
@@ -402,8 +413,16 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
   const syntax = opts.messageSyntax ?? DEFAULT_MESSAGE_SYNTAX;
   const tokenFailures: TokenValidationIssue[] = [];
   const findings: TranslationFinding[] = [];
-  const withFindings = (result: TranslateCatalogEntriesResult): TranslateCatalogEntriesResult =>
-    opts.validator === undefined ? result : { ...result, findings };
+  const ledger = createAttemptLedger();
+  const keysById = new Map<string, string>();
+  const translations = new Map<string, string>();
+  const warnings = new Map<string, string[]>();
+  // With partialResults: key → why a message of a batch whose provider call still failed has no translation.
+  const batchFailures = new Map<string, string[]>();
+  const finish = (batchCount: number): TranslateCatalogEntriesResult => {
+    const outcomes = catalogOutcomes(opts, { translations, tokenFailures, findings, warnings, batchFailures, keysById, ledger });
+    return { translations, tokenFailures, batchCount, outcomes, usage: ledger.usage };
+  };
   const entries = opts.entries.filter(({ key, source }) => {
     if (source.length === 0) return false;
     const sourceProblem = syntax === "icu" ? invalidIcuSource(source) : undefined;
@@ -411,9 +430,8 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
       tokenFailures.push({ key, missing: [], spurious: [], problems: [sourceProblem], messageSyntax: syntax });
     return sourceProblem === undefined;
   });
-  if (entries.length === 0) return withFindings({ translations: new Map(), tokenFailures, batchCount: 0 });
+  if (entries.length === 0) return finish(0);
 
-  const keysById = new Map<string, string>();
   const hints = opts.messageContext;
   const segments = entries.map(({ key, source }, index): Segment => {
     const id = `catalog:${index}`;
@@ -422,12 +440,11 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
     return { id, text: source, ...(typeof context === "string" ? { context } : {}) };
   });
   const batches = packUiStringBatches(segments, opts);
-  const translations = new Map<string, string>();
-  const warnings = new Map<string, string[]>();
+  const onBatchAttempt = ledger.observe(opts.onBatchAttempt);
 
   for (const segments of batches) {
     opts.signal?.throwIfAborted();
-    const result = await translateUiBatchWithRetries({ ...opts, segments, keysById, messageSyntax: syntax });
+    const result = await translateUiBatchWithRetries({ ...opts, onBatchAttempt, segments, keysById, messageSyntax: syntax });
     const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
     for (const [id, text] of result.translations) {
       const key = keysById.get(id);
@@ -439,16 +456,58 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
     }
     tokenFailures.push(...result.tokenFailures);
     findings.push(...result.findings);
+    for (const [id, reasons] of result.failures) batchFailures.set(keysById.get(id) ?? id, reasons);
   }
 
-  return withFindings({ translations, tokenFailures, batchCount: batches.length, ...(warnings.size > 0 ? { warnings } : {}) });
+  return finish(batches.length);
+}
+
+/** One outcome per message with a source, in entry order. */
+function catalogOutcomes(
+  opts: TranslateCatalogEntriesOptions,
+  state: {
+    translations: ReadonlyMap<string, string>;
+    tokenFailures: readonly TokenValidationIssue[];
+    findings: readonly TranslationFinding[];
+    warnings: ReadonlyMap<string, string[]>;
+    batchFailures: ReadonlyMap<string, string[]>;
+    keysById: ReadonlyMap<string, string>;
+    ledger: ReturnType<typeof createAttemptLedger>;
+  },
+): Map<string, TranslationOutcome> {
+  const idsByKey = new Map([...state.keysById].map(([id, key]) => [key, id]));
+  const issues = new Map(state.tokenFailures.map((issue) => [issue.key, issue]));
+  const findingsByKey = new Map<string, TranslationFinding[]>();
+  for (const finding of state.findings) findingsByKey.set(finding.id, [...(findingsByKey.get(finding.id) ?? []), finding]);
+  const outcomes = new Map<string, TranslationOutcome>();
+  for (const { key, source } of opts.entries) {
+    if (source.length === 0) continue;
+    const id = idsByKey.get(key);
+    const warnings = state.warnings.get(key);
+    const findings = findingsByKey.get(key);
+    const details = {
+      attempts: id === undefined ? 0 : (state.ledger.attempts.get(id) ?? 0),
+      ...(warnings === undefined ? {} : { warnings }),
+      ...(findings === undefined ? {} : { findings }),
+    };
+    const translation = state.translations.get(key);
+    if (translation !== undefined) {
+      const modelId = (id === undefined ? undefined : state.ledger.repliedBy.get(id)) ?? opts.translator.modelId;
+      outcomes.set(key, { status: "translated", translation, modelId, ...details });
+      continue;
+    }
+    const issue = issues.get(key);
+    const reasons = state.batchFailures.get(key) ?? (issue === undefined ? [] : describeTokenValidationIssue(issue));
+    const modelId = id === undefined ? undefined : state.ledger.lastModel.get(id);
+    outcomes.set(key, { status: "failed", reasons, ...(modelId === undefined ? {} : { modelId }), ...details });
+  }
+  return outcomes;
 }
 
 export async function translateUiStringsForLocale(opts: TranslateUiStringsOptions): Promise<TranslateUiStringsResult> {
   const emptyKeys = selectEmptyKeys(opts.sourceDict, opts.localeDict);
   const dict = { ...opts.localeDict };
-  if (emptyKeys.length === 0)
-    return { dict, filled: [], tokenFailures: [], batchCount: 0, ...(opts.validator === undefined ? {} : { findings: [] }) };
+  if (emptyKeys.length === 0) return { dict, filled: [], tokenFailures: [], batchCount: 0, outcomes: new Map(), usage: new Map() };
 
   const result = await translateCatalogEntries({ ...opts, entries: emptyKeys });
   const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
@@ -466,8 +525,8 @@ export async function translateUiStringsForLocale(opts: TranslateUiStringsOption
     filled: filled.sort(),
     tokenFailures: result.tokenFailures,
     batchCount: result.batchCount,
-    ...(result.warnings === undefined ? {} : { warnings: result.warnings }),
-    ...(result.findings === undefined ? {} : { findings: result.findings }),
+    ...(result.outcomes === undefined ? {} : { outcomes: result.outcomes }),
+    ...(result.usage === undefined ? {} : { usage: result.usage }),
   };
 }
 
@@ -507,6 +566,7 @@ type TranslateUiBatchOptions = Pick<
   | "onRetry"
   | "onBatchAttempt"
   | "validator"
+  | "partialResults"
 > & {
   segments: Segment[];
   glossary: Glossary;
@@ -520,6 +580,8 @@ interface TranslateUiBatchResult {
   /** Segment id → glossary warnings for accepted translations. */
   warnings: Map<string, string[]>;
   findings: TranslationFinding[];
+  /** With partialResults: segment id → reasons, for the messages of a batch whose provider call still failed. */
+  failures: Map<string, string[]>;
 }
 
 class TokenValidationError extends Error {
@@ -568,6 +630,73 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   let pending = opts.segments;
   let corrections: TranslationCorrection[] = [];
   const findingsByKey = new Map<string, TranslationFinding[]>();
+  let validatorFailed = false;
+
+  /** Checks the replies received for pending segments: accepts what passes and returns the rest with their problems. */
+  const checkReceived = async (): Promise<{ issues: TokenValidationIssue[]; failed: TranslationCorrection[] }> => {
+    const issues: TokenValidationIssue[] = [];
+    const failed: TranslationCorrection[] = [];
+    const answers = new Map<string, string>();
+    const passed: Array<{ segment: Segment; key: string; translation: string; warn: string[] }> = [];
+    for (const segment of pending) {
+      const raw = received.get(segment.id);
+      if (raw !== undefined) answers.set(segment.id, removeUnusedPluralBranches(raw, opts.targetLocale, opts.messageSyntax));
+    }
+    // Only the text a reader sees: `{user}` in a message is a placeholder, not the word "user".
+    const readable = (message: string) =>
+      messageText(removeUnusedPluralBranches(message, opts.targetLocale, opts.messageSyntax), opts.messageSyntax);
+    const glossaryProblems = checkGlossaryOutput(
+      opts.glossary,
+      pending.map((segment) => ({ ...segment, text: readable(segment.text) })),
+      new Map([...answers].map(([id, answer]) => [id, readable(answer)])),
+      {
+        sourceLocale: opts.sourceLocale,
+        targetLocale: opts.targetLocale,
+        matchInflections: opts.matchInflections,
+        inflectionRules: opts.inflectionRules,
+      },
+    );
+    for (const segment of pending) {
+      const translation = answers.get(segment.id);
+      if (translation === undefined) continue;
+      const key = opts.keysById.get(segment.id);
+      if (key === undefined) throw new Error(`[polystella] missing catalog key for internal segment id "${segment.id}"`);
+      findingsByKey.delete(key);
+      const { reject = [], warn = [] } = glossaryProblems.get(segment.id) ?? {};
+      const messageIssue = validateMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
+      const issue: TokenValidationIssue | null =
+        reject.length === 0
+          ? messageIssue
+          : {
+              ...(messageIssue ?? { key, missing: [], spurious: [], messageSyntax: opts.messageSyntax }),
+              problems: [...(messageIssue?.problems ?? []), ...reject],
+            };
+      if (issue === null) {
+        passed.push({ segment, key, translation, warn });
+      } else {
+        issues.push(issue);
+        failed.push({ id: segment.id, translation, problems: describeTokenValidationIssue(issue) });
+      }
+    }
+    let blocked: Map<string, string[]>;
+    try {
+      blocked = await validatePassed(opts, passed, findingsByKey);
+    } catch (error) {
+      validatorFailed = true;
+      throw error;
+    }
+    for (const { segment, key, translation, warn } of passed) {
+      const problems = blocked.get(key);
+      if (problems === undefined) {
+        accepted.set(segment.id, translation);
+        if (warn.length > 0) warnings.set(segment.id, warn);
+      } else {
+        issues.push({ key, missing: [], spurious: [], problems });
+        failed.push({ id: segment.id, translation, problems });
+      }
+    }
+    return { issues, failed };
+  };
 
   try {
     const translations = await pRetry(
@@ -604,61 +733,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
           if (unsent.length > 0) {
             await splitOnOutputExhaustion(unsent, budget, send, (error) => opts.onRetry?.({ attempt: budget.used, totalAttempts, error }));
           }
-          const issues: TokenValidationIssue[] = [];
-          const failed: TranslationCorrection[] = [];
-          const answers = new Map<string, string>();
-          const passed: Array<{ segment: Segment; key: string; translation: string; warn: string[] }> = [];
-          for (const segment of pending) {
-            const raw = received.get(segment.id);
-            if (raw !== undefined) answers.set(segment.id, removeUnusedPluralBranches(raw, opts.targetLocale, opts.messageSyntax));
-          }
-          // Only the text a reader sees: `{user}` in a message is a placeholder, not the word "user".
-          const readable = (message: string) =>
-            messageText(removeUnusedPluralBranches(message, opts.targetLocale, opts.messageSyntax), opts.messageSyntax);
-          const glossaryProblems = checkGlossaryOutput(
-            opts.glossary,
-            pending.map((segment) => ({ ...segment, text: readable(segment.text) })),
-            new Map([...answers].map(([id, answer]) => [id, readable(answer)])),
-            {
-              sourceLocale: opts.sourceLocale,
-              targetLocale: opts.targetLocale,
-              matchInflections: opts.matchInflections,
-              inflectionRules: opts.inflectionRules,
-            },
-          );
-          for (const segment of pending) {
-            const translation = answers.get(segment.id);
-            if (translation === undefined) continue;
-            const key = opts.keysById.get(segment.id);
-            if (key === undefined) throw new Error(`[polystella] missing catalog key for internal segment id "${segment.id}"`);
-            findingsByKey.delete(key);
-            const { reject = [], warn = [] } = glossaryProblems.get(segment.id) ?? {};
-            const messageIssue = validateMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
-            const issue: TokenValidationIssue | null =
-              reject.length === 0
-                ? messageIssue
-                : {
-                    ...(messageIssue ?? { key, missing: [], spurious: [], messageSyntax: opts.messageSyntax }),
-                    problems: [...(messageIssue?.problems ?? []), ...reject],
-                  };
-            if (issue === null) {
-              passed.push({ segment, key, translation, warn });
-            } else {
-              issues.push(issue);
-              failed.push({ id: segment.id, translation, problems: describeTokenValidationIssue(issue) });
-            }
-          }
-          const blocked = await validatePassed(opts, passed, findingsByKey);
-          for (const { segment, key, translation, warn } of passed) {
-            const problems = blocked.get(key);
-            if (problems === undefined) {
-              accepted.set(segment.id, translation);
-              if (warn.length > 0) warnings.set(segment.id, warn);
-            } else {
-              issues.push({ key, missing: [], spurious: [], problems });
-              failed.push({ id: segment.id, translation, problems });
-            }
-          }
+          const { issues, failed } = await checkReceived();
           if (issues.length > 0) {
             const failedIds = new Set(failed.map(({ id }) => id));
             pending = pending.filter(({ id }) => failedIds.has(id));
@@ -692,19 +767,37 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         },
       },
     );
-    return { translations, tokenFailures: [], warnings, findings: [...findingsByKey.values()].flat() };
+    return { translations, tokenFailures: [], warnings, findings: [...findingsByKey.values()].flat(), failures: new Map() };
   } catch (error) {
     if (error instanceof TokenValidationError) {
-      return { translations: error.translations, tokenFailures: error.issues, warnings, findings: [...findingsByKey.values()].flat() };
+      const findings = [...findingsByKey.values()].flat();
+      return { translations: error.translations, tokenFailures: error.issues, warnings, findings, failures: new Map() };
     }
-    if (error instanceof RetriableTypeError) throw error.originalError;
-    if (isOutputExhaustedError(error) && error.segmentId !== undefined) {
-      // Name the catalog key, not the internal segment id.
-      const segmentId = opts.keysById.get(error.segmentId) ?? error.segmentId;
-      throw new OutputExhaustedError({ modelId: error.modelId, maxTokens: error.maxTokens, segmentId }, { cause: error });
+    const failure = namedFailure(error instanceof RetriableTypeError ? error.originalError : error, opts.keysById);
+    if (opts.partialResults === true && !validatorFailed && opts.signal?.aborted !== true && !isPermanentProviderError(failure)) {
+      // Replies to smaller requests that parsed before the batch failed are checked like any other; the messages
+      // still unanswered fail with their last problems and the error that ended the batch.
+      // Outside pRetry nothing unwraps a validator error from its stop-retrying wrapper, so unwrap it here.
+      const { issues, failed } = await checkReceived().catch((checkError: unknown) => {
+        throw checkError instanceof StopRetrying ? checkError.originalError : checkError;
+      });
+      const answered = new Set(failed.map(({ id }) => id));
+      const reason = failureReason(failure);
+      const problems = new Map(corrections.map(({ id, problems }) => [id, problems]));
+      const failures = new Map(
+        pending.filter(({ id }) => !accepted.has(id) && !answered.has(id)).map(({ id }) => [id, [...(problems.get(id) ?? []), reason]]),
+      );
+      return { translations: accepted, tokenFailures: issues, warnings, findings: [...findingsByKey.values()].flat(), failures };
     }
-    throw error;
+    throw failure;
   }
+}
+
+/** Names the catalog key, not the internal segment id, when one message alone ran out of output tokens. */
+function namedFailure(error: unknown, keysById: ReadonlyMap<string, string>): unknown {
+  if (!isOutputExhaustedError(error) || error.segmentId === undefined) return error;
+  const segmentId = keysById.get(error.segmentId) ?? error.segmentId;
+  return new OutputExhaustedError({ modelId: error.modelId, maxTokens: error.maxTokens, segmentId }, { cause: error });
 }
 
 /** Runs the host validator with catalog keys as ids, records its findings per key and returns blocking problems per key. */

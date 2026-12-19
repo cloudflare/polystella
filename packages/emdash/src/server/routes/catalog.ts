@@ -144,8 +144,9 @@ export function createCatalogRoutes(
             ...(debug === undefined ? {} : { onRetry: ({ error }) => debug?.markLastAttemptError(error) }),
             signal: ctx.request.signal,
           });
-          for (const [key, problems] of result.warnings ?? []) {
-            const message = `[polystella-emdash] ${locale} catalog key "${key}" kept with glossary warnings: ${problems.join("; ")}`;
+          for (const [key, outcome] of result.outcomes ?? []) {
+            if (outcome.status !== "translated" || outcome.warnings === undefined) continue;
+            const message = `[polystella-emdash] ${locale} catalog key "${key}" kept with glossary warnings: ${outcome.warnings.join("; ")}`;
             ctx.log.warn(message);
             const segmentIndex = entries.findIndex((entry) => entry.key === key);
             debug?.markValidationIssue(message, segmentIndex === -1 ? [] : [`catalog:${segmentIndex}`]);

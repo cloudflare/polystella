@@ -131,6 +131,49 @@ describe("core in workerd", () => {
       }),
     ).rejects.toThrow("cancelled");
   });
+
+  it("keeps accepted messages, resends only the failed one and reports each outcome", async () => {
+    const prompts: string[] = [];
+    const catalog = await translateCatalogEntries({
+      translator: {
+        modelId: "test/outcomes",
+        translate: async (_system, user, _signal, onResponse) => {
+          prompts.push(user);
+          onResponse?.({ inputTokens: 10, outputTokens: 4 });
+          return prompts.length === 1 ? "@@catalog:0@@\nGuardar\n\n@@catalog:1@@\nOla" : "@@catalog:1@@\nOla {{name}}";
+        },
+      },
+      glossary: EMPTY_GLOSSARY,
+      entries: [
+        { key: "save", source: "Save" },
+        { key: "greeting", source: "Hello {{name}}" },
+      ],
+      sourceLocale: "en-US",
+      targetLocale: "pt-BR",
+      maxRetries: 1,
+    });
+    expect(prompts[1]).not.toContain("catalog:0");
+    expect([...(catalog.outcomes?.values() ?? [])].map(({ status, attempts }) => [status, attempts])).toEqual([
+      ["translated", 1],
+      ["translated", 2],
+    ]);
+    expect(catalog.usage?.get("test/outcomes")).toMatchObject({ calls: 2, inputTokens: 20, outputTokens: 8 });
+
+    const segments: Segment[] = [
+      { id: "ok", text: "Read" },
+      { id: "cut", text: "Read <b>this</b>", markup: "html" },
+    ];
+    const partial = await translateSegments({
+      translator: { modelId: "test/outcomes", translate: async () => "@@ok@@\nLeia\n\n@@cut@@\nLeia isto" },
+      segments,
+      glossary: EMPTY_GLOSSARY,
+      sourceLocale: "en-US",
+      targetLocale: "pt-BR",
+      partialResults: true,
+    });
+    expect([...partial.translations]).toEqual([["ok", "Leia"]]);
+    expect(partial.outcomes?.get("cut")).toMatchObject({ status: "failed", attempts: 1, modelId: "test/outcomes" });
+  });
 });
 
 describe("adapters in workerd", () => {

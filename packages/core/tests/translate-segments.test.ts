@@ -1,13 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  EMPTY_GLOSSARY,
-  InlineMarkupError,
-  PermanentProviderError,
-  translateSegments,
-  type Segment,
-  type Translator,
-} from "../src/index.js";
+import { EMPTY_GLOSSARY, PermanentProviderError, translateSegments, type Segment, type Translator } from "../src/index.js";
 
 const segment = (id: string, text: string): Segment => ({ id, text });
 
@@ -52,7 +45,7 @@ describe("translateSegments", () => {
     ]);
 
     const empty = await translateSegments({ ...commonOptions, translator, segments: [] });
-    expect(empty).toEqual({ translations: new Map(), batchCount: 0 });
+    expect(empty).toEqual({ translations: new Map(), batchCount: 0, outcomes: new Map(), usage: new Map() });
     expect(translator.calls).toHaveLength(1);
   });
 
@@ -214,14 +207,9 @@ describe("translateSegments", () => {
   });
 });
 
-describe("InlineMarkupError.translations", () => {
+describe("partial results across batches", () => {
   const markupSegment = (id: string): Segment => ({ id, text: `see <b>${id}</b>`, markup: "html" });
   const promptIds = (userPrompt: string): string[] => [...userPrompt.matchAll(/^@@([^@\n]+?)@@\s*$/gm)].map((match) => match[1]!.trim());
-  const caught = (run: Promise<unknown>) =>
-    run.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
 
   /** Keeps the placeholders of every segment except those in `broken`, and drops them for those. */
   function translatorBreaking(broken: (id: string, call: number) => boolean) {
@@ -240,19 +228,25 @@ describe("InlineMarkupError.translations", () => {
     return { translator, calls };
   }
 
-  it("carries every other batch's checked translation when concurrent batches have failures", async () => {
+  it("keeps every other batch's checked translation when concurrent batches have failures", async () => {
     const ids = ["g1", "bad1", "g2", "bad2", "g3"];
     const groups = ids.map((id) => [markupSegment(id)]);
     const { translator, calls } = translatorBreaking((id) => id.startsWith("bad"));
-    const error = await caught(
-      translateSegments({ ...commonOptions, translator, segments: groups.flat(), groups, inputTokenBudget: 4, concurrency: 3 }),
-    );
-    if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
+    const { translations, outcomes } = await translateSegments({
+      ...commonOptions,
+      maxRetries: 1,
+      translator,
+      segments: groups.flat(),
+      groups,
+      inputTokenBudget: 4,
+      concurrency: 3,
+      partialResults: true,
+    });
 
-    expect(error.corrections.map(({ id }) => id).sort()).toEqual(["bad1", "bad2"]);
-    expect([...error.translations.keys()].sort()).toEqual(["g1", "g2", "g3"]);
+    expect([...(outcomes ?? [])].filter(([, { status }]) => status === "failed").map(([id]) => id)).toEqual(["bad1", "bad2"]);
+    expect([...translations.keys()].sort()).toEqual(["g1", "g2", "g3"]);
     // Passed segments come back with their real markup restored, not as placeholders.
-    expect(error.translations.get("g2")).toBe("TR:see <b>g2</b>");
+    expect(translations.get("g2")).toBe("TR:see <b>g2</b>");
     // One request per segment, then a resend of only the two failures.
     expect(calls.slice(ids.length).flat().sort()).toEqual(["bad1", "bad2"]);
   });
@@ -261,17 +255,19 @@ describe("InlineMarkupError.translations", () => {
     const groups = ["ok", "fixed", "stuck"].map((id) => [markupSegment(id)]);
     // `fixed` fails the first pass only; `stuck` fails both.
     const { translator, calls } = translatorBreaking((id, call) => id === "stuck" || (id === "fixed" && call <= 3));
-    const error = await caught(
-      translateSegments({ ...commonOptions, translator, segments: groups.flat(), groups, inputTokenBudget: 4, concurrency: 2 }),
-    );
-    if (!(error instanceof InlineMarkupError)) throw new Error(`expected an InlineMarkupError, got ${String(error)}`);
+    const { translations, outcomes } = await translateSegments({
+      ...commonOptions,
+      maxRetries: 1,
+      translator,
+      segments: groups.flat(),
+      groups,
+      inputTokenBudget: 4,
+      concurrency: 2,
+      partialResults: true,
+    });
 
-    expect(error.corrections.map(({ id }) => id)).toEqual(["stuck"]);
-    expect(Object.fromEntries(error.translations)).toEqual({ ok: "TR:see <b>ok</b>", fixed: "TR:see <b>fixed</b>" });
+    expect(outcomes?.get("stuck")).toMatchObject({ status: "failed", attempts: 2 });
+    expect(Object.fromEntries(translations)).toEqual({ ok: "TR:see <b>ok</b>", fixed: "TR:see <b>fixed</b>" });
     expect(calls.slice(3).flat().sort()).toEqual(["fixed", "stuck"]);
-  });
-
-  it("holds no translations when every segment failed, and defaults to an empty map", () => {
-    expect(new InlineMarkupError([{ id: "a", translation: "x", problems: ["missing {{ps_1}}"] }]).translations.size).toBe(0);
   });
 });

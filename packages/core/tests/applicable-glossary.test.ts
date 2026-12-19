@@ -345,6 +345,31 @@ describe("translateSegments chooses guidance per group", () => {
     for (const { systemPrompt } of translator.calls) expect(glossaryLines(systemPrompt).get("Ledger")).toBe("all");
   });
 
+  it("resends one paragraph with its group's guidance and none of the other groups'", async () => {
+    const answer = ({ userPrompt }: { userPrompt: string }) =>
+      markerReply(promptSegments(userPrompt).map(({ id, text }) => [id, `PT:${text.replace("draft", "rascunho")}`]));
+    const translator = scriptedTranslator([answer, answer]);
+    let checks = 0;
+    const result = await translateSegments({
+      ...locales,
+      glossary,
+      translator,
+      segments: [heading, first, second, discard],
+      groups: [[heading, first, second], [discard]],
+      maxRetries: 1,
+      validator: () => (checks++ === 0 ? [{ id: "p2", severity: "blocking" as const, message: "Too long." }] : []),
+    });
+    expect(result.translations.get("p2")).toBe(`PT:${second.text}`);
+    expect(promptSegments(translator.calls[1]?.userPrompt ?? "").map(({ id }) => id)).toEqual(["p2"]);
+    // "Ledger" comes from the heading, so it still guides p2; "draft" belongs to the other group and is left out.
+    expect(glossaryLines(translator.calls[1]?.systemPrompt ?? "")).toEqual(
+      new Map<string, Scope>([
+        ["Ledger", "all"],
+        ["[tone] Use the informal you.", "all"],
+      ]),
+    );
+  });
+
   it("keeps a group's guidance in both halves when the prompt ceiling splits it", async () => {
     // The group's prompt: what it uses, sent to all three without scopes.
     const groupGlossary = {
@@ -375,7 +400,7 @@ describe("translateSegments chooses guidance per group", () => {
       ]),
       markerReply([["save", "Guardar no Ledger"]]),
     ]);
-    const result = await translateSegments({ ...locales, glossary, translator, segments: [save, discard] });
+    const result = await translateSegments({ ...locales, maxRetries: 1, glossary, translator, segments: [save, discard] });
     expect(result.translations.get("save")).toBe("Guardar no Ledger");
     expect(promptSegments(translator.calls[1]?.userPrompt ?? "").map(({ id }) => id)).toEqual(["save"]);
     expect(glossaryLines(translator.calls[1]?.systemPrompt ?? "")).toEqual(
@@ -461,7 +486,7 @@ describe("translateSegments chooses guidance per group", () => {
       ]),
       prefixReply(""),
     ]);
-    await translateSegments({ ...locales, glossary, translator, segments: [urlOnly, visible] });
+    await translateSegments({ ...locales, maxRetries: 1, glossary, translator, segments: [urlOnly, visible] });
     const [first, resend] = translator.calls;
     expect(glossaryLines(first?.systemPrompt ?? "").get("Ledger")).toEqual(["shown"]);
     expect(promptSegments(resend?.userPrompt ?? "").map(({ id }) => id)).toEqual(["url", "shown"]);

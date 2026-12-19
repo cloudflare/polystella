@@ -136,29 +136,39 @@ function sentGlossaryStats(
  * in order. Every call, retries and smaller requests included, draws on one budget of `maxRetries + 1` calls.
  */
 export async function translateBatch(options: TranslateBatchOptions): Promise<Map<string, string>> {
-  return translateBatchPerRequest(options, undefined);
+  return translateBatchPerRequest(options, {});
 }
 
-/**
- * `translateBatch` for Core callers whose instructions depend on the segments sent: every request, a smaller one after
- * output exhaustion included, gets `instructionFor` its own segments, and each segment's glossary from `applicable`
- * (chosen per group) when given. Not part of the public API.
- */
+/** How a Core caller runs one batch. Not part of the public API. */
+export interface BatchRequestControls {
+  /** Instructions for each request's own segments, a smaller one after output exhaustion included. */
+  instructionFor?: ((segments: Segment[]) => string | undefined) | undefined;
+  /** Each segment's glossary, chosen per group, so every request sends only its own segments' entries. */
+  applicable?: ReadonlyMap<string, ApplicableGlossary> | undefined;
+  /** The batch's budget, when its corrective resends draw on it too; default a new one of `maxRetries + 1` calls. */
+  budget?: AttemptBudget | undefined;
+  /** Each reply that parsed, so a smaller request that succeeded is kept when a later one fails. */
+  onReply?: ((translations: ReadonlyMap<string, string>) => void) | undefined;
+}
+
+/** `translateBatch` with `controls`. Not part of the public API. */
 export async function translateBatchPerRequest(
   options: TranslateBatchOptions,
-  instructionFor: ((segments: Segment[]) => string | undefined) | undefined,
-  applicable?: ReadonlyMap<string, ApplicableGlossary>,
+  controls: BatchRequestControls,
 ): Promise<Map<string, string>> {
-  const budget = createAttemptBudget(options.maxRetries);
+  const { instructionFor, applicable, budget = createAttemptBudget(options.maxRetries), onReply } = controls;
   return splitOnOutputExhaustion(
     options.segments,
     budget,
-    (segments) =>
-      sendBatch(
+    async (segments) => {
+      const reply = await sendBatch(
         { ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) },
         budget,
         applicable,
-      ),
+      );
+      onReply?.(reply);
+      return reply;
+    },
     (error) => options.onRetry?.({ attempt: budget.used, totalAttempts: budget.total, error }),
   );
 }
@@ -201,10 +211,14 @@ async function sendBatch(
   const { systemPrompt, userPrompt, glossaryStats } = buildBatchPromptFor(promptOptions, applicable ?? applicablePerSegment(promptOptions));
   const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = budget.total;
-  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error);
+  const willRetry = (error: unknown) => !isPermanentProviderError(error) && !isOutputExhaustedError(error) && budget.used < budget.total;
+  // Requests sharing a budget can run at once, so a retry claims its call as it starts, and stops with the error it
+  // would have retried when another request took the last call first.
+  let lastError: unknown;
 
   const runAttempt = async (): Promise<Map<string, string>> => {
     signal?.throwIfAborted();
+    if (lastError !== undefined && budget.used >= budget.total) throw lastError;
     budget.used += 1;
     const attempt = budget.used;
     const startedAt = performance.now();
@@ -234,7 +248,8 @@ async function sendBatch(
       if (onBatchAttempt !== undefined) {
         notifyBatchAttempt(onBatchAttempt, { ...event(), ...(response === undefined ? {} : { response }), error });
       }
-      throw attachProviderResponse(error, providerResponse);
+      lastError = attachProviderResponse(error, providerResponse);
+      throw lastError;
     }
   };
 

@@ -427,11 +427,11 @@ the glossary entries its own source text uses:
 
 `warnOnly` decides what happens on a miss:
 
-| `warnOnly`         | On a miss                                                                                                                                                                                                                                     |
-| :----------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `false`            | The segment is sent back with what was wrong: once for a page or EmDash entry, up to `maxRetries` times for a catalog key. If it still misses, the page's translation fails like any other translation error, or the catalog key stays empty. |
-| `true`             | The translation is kept, and a warning goes to the build log, the `translate-ui` output or the EmDash server log and debug trace.                                                                                                             |
-| left out (default) | Same as the entry's `inflections`: inflected entries warn, others are sent back.                                                                                                                                                              |
+| `warnOnly`         | On a miss                                                                                                                                                                                                                                           |
+| :----------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `false`            | The segment is sent back with what was wrong while its batch has calls left: up to `maxRetries` times, once for an EmDash entry. If it still misses, the page's translation fails like any other translation error, or the catalog key stays empty. |
+| `true`             | The translation is kept, and a warning goes to the build log, the `translate-ui` output or the EmDash server log and debug trace.                                                                                                                   |
+| left out (default) | Same as the entry's `inflections`: inflected entries warn, others are sent back.                                                                                                                                                                    |
 
 ```yaml
 preferredTranslations:
@@ -444,8 +444,8 @@ doNotTranslate:
 
 :::caution[Upgrading]
 Plain entries are strict. After upgrading, a plain preferred translation
-or do-not-translate term that the translation still misses after one
-resend fails that page's translation (`polystella translate` exits with
+or do-not-translate term that the translation still misses after its
+resends fails that page's translation (`polystella translate` exits with
 code 2), fails the EmDash entry's translation, or leaves the catalog key
 empty. There are two fixes per entry:
 
@@ -499,4 +499,4 @@ The check runs only on cache misses, when the model translates. A page
 served from the cache isn't checked again until its cache key changes
 (its source, the glossary or the model), and `translate-ui` only sends
 empty catalog keys. Markup and placeholder problems are always errors;
-one resend carries them and the glossary misses together.
+the same resends carry them and the glossary misses together.
