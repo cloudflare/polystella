@@ -452,9 +452,9 @@ function Delivery({ project }: { project: Project }) {
   );
 }
 
-/** A service account token, shown once right after it's made. */
 type ShownToken = { name: string; token: string };
 
+/** A service account token, shown once right after it's made. */
 function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () => void }) {
   if (!token) return null;
   return (

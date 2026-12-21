@@ -15,7 +15,7 @@ export interface SqlDatabase {
 
 /** The error message the database raises when a request was already settled. */
 export const SETTLED = "constellation: request already settled";
-export const TOO_MANY_PENDING = "constellation: too many pending requests";
+export const TOO_MANY_REQUESTS = "constellation: too many requests";
 
 const MIGRATIONS: string[][] = [
   [
@@ -66,12 +66,14 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE IF NOT EXISTS service_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, token_hash TEXT UNIQUE)`,
     // Project tokens became service accounts with glossary:read; installations start fresh.
     `ALTER TABLE delivery DROP COLUMN token_hash`,
-    // Pending requests are loaded on every state read, so one token can't fill the inbox. Settling (an upsert) isn't counted.
-    `CREATE INDEX IF NOT EXISTS requests_by_status ON requests (by, status)`,
+    // State reads load pending and recent requests in full, so one token can't fill them, even by withdrawing and resubmitting.
+    // Settling (an upsert) isn't counted.
+    `CREATE INDEX IF NOT EXISTS requests_by_account ON requests (by, status, at)`,
     `CREATE TRIGGER IF NOT EXISTS requests_service_account_cap BEFORE INSERT ON requests
      WHEN NEW.by LIKE 'service-account:%' AND NOT EXISTS (SELECT 1 FROM requests WHERE id = NEW.id)
-       AND (SELECT COUNT(*) FROM requests WHERE by = NEW.by AND status = 'pending') >= 20
-     BEGIN SELECT RAISE(ABORT, '${TOO_MANY_PENDING}'); END`,
+       AND (SELECT COUNT(*) FROM requests WHERE by = NEW.by
+            AND (status = 'pending' OR at > strftime('%Y-%m-%dT%H:%M:%fZ', NEW.at, '-1 hour'))) >= 20
+     BEGIN SELECT RAISE(ABORT, '${TOO_MANY_REQUESTS}'); END`,
   ],
 ];
 

@@ -18,7 +18,7 @@ import {
 
 import type { ActivityEvent, Person } from "../model.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, object, personName, string } from "./parse.js";
+import { HttpError, object, string } from "./parse.js";
 import type { Identity } from "./ports.js";
 import type { SqlDatabase, SqlStatement, SqlValue } from "./sql.js";
 import { insertEvent } from "./store.js";
@@ -232,7 +232,7 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     } else {
       purpose = "setup";
       email = emailOf(body.email);
-      name = personName(string(body.name ?? "", "name", 200)) || null;
+      name = string(body.name ?? "", "name", 200).trim() || null;
       if (await anyPasskey(db)) throw new HttpError(409, "Constellation is already set up. Sign in instead.");
       if (!admins.has(email)) throw new HttpError(403, "Use the email of one of the admins set on the server");
     }
@@ -279,7 +279,7 @@ export async function authRoute(request: Request, pathname: string, deps: AuthDe
     if (id !== credential.id) throw new HttpError(400, INVALID);
     const { algorithm, publicKey } = storedKey(auth.credential.publicKey);
     const email = pending.email;
-    const name = (body.name === undefined ? "" : personName(string(body.name, "name", 200))) || pending.name;
+    const name = (body.name === undefined ? "" : string(body.name, "name", 200).trim()) || pending.name;
     const now = iso(Date.now());
     if (recovery && !admins.has(email)) throw new HttpError(400, RECOVERY_GONE);
     // Checked first, so "this passkey exists now" below can only mean this request added it.

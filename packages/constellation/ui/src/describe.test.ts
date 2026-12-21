@@ -191,6 +191,9 @@ describe("content source helpers", () => {
     const account = { id: "m", ...mobile, disabled: false };
     expect(bundleReaders([account], "blog", "mobile", [])).toEqual([account]);
     expect(bundleReaders([account], "blog", "default", [])).toEqual([]);
+    const long = readTokenAccount({ ...blog, name: "B".repeat(200) }, "mobile").name;
+    expect(long).toHaveLength(200);
+    expect(long.endsWith("B read token")).toBe(true);
   });
 
   it("lists only enabled accounts whose glossary:read covers the bundle", () => {

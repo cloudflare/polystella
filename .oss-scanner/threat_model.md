@@ -146,9 +146,11 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   Its grants must cover every layer each change writes, checked before
   anything else, so a refused item names no layer and doesn't reveal whether
   an entry exists. It withdraws only its own pending requests, and asking it
-  for changes closes the request without drafting anything. It has at most 20
-  pending requests, checked inside the insert, because every workspace read
-  loads all pending requests.
+  for changes closes the request without drafting anything. It can have at
+  most 20 requests that are pending or less than an hour old, checked inside
+  the insert, because every workspace read loads pending and recent requests
+  in full. This slows how fast one token fills those reads, but doesn't cap
+  their total size, the same as for signed-in people.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
@@ -169,9 +171,10 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   gets the same 401 before any other check. Admins create, edit, disable and
   replace tokens; accounts are never deleted. Tokens are random, stored as
   SHA-256 hashes, shown once, and never in state. A person whose identity
-  starts with `service-account:` is refused, so nobody can act as an account,
-  and people's names lose a trailing "(service account)", so nobody reads
-  like one. A call already past the token check when its account is disabled
+  starts with `service-account:` is refused, so nobody can act as an account.
+  Names are free text, so a person can pick one that reads like an account's;
+  activity rows and request cards mark service accounts by who acted, never by
+  name, and that mark is the one to trust. A call already past the token check when its account is disabled
   or its token replaced may still finish (code only).
 - **Permissions:** each account grant names a scope like a person's grant and
   lists `translate`, `glossary:read`, `glossary:draft` or `usage:read`; a

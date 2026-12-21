@@ -36,10 +36,10 @@ import {
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, accountGrant, id, locale, object, parseEntity, personName, publishGrant, scope, string } from "./parse.js";
+import { HttpError, accountGrant, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
-import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_PENDING, migrate } from "./sql.js";
+import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
   type StoredRelease,
   insertEvent,
@@ -199,7 +199,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     let person = await loadPerson(db, email);
     if (!person) {
       // Recorded on first visit, so admins can find people to grant and the feed can show their names.
-      person = { email, name: personName(user.name ?? "") || email, grants: [] };
+      person = { email, name: user.name ?? email, grants: [] };
       // DO NOTHING: an admin may have saved this person's grants a moment ago.
       await db.batch([
         { sql: "INSERT INTO people (email, name, grants) VALUES (?, ?, '[]') ON CONFLICT(email) DO NOTHING", params: [email, person.name] },
@@ -252,8 +252,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     } catch (error) {
       const message = String(error);
       if (message.includes(SETTLED)) throw new HttpError(409, "This request is already closed");
-      if (message.includes(TOO_MANY_PENDING)) {
-        throw new HttpError(429, "This service account already has 20 pending requests. Wait until people settle some, or withdraw some.");
+      if (message.includes(TOO_MANY_REQUESTS)) {
+        throw new HttpError(429, "This service account has 20 requests that are pending or less than an hour old. Try again later.");
       }
       if (message.includes("UNIQUE")) throw new HttpError(409, "Someone else published at the same time. Reload and try again.");
       throw error;
@@ -646,7 +646,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const grants: unknown[] = body.grants;
     const person: Person = {
       email: string(body.email, "email", 320).trim().toLowerCase(),
-      name: personName(string(body.name, "name", 200)),
+      name: string(body.name, "name", 200),
       grants: grants.map((g, i) => publishGrant(g, `grants[${i}]`)),
     };
     if (!person.email.includes("@")) throw new HttpError(400, "email must be an email address");

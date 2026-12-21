@@ -10,7 +10,7 @@ describe("migrate", () => {
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
-      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, status TEXT NOT NULL)" },
+      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
       { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (site, number))" },
       { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER)" },
       { sql: "INSERT INTO releases (site, number) VALUES ('blog', 1)" },
@@ -46,7 +46,7 @@ describe("migrate", () => {
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
-      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, status TEXT NOT NULL)" },
+      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
       { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL)" },
       { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT)" },
     ]);

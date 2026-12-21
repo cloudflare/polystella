@@ -1881,35 +1881,38 @@ describe("service accounts", () => {
     expect(taken).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart" } });
   });
 
-  it("caps an account's pending requests, while settling and other callers still work", async () => {
+  it("caps an account's pending and recent requests, while settling, people and other accounts still work", async () => {
     await seed();
     const ci = await createAccount("CI", wwwGrant);
     const ids: string[] = [];
     for (let i = 0; i < 20; i++) ids.push(String((await botRule(ci.token, `r${i}`)).body.id));
     const over = await botRule(ci.token, "r20");
     expect(over.status).toBe(429);
-    expect(over.body.error).toMatch(/20 pending requests/);
+    expect(over.body.error).toMatch(/20 requests that are pending or less than an hour old/);
     const state = await stateOf();
     expect(state.requests).toHaveLength(20);
     expect(state.events.filter((e) => e.type === "request")).toHaveLength(20);
 
-    const other = await createAccount("Other", wwwGrant);
-    expect((await botRule(other.token, "o")).status).toBe(200);
+    // Settling works at the cap, but a settled request keeps counting while it's recent.
     expect((await call("POST", `/api/requests/${ids[0]}/approve`, {})).status).toBe(200);
     // Withdrawing needs no body.
     expect((await asBot(ci.token, "POST", `/api/v1/requests/${ids[1]}/withdraw`)).status).toBe(200);
+    expect((await botRule(ci.token, "r20")).status).toBe(429);
+
+    // Past the hour, the two settled requests stop counting and the 18 pending ones still do.
+    const earlier = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    await db.batch([{ sql: "UPDATE requests SET at = ? WHERE by = ?", params: [earlier, `service-account:${ci.id}`] }]);
     expect((await botRule(ci.token, "r20")).status).toBe(200);
     expect((await botRule(ci.token, "r21")).status).toBe(200);
     expect((await botRule(ci.token, "r22")).status).toBe(429);
-  });
 
-  it("keeps people's names from reading like a service account", async () => {
-    user = { email: "mallory@example.com", name: "Mobile CI (Service Account) " };
-    await call("GET", "/api/state");
-    user = ADMIN;
-    await call("POST", "/api/people", { email: "eve@example.com", name: "Eve (service account)", grants: [] });
-    const names = Object.fromEntries((await stateOf()).people.map((p) => [p.email, p.name]));
-    expect(names).toMatchObject({ "mallory@example.com": "Mobile CI", "eve@example.com": "Eve" });
+    const other = await createAccount("Other", wwwGrant);
+    expect((await botRule(other.token, "o")).status).toBe(200);
+    user = EDITOR;
+    for (let i = 0; i < 21; i++) {
+      await draft({ kind: "rule", value: rule(`p${i}`, `p${i}`, WWW_DE, "x") });
+      expect((await call("POST", "/api/requests", { refs: [`rule:p${i}`] })).status, `person request ${i}`).toBe(200);
+    }
   });
 
   it("records a repeated fetch of the same release once", async () => {
