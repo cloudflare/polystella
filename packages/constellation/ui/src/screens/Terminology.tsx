@@ -55,17 +55,19 @@ function LocaleTerms() {
   const same = (t: Term) => t.source.toLowerCase() === t.translation.toLowerCase();
   const attention = (t: Term) => same(t) || t.warning !== undefined;
   const own = (t: Term) => sameScope(t.scope, view);
+  // Off rows still show under All, so they can be turned back on, but never count or need attention.
+  const applying = rows.filter((r) => !r.offBy);
   const counts: Record<Filter, number> = {
-    all: rows.filter((r) => !r.offBy).length,
-    attention: rows.filter((r) => attention(r.term)).length,
-    dnt: rows.filter((r) => beatsDnt(r.term)).length,
-    same: rows.filter((r) => same(r.term)).length,
+    all: applying.length,
+    attention: applying.filter((r) => attention(r.term)).length,
+    dnt: applying.filter((r) => beatsDnt(r.term)).length,
+    same: applying.filter((r) => same(r.term)).length,
   };
-  const shown = rows.filter(({ term: t }) => {
+  const shown = rows.filter(({ term: t, offBy }) => {
     if (query && !`${t.source} ${t.translation}`.toLowerCase().includes(query.toLowerCase())) return false;
-    if (filter === "attention") return attention(t);
+    if (filter === "attention") return !offBy && attention(t);
     if (filter === "dnt") return beatsDnt(t);
-    if (filter === "same") return same(t);
+    if (filter === "same") return !offBy && same(t);
     return true;
   });
   const ownMatch = (source: string) => draft.terms.find((t) => own(t) && t.source.toLowerCase() === source.trim().toLowerCase());
