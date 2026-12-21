@@ -34,7 +34,6 @@ export const dnt = (id: string, scope: Scope, term: string, extra: Partial<DntEn
   id,
   scope,
   term,
-  matchCase: false,
   action: "add",
   ...extra,
 });
@@ -44,7 +43,6 @@ export const term = (id: string, scope: Scope, source: string, translation: stri
   scope,
   source,
   translation,
-  matchCase: false,
   ...extra,
 });
 

@@ -8,6 +8,8 @@ import { describe, expect, it } from "vitest";
 const ROOT = process.cwd();
 /** Each package's Node-only directory, exempt from the portability rules. */
 const NODE_ONLY_ROOTS = { core: "src/cli", constellation: "src/node" } as const;
+/** Packages a portable entrypoint may import only through their root, which is Web-API-only; their subpaths include Node code. */
+const ROOT_ONLY_DEPENDENCIES: Record<string, string[]> = { constellation: ["@cloudflare/polystella-core"] };
 const PACKAGE_NAMES = Object.keys(NODE_ONLY_ROOTS) as (keyof typeof NODE_ONLY_ROOTS)[];
 const NODE_BUILTINS = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const FORBIDDEN_PACKAGES = new Set(["astro", "react", "react-dom", "satteri", "dotenv", "std-env", "wrangler"]);
@@ -41,6 +43,7 @@ describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
       if (!isCli) {
         violations.push(...cliGraphViolations(source, filePath, cliRoot));
       }
+      violations.push(...rootOnlyViolations(source, filePath, ROOT_ONLY_DEPENDENCIES[packageName] ?? []));
     }
 
     for (const dependencyName of declaredRuntimeDependencies) {
@@ -76,6 +79,16 @@ describe("boundary analyzer regressions", () => {
   it("allows declarations and property names matching Node globals", () => {
     const source = "const process = 1; class Buffer {} const value = { process: true, Buffer: true }; value.process; value.Buffer";
     expect(sourceViolations(source, "fixture.ts", "test-package", new Set())).toEqual([]);
+  });
+
+  it("rejects portable entrypoints importing a subpath of a root-only dependency", () => {
+    const core = ["@cloudflare/polystella-core"];
+    expect(rootOnlyViolations('import { x } from "@cloudflare/polystella-core/cli/glossary"', "fixture.ts", core)).toContainEqual(
+      expect.stringContaining("only the root"),
+    );
+    expect(rootOnlyViolations('export * from "@cloudflare/polystella-core/adapters"', "fixture.ts", core)).toHaveLength(1);
+    expect(rootOnlyViolations('import type { X } from "@cloudflare/polystella-core"', "fixture.ts", core)).toEqual([]);
+    expect(rootOnlyViolations('import { x } from "other/cli"', "fixture.ts", core)).toEqual([]);
   });
 
   it("rejects portable entrypoints importing CLI modules", () => {
@@ -114,6 +127,12 @@ function cliGraphViolations(source: string, filePath: string, cliRoot: string): 
     }
   }
   return violations;
+}
+
+function rootOnlyViolations(source: string, filePath: string, packages: string[]): string[] {
+  return collectModuleReferences(source, filePath)
+    .filter(({ specifier }) => packages.some((name) => specifier.startsWith(`${name}/`)))
+    .map(({ specifier }) => `${filePath}: ${specifier} is a subpath: import only the root of its package`);
 }
 
 function collectModuleReferences(source: string, filePath: string): ModuleReference[] {

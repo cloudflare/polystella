@@ -14,9 +14,9 @@ describe("plainTextDoNotTranslate", () => {
   it("dedupes, trims, skips blanks and handles CRLF", () => {
     const entities = importInto("  Workers \r\n\r\nR2\r\nWorkers\n\n   \nR2\n");
     expect(terms(entities)).toEqual(["Workers", "R2"]);
-    expect(entities.map((e) => e.kind === "dnt" && [e.value.scope, e.value.matchCase, e.value.action])).toEqual([
-      [BLOG_DE, false, "add"],
-      [BLOG_DE, false, "add"],
+    expect(entities.map((e) => e.kind === "dnt" && [e.value.scope, e.value.ignoreCase, e.value.action])).toEqual([
+      [BLOG_DE, undefined, "add"],
+      [BLOG_DE, undefined, "add"],
     ]);
   });
 
@@ -50,12 +50,12 @@ describe("plainTextDoNotTranslate", () => {
     }
   });
 
-  it("keeps an existing entry's match case and plurals on re-import", () => {
-    const ws = workspace({ dnt: [dnt("mine", BLOG_DE, "Worker", { matchCase: true, plurals: true })] });
+  it("keeps an existing entry's matching flags on re-import", () => {
+    const ws = workspace({ dnt: [dnt("mine", BLOG_DE, "Worker", { ignoreCase: true, inflections: true })] });
     const [entity] = importInto("worker\nR2", ws);
     expect(entity).toEqual({
       kind: "dnt",
-      value: { id: "mine", scope: BLOG_DE, term: "worker", matchCase: true, plurals: true, action: "add" },
+      value: { id: "mine", scope: BLOG_DE, term: "worker", ignoreCase: true, inflections: true, action: "add" },
     });
   });
 

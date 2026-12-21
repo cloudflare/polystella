@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { canPublish, effectiveDnt, effectiveRules, effectiveTerms, layersFor, scopeKey, termsOverlap } from "../src/index.js";
+import {
+  canPublish,
+  effectiveDnt,
+  effectiveRules,
+  effectiveTerms,
+  layersFor,
+  scopeKey,
+  termsOverlap,
+  translationsOf,
+} from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, rule, project, term, workspace } from "./fixtures.js";
 
 describe("layersFor", () => {
@@ -141,7 +150,7 @@ describe("effectiveTerms", () => {
   it("lets a project term replace a shared one and ignores other locales", () => {
     const terms = [
       term("s1", SHARED_DE, "data center", "Rechenzentrum"),
-      term("b1", BLOG_DE, "Data Center", "RZ"),
+      term("b1", BLOG_DE, "Data Center", "RZ", { ignoreCase: true }),
       term("j1", { project: "shared", source: "all", locale: "ja-JP" }, "data center", "データセンター"),
     ];
     const result = effectiveTerms(terms, BLOG_DE, workspace().projects);
@@ -149,11 +158,8 @@ describe("effectiveTerms", () => {
     expect(effectiveTerms(terms, BLOG, workspace().projects)).toEqual([]);
   });
 
-  it("keeps match-case terms that differ in case apart", () => {
-    const terms = [
-      term("a", SHARED_DE, "API", "API", { matchCase: true }),
-      term("b", SHARED_DE, "api", "Schnittstelle", { matchCase: true }),
-    ];
+  it("keeps exact-case terms that differ in case apart", () => {
+    const terms = [term("a", SHARED_DE, "API", "API"), term("b", SHARED_DE, "api", "Schnittstelle")];
     expect(effectiveTerms(terms, BLOG_DE, workspace().projects)).toHaveLength(2);
   });
 });
@@ -164,7 +170,7 @@ describe("effectiveDnt", () => {
       dnt("g1", GLOBAL, "Workers"),
       dnt("g2", GLOBAL, "Pages"),
       dnt("b1", BLOG, "Blog"),
-      dnt("b2", BLOG_DE, "pages", { action: "remove" }),
+      dnt("b2", BLOG_DE, "pages", { action: "remove", ignoreCase: true }),
     ];
     const terms = [term("t1", SHARED_DE, "Workers", "Worker")];
     const result = effectiveDnt(entries, terms, BLOG_DE, workspace().projects);
@@ -174,7 +180,12 @@ describe("effectiveDnt", () => {
   });
 
   it("flags case-insensitive duplicates", () => {
-    const result = effectiveDnt([dnt("a", GLOBAL, "Workers"), dnt("b", BLOG, "workers")], [], BLOG_DE, workspace().projects);
+    const result = effectiveDnt(
+      [dnt("a", GLOBAL, "Workers"), dnt("b", BLOG, "workers", { ignoreCase: true })],
+      [],
+      BLOG_DE,
+      workspace().projects,
+    );
     expect(result.map((r) => r.duplicateOf)).toEqual(["workers", "Workers"]);
   });
 });
@@ -228,24 +239,24 @@ describe("effectiveRules with overrides on several layers", () => {
   });
 });
 
-describe("effectiveTerms and matchCase", () => {
+describe("effectiveTerms and ignoreCase", () => {
   const projects = workspace().projects;
 
-  it("lets one any-case term replace both match-case spellings below it", () => {
+  it("lets one ignore-case term replace both exact-case spellings below it", () => {
     const terms = [
-      term("hi", BLOG_DE, "api", "Schnittstelle"),
-      term("lo1", SHARED_DE, "API", "API", { matchCase: true }),
-      term("lo2", SHARED_DE, "api", "api", { matchCase: true }),
+      term("hi", BLOG_DE, "api", "Schnittstelle", { ignoreCase: true }),
+      term("lo1", SHARED_DE, "API", "API"),
+      term("lo2", SHARED_DE, "api", "api"),
     ];
     const result = effectiveTerms(terms, BLOG_DE, projects);
     expect(result.map((e) => [e.term.id, e.replaces.map((r) => r.id)])).toEqual([["hi", ["lo1", "lo2"]]]);
   });
 
-  it("lets a match-case term replace an any-case one but not a match-case one in another case", () => {
+  it("lets an exact-case term replace an ignore-case one but not an exact-case one in another case", () => {
     const terms = [
-      term("hi", BLOG_DE, "API", "A", { matchCase: true }),
-      term("any", SHARED_DE, "api", "B"),
-      term("other", SHARED_DE, "api", "C", { matchCase: true }),
+      term("hi", BLOG_DE, "API", "A"),
+      term("any", SHARED_DE, "api", "B", { ignoreCase: true }),
+      term("other", SHARED_DE, "api", "C"),
     ];
     const result = effectiveTerms(terms, BLOG_DE, projects);
     expect(result.map((e) => [e.term.id, e.replaces.map((r) => r.id)])).toEqual([
@@ -261,37 +272,37 @@ describe("effectiveTerms and matchCase", () => {
     expect(effectiveTerms(terms, BLOG_DE, off).map((e) => e.term.id)).toEqual(["b"]);
   });
 
-  it("termsOverlap is exact only when both sides match case", () => {
-    expect(termsOverlap("API", true, "API", true)).toBe(true);
-    expect(termsOverlap("API", true, "api", true)).toBe(false);
-    expect(termsOverlap("API", true, "api", false)).toBe(true);
+  it("termsOverlap is exact only when neither side ignores case", () => {
+    expect(termsOverlap("API", false, "API", false)).toBe(true);
+    expect(termsOverlap("API", false, "api", false)).toBe(false);
     expect(termsOverlap("API", false, "api", true)).toBe(true);
-    expect(termsOverlap("API", false, "api", false)).toBe(true);
-    expect(termsOverlap("API", false, "APIs", false)).toBe(false);
+    expect(termsOverlap("API", true, "api", false)).toBe(true);
+    expect(termsOverlap("API", true, "api", true)).toBe(true);
+    expect(termsOverlap("API", true, "APIs", true)).toBe(false);
   });
 });
 
-describe("effectiveDnt and matchCase", () => {
+describe("effectiveDnt and ignoreCase", () => {
   const projects = workspace().projects;
   const run = (entries: ReturnType<typeof dnt>[], terms: ReturnType<typeof term>[] = [], view = BLOG_DE) =>
     effectiveDnt(entries, terms, view, projects);
 
   it("removals follow the same overlap rule as terminology", () => {
     const cases: [boolean, boolean, boolean][] = [
-      // [entry matchCase, removal matchCase, removed?]
-      [false, false, true],
-      [false, true, true],
+      // [entry ignoreCase, removal ignoreCase, removed?]
+      [true, true, true],
       [true, false, true],
-      [true, true, false],
+      [false, true, true],
+      [false, false, false],
     ];
-    for (const [entryCase, removalCase, removed] of cases) {
+    for (const [entryIgnores, removalIgnores, removed] of cases) {
       const [r] = run([
-        dnt("e", GLOBAL, "API", { matchCase: entryCase }),
-        dnt("r", BLOG, "api", { action: "remove", matchCase: removalCase }),
+        dnt("e", GLOBAL, "API", { ignoreCase: entryIgnores }),
+        dnt("r", BLOG, "api", { action: "remove", ignoreCase: removalIgnores }),
       ]);
-      expect(r?.removedBy?.id, `entry ${entryCase}, removal ${removalCase}`).toBe(removed ? "r" : undefined);
+      expect(r?.removedBy?.id, `entry ${entryIgnores}, removal ${removalIgnores}`).toBe(removed ? "r" : undefined);
     }
-    const [same] = run([dnt("e", GLOBAL, "API", { matchCase: true }), dnt("r", BLOG, "API", { action: "remove", matchCase: true })]);
+    const [same] = run([dnt("e", GLOBAL, "API"), dnt("r", BLOG, "API", { action: "remove" })]);
     expect(same?.removedBy?.id).toBe("r");
   });
 
@@ -303,27 +314,27 @@ describe("effectiveDnt and matchCase", () => {
   it("one removal drops every inherited spelling it overlaps", () => {
     const result = run([
       dnt("a", GLOBAL, "api"),
-      dnt("b", SHARED_DE, "API", { matchCase: true }),
-      dnt("c", BLOG, "Api", { matchCase: true }),
-      dnt("rm", BLOG_DE, "API", { action: "remove" }),
+      dnt("b", SHARED_DE, "API"),
+      dnt("c", BLOG, "Api"),
+      dnt("rm", BLOG_DE, "API", { action: "remove", ignoreCase: true }),
     ]);
     expect(result.map((r) => r.removedBy?.id)).toEqual(["rm", "rm", "rm"]);
   });
 
   it("terminology beats a Do not translate entry only when they can match the same text", () => {
     const cases: [boolean, boolean, boolean][] = [
-      // [entry matchCase, term matchCase, beaten?]
-      [false, false, true],
-      [true, false, true],
+      // [entry ignoreCase, term ignoreCase, beaten?]
+      [true, true, true],
       [false, true, true],
-      [true, true, false],
+      [true, false, true],
+      [false, false, false],
     ];
-    for (const [entryCase, termCase, beaten] of cases) {
+    for (const [entryIgnores, termIgnores, beaten] of cases) {
       const [r] = run(
-        [dnt("e", GLOBAL, "API", { matchCase: entryCase })],
-        [term("t", BLOG_DE, "api", "Schnittstelle", { matchCase: termCase })],
+        [dnt("e", GLOBAL, "API", { ignoreCase: entryIgnores })],
+        [term("t", BLOG_DE, "api", "Schnittstelle", { ignoreCase: termIgnores })],
       );
-      expect(r?.beatenBy?.id, `entry ${entryCase}, term ${termCase}`).toBe(beaten ? "t" : undefined);
+      expect(r?.beatenBy?.id, `entry ${entryIgnores}, term ${termIgnores}`).toBe(beaten ? "t" : undefined);
     }
   });
 
@@ -346,10 +357,10 @@ describe("effectiveDnt and matchCase", () => {
 
   it("flags duplicates only when the two entries can differ in what they match", () => {
     const flags = (a: boolean, b: boolean) =>
-      run([dnt("a", GLOBAL, "Workers", { matchCase: a }), dnt("b", BLOG, "workers", { matchCase: b })]).map((r) => r.duplicateOf);
-    expect(flags(false, false)).toEqual(["workers", "Workers"]);
-    expect(flags(true, false)).toEqual(["workers", "Workers"]);
-    expect(flags(true, true)).toEqual([undefined, undefined]);
+      run([dnt("a", GLOBAL, "Workers", { ignoreCase: a }), dnt("b", BLOG, "workers", { ignoreCase: b })]).map((r) => r.duplicateOf);
+    expect(flags(true, true)).toEqual(["workers", "Workers"]);
+    expect(flags(false, true)).toEqual(["workers", "Workers"]);
+    expect(flags(false, false)).toEqual([undefined, undefined]);
     expect(run([dnt("a", GLOBAL, "Workers"), dnt("b", BLOG, "Workers")]).map((r) => r.duplicateOf)).toEqual([undefined, undefined]);
   });
 
@@ -357,5 +368,19 @@ describe("effectiveDnt and matchCase", () => {
     const off = { blog: project("blog", ["de-DE"], { useShared: { rules: true, dnt: false, terms: true } }) };
     const result = effectiveDnt([dnt("g", GLOBAL, "Workers"), dnt("b", BLOG, "Blog")], [], BLOG_DE, off);
     expect(result.map((r) => r.entry.id)).toEqual(["b"]);
+  });
+});
+
+describe("translationsOf", () => {
+  it("lists the main translation first, without repeats or the main one again", () => {
+    expect(translationsOf({ translation: "Zone" })).toEqual(["Zone"]);
+    expect(translationsOf({ translation: "Zone", otherTranslations: [] })).toEqual(["Zone"]);
+    expect(translationsOf({ translation: "Zone", otherTranslations: ["Gebiet", "Zone", "Gebiet", "Bereich"] })).toEqual([
+      "Zone",
+      "Gebiet",
+      "Bereich",
+    ]);
+    // Case counts: PolyStella treats these as different translations.
+    expect(translationsOf({ translation: "Zone", otherTranslations: ["zone"] })).toEqual(["Zone", "zone"]);
   });
 });

@@ -1,3 +1,4 @@
+import { entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   type DntEntry,
@@ -52,10 +53,12 @@ export function effectiveRules(rules: Rule[], view: Scope, projects: Projects): 
   return result;
 }
 
-/** Two entries can match the same text unless both match case and differ. */
-// shortcut: plural forms ("Worker" vs "workers") don't count as overlap; compare core's plural forms if conflicts show up.
-export const termsOverlap = (a: string, aCase: boolean, b: string, bCase: boolean): boolean =>
-  aCase && bCase ? a === b : lower(a) === lower(b);
+/** Two entries can match the same text unless both match the exact capitalisation and differ. */
+// shortcut: other forms ("Worker" vs "workers") don't count as overlap; compare core's inflected forms if conflicts show up.
+export const termsOverlap = (a: string, aIgnoreCase: boolean, b: string, bIgnoreCase: boolean): boolean =>
+  aIgnoreCase || bIgnoreCase ? lower(a) === lower(b) : a === b;
+
+export const ignoresCase = (entry: DntEntry | Term): boolean => entryFlag(entry, "ignoreCase");
 
 export interface EffectiveTerm {
   term: Term;
@@ -69,7 +72,7 @@ export function effectiveTerms(terms: Term[], view: Scope, projects: Projects): 
   const result = new Map<string, EffectiveTerm[]>();
   for (const t of layers.flatMap((l) => byLayer.get(scopeKey(l)) ?? [])) {
     const sameKey = result.get(lower(t.source)) ?? [];
-    const existing = sameKey.find((e) => termsOverlap(e.term.source, e.term.matchCase, t.source, t.matchCase));
+    const existing = sameKey.find((e) => termsOverlap(e.term.source, ignoresCase(e.term), t.source, ignoresCase(t)));
     if (existing) existing.replaces.push(t);
     else result.set(lower(t.source), [...sameKey, { term: t, replaces: [] }]);
   }
@@ -98,7 +101,7 @@ export function effectiveDnt(dnt: DntEntry[], terms: Term[], view: Scope, projec
         result.push(added);
         byTerm.set(lower(entry.term), [...sameKey, added]);
       } else {
-        for (const r of sameKey) if (termsOverlap(r.entry.term, r.entry.matchCase, entry.term, entry.matchCase)) r.removedBy = entry;
+        for (const r of sameKey) if (termsOverlap(r.entry.term, ignoresCase(r.entry), entry.term, ignoresCase(entry))) r.removedBy = entry;
       }
     }
   }
@@ -108,9 +111,11 @@ export function effectiveDnt(dnt: DntEntry[], terms: Term[], view: Scope, projec
   );
   for (const r of result) {
     const key = lower(r.entry.term);
-    const beatenBy = localTerms.get(key)?.find((t) => termsOverlap(r.entry.term, r.entry.matchCase, t.source, t.matchCase));
+    const beatenBy = localTerms.get(key)?.find((t) => termsOverlap(r.entry.term, ignoresCase(r.entry), t.source, ignoresCase(t)));
     if (beatenBy) r.beatenBy = beatenBy;
-    const duplicate = byTerm.get(key)?.find((o) => o !== r && o.entry.term !== r.entry.term && !(o.entry.matchCase && r.entry.matchCase));
+    const duplicate = byTerm
+      .get(key)
+      ?.find((o) => o !== r && o.entry.term !== r.entry.term && (ignoresCase(o.entry) || ignoresCase(r.entry)));
     if (duplicate) r.duplicateOf = duplicate.entry.term;
   }
   return result;

@@ -28,7 +28,7 @@ export const plainTextDoNotTranslate: GlossaryFormat = {
     );
     return [...terms].map((term): Entity => {
       const match = existing.find((entry) => entry.term.toLowerCase() === term.toLowerCase());
-      return { kind: "dnt", value: { id: crypto.randomUUID(), matchCase: false, ...match, scope: target, term, action: "add" } };
+      return { kind: "dnt", value: { id: crypto.randomUUID(), ...match, scope: target, term, action: "add" } };
     });
   },
 };

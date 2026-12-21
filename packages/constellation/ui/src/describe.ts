@@ -1,3 +1,4 @@
+import { entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
@@ -12,10 +13,11 @@ import {
   type Project,
   type Term,
   type Workspace,
+  ignoresCase,
   layersFor,
-  pluralsOn,
   sameScope,
   termsOverlap,
+  translationsOf,
 } from "../../src/index.js";
 
 type Projects = Record<string, Project>;
@@ -77,12 +79,18 @@ export function readmeFile(s: Scope): string {
   return s.source === ALL_SOURCES ? `projects/${s.project}/${base}` : `projects/${s.project}/sources/${s.source}/${base}`;
 }
 
-// Plurals are mentioned only when they differ from the default: on for terminology, off for Do not translate.
-const caseText = (e: DntEntry): string => `${e.term} (${e.matchCase ? "match case" : "any case"}${pluralsOn(e) ? ", plurals" : ""})`;
-const termText = (t: Term): string => {
-  const flags = [...(t.matchCase ? ["match case"] : []), ...(pluralsOn(t) ? [] : ["no plurals"])];
-  return `${t.source} → ${t.translation}${flags.length > 0 ? ` (${flags.join(", ")})` : ""}`;
-};
+/** The matching flags that differ from the defaults, in the words the editor uses. */
+function flagsText(e: DntEntry | Term): string {
+  const inflections = entryFlag(e, "inflections");
+  const warnOnly = entryFlag(e, "warnOnly");
+  const flags = [
+    ...(entryFlag(e, "ignoreCase") ? ["ignore capitalisation"] : []),
+    ...(inflections ? ["other forms"] : []),
+    ...(warnOnly !== inflections ? [warnOnly ? "warn only" : "retries"] : []),
+  ];
+  return flags.length > 0 ? ` (${flags.join(", ")})` : "";
+}
+const termText = (t: Term): string => `${t.source} → ${translationsOf(t).join(" / ")}${flagsText(t)}`;
 const onOff = (on: boolean): string => (on ? "on" : "off");
 
 export const sourceLocalesText = (source: ContentSource): string =>
@@ -90,7 +98,8 @@ export const sourceLocalesText = (source: ContentSource): string =>
 
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
-  if (e.kind === "dnt") return [e.value.action === "remove" ? `“${e.value.term}” is translated here` : caseText(e.value)];
+  if (e.kind === "dnt")
+    return [e.value.action === "remove" ? `“${e.value.term}” is translated here` : `${e.value.term}${flagsText(e.value)}`];
   if (e.kind === "term") return [termText(e.value)];
   if (e.kind === "readme") return e.value.body.split("\n");
   const s = e.value;
@@ -123,7 +132,7 @@ function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
   const lower = layersFor(e.value.scope).slice(1);
   const inLower = (scope: Scope) => lower.some((l) => sameScope(l, scope));
   if (e.kind === "rule") return ws.rules.some((r) => r.ruleId === e.value.ruleId && inLower(r.scope));
-  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, t.matchCase, e.value.source, e.value.matchCase));
+  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, ignoresCase(t), e.value.source, ignoresCase(e.value)));
 }
 
 /** Lines only `before` has, then lines only `after` has. Good enough to show what an edit changed. */

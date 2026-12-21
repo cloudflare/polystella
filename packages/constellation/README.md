@@ -4,7 +4,7 @@ Constellation is a central place where teams manage the glossaries of many PolyS
 
 > **Status:** private and in development. Not published to npm yet.
 
-> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`).
+> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). The same goes for the matching flags: entries now store PolyStella's `ignoreCase`, `inflections` and `warnOnly` instead of `matchCase` and `plurals`, and older entries are not converted.
 
 ## How it works
 
@@ -22,8 +22,11 @@ Every entry lives in a **layer**. A project holds one or more **content sources*
 So if Bookshop asks for formal French but its Mobile source asks for a casual tone in every language, French mobile labels are casual, unless Mobile's own French layer says otherwise.
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
-- **Do not translate** lists add up from Global upwards. A higher layer can remove an inherited term. Adding the same term again with other settings keeps both entries, so to turn off Match case or Plurals, remove the term and add it back.
-- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate.
+- **Do not translate** lists add up from Global upwards. A higher layer can remove an inherited term. Adding the same term again with other settings keeps both entries, so to change how a term matches, edit its **Matching** settings or remove the term and add it back.
+- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate. An entry can hold several equally approved translations.
+
+**Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry and off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). Each switch shows a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does. The examples use PolyStella's built-in English inflection rules.
+
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A project can switch off any shared list and start from nothing.
 
@@ -35,14 +38,14 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 
 | Subpath       | Contents                                                                                                                                                   |
 | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| root          | Types and pure logic: layers, merging, drafts, releases, bundles, export and import formats. Web APIs only.                                                |
+| root          | Types and pure logic: layers, merging, drafts, releases, bundles, matching examples, export and import formats. Web APIs only.                             |
 | `/server`     | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in. |
 | `/cloudflare` | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                     |
 | `/node`       | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`.                 |
 | `dist/ui`     | The prebuilt web app. Serve it as static files next to the handler.                                                                                        |
 | `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
 
-The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`.
+The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root entrypoint, which is also Web-API-only, for the matching flags, bundle shape and matcher.
 
 ## Running it
 
@@ -186,10 +189,11 @@ Send the token as `Authorization: Bearer <token>`. The response:
   "locales": {
     "de-DE": {
       "version": "3",
-      "doNotTranslate": [{ "term": "Workers", "ignoreCase": true }, "API", { "term": "Worker", "ignoreCase": true, "inflections": true }],
+      "doNotTranslate": ["API", { "term": "Workers", "ignoreCase": true }, { "term": "Worker", "ignoreCase": true, "inflections": true }],
       "preferredTranslations": {
         "data center": { "translation": "Rechenzentrum", "ignoreCase": true, "inflections": true },
-        "Zone": { "translation": "Zone", "inflections": true }
+        "Zone": { "translation": ["Zone", "Gebiet"], "warnOnly": true },
+        "Bot": "Bot"
       },
       "styleRules": [{ "category": "Numbers", "instruction": "Use a comma as the decimal separator.", "when": { "pattern": "\\d" } }]
     }
@@ -197,7 +201,7 @@ Send the token as `Authorization: Bearer <token>`. The response:
 }
 ```
 
-Entries carry PolyStella's flags only where they differ from its defaults (exact case, no inflections): an entry without **Match case** gets `ignoreCase: true`, and an entry whose **Plurals** setting is on (preferred translations by default, Do not translate when set) gets `inflections: true`. An entry with Match case and Plurals off stays a plain string.
+Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
 
 ## Formats
 

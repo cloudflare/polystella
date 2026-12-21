@@ -1,4 +1,4 @@
-import { Badge, Button, Checkbox, Dialog, Input, InputArea, Switch, Table, Tabs } from "@cloudflare/kumo";
+import { Badge, Button, Dialog, Input, InputArea, Table, Tabs } from "@cloudflare/kumo";
 import {
   ArrowCounterClockwiseIcon,
   DownloadSimpleIcon,
@@ -8,6 +8,7 @@ import {
   TrashIcon,
   UploadSimpleIcon,
 } from "@phosphor-icons/react";
+import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
 import { useRef, useState } from "react";
 import {
   ALL_LOCALES,
@@ -16,10 +17,11 @@ import {
   type Entity,
   effectiveDnt,
   entityRef,
-  pluralsOn,
   sameScope,
   scopeKey,
+  translationsOf,
 } from "../../../src/index.js";
+import { MatchingDialog, MatchingSection } from "../MatchingControls";
 import { newId, saveFile, useStore } from "../state";
 import { Card, ScopeBadge, SectionHeader, Stat } from "../ui";
 
@@ -70,11 +72,12 @@ export function DoNotTranslate() {
   });
   const exists = (term: string) => rows.some((r) => !r.removedBy && r.entry.term.toLowerCase() === term.trim().toLowerCase());
 
-  const addTerms = (terms: string[], matchCase: boolean, plurals: boolean): Promise<boolean> =>
-    save(...terms.map((term): Entity => ({ kind: "dnt", value: { id: newId(), scope: view, term, matchCase, plurals, action: "add" } })));
+  const addTerms = (terms: string[], flags: GlossaryEntryFlags): Promise<boolean> =>
+    save(...terms.map((term): Entity => ({ kind: "dnt", value: { id: newId(), scope: view, term, ...flags, action: "add" } })));
 
+  // Ignores capitalisation, so it removes the inherited term however that was written.
   const removeHere = (entry: DntEntry) =>
-    save({ kind: "dnt", value: { id: newId(), scope: view, term: entry.term, matchCase: false, action: "remove" } });
+    save({ kind: "dnt", value: { id: newId(), scope: view, term: entry.term, ignoreCase: true, action: "remove" } });
 
   const importFile = async (input: HTMLInputElement) => {
     const parsed = await readPickedJson(input, setError);
@@ -83,8 +86,7 @@ export function DoNotTranslate() {
     const terms = parsed.filter((t): t is string => typeof t === "string" && t.trim() !== "").map((t) => t.trim());
     await addTerms(
       terms.filter((t, i) => !exists(t) && terms.findIndex((o) => o.toLowerCase() === t.toLowerCase()) === i),
-      false,
-      false,
+      {},
     );
   };
 
@@ -179,8 +181,6 @@ export function DoNotTranslate() {
             <Table.Row>
               <Table.Head>Term</Table.Head>
               <Table.Head>From</Table.Head>
-              <Table.Head title="Match case">Match case</Table.Head>
-              <Table.Head title="Also match plural forms">Plurals</Table.Head>
               <Table.Head />
             </Table.Row>
           </Table.Header>
@@ -190,7 +190,7 @@ export function DoNotTranslate() {
                 <Table.Cell>
                   <span className={`font-medium ${r.removedBy ? "text-kumo-subtle line-through" : ""}`}>{r.entry.term}</span>
                   <div className="mt-1 flex flex-wrap gap-1">
-                    {r.beatenBy ? <Badge variant="info">Terminology wins: “{r.beatenBy.translation}”</Badge> : null}
+                    {r.beatenBy ? <Badge variant="info">Terminology wins: “{translationsOf(r.beatenBy).join(" · ")}”</Badge> : null}
                     {r.duplicateOf ? <Badge variant="warning">Same as “{r.duplicateOf}” apart from case</Badge> : null}
                     {r.removedBy ? <Badge variant="neutral">Removed for {label}</Badge> : null}
                   </div>
@@ -198,29 +198,21 @@ export function DoNotTranslate() {
                 <Table.Cell>
                   {isOwn(r) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={r.entry.scope} />}
                 </Table.Cell>
-                <Table.Cell>
-                  <Switch
-                    size="sm"
-                    aria-label={`Match case for ${r.entry.term}`}
-                    checked={r.entry.matchCase}
-                    disabled={!isOwn(r)}
-                    onCheckedChange={() => save({ kind: "dnt", value: { ...r.entry, matchCase: !r.entry.matchCase } })}
-                  />
-                </Table.Cell>
-                <Table.Cell>
-                  <Switch
-                    size="sm"
-                    aria-label={`Match plurals for ${r.entry.term}`}
-                    checked={pluralsOn(r.entry)}
-                    disabled={!isOwn(r)}
-                    onCheckedChange={() => save({ kind: "dnt", value: { ...r.entry, plurals: !pluralsOn(r.entry) } })}
-                  />
-                </Table.Cell>
-                <Table.Cell className="text-right">
+                <Table.Cell className="text-right whitespace-nowrap">
                   {isOwn(r) ? (
-                    <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => remove(dntRef(r.entry))}>
-                      Delete
-                    </Button>
+                    <>
+                      <MatchingDialog
+                        term={r.entry.term}
+                        kind="dnt"
+                        flags={r.entry}
+                        onSave={({ ignoreCase, inflections, warnOnly }) =>
+                          save({ kind: "dnt", value: { ...r.entry, ignoreCase, inflections, warnOnly } })
+                        }
+                      />
+                      <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => remove(dntRef(r.entry))}>
+                        Delete
+                      </Button>
+                    </>
                   ) : r.removedBy ? (
                     <Button
                       size="xs"
@@ -270,13 +262,12 @@ function AddTermsDialog({
 }: {
   label: string;
   exists: (term: string) => boolean;
-  onAdd: (terms: string[], matchCase: boolean, plurals: boolean) => Promise<boolean>;
+  onAdd: (terms: string[], flags: GlossaryEntryFlags) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
-  const [matchCase, setMatchCase] = useState(false);
-  const [plurals, setPlurals] = useState(false);
+  const [flags, setFlags] = useState<GlossaryEntryFlags>({});
   const lines = text
     .split("\n")
     .map((t) => t.trim())
@@ -287,8 +278,7 @@ function AddTermsDialog({
   const close = () => {
     setOpen(false);
     setText("");
-    setMatchCase(false);
-    setPlurals(false);
+    setFlags({});
   };
 
   return (
@@ -320,10 +310,7 @@ function AddTermsDialog({
           value={text}
           onValueChange={setText}
         />
-        <div className="mt-3 flex flex-wrap gap-4">
-          <Checkbox label="Match case for all of these" checked={matchCase} onCheckedChange={(c) => setMatchCase(c)} />
-          <Checkbox label="Also match plurals" checked={plurals} onCheckedChange={(c) => setPlurals(c)} />
-        </div>
+        <MatchingSection term={terms[0] ?? "Acme Cloud"} kind="dnt" flags={flags} onChange={setFlags} />
         {terms.length > 0 ? (
           <div className="mt-3 flex flex-wrap gap-1.5">
             {terms.map((t) =>
@@ -347,7 +334,7 @@ function AddTermsDialog({
             loading={busy}
             onClick={async () => {
               setBusy(true);
-              const added = await onAdd(fresh, matchCase, plurals);
+              const added = await onAdd(fresh, flags);
               setBusy(false);
               if (added) close();
             }}
