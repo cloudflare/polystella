@@ -920,7 +920,7 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
               setSource("*");
             }}
           />
-          {sources.length > 1 ? (
+          {sources.length > 0 ? (
             <Select
               aria-label="Source to grant"
               size="xs"

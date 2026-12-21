@@ -349,6 +349,11 @@ describe("other labels", () => {
     expect(grantLabel({ project: "blog", source: "mobile", locale: "de-DE" }, withSources)).toBe("Blog · Mobile app · de-DE");
     expect(grantLabel({ project: "blog", source: "mobile", locale: "global" }, withSources)).toBe("Blog · Mobile app · all locales");
     expect(grantLabel({ project: "blog", source: "gone", locale: "*" }, withSources)).toBe("Blog · gone, every locale");
+    // Stored grants without a valid source cover nothing, so they never read like a wildcard.
+    const legacy = (g: object) => g as Parameters<typeof grantLabel>[0];
+    expect(grantLabel(legacy({ project: "*", locale: "*" }), withSources)).toBe("All projects · no valid source");
+    expect(grantLabel(legacy({ project: "blog", locale: "*" }), withSources)).toBe("Blog · no valid source");
+    expect(grantLabel({ project: "shared", source: "all", locale: "*" }, withSources)).toBe("Shared · no valid source");
   });
 
   it("builds README file names", () => {
