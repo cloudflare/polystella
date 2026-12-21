@@ -98,6 +98,9 @@ export function accountGrant(value: unknown, at: string): AccountGrant {
   return problem ? fail(`${at}: ${problem}`) : parsed;
 }
 
+/** A person's name, trimmed and without a trailing "(service account)", so no person reads like one in requests and activity. */
+export const personName = (name: string): string => name.replace(/(\s*\(\s*service\s+account\s*\))+\s*$/i, "").trim();
+
 export function scope(value: unknown, at: string): Scope {
   const v = object(value, at);
   const project = v.project === SHARED ? SHARED : id(v.project, `${at}.project`);

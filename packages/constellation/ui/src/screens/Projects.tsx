@@ -340,7 +340,7 @@ function ProjectSettings({ project }: { project: Project }) {
 
 function Delivery({ project }: { project: Project }) {
   const { server, act, post } = useStore();
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<ShownToken | null>(null);
   const published = server.workspace.projects[project.id];
   const delivery = server.delivery.find((d) => d.project === project.id);
   const pin = delivery?.pin ?? null;
@@ -355,8 +355,9 @@ function Delivery({ project }: { project: Project }) {
   const readers = bundleReaders(server.serviceAccounts, project.id, DEFAULT_SOURCE, server.retiredSources);
 
   const createReadToken = async () => {
-    const answer = await post<{ token: string }>("/api/service-accounts", readTokenAccount(project, DEFAULT_SOURCE));
-    if (answer) setToken(answer.token);
+    const account = readTokenAccount(project, DEFAULT_SOURCE);
+    const answer = await post<{ token: string }>("/api/service-accounts", account);
+    if (answer) setToken({ name: account.name, token: answer.token });
   };
 
   if (!published) {
@@ -452,14 +453,16 @@ function Delivery({ project }: { project: Project }) {
 }
 
 /** A service account token, shown once right after it's made. */
-function TokenOnce({ token, onClose }: { token: string | null; onClose: () => void }) {
+type ShownToken = { name: string; token: string };
+
+function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () => void }) {
   if (!token) return null;
   return (
     <div className="mt-4 flex flex-col gap-2 rounded-lg bg-kumo-warning-tint p-3">
-      <p className="text-sm font-medium text-kumo-warning">Copy the new token now. It isn't shown again.</p>
-      <ClipboardText size="sm" text={token} />
+      <p className="text-sm font-medium text-kumo-warning">Copy {token.name}'s new token now. It isn't shown again.</p>
+      <ClipboardText size="sm" text={token.token} />
       <p className="text-xs text-kumo-subtle">Callers send it in this header:</p>
-      <ClipboardText size="sm" text={`Authorization: Bearer ${token}`} />
+      <ClipboardText size="sm" text={`Authorization: Bearer ${token.token}`} />
       <Button className="self-end" size="xs" variant="ghost" icon={<XIcon />} onClick={onClose}>
         I've saved it
       </Button>
@@ -973,11 +976,11 @@ const PERMISSION_LABEL: Record<Permission, string> = {
 function ServiceAccounts() {
   const { server, post } = useStore();
   const [name, setName] = useState("");
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<ShownToken | null>(null);
   const create = async () => {
     const answer = await post<{ token: string }>("/api/service-accounts", { name: name.trim(), grants: [] });
     if (!answer) return;
-    setToken(answer.token);
+    setToken({ name: name.trim(), token: answer.token });
     setName("");
   };
 
@@ -1022,20 +1025,20 @@ function ServiceAccounts() {
   );
 }
 
-function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onToken: (token: string) => void }) {
+function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onToken: (token: ShownToken) => void }) {
   const { server, draft, act, post } = useStore();
   const [name, setName] = useState(account.name);
   const [grants, setGrants] = useState(account.grants);
   const [scope, setScope] = useState<PublishGrant>(EVERY_SCOPE);
-  const [permissions, setPermissions] = useState<Permission[]>(["glossary:read"]);
+  const [permissions, setPermissions] = useState<Permission[]>([]);
   const [askReplace, setAskReplace] = useState(false);
   const candidate: AccountGrant = { ...scope, permissions };
-  const problem = permissions.length === 0 ? "Pick at least one permission." : accountGrantProblem(candidate);
+  const problem = permissions.length === 0 ? null : accountGrantProblem(candidate);
   const dirty = name.trim() !== account.name || JSON.stringify(grants) !== JSON.stringify(account.grants);
-  const save = (disabled: boolean) => void act(`/api/service-accounts/${account.id}`, { name: name.trim(), grants, disabled });
+  const update = (fields: Pick<ServiceAccount, "name" | "grants" | "disabled">) => void act(`/api/service-accounts/${account.id}`, fields);
   const replaceToken = async () => {
     const answer = await post<{ token: string }>(`/api/service-accounts/${account.id}/token`, {});
-    if (answer) onToken(answer.token);
+    if (answer) onToken({ name: account.name, token: answer.token });
   };
 
   return (
@@ -1048,10 +1051,20 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
         <Button size="xs" variant="ghost" onClick={() => setAskReplace(true)}>
           Replace token
         </Button>
-        <Button size="xs" variant="ghost" disabled={name.trim() === ""} onClick={() => save(!account.disabled)}>
+        {/* Leaves unsaved edits out, so enabling never puts a grant live that wasn't saved. */}
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => update({ name: account.name, grants: account.grants, disabled: !account.disabled })}
+        >
           {account.disabled ? "Enable" : "Disable"}
         </Button>
-        <Button size="xs" variant="primary" disabled={!dirty || name.trim() === ""} onClick={() => save(account.disabled)}>
+        <Button
+          size="xs"
+          variant="primary"
+          disabled={!dirty || name.trim() === ""}
+          onClick={() => update({ name: name.trim(), grants, disabled: account.disabled })}
+        >
           Save
         </Button>
       </div>
@@ -1105,7 +1118,13 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
             onCheckedChange={(on) => setPermissions(PERMISSIONS.filter((q) => (q === p ? on : permissions.includes(q))))}
           />
         ))}
-        <Button size="xs" variant="ghost" icon={<PlusIcon />} disabled={problem !== null} onClick={() => setGrants([...grants, candidate])}>
+        <Button
+          size="xs"
+          variant="ghost"
+          icon={<PlusIcon />}
+          disabled={permissions.length === 0 || problem !== null}
+          onClick={() => setGrants([...grants, candidate])}
+        >
           Add
         </Button>
         {problem ? <span className="text-kumo-warning">{problem}</span> : null}

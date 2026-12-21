@@ -188,7 +188,7 @@ describe("content source helpers", () => {
     });
     const mobile = readTokenAccount(blog, "mobile");
     expect(mobile.name).toBe("blog · Mobile read token");
-    const account = { id: "m", ...mobile, disabled: false, hasToken: true };
+    const account = { id: "m", ...mobile, disabled: false };
     expect(bundleReaders([account], "blog", "mobile", [])).toEqual([account]);
     expect(bundleReaders([account], "blog", "default", [])).toEqual([]);
   });
@@ -199,7 +199,6 @@ describe("content source helpers", () => {
       name: id,
       grants: [{ project: "blog", source, locale: "*", permissions }],
       disabled,
-      hasToken: true,
     });
     const accounts = [
       account("reader", ["glossary:read"]),

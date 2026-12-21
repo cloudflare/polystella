@@ -259,7 +259,7 @@ describe("canPublish", () => {
 describe("accountCan", () => {
   const MOBILE_DE = at("blog", "de-DE", "mobile");
   const DEFAULT_ALL = at("blog", "global", "default");
-  const account = (grants: AccountGrant[], disabled = false): ServiceAccount => ({ id: "a", name: "CI", grants, disabled, hasToken: true });
+  const account = (grants: AccountGrant[], disabled = false): ServiceAccount => ({ id: "a", name: "CI", grants, disabled });
   const grant = (project: string, source: string, locale: string, permissions: Permission[]): AccountGrant => ({
     project,
     source,

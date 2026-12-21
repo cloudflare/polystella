@@ -196,7 +196,6 @@ export interface ServiceAccount {
   name: string;
   grants: AccountGrant[];
   disabled: boolean;
-  hasToken: boolean;
 }
 
 /** Never an email, which always holds "@", so a service account can't pass for a person or the reverse. */

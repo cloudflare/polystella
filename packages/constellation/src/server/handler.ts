@@ -36,10 +36,10 @@ import {
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, accountGrant, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
+import { HttpError, accountGrant, id, locale, object, parseEntity, personName, publishGrant, scope, string } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
-import { SETTLED, type SqlDatabase, type SqlStatement, migrate } from "./sql.js";
+import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_PENDING, migrate } from "./sql.js";
 import {
   type StoredRelease,
   insertEvent,
@@ -199,7 +199,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     let person = await loadPerson(db, email);
     if (!person) {
       // Recorded on first visit, so admins can find people to grant and the feed can show their names.
-      person = { email, name: user.name ?? email, grants: [] };
+      person = { email, name: personName(user.name ?? "") || email, grants: [] };
       // DO NOTHING: an admin may have saved this person's grants a moment ago.
       await db.batch([
         { sql: "INSERT INTO people (email, name, grants) VALUES (?, ?, '[]') ON CONFLICT(email) DO NOTHING", params: [email, person.name] },
@@ -252,6 +252,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     } catch (error) {
       const message = String(error);
       if (message.includes(SETTLED)) throw new HttpError(409, "This request is already closed");
+      if (message.includes(TOO_MANY_PENDING)) {
+        throw new HttpError(429, "This service account already has 20 pending requests. Wait until people settle some, or withdraw some.");
+      }
       if (message.includes("UNIQUE")) throw new HttpError(409, "Someone else published at the same time. Reload and try again.");
       throw error;
     }
@@ -351,7 +354,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /**
    * Records `items` as `by` on top of `pending`, each against the published entry it replaces.
-   * `allow` sees every item before any other check, so a refused caller learns nothing about entries outside it.
+   * `allow` sees each item before any check on it, so a refused caller learns nothing about entries outside it.
    */
   function recordItems(
     published: Workspace,
@@ -483,7 +486,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Stores a pending request for `changes` with what it would publish now. Returns its id. */
-  async function submitRequest(by: Person, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
+  async function submitRequest(by: Person, published: Workspace, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
     if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
       throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
@@ -498,7 +501,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       settledBy: null,
       settledAt: null,
       comment: "",
-      preview: await previewDigest(await loadWorkspace(db), changes),
+      preview: await previewDigest(published, changes),
     };
     await commit([
       saveRequest(request),
@@ -509,8 +512,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
-    const changes = await pickDrafts(body);
-    await submitRequest(me, changes, noteOf(body), removeDrafts(changes));
+    const [changes, published] = await Promise.all([pickDrafts(body), loadWorkspace(db)]);
+    await submitRequest(me, published, changes, noteOf(body), removeDrafts(changes));
     return json(await state(me));
   }
 
@@ -527,7 +530,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       }
     });
     if (changes.length === 0) throw new HttpError(400, "Nothing to request: every item matches what's published");
-    const id = await submitRequest(actor, changes, note, []);
+    const id = await submitRequest(actor, published, changes, note, []);
     return json({ id, status: "pending" });
   }
 
@@ -643,7 +646,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const grants: unknown[] = body.grants;
     const person: Person = {
       email: string(body.email, "email", 320).trim().toLowerCase(),
-      name: string(body.name, "name", 200),
+      name: personName(string(body.name, "name", 200)),
       grants: grants.map((g, i) => publishGrant(g, `grants[${i}]`)),
     };
     if (!person.email.includes("@")) throw new HttpError(400, "email must be an email address");
@@ -657,7 +660,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   async function createAccountRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     assertAdmin(me);
-    const account: ServiceAccount = { id: crypto.randomUUID(), ...accountFields(body), disabled: false, hasToken: true };
+    const account: ServiceAccount = { id: crypto.randomUUID(), ...accountFields(body), disabled: false };
     const token = newToken();
     await commit([
       insertServiceAccount(account, await sha256(token)),
@@ -718,9 +721,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const actor = actorOf(account);
     await commit([
       {
-        sql: `INSERT INTO delivery (project, fetched_at, fetched_release) VALUES (?, ?, ?)
+        // Only while the project exists, so a publish deleting it at the same moment doesn't leave a fetch record behind.
+        sql: `INSERT INTO delivery (project, fetched_at, fetched_release) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM entities WHERE ref = ?)
               ON CONFLICT(project) DO UPDATE SET fetched_at = excluded.fetched_at, fetched_release = excluded.fetched_release`,
-        params: [project, now(), release.number],
+        params: [project, now(), release.number, `project:${project}`],
       },
       ...(delivery?.fetchedRelease === release.number
         ? []
@@ -733,8 +737,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function machineRoute(request: Request, pathname: string): Promise<Response> {
     const account = await serviceAccountFor(request);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
-    const body = await readJson(request);
-    if (pathname === "/api/v1/requests") return machineRequestRoute(account, body);
+    if (pathname === "/api/v1/requests") return machineRequestRoute(account, await readJson(request));
     const withdraw = MACHINE_WITHDRAW_PATH.exec(pathname);
     if (withdraw?.[1]) return machineWithdrawRoute(account, withdraw[1]);
     return json({ error: "Not found" }, 404);

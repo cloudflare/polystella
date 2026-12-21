@@ -185,7 +185,7 @@ So one account can download Bookshop's glossary and ask for changes to Museum's 
 
 - Each account has one token, shown once when the account is made or its token is replaced, and stored only as a hash. Replacing it stops the old one right away.
 - A token works only on `/glossaries/*` and `/api/v1/*`, and the workspace endpoints never accept one. A missing, unknown or disabled token gets the same 401.
-- Publishing and approving stay with people. An account withdraws only its own pending requests, and nothing goes back to the shared draft. When a publisher asks for changes, the request closes with the comment; the account submits again.
+- Publishing and approving stay with people. An account withdraws only its own pending requests, and nothing goes back to the shared draft. When a publisher asks for changes, the request closes with the comment. The account can't read a request's status or comments, so tell whoever runs it, and it submits a new request.
 - Accounts are disabled, never deleted, so activity keeps showing what they did, as “by Mobile CI (service account)”. A disabled account can be enabled again; replace its token first if it leaked.
 - Grants naming a deleted project stay stored, like people's grants. A new project with the same id is covered by them again.
 
@@ -196,7 +196,7 @@ Machine endpoints answer small JSON bodies, never the workspace state:
 | `POST /api/v1/requests`               | `glossary:draft` covering every layer each change writes | `{ "id", "status": "pending" }`   |
 | `POST /api/v1/requests/{id}/withdraw` | Its own pending request                                  | `{ "id", "status": "withdrawn" }` |
 
-`POST /api/v1/requests` takes `{ "items": [...], "note": "…" }`, where each item is an entity to save (`{ "after": entity }`) or a ref to delete (`{ "ref": "…", "after": null }`), with the same checks and limits as the draft endpoint. An item outside the account's grants, or a ref to delete that doesn't exist, gets the same 403, so an account learns nothing outside its grants. Another caller's request and a missing one get the same 404.
+`POST /api/v1/requests` takes `{ "items": [...], "note": "…" }`, where each item is an entity to save (`{ "after": entity }`) or a ref to delete (`{ "ref": "…", "after": null }`), with the same checks as the draft endpoint: at most 5000 items, 400 when nothing would change, 413 when the request is too big. An item outside the account's grants, including an id already used in another layer, and a ref to delete that doesn't exist get the same 403, so the answer doesn't say what exists outside the grants. An account has at most 20 pending requests; the next gets 429 until people settle some or it withdraws some. Another caller's request and a missing one get the same 404. Withdrawing needs no body.
 
 ## Bundles
 

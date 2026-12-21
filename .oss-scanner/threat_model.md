@@ -146,7 +146,9 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   Its grants must cover every layer each change writes, checked before
   anything else, so a refused item names no layer and doesn't reveal whether
   an entry exists. It withdraws only its own pending requests, and asking it
-  for changes closes the request without drafting anything.
+  for changes closes the request without drafting anything. It has at most 20
+  pending requests, checked inside the insert, because every workspace read
+  loads all pending requests.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
@@ -167,7 +169,10 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   gets the same 401 before any other check. Admins create, edit, disable and
   replace tokens; accounts are never deleted. Tokens are random, stored as
   SHA-256 hashes, shown once, and never in state. A person whose identity
-  starts with `service-account:` is refused, so nobody can act as an account.
+  starts with `service-account:` is refused, so nobody can act as an account,
+  and people's names lose a trailing "(service account)", so nobody reads
+  like one. A call already past the token check when its account is disabled
+  or its token replaced may still finish (code only).
 - **Permissions:** each account grant names a scope like a person's grant and
   lists `translate`, `glossary:read`, `glossary:draft` or `usage:read`; a
   check counts only grants listing that permission, so `translate` never

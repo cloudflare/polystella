@@ -111,7 +111,6 @@ const toServiceAccount = (r: SqlRow): ServiceAccount => ({
   name: text(r.name),
   grants: json(r.grants),
   disabled: Number(r.disabled) === 1,
-  hasToken: r.token_hash !== null,
 });
 
 export const loadServiceAccounts = async (db: SqlDatabase): Promise<ServiceAccount[]> =>

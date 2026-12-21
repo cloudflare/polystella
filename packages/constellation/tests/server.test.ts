@@ -1402,7 +1402,7 @@ describe("service accounts", () => {
     expect((await call("POST", `/api/service-accounts/${created.id}/token`, {})).status).toBe(403);
 
     const state = await stateOf();
-    expect(state.serviceAccounts).toEqual([{ id: created.id, name: "CI", grants: readGrant("blog"), disabled: false, hasToken: true }]);
+    expect(state.serviceAccounts).toEqual([{ id: created.id, name: "CI", grants: readGrant("blog"), disabled: false }]);
     const visible = JSON.stringify(state);
     expect(visible).not.toContain(created.token);
     expect(visible).not.toContain(await sha256(created.token));
@@ -1865,11 +1865,51 @@ describe("service accounts", () => {
     expect((await submit(wide.token, [add({ kind: "project", value: settings })])).status).toBe(200);
   });
 
-  it("refuses a missing source with the same answer as an uncovered one", async () => {
+  it("answers a missing source like an uncovered one under a source grant", async () => {
+    await seed();
+    const ci = await createAccount("CI", [grant("blog", "mobile", "*", ["glossary:draft"])]);
+    const missingSource = await submit(ci.token, [add({ kind: "term", value: term("x", at("blog", "de-DE", "nope"), "a", "b") })]);
+    const otherSource = await submit(ci.token, [add({ kind: "term", value: term("x", at("blog", "de-DE"), "a", "b") })]);
+    expect(missingSource).toEqual({ status: 403, body: { error: "This service account can't draft term:x" } });
+    expect(otherSource).toEqual(missingSource);
+  });
+
+  it("refuses an id taken in a layer outside the grants without saying it exists", async () => {
     await seed();
     const ci = await createAccount("CI", wwwGrant);
-    const missingSource = await submit(ci.token, [add({ kind: "term", value: term("x", at("blog", "de-DE", "nope"), "a", "b") })]);
-    expect(missingSource).toEqual({ status: 403, body: { error: "This service account can't draft term:x" } });
+    const taken = await submit(ci.token, [add({ kind: "term", value: term("blog-cart", WWW_DE, "cart", "Korb") })]);
+    expect(taken).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart" } });
+  });
+
+  it("caps an account's pending requests, while settling and other callers still work", async () => {
+    await seed();
+    const ci = await createAccount("CI", wwwGrant);
+    const ids: string[] = [];
+    for (let i = 0; i < 20; i++) ids.push(String((await botRule(ci.token, `r${i}`)).body.id));
+    const over = await botRule(ci.token, "r20");
+    expect(over.status).toBe(429);
+    expect(over.body.error).toMatch(/20 pending requests/);
+    const state = await stateOf();
+    expect(state.requests).toHaveLength(20);
+    expect(state.events.filter((e) => e.type === "request")).toHaveLength(20);
+
+    const other = await createAccount("Other", wwwGrant);
+    expect((await botRule(other.token, "o")).status).toBe(200);
+    expect((await call("POST", `/api/requests/${ids[0]}/approve`, {})).status).toBe(200);
+    // Withdrawing needs no body.
+    expect((await asBot(ci.token, "POST", `/api/v1/requests/${ids[1]}/withdraw`)).status).toBe(200);
+    expect((await botRule(ci.token, "r20")).status).toBe(200);
+    expect((await botRule(ci.token, "r21")).status).toBe(200);
+    expect((await botRule(ci.token, "r22")).status).toBe(429);
+  });
+
+  it("keeps people's names from reading like a service account", async () => {
+    user = { email: "mallory@example.com", name: "Mobile CI (Service Account) " };
+    await call("GET", "/api/state");
+    user = ADMIN;
+    await call("POST", "/api/people", { email: "eve@example.com", name: "Eve (service account)", grants: [] });
+    const names = Object.fromEntries((await stateOf()).people.map((p) => [p.email, p.name]));
+    expect(names).toMatchObject({ "mallory@example.com": "Mobile CI", "eve@example.com": "Eve" });
   });
 
   it("records a repeated fetch of the same release once", async () => {
