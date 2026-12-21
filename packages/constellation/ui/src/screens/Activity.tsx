@@ -124,7 +124,11 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
   useEffect(() => {
     let current = true;
     previewDigest(server.workspace, request.changes).then(
-      (digest) => current && setPreview(digest),
+      (digest) => {
+        if (!current) return;
+        setPreview(digest);
+        setPreviewError(null);
+      },
       (error: unknown) => current && setPreviewError(error instanceof Error ? error.message : String(error)),
     );
     return () => {

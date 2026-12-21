@@ -1,4 +1,4 @@
-import { type Change, applyChanges } from "./changes.js";
+import { type Change, applyChanges, changeScopes } from "./changes.js";
 import { SHARED, type Workspace, sourceLocales } from "./model.js";
 import {
   type BundleStyleRule,
@@ -7,7 +7,7 @@ import {
   type PreferredTranslation,
   localeGlossary,
 } from "./releases.js";
-import { sha256 } from "./server/http.js";
+import { sha256 } from "./sha256.js";
 
 /** One entry of a locale glossary, as the model sees it. */
 export type GlossaryLine =
@@ -40,7 +40,7 @@ const byView = (a: SourceLocaleDiff, b: SourceLocaleDiff): number =>
 
 /** Projects whose views `changes` can reach: all of them once a change sits in the shared layers. */
 const reachable = (changes: Change[]): ((project: string) => boolean) => {
-  const named = new Set(changes.map((c) => c.scope.project));
+  const named = new Set(changes.flatMap(changeScopes).map((s) => s.project));
   return named.has(SHARED) ? () => true : (project) => named.has(project);
 };
 
