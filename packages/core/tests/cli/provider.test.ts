@@ -96,14 +96,14 @@ describe("createTranslator", () => {
     const provider: CatalogProviderConfig = {
       ...workers,
       model: { default: "@cf/a", "ja-JP": { model: "@cf/b", enable_thinking: false } },
-      params: { "@cf/b": { temperature: 0.2 } },
+      params: { "@cf/b": { top_p: 0.9 } },
     };
     await expect(createTranslator(provider, "ja-JP").translate("sys", "user")).resolves.toBe("ok");
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/b");
     expect(init?.headers).toEqual({ Authorization: "Bearer SECRET", "Content-Type": "application/json" });
     expect(JSON.parse(String(init?.body))).toMatchObject({
-      temperature: 0.2,
+      top_p: 0.9,
       chat_template_kwargs: { enable_thinking: false },
       max_tokens: 8192,
     });

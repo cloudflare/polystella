@@ -568,8 +568,17 @@ attaches it to a failed attempt's error as `providerResponse`, so
 server logs show why a reply failed. Workers AI translators also take
 model `params` (extra input such as `reasoning_effort`; keys
 PolyStella sets are rejected; `enable_thinking` is moved into
-`chat_template_kwargs`, because Workers AI ignores it at the top level)
-and `timeoutMs`. Requests follow each model's documented schema, chosen
+`chat_template_kwargs`, because Workers AI ignores it at the top level).
+Both providers take `temperature` and three deadlines: `timeoutMs`
+(total), `firstTokenTimeoutMs` and `idleTimeoutMs`
+([`model-settings.ts`](./packages/core/src/providers/model-settings.ts)).
+Unset, nothing changes: no temperature is sent, and only streamed
+replies get deadlines (60 s first token, 30 s idle, 10 minutes total).
+A model that refuses a temperature (Claude 4.7 and later) or a value
+out of range throws `PermanentProviderError` when the translator is
+built, before any call; `modelAcceptsTemperature` lets hosts refuse
+earlier. None of these settings is in the cache key. Requests follow
+each model's documented schema, chosen
 by model id: DeepSeek gets `max_completion_tokens` and
 `reasoning_effort: "none"` unless `params` set an effort or turn
 thinking on; every other model, GPT OSS included, gets `messages` and
@@ -577,13 +586,16 @@ thinking on; every other model, GPT OSS included, gets `messages` and
 `{ response }`, or Responses-style `output` items in any order), never
 by model or position. Requests
 never carry `response_format` or `guided_json`: a JSON schema would
-fight the marker reply format. DeepSeek and GLM replies are streamed
-by default and collected
-([`workers-ai-stream.ts`](./packages/core/src/providers/workers-ai-stream.ts))
-into the same chat completion shape, so the rest of the reply path is
-shared. First-token, idle and total deadlines throw
+fight the marker reply format, and `params` can't set `temperature`
+either. DeepSeek and GLM replies are streamed by default; Anthropic
+replies stream once a first-token or idle deadline is set. Each stream
+is collected ([`stream.ts`](./packages/core/src/providers/stream.ts))
+into the provider's single-reply shape, so the rest of the reply path
+is shared. First-token, idle and total deadlines throw
 `ProviderTimeoutError`, and a stream that ends before its finish reason
-is never accepted. A binding result that isn't JSON, such as a stream
+is never accepted. An Anthropic overload reported mid-stream confirms
+the model unavailable, as the same HTTP error does, so a fallback chain
+moves on. A binding result that isn't JSON, such as a stream
 the request didn't ask for, fails instead of becoming text. A timeout
 aborts the HTTP request; the binding takes no signal, so PolyStella
 stops waiting (cancelling a streamed reply) while the upstream call may
@@ -944,15 +956,17 @@ and URLs blanked out of both sides (`.mdx` segments aren't masked); the catalog 
 `{user}` is never the word "user". A preferred translation needs one of its renderings,
 or with `inflections` a form from the target language's rules
 (`glossary-match.ts` shares the matcher with selection); a
-do-not-translate term needs every spelling the source used, so
-`ignoreCase` never lets the case change. Script policy lives only in
+do-not-translate term needs every spelling the source used, verbatim, so
+`ignoreCase` never lets the case change and `inflections` never accepts a
+target-language form. Script policy lives only in
 `outputBoundary`: plain substring for `ja zh th km lo my ar he` (Arabic
 and Hebrew attach clitics, `والكتاب`), start boundary for `ko`
 (particles, `설정을`), whole word elsewhere. No `Intl.Segmenter`, so Node
 and workerd agree (the workerd suite runs the same case table). A miss
 rejects unless `warnOnly`, or the source match was loose
-(`matchInflections` only), or the entry inflects and the target has no
-rules; those warn. In `translateSegments`, rejections join the same
+(`matchInflections` only, so the source may not use the entry), or the
+entry inflects and the target has no rules (the check can't read word
+forms, of a rendering or of an inflected do-not-translate term); those warn for both lists, even with `warnOnly: false`. In `translateSegments`, rejections join the same
 corrective resends (problems merged per segment); a miss still there
 when the budget is spent throws `GlossaryMismatchError`, unless a
 markup failure throws `InlineMarkupError` first. Either one lists every

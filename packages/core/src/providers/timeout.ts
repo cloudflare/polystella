@@ -17,7 +17,8 @@ export async function withRequestTimeout<T>(
 ): Promise<T> {
   if (timeoutMs === undefined) return request(signal);
   signal?.throwIfAborted();
-  const timeout = AbortSignal.timeout(timeoutMs);
+  // Node fires a longer timer at once, so it is capped as the stream deadlines are.
+  const timeout = AbortSignal.timeout(Math.min(timeoutMs, 2_147_483_647));
   const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   let stopWaiting: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {

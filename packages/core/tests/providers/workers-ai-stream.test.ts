@@ -159,8 +159,8 @@ describe.each(transports)("Workers AI streamed replies over %s", (_transport, ha
   });
 
   it("asks DeepSeek and GLM for a streamed reply with usage, and sends exactly the single-reply request with stream: false", async () => {
-    const streamed = harness(GLM, () => oneBytePerChunk(text("@@a@@\nOlá", "stop")), { params: { temperature: 0.2 } });
-    const single = harness(GLM, () => CHAT_COMPLETION, { params: { temperature: 0.2 }, stream: false });
+    const streamed = harness(GLM, () => oneBytePerChunk(text("@@a@@\nOlá", "stop")), { params: { top_p: 0.9 } });
+    const single = harness(GLM, () => CHAT_COMPLETION, { params: { top_p: 0.9 }, stream: false });
     await (
       await translate(streamed.translator)
     ).result;
@@ -171,9 +171,9 @@ describe.each(transports)("Workers AI streamed replies over %s", (_transport, ha
       { role: "user", content: "@@a@@\nHello" },
     ];
     expect(JSON.stringify(streamed.requests[0])).toBe(
-      JSON.stringify({ stream_options: { include_usage: true }, temperature: 0.2, messages, max_tokens: MAX_TOKENS, stream: true }),
+      JSON.stringify({ stream_options: { include_usage: true }, top_p: 0.9, messages, max_tokens: MAX_TOKENS, stream: true }),
     );
-    expect(JSON.stringify(single.requests[0])).toBe(JSON.stringify({ temperature: 0.2, messages, max_tokens: MAX_TOKENS }));
+    expect(JSON.stringify(single.requests[0])).toBe(JSON.stringify({ top_p: 0.9, messages, max_tokens: MAX_TOKENS }));
   });
 
   it("reads a JSON reply to a streamed request like any other reply, and reports its usage", async () => {

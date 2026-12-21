@@ -199,11 +199,11 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
   it.each([UNKNOWN, GPT_OSS, "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"])(
     "sends %s the generic request, byte for byte as before",
     async (modelId) => {
-      const { translator, sent } = harness(modelId, chatReply, { temperature: 0.2, chat_template_kwargs: { clear_thinking: true } });
+      const { translator, sent } = harness(modelId, chatReply, { top_p: 0.9, chat_template_kwargs: { clear_thinking: true } });
       await translator.translate("system", "user");
       expect(sent).toEqual([
         JSON.stringify({
-          temperature: 0.2,
+          top_p: 0.9,
           chat_template_kwargs: { clear_thinking: true },
           messages: messages("system", "user"),
           max_tokens: MAX_TOKENS,
@@ -214,9 +214,8 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
 
   it.each([GPT_OSS, DEEPSEEK, GLM, LLAMA, UNKNOWN])("keeps every reserved param out of params for %s", (modelId) => {
     for (const key of RESERVED_WORKERS_AI_PARAMS) {
-      expect(() => harness(modelId, chatReply, { [key]: 1 })).toThrow(
-        `[polystella] Workers AI params cannot set "${key}"; PolyStella sets it`,
-      );
+      const fix = key === "temperature" ? "use the temperature option" : "PolyStella sets it";
+      expect(() => harness(modelId, chatReply, { [key]: 1 })).toThrow(`[polystella] Workers AI params cannot set "${key}"; ${fix}`);
     }
   });
 
@@ -272,10 +271,10 @@ describe.each(transports)("Workers AI model formats over %s", (_transport, harne
   it("passes GPT OSS params through unchanged, a reasoning_effort choice included", async () => {
     const { translator, inputs } = harness(GPT_OSS, (input) => responsesReply(translated(input)), {
       reasoning_effort: "low",
-      temperature: 0.1,
+      top_p: 0.9,
     });
     await translator.translate("system", "user");
-    expect(inputs[0]).toEqual({ reasoning_effort: "low", temperature: 0.1, messages: messages("system", "user"), max_tokens: MAX_TOKENS });
+    expect(inputs[0]).toEqual({ reasoning_effort: "low", top_p: 0.9, messages: messages("system", "user"), max_tokens: MAX_TOKENS });
   });
 });
 

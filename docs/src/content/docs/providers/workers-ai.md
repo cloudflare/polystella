@@ -127,7 +127,8 @@ either shape, and a Responses-style reply stopped at
 PolyStella never sends `response_format` or `guided_json`: its prompt
 asks for marker lines, and a JSON schema would fight that. `params`
 can't set them, or any other field PolyStella sets (`messages`,
-`prompt`, `max_tokens`, `max_completion_tokens`, `stream`). A binding
+`prompt`, `max_tokens`, `max_completion_tokens`, `temperature`,
+`stream`). Set `temperature` with its own option instead. A binding
 that returns a stream for a request that didn't ask for one fails with
 a clear error.
 
@@ -141,11 +142,11 @@ reply, as before.
 
 A stream lets PolyStella notice a slow or stalled reply early:
 
-| Deadline                                         | Default                             | Option                |
-| ------------------------------------------------ | ----------------------------------- | --------------------- |
-| First token: from the request to the first token | 60 s                                | `firstTokenTimeoutMs` |
-| Idle: between tokens                             | 30 s                                | `idleTimeoutMs`       |
-| Total: the whole request                         | 10 minutes, or `timeoutMs` when set | `timeoutMs`           |
+| Deadline                                         | Default    | Option                |
+| ------------------------------------------------ | ---------- | --------------------- |
+| First token: from the request to the first token | 60 s       | `firstTokenTimeoutMs` |
+| Idle: between tokens                             | 30 s       | `idleTimeoutMs`       |
+| Total: the whole request                         | 10 minutes | `timeoutMs`           |
 
 Reasoning tokens count, so a model that thinks before it answers
 doesn't trip the first-token deadline. A deadline that passes before
@@ -162,10 +163,25 @@ waiting up to a second after the finish. Usage can come in several
 frames; PolyStella keeps each count's largest value, and a reply
 without usage is still used.
 
+Every other model's reply comes whole, so only `timeoutMs` applies to
+it, with no limit by default.
+
 The options are on `createWorkersAIHttpTranslator` and
 `createWorkersAIBindingTranslator`, and on EmDash's `provider` option;
 Astro builds and the CLI use the defaults. `stream: false` sends the
 single-reply request instead.
+
+## Temperature
+
+`temperature` sets the model's sampling temperature, from 0 up. Unset,
+PolyStella sends none and each model uses its own default. Every
+Workers AI chat model's
+[documented schema](https://developers.cloudflare.com/workers-ai/models/)
+accepts it, with a maximum of 2 or 5 depending on the model; a value
+above a model's maximum fails at the first request. A negative or
+non-numeric value throws `PermanentProviderError` when the translator
+is built. Temperature isn't part of the cache key, so changing it
+doesn't retranslate cached pages.
 
 ## Endpoint override
 

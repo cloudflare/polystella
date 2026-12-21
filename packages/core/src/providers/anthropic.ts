@@ -1,41 +1,65 @@
 import type { ProviderResponseInfo, Translator } from "../translator.js";
 
 import { createProviderHttpError } from "./http-error.js";
+import { checkDeadlines, checkTemperature, streamDeadlines, type ModelSettingsOptions } from "./model-settings.js";
 import { outOfTokensError } from "./out-of-tokens.js";
+import { collectStream, type StreamFormat } from "./stream.js";
+import { withRequestTimeout } from "./timeout.js";
 
-export interface AnthropicTranslatorOptions {
+export interface AnthropicTranslatorOptions extends ModelSettingsOptions {
   apiKey: string;
   modelId: string;
   maxTokens: number;
+  /** Sampling temperature, 0 to 1. Default: not sent. Claude 4.7 and later refuse it, which throws before any call. */
+  temperature?: number | undefined;
+  /** Stream the reply and throw `ProviderTimeoutError` when no token arrives this many milliseconds after the request. Default 60,000 once the reply streams. */
+  firstTokenTimeoutMs?: number | undefined;
+  /** Stream the reply and throw `ProviderTimeoutError` when this many milliseconds pass between tokens. Default 30,000 once the reply streams. */
+  idleTimeoutMs?: number | undefined;
   fetchImpl?: typeof fetch | undefined;
 }
 
 export function createAnthropicTranslator(options: AnthropicTranslatorOptions): Translator {
-  const { apiKey, modelId, maxTokens, fetchImpl = fetch } = options;
+  const { apiKey, modelId, maxTokens, temperature, fetchImpl = fetch } = options;
+  checkTemperature("Anthropic", modelId, temperature, 1);
+  checkDeadlines("Anthropic", options);
+  // Unset, the reply comes whole as before; a stream is what lets first-token and idle deadlines see a stalled reply.
+  const streamed = options.firstTokenTimeoutMs !== undefined || options.idleTimeoutMs !== undefined;
+  const deadlines = streamed ? streamDeadlines(options) : undefined;
   return {
     modelId,
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
-      const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: {
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: modelId,
-          max_tokens: maxTokens,
-          system: systemPrompt,
-          messages: [{ role: "user", content: userPrompt }],
-        }),
-        ...(signal !== undefined ? { signal } : {}),
-      });
-      signal?.throwIfAborted();
-      if (!response.ok)
-        throw await createProviderHttpError("Anthropic", response, signal, { modelId, isUnavailable: anthropicModelUnavailable });
-
-      const data: unknown = await response.json();
+      const request = async (requestSignal: AbortSignal | undefined, jsonReplyStarted?: () => void): Promise<unknown> => {
+        const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: modelId,
+            max_tokens: maxTokens,
+            ...(temperature === undefined ? {} : { temperature }),
+            system: systemPrompt,
+            messages: [{ role: "user", content: userPrompt }],
+            ...(streamed ? { stream: true } : {}),
+          }),
+          ...(requestSignal !== undefined ? { signal: requestSignal } : {}),
+        });
+        requestSignal?.throwIfAborted();
+        if (!response.ok)
+          throw await createProviderHttpError("Anthropic", response, requestSignal, { modelId, isUnavailable: anthropicModelUnavailable });
+        if (streamed && response.headers.get("content-type")?.includes("text/event-stream") === true) return response.body;
+        jsonReplyStarted?.();
+        const body: unknown = await response.json();
+        return body;
+      };
+      const data =
+        deadlines === undefined
+          ? await withRequestTimeout(options.timeoutMs, signal, request)
+          : await collectStream(request, deadlines, signal, modelId, MESSAGE_STREAM);
       signal?.throwIfAborted();
       onResponse?.(responseInfo(data));
       if (property(data, "stop_reason") === "max_tokens") throw outOfTokensError(modelId, maxTokens);
@@ -51,6 +75,33 @@ export function createAnthropicTranslator(options: AnthropicTranslatorOptions): 
     },
   };
 }
+
+/** Reads Messages API stream events, and builds the message the single-reply path reads. */
+const MESSAGE_STREAM: StreamFormat = {
+  provider: "Anthropic",
+  read(frame) {
+    const type = property(frame, "type");
+    const delta = property(frame, "delta");
+    return {
+      text: property(delta, "text"),
+      reasoning: property(delta, "thinking"),
+      finishReason: property(delta, "stop_reason"),
+      // `message_start` holds the input counts and `message_delta` the output count.
+      usage: property(property(frame, "message"), "usage") ?? property(frame, "usage"),
+      error: type === "error" ? property(frame, "error") : undefined,
+      end: type === "message_stop",
+    };
+  },
+  reply: ({ content, finishReason, usage }) => ({
+    type: "message",
+    role: "assistant",
+    content: [{ type: "text", text: content }],
+    stop_reason: finishReason,
+    ...(usage === undefined ? {} : { usage }),
+  }),
+  // An overload often arrives as an error event after a 200, so a fallback chain still moves on.
+  isUnavailable: (error) => anthropicModelUnavailable({ error }),
+};
 
 /** Anthropic counts cache reads and writes apart from `input_tokens`; they are folded in so `inputTokens` is the whole prompt. */
 function responseInfo(data: unknown): ProviderResponseInfo {

@@ -106,7 +106,7 @@ describe("translateSegments glossary output check", () => {
     expect(keptWarnings(result)).toEqual(new Map());
   });
 
-  it("requires every distinct source spelling of a do-not-translate term, with target forms when it inflects", async () => {
+  it("requires every distinct source spelling of a do-not-translate term, even when it inflects", async () => {
     const run = (glossary: Glossary, output: string) =>
       translateSegments({
         ...base,
@@ -120,8 +120,24 @@ describe("translateSegments glossary output check", () => {
     const inflecting = withEntries({ doNotTranslate: [{ term: "Worker", inflections: true, warnOnly: false }] });
     await expect(run(inflecting, "Un Worker, deux Workers")).resolves.toMatchObject({ batchCount: 1 });
     expect(keptWarnings(await run(inflecting, "Un Worker, deux travailleurs"))).toEqual(
-      new Map([["a", ['"Workers" must stay exactly as written (or an inflected form)']]]),
+      new Map([["a", ['"Workers" must stay exactly as written']]]),
     );
+  });
+
+  it("sends back a do-not-translate term kept only in a target-language form, then keeps the exact spelling", async () => {
+    const translator = replies("@@a@@\nZwei Workern", "@@a@@\nZwei Workers");
+    const result = await translateSegments({
+      ...base,
+      targetLocale: "de",
+      inflectionRules: { de: { suffixes: [["s", "n"]] } },
+      glossary: withEntries({ doNotTranslate: [{ term: "Workers", inflections: true, warnOnly: false }] }),
+      translator,
+      segments: [{ id: "a", text: "Two Workers" }],
+    });
+    expect(result.translations.get("a")).toBe("Zwei Workers");
+    expect(keptWarnings(result)).toEqual(new Map());
+    expect(translator.systems[1]).toContain('Problem: "Workers" must stay exactly as written');
+    expect(translator.systems[1]).not.toContain("inflected form");
   });
 
   it("only warns for a term matchInflections found inside a longer source word", async () => {
