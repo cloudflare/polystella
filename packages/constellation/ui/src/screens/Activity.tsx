@@ -174,7 +174,12 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         {/* Remounted for every recomputed preview, so a moved diff shows open and confirming means having seen it. */}
         <SourceSummary key={preview ?? "checking"} summary={summary} open={moved} />
       </div>
-      {previewError ? <p className="mt-2 text-xs text-kumo-danger">Couldn't check this request's preview: {previewError}</p> : null}
+      {previewError ? (
+        <p className="mt-2 text-xs text-kumo-danger">
+          Couldn't check this request's preview: {previewError}
+          {globalThis.isSecureContext ? "" : " Open Constellation over https or on localhost to approve it."}
+        </p>
+      ) : null}
       {pinned.length > 0 ? (
         <Expander
           label={`${plural(pinned.length, "pinned project")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
