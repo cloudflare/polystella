@@ -941,7 +941,7 @@ function GrantScopePicker({ value, onChange }: { value: PublishGrant; onChange: 
         value={value.project}
         onValueChange={(v) => v && onChange({ ...value, project: v, source: "*" })}
       />
-      {sources.length > 1 ? (
+      {sources.length > 0 ? (
         <Select
           aria-label="Source to grant"
           size="xs"

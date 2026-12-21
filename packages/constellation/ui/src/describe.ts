@@ -34,6 +34,11 @@ export function scopeLabel(s: Scope, projects: Projects): string {
 }
 
 export function grantLabel(g: PublishGrant, projects: Projects): string {
+  // Stored grants without a valid source cover nothing, so they mustn't read like the wildcards below.
+  if (typeof g.source !== "string" || g.source === ALL_SOURCES) {
+    const who = g.project === "*" ? "All projects" : g.project === SHARED ? "Shared" : projectName(projects, g.project);
+    return `${who} · no valid source`;
+  }
   if (g.project === "*" && g.locale === "*") return "Everything";
   if (g.project === "*") return `All projects · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
   const where =

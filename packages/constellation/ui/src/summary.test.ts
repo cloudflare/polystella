@@ -76,6 +76,25 @@ describe("summarizeSources with a deleted project", () => {
   });
 });
 
+describe("summarizeSources with sources that change no glossary line", () => {
+  it("still lists a source the publish deletes or adds", () => {
+    const empty = { ...published, terms: [] };
+    const withoutMobile = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: SOURCES.slice(0, 1) });
+    const deleted = summarizeSources(empty, [add({ kind: "project", value: withoutMobile })], releases);
+    expect(deleted.unchanged).toEqual(["Website"]);
+    expect(deleted.rows.map((r) => [r.source, r.deleted, r.diffs])).toEqual([
+      ["default", false, []],
+      ["mobile", true, []],
+    ]);
+    const withDocs = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: [...SOURCES, { id: "docs", name: "Docs" }] });
+    const added = summarizeSources(empty, [add({ kind: "project", value: withDocs })], releases);
+    expect(added.rows.map((r) => r.source)).toEqual(["default", "mobile", "docs"]);
+    // A rename alone changes no source list and no glossary, so the project stays unchanged.
+    const renamed = project("blog", ["de-DE", "ja-JP"], { name: "Books", sources: SOURCES });
+    expect(summarizeSources(empty, [add({ kind: "project", value: renamed })], releases).unchanged).toEqual(["Books", "Website"]);
+  });
+});
+
 describe("glossary lines", () => {
   it("reads like the entries people edit", () => {
     expect(glossaryLineText({ list: "doNotTranslate", entry: "Workers" })).toBe("Don't translate “Workers”");
@@ -112,6 +131,9 @@ describe("grant helpers", () => {
     expect(deadGrant({ project: "www", source: "old", locale: "*" }, retired)).toBeNull();
     expect(deadGrant({ project: "blog", source: "*", locale: "*" }, retired)).toBeNull();
     const legacy = { project: "blog", locale: "*" } as unknown as Parameters<typeof deadGrant>[0];
-    expect(deadGrant(legacy, [])).toBe("No source: covers nothing");
+    expect(deadGrant(legacy, [])).toBe("No valid source: covers nothing");
+    expect(deadGrant({ project: "blog", source: "all", locale: "*" }, [])).toBe("No valid source: covers nothing");
+    // A one-source project still offers its source, since a grant for it is narrower than source "*".
+    expect(grantSources(published.projects, "www").map((s) => s.id)).toEqual(["default"]);
   });
 });

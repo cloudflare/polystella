@@ -44,7 +44,9 @@ export function summarizeSources(published: Workspace, changes: Change[], releas
     const config = now ?? before;
     if (!config) continue;
     const plan = plans.find((p) => p.project === id);
-    if (!plan && !diffs.some((d) => d.project === id) && now) {
+    const sourceIds = (p: typeof now) => (p?.sources ?? []).map((s) => s.id).join("\n");
+    // A source can come or go without changing any glossary line, but its row still matters.
+    if (!plan && !diffs.some((d) => d.project === id) && now && sourceIds(now) === sourceIds(before)) {
       unchanged.push(now.name);
       continue;
     }
