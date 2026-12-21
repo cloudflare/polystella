@@ -209,11 +209,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const sequence = await lastPublish(db);
     const [published, releases, retired] = await Promise.all([loadWorkspace(db), loadReleases(db), loadRetiredSources(db)]);
     const edited = applyChanges(published, changes);
-    const problemWith = ({ before, after }: Change): string | null => {
+    const publishedRefs = new Set(toEntities(published).map(entityRef));
+    const problemWith = ({ ref, before, after }: Change): string | null => {
       if (after) return after.kind === "project" ? reusedSource(after.value, retired) : missingScope(edited, after.value.scope);
-      // A deletion is checked against what's published, so an entry can still go along with its source.
-      if (before && before.kind !== "project" && published.projects[before.value.scope.project])
-        return missingScope(published, before.value.scope);
+      // Deleting a published entry is always fine, even one a deleted project left behind.
+      // One already deleted with its source gets this clearer message rather than a conflict.
+      if (before && before.kind !== "project" && !publishedRefs.has(ref)) return missingScope(published, before.value.scope);
       return null;
     };
     for (const change of changes) {

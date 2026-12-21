@@ -12,7 +12,7 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { bundleLocales, draftsIn, entriesIn, sourceIdError, trimSources } from "./sources";
+import { bundleLocales, draftsIn, entriesIn, showsSources, sourceIdError, trimSources } from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -156,6 +156,15 @@ describe("content source helpers", () => {
       change(null, { kind: "rule", value: rule("b", "b", BLOG, "x") }),
     ];
     expect(draftsIn(pending, "blog", "mobile")).toBe(1);
+  });
+
+  it("offers the Source picker with several sources, or while a lone source's layers hold entries", () => {
+    const alone = project("blog", ["de-DE"]);
+    expect(showsSources(workspace({}), blog)).toBe(true);
+    expect(showsSources(workspace({}), alone)).toBe(false);
+    const DEFAULT_DE = { project: "blog", source: "default", locale: "de-DE" };
+    expect(showsSources(workspace({ rules: [rule("r", "r", DEFAULT_DE, "x")] }), alone)).toBe(true);
+    expect(showsSources(workspace({ rules: [rule("r", "r", BLOG_DE, "x")] }), alone)).toBe(false);
   });
 
   it("gives the bundle the default source's locales", () => {

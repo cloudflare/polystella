@@ -664,6 +664,20 @@ describe("content sources", () => {
     expect([...ws.rules, ...ws.terms]).toEqual([]);
   });
 
+  it("still deletes entries a deleted project left in a source it no longer has", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
+    await publishAll();
+    await remove("project:blog");
+    await publishAll();
+    await draft(blog([DEFAULT]));
+    await publishAll();
+    expect((await stateOf()).workspace.rules).toHaveLength(1);
+    await remove("rule:m");
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).workspace.rules).toEqual([]);
+  });
+
   it("needs grants for the locale entries a source deletion removes", async () => {
     await draft(blog([DEFAULT, MOBILE]));
     await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
