@@ -894,6 +894,20 @@ describe("EmDash plugin routes", () => {
       expect("usage" in result ? result.usage?.estimatedCostUsd : undefined).toBeCloseTo(0.001 + 0.002);
     });
 
+    it("gives a catalog request three calls, its two retries included, before it fails", async () => {
+      let calls = 0;
+      const run = async () => {
+        calls += 1;
+        return tokens("no markers @@");
+      };
+      const routes = createPluginRoutes(options(), { ...dependencies(), getEnv: async () => ({ AI: { run } }) });
+
+      await expect(
+        route(routes, "catalog/generate").handler(context({ locale: "fr-FR", keys: ["greeting"] }, "POST", createKv(), createStorage())),
+      ).rejects.toMatchObject({ status: 502, code: "TRANSLATION_FAILED" });
+      expect(calls).toBe(3);
+    });
+
     it("returns content and sandbox usage, without a cost when the model has no price", async () => {
       const run = async (_model: string, input: { messages: Array<{ content: string }> }) =>
         tokens(input.messages.some(({ content }) => content.includes("@@sandbox:0@@")) ? "@@sandbox:0@@\nBonjour" : "@@field:0@@\nBonjour");

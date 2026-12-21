@@ -810,3 +810,85 @@ describe("translate-ui context files", () => {
     for (const [file, contents] of Object.entries(files)) expect(await read(cwd, file)).toBe(contents);
   });
 });
+
+describe("translate-ui retries and provider failures", () => {
+  const CATALOG = "src/content/i18n";
+  const CONFIG = `export default {
+  maxRetries: 1,
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`;
+  const reply = (response: string) =>
+    new Response(JSON.stringify({ success: true, result: { response, usage: { prompt_tokens: 10, completion_tokens: 5 } } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  async function translate(cwd: string, respond: (request: { system: string; user: string }, index: number) => Response) {
+    const requests: Array<{ system: string; user: string }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      const { messages } = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
+      const content = (role: string) => messages.find((message) => message.role === role)?.content ?? "";
+      const request = { system: content("system"), user: content("user") };
+      requests.push(request);
+      return respond(request, requests.length - 1);
+    }) as typeof fetch;
+    try {
+      const [log, warn, err] = [vi.fn(), vi.fn(), vi.fn()];
+      const code = await runTranslateUi({ syncOnly: false, help: false }, { cwd, log, warn, err });
+      const text = (fn: typeof log) => fn.mock.calls.map((call) => String(call[0])).join("\n");
+      return { code, requests, log: text(log), warn: text(warn), err: text(err) };
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  it("resends only the key that lost its placeholder, with its own hint, and writes the key that passed before exiting 2", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: CONFIG,
+      files: {
+        [`${CATALOG}/en.json`]: `{\n  "save": "Save",\n  "greeting": "Hello {{name}}"\n}\n`,
+        [`${CATALOG}/en.context.json`]: `{ "save": "Button that saves the draft.", "greeting": "Shown after sign-in." }\n`,
+        [`${CATALOG}/de.json`]: `{\n  "save": "",\n  "greeting": ""\n}\n`,
+      },
+    });
+    const replies = ["@@catalog:0@@\nSpeichern\n\n@@catalog:1@@\nHallo", "@@catalog:1@@\nHallo du"];
+    const result = await translate(cwd, (_request, index) => reply(replies[index] ?? "no reply scripted"));
+
+    expect(result.code).toBe(2);
+    // maxRetries 1: the first request and one corrective resend.
+    expect(result.requests).toHaveLength(2);
+    const [first, resend] = result.requests;
+    expect(first?.system).toContain("Button that saves the draft.");
+    expect(resend?.user).toContain("@@catalog:1@@\nHello {{name}}");
+    expect(resend?.user).not.toContain("@@catalog:0@@");
+    expect(resend?.system).toContain("Shown after sign-in.");
+    expect(resend?.system).not.toContain("Button that saves the draft.");
+    expect(resend?.system).toContain("Previous answer: Hallo");
+    expect(result.warn).toContain("greeting: missing {{name}}");
+    expect(result.log).toContain("translate-ui: usage — 2 model calls, 20 input / 10 output tokens");
+    expect(await readFile(path.resolve(cwd, `${CATALOG}/de.json`), "utf8")).toBe('{\n  "save": "Speichern",\n  "greeting": ""\n}\n');
+  });
+
+  it("leaves a locale's file untouched and exits 2 when its provider calls keep failing, and still writes the other locale", async () => {
+    const before = `{\n  "save": ""\n}\n`;
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de", "fr"],
+      polystellaConfig: CONFIG,
+      files: { [`${CATALOG}/en.json`]: `{\n  "save": "Save"\n}\n`, [`${CATALOG}/de.json`]: before, [`${CATALOG}/fr.json`]: before },
+    });
+    const result = await translate(cwd, ({ system }) =>
+      system.includes("German") ? new Response("upstream unavailable", { status: 503 }) : reply("@@catalog:0@@\nEnregistrer"),
+    );
+
+    expect(result.code).toBe(2);
+    expect(result.requests.filter(({ system }) => system.includes("German"))).toHaveLength(2);
+    expect(result.err).toMatch(/de failed: .*503/);
+    expect(await readFile(path.resolve(cwd, `${CATALOG}/de.json`), "utf8")).toBe(before);
+    expect(await readFile(path.resolve(cwd, `${CATALOG}/fr.json`), "utf8")).toBe('{\n  "save": "Enregistrer"\n}\n');
+  });
+});

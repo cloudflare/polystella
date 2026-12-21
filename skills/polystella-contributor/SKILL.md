@@ -532,6 +532,7 @@ if (typeof data !== "object" || data === null) throw new Error(`unexpected: ${x}
 - For tests that need a clean adapter registry: call `resetRegistry()` before re-registering.
 - For tests that exercise R2: follow the inline in-memory client in `packages/astro/tests/storage/cache.test.ts`.
 - For tests that exercise the translator: pass `translatorOverrides` to `runTranslationPass` with a fake `Translator`.
+- For a change to the translation engine (batching, retries, corrective resends, the fallback chain, outcomes or usage): the workflows in `packages/core/tests/fixtures/engine/workflow.ts` run on Node (`packages/core/tests/engine-workflow.test.ts`) and in workerd (`tests/workerd/engine-workflow.test.ts`) against the same traces in `workflow-expected.ts`. Change a trace on purpose when the behaviour changes.
 - For smoke tests: drive `polystella(options)` with stubbed Astro context against a real temp project. `packages/astro/tests/smoke.test.ts` is the template.
 - For the doc-claims test (`packages/astro/tests/docs.test.ts`): pins file paths, links, anchors, and command names referenced in `AGENTS.md` / `ARCHITECTURE.md`. If you move a file or rename a subcommand, update both the docs AND this test.
 
