@@ -22,7 +22,7 @@ export interface BundleStyleRule {
   when?: { terms: string[] } | { pattern: string };
 }
 
-/** What the model sees for one site and locale. */
+/** What the model sees for one project and locale. */
 export interface LocaleGlossary {
   doNotTranslate: DoNotTranslateEntry[];
   preferredTranslations: Record<string, PreferredTranslation>;
@@ -31,14 +31,14 @@ export interface LocaleGlossary {
 
 // Mirrors polystella-core's GlossaryBundle without depending on it; tests/releases.test.ts parses a bundle with core.
 export interface GlossaryBundle {
-  site: string;
+  project: string;
   release: number;
   locales: Record<string, { version: string } & LocaleGlossary>;
 }
 
 export interface Release {
-  site: string;
-  /** Counts up per site. */
+  project: string;
+  /** Counts up per project. */
   number: number;
   /** Locales whose glossary changed. Empty when only READMEs changed. */
   locales: string[];
@@ -48,29 +48,29 @@ export interface Release {
   at: string;
 }
 
-export const latestRelease = (releases: Release[], site: string): number =>
-  Math.max(0, ...releases.filter((r) => r.site === site).map((r) => r.number));
+export const latestRelease = (releases: Release[], project: string): number =>
+  Math.max(0, ...releases.filter((r) => r.project === project).map((r) => r.number));
 
-/** Each language counts its own changes per site, so its bundle version moves only when its glossary does. */
-export const localeVersion = (releases: Release[], site: string, locale: string, upToRelease = Infinity): number =>
-  releases.filter((r) => r.site === site && r.number <= upToRelease && r.locales.includes(locale)).length;
+/** Each language counts its own changes per project, so its bundle version moves only when its glossary does. */
+export const localeVersion = (releases: Release[], project: string, locale: string, upToRelease = Infinity): number =>
+  releases.filter((r) => r.project === project && r.number <= upToRelease && r.locales.includes(locale)).length;
 
-export function localeGlossary(ws: Workspace, site: string, locale: string): LocaleGlossary {
-  const view = { site, locale };
+export function localeGlossary(ws: Workspace, project: string, locale: string): LocaleGlossary {
+  const view = { project, locale };
   return {
-    doNotTranslate: effectiveDnt(ws.dnt, ws.terms, view, ws.sites)
+    doNotTranslate: effectiveDnt(ws.dnt, ws.terms, view, ws.projects)
       .filter((d) => !d.removedBy && !d.beatenBy)
       .map(({ entry }) => {
         const flags = flagsOf(entry);
         return flags ? { term: entry.term, ...flags } : entry.term;
       }),
     preferredTranslations: Object.fromEntries(
-      effectiveTerms(ws.terms, view, ws.sites).map(({ term }) => {
+      effectiveTerms(ws.terms, view, ws.projects).map(({ term }) => {
         const flags = flagsOf(term);
         return [term.source, flags ? { translation: term.translation, ...flags } : term.translation];
       }),
     ),
-    styleRules: effectiveRules(ws.rules, view, ws.sites).map(({ rule }) => ({
+    styleRules: effectiveRules(ws.rules, view, ws.projects).map(({ rule }) => ({
       category: rule.category,
       instruction: rule.instruction,
       ...(rule.send === "contains" ? { when: { terms: rule.terms } } : rule.send === "matches" ? { when: { pattern: rule.pattern } } : {}),
@@ -78,50 +78,50 @@ export function localeGlossary(ws: Workspace, site: string, locale: string): Loc
   };
 }
 
-/** The single-request bundle a site fetches, as of `release`. `ws` must be the state published in that release. */
-export function buildBundle(ws: Workspace, releases: Release[], site: string, release: number): GlossaryBundle {
-  const locales = ws.sites[site]?.locales ?? [];
+/** The single-request bundle a project fetches, as of `release`. `ws` must be the state published in that release. */
+export function buildBundle(ws: Workspace, releases: Release[], project: string, release: number): GlossaryBundle {
+  const locales = ws.projects[project]?.locales ?? [];
   return {
-    site,
+    project,
     release,
     locales: Object.fromEntries(
       locales.map((locale) => [
         locale,
-        { version: String(localeVersion(releases, site, locale, release)), ...localeGlossary(ws, site, locale) },
+        { version: String(localeVersion(releases, project, locale, release)), ...localeGlossary(ws, project, locale) },
       ]),
     ),
   };
 }
 
 export interface ReleasePlan {
-  site: string;
+  project: string;
   locales: string[];
 }
 
 /**
- * Which sites get a release when `changes` turn `before` into `after`. A locale counts only when
- * its glossary really changes, so an edit hidden by a site override moves nothing.
+ * Which projects get a release when `changes` turn `before` into `after`. A locale counts only when
+ * its glossary really changes, so an edit hidden by a project override moves nothing.
  */
 export function planReleases(before: Workspace, after: Workspace, changes: Change[]): ReleasePlan[] {
   const plans: ReleasePlan[] = [];
-  for (const site of Object.values(after.sites)) {
-    const previous = before.sites[site.id];
-    const locales = site.locales.filter(
+  for (const project of Object.values(after.projects)) {
+    const previous = before.projects[project.id];
+    const locales = project.locales.filter(
       (locale) =>
         !previous?.locales.includes(locale) ||
-        JSON.stringify(localeGlossary(before, site.id, locale)) !== JSON.stringify(localeGlossary(after, site.id, locale)),
+        JSON.stringify(localeGlossary(before, project.id, locale)) !== JSON.stringify(localeGlossary(after, project.id, locale)),
     );
     const readmeChanged = changes.some(
       (c) =>
         (c.before ?? c.after)?.kind === "readme" &&
-        (c.scope.site === SHARED || c.scope.site === site.id) &&
-        (c.scope.locale === ALL_LOCALES || site.locales.includes(c.scope.locale)),
+        (c.scope.project === SHARED || c.scope.project === project.id) &&
+        (c.scope.locale === ALL_LOCALES || project.locales.includes(c.scope.locale)),
     );
-    const localeRemoved = previous?.locales.some((l) => !site.locales.includes(l)) ?? false;
-    if (locales.length > 0 || readmeChanged || localeRemoved) plans.push({ site: site.id, locales });
+    const localeRemoved = previous?.locales.some((l) => !project.locales.includes(l)) ?? false;
+    if (locales.length > 0 || readmeChanged || localeRemoved) plans.push({ project: project.id, locales });
   }
   return plans;
 }
 
 export const nextReleases = (releases: Release[], plans: ReleasePlan[], meta: Pick<Release, "note" | "by" | "at">): Release[] =>
-  plans.map((p) => ({ site: p.site, number: latestRelease(releases, p.site) + 1, locales: p.locales, ...meta }));
+  plans.map((p) => ({ project: p.project, number: latestRelease(releases, p.project) + 1, locales: p.locales, ...meta }));

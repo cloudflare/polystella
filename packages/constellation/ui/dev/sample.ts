@@ -7,18 +7,18 @@ import {
   type Rule,
   SHARED,
   type Scope,
-  type Site,
+  type Project,
   type Term,
 } from "../../src/index.js";
 
-const G: Scope = { site: SHARED, locale: ALL_LOCALES };
-const DE: Scope = { site: SHARED, locale: "de-DE" };
-const FR: Scope = { site: SHARED, locale: "fr-FR" };
-const JA: Scope = { site: SHARED, locale: "ja-JP" };
-const ES: Scope = { site: SHARED, locale: "es-ES" };
-const BLOG: Scope = { site: "blog", locale: ALL_LOCALES };
-const BLOG_JA: Scope = { site: "blog", locale: "ja-JP" };
-const WWW: Scope = { site: "www", locale: ALL_LOCALES };
+const G: Scope = { project: SHARED, locale: ALL_LOCALES };
+const DE: Scope = { project: SHARED, locale: "de-DE" };
+const FR: Scope = { project: SHARED, locale: "fr-FR" };
+const JA: Scope = { project: SHARED, locale: "ja-JP" };
+const ES: Scope = { project: SHARED, locale: "es-ES" };
+const BLOG: Scope = { project: "blog", locale: ALL_LOCALES };
+const BLOG_JA: Scope = { project: "blog", locale: "ja-JP" };
+const WWW: Scope = { project: "www", locale: ALL_LOCALES };
 
 const rule = (id: string, ruleId: string, scope: Scope, category: string, instruction: string, extra: Partial<Rule> = {}): Rule => ({
   id,
@@ -626,14 +626,14 @@ const READMES: Readme[] = [
       "# Localization style guide: Global",
       "",
       "## What this is",
-      "The shared style guide for every site and language. Translators, reviewers, and site owners read it to understand why the rules look the way they do.",
+      "The shared style guide for every project and language. Translators, reviewers, and project owners read it to understand why the rules look the way they do.",
       "",
       "## How the layers work",
       "",
       "- The Rules tab holds what the model receives. This README is for people and is never sent to the model.",
       "- Global applies everywhere. Each locale layer adds or overrides rules for one language.",
-      "- A site layer (Blog, www) wins over the shared layers, and a locale layer wins over all locales.",
-      "- The Rules tab shows which rule wins for any site and locale, so you never have to work it out by hand.",
+      "- A project layer (Blog, www) wins over the shared layers, and a locale layer wins over all locales.",
+      "- The Rules tab shows which rule wins for any project and locale, so you never have to work it out by hand.",
       "",
       "## Lists",
       "",
@@ -677,7 +677,7 @@ const READMES: Readme[] = [
 const slug = (s: string): string => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 const dnt = (term: string, scope: Scope = G, action: DntEntry["action"] = "add", matchCase = false): DntEntry => ({
-  id: `dnt-${scope.site}-${scope.locale}-${action}-${slug(term)}`,
+  id: `dnt-${scope.project}-${scope.locale}-${action}-${slug(term)}`,
   scope,
   term,
   matchCase,
@@ -726,10 +726,10 @@ const term = (
   locale: string,
   source: string,
   translation: string,
-  { site = SHARED, matchCase = false, warning }: { site?: string; matchCase?: boolean; warning?: string } = {},
+  { project = SHARED, matchCase = false, warning }: { project?: string; matchCase?: boolean; warning?: string } = {},
 ): Term => ({
-  id: `term-${site}-${locale}-${slug(source)}`,
-  scope: { site, locale },
+  id: `term-${project}-${locale}-${slug(source)}`,
+  scope: { project, locale },
   source,
   translation,
   matchCase,
@@ -755,7 +755,7 @@ const TERMS: Term[] = [
   term("de-DE", "Firewall", "Firewall"),
   term("de-DE", "Load Balancing", "Load Balancing"),
   term("de-DE", "tunnel", "Tunnel", { matchCase: true }),
-  term("de-DE", "blog post", "Blogbeitrag", { site: "blog" }),
+  term("de-DE", "blog post", "Blogbeitrag", { project: "blog" }),
   term("ja-JP", "Account Compromise", "アカウントの不正使用"),
   term("ja-JP", "Analytics", "分析"),
   term("ja-JP", "Anycast network", "Anycast ネットワーク"),
@@ -781,19 +781,19 @@ const TERMS: Term[] = [
   term("es-ES", "Load Balancing", "Load Balancing"),
 ];
 
-const SITES: Site[] = [
+const PROJECTS: Project[] = [
   { id: "blog", name: "Blog", locales: ["de-DE", "fr-FR", "ja-JP"], useShared: { rules: true, dnt: true, terms: true } },
   { id: "www", name: "www", locales: ["de-DE", "es-ES", "fr-FR", "ja-JP"], useShared: { rules: true, dnt: true, terms: true } },
 ];
 
 export const PEOPLE: Person[] = [
-  { email: "inger@example.com", name: "Inger", grants: [{ site: "*", locale: "*" }] },
+  { email: "inger@example.com", name: "Inger", grants: [{ project: "*", locale: "*" }] },
   {
     email: "roberta@example.com",
     name: "Roberta",
     grants: [
-      { site: SHARED, locale: "de-DE" },
-      { site: "blog", locale: "*" },
+      { project: SHARED, locale: "de-DE" },
+      { project: "blog", locale: "*" },
     ],
   },
 ];
@@ -827,7 +827,7 @@ const EARLIER: Rule[] = [
 
 /** Everything seeding publishes as the first release. */
 export const PUBLISHED: Entity[] = [
-  ...SITES.map((value): Entity => ({ kind: "site", value })),
+  ...PROJECTS.map((value): Entity => ({ kind: "project", value })),
   ...RULES.filter((r) => r.id !== "de-plans").map((r): Entity => ({ kind: "rule", value: EARLIER.find((e) => e.id === r.id) ?? r })),
   ...DNT.map((value): Entity => ({ kind: "dnt", value })),
   ...TERMS.map((value): Entity => ({ kind: "term", value })),

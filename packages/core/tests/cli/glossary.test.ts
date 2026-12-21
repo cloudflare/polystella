@@ -457,6 +457,16 @@ describe("external glossaries", () => {
       expect(log.warn).not.toHaveBeenCalled();
     });
 
+    it("logs the project name of a bundle that has project and source", async () => {
+      const log = logger();
+      await loadGlossaries({
+        config: { locales: ["de-DE"], glossary: { bundle: { url } } },
+        fetch: async () => Response.json({ ...bundle, site: undefined, project: "bookshop", source: "web" }),
+        logger: log,
+      });
+      expect(log.info).toHaveBeenCalledWith(expect.stringContaining("glossary bundle bookshop@12 from"));
+    });
+
     it("hashes a bundle locale like the same YAML glossary", async () => {
       const fromBundle = await loadGlossaries({
         config: { locales: ["de-DE"], glossary: { bundle: { url } } },

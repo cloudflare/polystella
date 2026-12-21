@@ -339,7 +339,7 @@ describe("passkey sign-in", () => {
     await call(
       "POST",
       "/api/people",
-      { email: "roberta@example.com", name: "Roberta", grants: [{ site: "*", locale: "*" }] },
+      { email: "roberta@example.com", name: "Roberta", grants: [{ project: "*", locale: "*" }] },
       admin.cookie,
     );
     const revoked = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
@@ -469,7 +469,7 @@ describe("passkey sign-in: hostile input", () => {
     expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(401);
   });
 
-  it("only signs out on a JSON request, so another site's form can't do it", async () => {
+  it("only signs out on a JSON request, so another project's form can't do it", async () => {
     const admin = await setUp();
     const form = await app.fetch(
       new Request(`${ORIGIN}/api/auth/sign-out`, {
@@ -592,7 +592,7 @@ describe("operator recovery", () => {
 
   it("keeps the admin's name and grants unless a new name is sent, and cancels links another admin made for them", async () => {
     const { admin, lead } = await team();
-    const grants = [{ site: "*", locale: "*" }];
+    const grants = [{ project: "*", locale: "*" }];
     await call("POST", "/api/people", { email: SECOND_ADMIN, name: "Lead", grants }, admin.cookie);
     const person = async () => (await rows("people", "email = ?", [SECOND_ADMIN]))[0];
     const before = await person();

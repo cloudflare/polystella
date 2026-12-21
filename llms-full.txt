@@ -38,7 +38,7 @@ The workspace root is private. Dependencies point inward: `astro -> core`,
 - **Core** ([`packages/core/`](./packages/core/), [guide](./packages/core/AGENTS.md), [details](./PACKAGE_ARCHITECTURE.md#core)) — translation contracts, prompts, batching, catalogs, portable adapters, AI transports, and shared catalog CLI commands. Start at [`index.ts`](./packages/core/src/index.ts), [`translator.ts`](./packages/core/src/translator.ts), [`adapters/adapter.ts`](./packages/core/src/adapters/adapter.ts), and [`cli/run-command.ts`](./packages/core/src/cli/run-command.ts). Standard Web APIs only (workerd without `nodejs_compat`); Node imports allowed only under `src/cli/`.
 - **Astro** ([`packages/astro/`](./packages/astro/), [guide](./packages/astro/AGENTS.md), [details](./PACKAGE_ARCHITECTURE.md#astro)) — Astro integration, option schema, translation orchestration, R2/local cache, format policy wrappers, content collections, runtime bridge, route shims, catalog-only surface, and standalone CLI. Start at [`index.ts`](./packages/astro/src/index.ts), [`translation/run.ts`](./packages/astro/src/translation/run.ts), [`storage/cache.ts`](./packages/astro/src/storage/cache.ts), and [`cli.ts`](./packages/astro/src/cli.ts). Node/Astro host; no compatibility shims for APIs owned by Core.
 - **EmDash** ([`packages/emdash/`](./packages/emdash/), [guide](./packages/emdash/AGENTS.md), [details](./PACKAGE_ARCHITECTURE.md#emdash)) — native EmDash plugin, admin UI, server-owned collection/model policy, content translation, catalog overrides, MCP/REST agent API, and catalog-only CLI host. Start at [`index.ts`](./packages/emdash/src/index.ts), [`server/routes/routes.ts`](./packages/emdash/src/server/routes/routes.ts), [`operations.ts`](./packages/emdash/src/operations.ts), and [`cli.ts`](./packages/emdash/src/cli.ts). Host owns provider, locales, model allowlist, and collection policy.
-- **Constellation (private)** ([`packages/constellation/`](./packages/constellation/), [guide](./packages/constellation/AGENTS.md), [README](./packages/constellation/README.md)) — standalone central glossary manager: layered model, drafts, approvals, releases, site bundles, portable HTTP API/passkeys, deployment adapters, and prebuilt web UI. Start at [`index.ts`](./packages/constellation/src/index.ts), [`releases.ts`](./packages/constellation/src/releases.ts), [`server/handler.ts`](./packages/constellation/src/server/handler.ts), and [`node/cli.ts`](./packages/constellation/src/node/cli.ts). Root, `/server`, and `/cloudflare` run in workerd without `nodejs_compat`; Node imports allowed only under `src/node/`. Keep private.
+- **Constellation (private)** ([`packages/constellation/`](./packages/constellation/), [guide](./packages/constellation/AGENTS.md), [README](./packages/constellation/README.md)) — standalone central glossary manager: layered model, drafts, approvals, releases, project bundles, portable HTTP API/passkeys, deployment adapters, and prebuilt web UI. Start at [`index.ts`](./packages/constellation/src/index.ts), [`releases.ts`](./packages/constellation/src/releases.ts), [`server/handler.ts`](./packages/constellation/src/server/handler.ts), and [`node/cli.ts`](./packages/constellation/src/node/cli.ts). Root, `/server`, and `/cloudflare` run in workerd without `nodejs_compat`; Node imports allowed only under `src/node/`. Keep private.
 
 ## Authoritative docs
 
@@ -118,7 +118,7 @@ favor of `@cloudflare/polystella-astro`.
 | [`packages/core/`](./packages/core/)                   | `@cloudflare/polystella-core`                    | Translation contracts, catalogs, prompts, batching, retries, response parsing, portable format adapters, AI provider transports, and shared Node.js catalog commands. |
 | [`packages/emdash/`](./packages/emdash/)               | `@cloudflare/polystella-emdash`                  | Native EmDash translation, administrator policy, admin UI, overrides, and Astro runtime.                                                                              |
 | [`packages/astro/`](./packages/astro/)                 | `@cloudflare/polystella-astro`                   | Canonical Astro integration, host policy, storage, routing, runtime APIs, and CLI.                                                                                    |
-| [`packages/constellation/`](./packages/constellation/) | `@cloudflare/polystella-constellation` (private) | Central glossary manager: layered rules, drafts, approvals, releases, and one glossary bundle per site, with a prebuilt web UI.                                       |
+| [`packages/constellation/`](./packages/constellation/) | `@cloudflare/polystella-constellation` (private) | Central glossary manager: layered rules, drafts, approvals, releases, and one glossary bundle per project, with a prebuilt web UI.                                    |
 
 ## Core Subpaths
 
@@ -296,7 +296,7 @@ types-only and comes from [`packages/astro/client.d.ts`](./packages/astro/client
 ### Constellation
 
 [`@cloudflare/polystella-constellation`](./packages/constellation/) is a
-standalone app that produces the glossaries PolyStella sites consume. It does
+standalone app that produces the glossaries PolyStella projects consume. It does
 not depend on the other packages. Its root holds the model and pure logic
 ([`model.ts`](./packages/constellation/src/model.ts),
 [`merge.ts`](./packages/constellation/src/merge.ts),
@@ -590,7 +590,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 ## Local rules
 
 - Root, `/server` and `/cloudflare` use Web APIs only; Node imports belong under `src/node/` ([boundary test](../../tests/boundaries/reusable-packages.test.ts), [workerd test](../../tests/workerd/portability.test.ts)).
-- A publish cuts one numbered release per affected site, and a release's snapshot key is never reused: `publish` writes a fresh key.
+- A publish cuts one numbered release per affected project, and a release's snapshot key is never reused: `publish` writes a fresh key.
 - The bundle maps the editor's `matchCase` and `plurals` (`pluralsOn`) to PolyStella's `ignoreCase` and `inflections`, using the object form only when a flag differs from PolyStella's defaults; keep drafts, merge and bundle in agreement.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
@@ -635,7 +635,7 @@ Read down a column to follow one example from project to European Portuguese (`p
 
 ## Content and identity
 
-- **Project** — the boundary for related content, translation settings and access. One installation can serve several projects.
+- **Project** — the boundary for related content, translation settings and access. One installation can serve several projects. Constellation no longer says _site_ for this: use _project_, and _website_ only for something a project publishes.
 - **Content source** — a named collection within a project, such as the help center or the mobile app’s interface. It can have its own rules. A source is not necessarily a repository, file format or integration.
 - **Content item** (short form: **item**) — something a project identifies and tracks across changes. Use a specific name like _article_, _product entry_ or _message_ when the type is known.
 - **Revision** — one version of an item. Editing a returns policy creates a new revision, not a new article.
@@ -710,7 +710,7 @@ For example, the bookshop can keep the original article in its repository and se
 
 ## Contributor references
 
-The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. The proposed project and content-source model extends the current site-based glossary model in [Constellation](./packages/constellation/README.md).
+The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. Constellation's glossary model is organised by project today; content sources are proposed and extend it. See the [Constellation README](./packages/constellation/README.md).
 
 <!-- END UBIQUITOUS_LANGUAGE.md -->
 

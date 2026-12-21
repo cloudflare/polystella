@@ -1,5 +1,5 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, SiteDelivery, Workspace } from "../model.js";
+import type { ActivityEvent, Person, ProjectDelivery, Workspace } from "../model.js";
 import type { Release } from "../releases.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
 
@@ -53,13 +53,13 @@ export const publishEntity = (c: Change): SqlStatement =>
         params: [c.ref, JSON.stringify(c.after)],
       };
 
-export async function loadReleases(db: SqlDatabase, site?: string): Promise<StoredRelease[]> {
+export async function loadReleases(db: SqlDatabase, project?: string): Promise<StoredRelease[]> {
   const rows =
-    site === undefined
-      ? await db.all("SELECT * FROM releases ORDER BY site, number")
-      : await db.all("SELECT * FROM releases WHERE site = ? ORDER BY number", [site]);
+    project === undefined
+      ? await db.all("SELECT * FROM releases ORDER BY project, number")
+      : await db.all("SELECT * FROM releases WHERE project = ? ORDER BY number", [project]);
   return rows.map((r) => ({
-    site: text(r.site),
+    project: text(r.project),
     number: Number(r.number),
     locales: json<string[]>(r.locales),
     note: text(r.note),
@@ -70,8 +70,8 @@ export async function loadReleases(db: SqlDatabase, site?: string): Promise<Stor
 }
 
 export const insertRelease = (r: StoredRelease): SqlStatement => ({
-  sql: "INSERT INTO releases (site, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  params: [r.site, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
+  sql: "INSERT INTO releases (project, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  params: [r.project, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
 });
 
 const toPerson = (r: SqlRow): Person => ({ email: text(r.email), name: text(r.name), grants: json(r.grants) });
@@ -88,14 +88,15 @@ export const savePerson = (p: Person): SqlStatement => ({
   params: [p.email, p.name, JSON.stringify(p.grants)],
 });
 
-export interface DeliveryRow extends SiteDelivery {
+export interface DeliveryRow extends ProjectDelivery {
   tokenHash: string | null;
 }
 
-export async function loadDelivery(db: SqlDatabase, site?: string): Promise<DeliveryRow[]> {
-  const rows = site === undefined ? await db.all("SELECT * FROM delivery") : await db.all("SELECT * FROM delivery WHERE site = ?", [site]);
+export async function loadDelivery(db: SqlDatabase, project?: string): Promise<DeliveryRow[]> {
+  const rows =
+    project === undefined ? await db.all("SELECT * FROM delivery") : await db.all("SELECT * FROM delivery WHERE project = ?", [project]);
   return rows.map((r) => ({
-    site: text(r.site),
+    project: text(r.project),
     pin: numberOrNull(r.pin),
     hasToken: r.token_hash !== null,
     tokenHash: textOrNull(r.token_hash),

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "description": "Central glossary manager for PolyStella sites: layered rules, terminology and Do not translate lists, published as one bundle per site.",
+  "description": "Central glossary manager for PolyStella projects: layered rules, terminology and Do not translate lists, published as one bundle per project.",
   "license": "MIT",
   "homepage": "https://github.com/cloudflare/polystella",
   "repository": {

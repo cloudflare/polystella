@@ -34,9 +34,17 @@ describe("core in workerd", () => {
   });
 
   it("parses a glossary bundle without nodejs_compat", () => {
-    const bundle = parseGlossaryBundle({ site: "blog", release: 12, locales: { "de-DE": { doNotTranslate: ["Workers"] } } }, "test");
+    const bundle = parseGlossaryBundle(
+      { project: "blog", source: "web", release: 12, locales: { "de-DE": { doNotTranslate: ["Workers"] } } },
+      "test",
+    );
 
-    expect(bundle).toEqual({ site: "blog", release: 12, locales: { "de-DE": { ...EMPTY_GLOSSARY, doNotTranslate: ["Workers"] } } });
+    expect(bundle).toEqual({
+      project: "blog",
+      source: "web",
+      release: 12,
+      locales: { "de-DE": { ...EMPTY_GLOSSARY, doNotTranslate: ["Workers"] } },
+    });
   });
 
   it("formats ICU plurals and numbers without nodejs_compat", () => {
@@ -405,26 +413,26 @@ describe("constellation in workerd", () => {
     const items = [
       {
         after: {
-          kind: "site",
+          kind: "project",
           value: { id: "blog", name: "Blog", locales: ["de-DE"], useShared: { rules: true, dnt: true, terms: true } },
         },
       },
       {
         after: {
           kind: "dnt",
-          value: { id: "d1", scope: { site: "shared", locale: "global" }, term: "Workers", matchCase: false, action: "add" },
+          value: { id: "d1", scope: { project: "shared", locale: "global" }, term: "Workers", matchCase: false, action: "add" },
         },
       },
     ];
     const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
     expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
-    const { token } = (await (await post(app, "/api/sites/blog/token", {})).json()) as { token: string };
+    const { token } = (await (await post(app, "/api/projects/blog/token", {})).json()) as { token: string };
 
     const bundle = await app.fetch(
       new Request("https://example.test/glossaries/blog.json", { headers: { authorization: `Bearer ${token}` } }),
     );
     expect(await bundle.json()).toEqual({
-      site: "blog",
+      project: "blog",
       release: 1,
       locales: {
         "de-DE": { version: "1", doNotTranslate: [{ term: "Workers", ignoreCase: true }], preferredTranslations: {}, styleRules: [] },

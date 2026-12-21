@@ -1,27 +1,29 @@
 # @cloudflare/polystella-constellation
 
-Constellation is a central place where teams manage the glossaries of many PolyStella sites: style rules, Do not translate lists, terminology, and notes for people. They edit shared drafts, publishes them as numbered releases, and each site's build fetches **one bundle with every locale** in a single request.
+Constellation is a central place where teams manage the glossaries of many PolyStella projects: style rules, Do not translate lists, terminology, and notes for people. They edit shared drafts, publishes them as numbered releases, and each project's build fetches **one bundle with every locale** in a single request.
 
 > **Status:** private and in development. Not published to npm yet.
 
+> **Test installations start fresh.** Constellation's "site" is now a "project", in the API, stored data and bundles. The one migration only renames two columns and does not convert stored entries, so an installation made before the rename must be recreated.
+
 ## How it works
 
-Every entry lives in a **layer**. A view of a site and locale merges four layers, highest priority first:
+Every entry lives in a **layer**. A view of a project and locale merges four layers, highest priority first:
 
-| Layer              | Example        | Applies to                 |
-| :----------------- | :------------- | :------------------------- |
-| Site · locale      | Blog · de-DE   | One site, one language     |
-| Site · all locales | Blog           | One site, every language   |
-| Shared · locale    | Shared · de-DE | Every site, one language   |
-| Global             | Global         | Every site, every language |
+| Layer                 | Example        | Applies to                    |
+| :-------------------- | :------------- | :---------------------------- |
+| Project · locale      | Blog · de-DE   | One project, one language     |
+| Project · all locales | Blog           | One project, every language   |
+| Shared · locale       | Shared · de-DE | Every project, one language   |
+| Global                | Global         | Every project, every language |
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
 - **Do not translate** lists add up from Global upwards. A higher layer can remove an inherited term. Adding the same term again with other settings keeps both entries, so to turn off Match case or Plurals, remove the term and add it back.
 - **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate.
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
-- A site can switch off any shared list and start from nothing.
+- A project can switch off any shared list and start from nothing.
 
-Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest. Each publish cuts a release for every site whose glossary actually changed. Release numbers count per site; each language also has its own version per site that only moves when that language changes, so unrelated edits don't re-translate a site.
+Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest. Each publish cuts a release for every project whose glossary actually changed. Release numbers count per project; each language also has its own version per project that only moves when that language changes, so unrelated edits don't re-translate a project.
 
 ## Packages and subpaths
 
@@ -164,16 +166,16 @@ Passkeys need HTTPS, except on `localhost`. Set `origin` to the exact address pe
 
 ## Bundles
 
-Each site has an access token, rotated from the app and stored only as a hash. Builds fetch:
+Each project has an access token, rotated from the app and stored only as a hash. Builds fetch:
 
-- `GET /glossaries/{site}.json`: the release the site is pinned to, or the latest.
-- `GET /glossaries/{site}@{release}.json`: an exact release.
+- `GET /glossaries/{project}.json`: the release the project is pinned to, or the latest.
+- `GET /glossaries/{project}@{release}.json`: an exact release.
 
 Send the token as `Authorization: Bearer <token>`. The response:
 
 ```json
 {
-  "site": "blog",
+  "project": "blog",
   "release": 12,
   "locales": {
     "de-DE": {
@@ -193,7 +195,7 @@ Entries carry PolyStella's flags only where they differ from its defaults (exact
 
 ## Formats
 
-Formats export one site and locale, or import entries into the draft. The built-in is `polystellaYaml` (export only). Add your own, for example to import from another tool, with the `formats` option:
+Formats export one project and locale, or import entries into the draft. The built-in is `polystellaYaml` (export only). Add your own, for example to import from another tool, with the `formats` option:
 
 ```ts
 import { type GlossaryFormat, builtInFormats } from "@cloudflare/polystella-constellation";
@@ -201,7 +203,7 @@ import { type GlossaryFormat, builtInFormats } from "@cloudflare/polystella-cons
 const myFormat: GlossaryFormat = {
   id: "my-format",
   label: "My format",
-  export: ({ workspace, releases, site, locale }) => ({ name: `${site}-${locale}.txt`, contentType: "text/plain", content: "…" }),
+  export: ({ workspace, releases, project, locale }) => ({ name: `${project}-${locale}.txt`, contentType: "text/plain", content: "…" }),
   import: ({ content, target, workspace }) => [/* entities */],
 };
 
@@ -212,20 +214,20 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the bundle paths in [Bundles](#bundles), which take a site token instead of a sign-in.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the bundle paths in [Bundles](#bundles), which take a project token instead of a sign-in.
 
 The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with two exceptions: token rotation answers `{ "token": "…" }`, the only time the token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
-| Endpoint                                                | Does                                                                                                          |
-| :------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------ |
-| `GET /api/state`                                        | Everything the app shows: published entries, drafts, releases, people, delivery, requests, activity, formats. |
-| `POST /api/drafts`                                      | Save or delete entries in the shared draft.                                                                   |
-| `POST /api/drafts/discard`                              | Drop drafts.                                                                                                  |
-| `POST /api/publish`                                     | Publish drafts in layers you have grants for.                                                                 |
-| `POST /api/requests`, `/api/requests/{id}/{action}`     | Ask for approval; approve, ask for changes, or withdraw.                                                      |
-| `POST /api/sites/{site}/token`, `/api/sites/{site}/pin` | Rotate a site's token; pin it to a release or follow latest.                                                  |
-| `POST /api/people`                                      | Set a person's name and publish grants (admins).                                                              |
-| `GET /api/export`, `POST /api/import`                   | Run a format.                                                                                                 |
+| Endpoint                                                            | Does                                                                                                          |
+| :------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------ |
+| `GET /api/state`                                                    | Everything the app shows: published entries, drafts, releases, people, delivery, requests, activity, formats. |
+| `POST /api/drafts`                                                  | Save or delete entries in the shared draft.                                                                   |
+| `POST /api/drafts/discard`                                          | Drop drafts.                                                                                                  |
+| `POST /api/publish`                                                 | Publish drafts in layers you have grants for.                                                                 |
+| `POST /api/requests`, `/api/requests/{id}/{action}`                 | Ask for approval; approve, ask for changes, or withdraw.                                                      |
+| `POST /api/projects/{project}/token`, `/api/projects/{project}/pin` | Rotate a project's token; pin it to a release or follow latest.                                               |
+| `POST /api/people`                                                  | Set a person's name and publish grants (admins).                                                              |
+| `GET /api/export`, `POST /api/import`                               | Run a format.                                                                                                 |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 

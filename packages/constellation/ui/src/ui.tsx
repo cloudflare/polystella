@@ -32,7 +32,7 @@ export function SectionHeader({ title, sub, actions }: { title: ReactNode; sub?:
 
 export function ScopeBadge({ scope, label }: { scope: Scope; label?: string }) {
   const store = useStore();
-  const variant = scope.site !== SHARED ? "teal" : scope.locale === ALL_LOCALES ? "blue" : "neutral";
+  const variant = scope.project !== SHARED ? "teal" : scope.locale === ALL_LOCALES ? "blue" : "neutral";
   return <Badge variant={variant}>{label ?? store.label(scope)}</Badge>;
 }
 
@@ -82,8 +82,8 @@ export function Avatar({ email, name }: { email: string; name: string }) {
   );
 }
 
-/** Downloads the published glossary of one site (or the shared layers) and locale in each export format. */
-export function ExportMenu({ site, locale }: { site: string; locale: string }) {
+/** Downloads the published glossary of one project (or the shared layers) and locale in each export format. */
+export function ExportMenu({ project, locale }: { project: string; locale: string }) {
   const { server, download } = useStore();
   const formats = server.formats.filter((f) => f.export);
   if (formats.length === 0) return null;
@@ -102,7 +102,7 @@ export function ExportMenu({ site, locale }: { site: string; locale: string }) {
           {formats.map((f) => (
             <DropdownMenu.Item
               key={f.id}
-              onClick={() => void download(`/api/export?${new URLSearchParams({ format: f.id, site, locale })}`)}
+              onClick={() => void download(`/api/export?${new URLSearchParams({ format: f.id, project, locale })}`)}
             >
               {f.label}
             </DropdownMenu.Item>

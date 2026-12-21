@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { ALL_LOCALES, type Entity, type GlossaryFormat, builtInFormats, sameScope } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, site, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -68,10 +68,10 @@ const publishAll = async (note = "") => {
 const fetchBundle = (path: string, token?: string) => call("GET", path, undefined, token ? { authorization: `Bearer ${token}` } : {});
 
 async function seedBlog() {
-  await draft({ kind: "site", value: site("blog", ["de-DE"]) });
+  await draft({ kind: "project", value: project("blog", ["de-DE"]) });
   await draft({ kind: "rule", value: rule("g-voice", "voice", GLOBAL, "Be friendly.") });
   await publishAll("Initial import");
-  const { body } = await call("POST", "/api/sites/blog/token", {});
+  const { body } = await call("POST", "/api/projects/blog/token", {});
   return String(body.token);
 }
 
@@ -89,7 +89,7 @@ describe("server", () => {
     const token = await seedBlog();
     const { body: state } = await call("GET", "/api/state");
     expect(state.drafts).toEqual([]);
-    expect(state.releases).toMatchObject([{ site: "blog", number: 1, locales: ["de-DE"], note: "Initial import", by: ADMIN.email }]);
+    expect(state.releases).toMatchObject([{ project: "blog", number: 1, locales: ["de-DE"], note: "Initial import", by: ADMIN.email }]);
     expect(state.me).toMatchObject({ email: ADMIN.email, admin: true });
     expect((state.releases as object[])[0]).not.toHaveProperty("snapshot");
 
@@ -97,7 +97,7 @@ describe("server", () => {
     expect((await fetchBundle("/glossaries/blog.json", "wrong")).status).toBe(401);
     const bundle = await fetchBundle("/glossaries/blog.json", token);
     expect(bundle.body).toEqual({
-      site: "blog",
+      project: "blog",
       release: 1,
       locales: {
         "de-DE": {
@@ -109,7 +109,7 @@ describe("server", () => {
       },
     });
     const { body: after } = await call("GET", "/api/state");
-    expect(after.delivery).toEqual([{ site: "blog", pin: null, hasToken: true, fetchedAt: expect.any(String), fetchedRelease: 1 }]);
+    expect(after.delivery).toEqual([{ project: "blog", pin: null, hasToken: true, fetchedAt: expect.any(String), fetchedRelease: 1 }]);
   });
 
   it("keeps the published before across edits and drops an undone draft", async () => {
@@ -155,7 +155,7 @@ describe("server", () => {
     const dntPlurals = await draft({ kind: "dnt", value: { ...dnt("d", GLOBAL, "x"), plurals: null as unknown as boolean } });
     expect(dntPlurals.status).toBe(400);
     expect(dntPlurals.body.error).toMatch(/dnt.plurals/);
-    expect((await draft({ kind: "site", value: site("shared", ["de-DE"]) })).status).toBe(400);
+    expect((await draft({ kind: "project", value: project("shared", ["de-DE"]) })).status).toBe(400);
     await seedBlog();
     expect((await draft({ kind: "rule", value: rule("g-voice", "voice", BLOG, "Moved") })).status).toBe(400);
   });
@@ -209,12 +209,12 @@ describe("server", () => {
     expect((await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [] })).status).toBe(403);
 
     user = ADMIN;
-    await call("POST", "/api/people", { email: "Roberta@Example.com", name: "Roberta", grants: [{ site: "shared", locale: "de-DE" }] });
+    await call("POST", "/api/people", { email: "Roberta@Example.com", name: "Roberta", grants: [{ project: "shared", locale: "de-DE" }] });
     user = EDITOR;
     const published = await publishAll();
     expect(published.status).toBe(200);
-    expect(published.body.releases).toMatchObject([{ number: 1 }, { site: "blog", number: 2, locales: ["de-DE"] }]);
-    expect((await call("POST", "/api/sites/blog/token", {})).status).toBe(403);
+    expect(published.body.releases).toMatchObject([{ number: 1 }, { project: "blog", number: 2, locales: ["de-DE"] }]);
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
   });
 
   it("routes changes through approval requests and logs each step", async () => {
@@ -272,7 +272,7 @@ describe("server", () => {
     expect((await call("POST", "/api/import", { format: "nope", scope: SHARED_DE, content })).status).toBe(400);
     await publishAll();
 
-    const response = await app.fetch(new Request("https://constellation.test/api/export?format=polystella-yaml&site=blog&locale=de-DE"));
+    const response = await app.fetch(new Request("https://constellation.test/api/export?format=polystella-yaml&project=blog&locale=de-DE"));
     expect(response.headers.get("content-disposition")).toBe('attachment; filename="blog-de-DE.yaml"');
     expect(await response.text()).toContain('"data center":\n    "translation": "Rechenzentrum"');
     const { body } = await call("GET", "/api/state");
@@ -286,22 +286,22 @@ describe("server", () => {
     const token = await seedBlog();
     await draft({ kind: "readme", value: { scope: GLOBAL, body: "Hello" } });
     await publishAll("README");
-    expect((await call("POST", "/api/sites/blog/pin", { release: 1 })).status).toBe(200);
-    expect((await call("POST", "/api/sites/blog/pin", { release: 9 })).status).toBe(400);
+    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(200);
+    expect((await call("POST", "/api/projects/blog/pin", { release: 9 })).status).toBe(400);
 
     expect((await fetchBundle("/glossaries/blog.json", token)).body.release).toBe(1);
     const exact = await fetchBundle("/glossaries/blog@2.json", token);
     expect(exact.body).toMatchObject({ release: 2, locales: { "de-DE": { version: "1" } } });
     expect((await fetchBundle("/glossaries/blog@7.json", token)).status).toBe(404);
 
-    await call("POST", "/api/sites/blog/pin", { release: null });
+    await call("POST", "/api/projects/blog/pin", { release: null });
     expect((await fetchBundle("/glossaries/blog.json", token)).body.release).toBe(2);
   });
 
-  it("only moves pins of sites you can manage, and moves them on publish", async () => {
+  it("only moves pins of projects you can manage, and moves them on publish", async () => {
     await seedBlog();
-    await call("POST", "/api/sites/blog/pin", { release: 1 });
-    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ site: "shared", locale: "de-DE" }] });
+    await call("POST", "/api/projects/blog/pin", { release: 1 });
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "shared", locale: "de-DE" }] });
     user = EDITOR;
     await draft({ kind: "term", value: term("t1", SHARED_DE, "data center", "Rechenzentrum") });
     const { body } = await call("GET", "/api/state");
@@ -309,19 +309,19 @@ describe("server", () => {
     expect((await call("POST", "/api/publish", { refs, movePins: ["blog"] })).status).toBe(403);
     user = ADMIN;
     const published = await call("POST", "/api/publish", { refs, movePins: ["blog"] });
-    expect(published.body.delivery).toMatchObject([{ site: "blog", pin: 2 }]);
+    expect(published.body.delivery).toMatchObject([{ project: "blog", pin: 2 }]);
   });
 
-  it("revokes a deleted site's token and releases a removed locale", async () => {
+  it("revokes a deleted project's token and releases a removed locale", async () => {
     const token = await seedBlog();
-    await draft({ kind: "site", value: site("blog", ["de-DE", "ja-JP"]) });
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"]) });
     await publishAll();
-    await draft({ kind: "site", value: site("blog", ["de-DE"]) });
+    await draft({ kind: "project", value: project("blog", ["de-DE"]) });
     const removed = await publishAll();
     expect(removed.body.releases).toMatchObject([{ number: 1 }, { number: 2, locales: ["ja-JP"] }, { number: 3, locales: [] }]);
     expect(Object.keys((await fetchBundle("/glossaries/blog.json", token)).body.locales as object)).toEqual(["de-DE"]);
 
-    await remove("site:blog");
+    await remove("project:blog");
     await publishAll();
     expect((await fetchBundle("/glossaries/blog.json", token)).status).toBe(401);
     expect((await call("GET", "/api/state")).body.delivery).toEqual([]);
@@ -339,7 +339,7 @@ describe("server", () => {
     // Another publish commits release 2 after this one read the releases but before it writes.
     const snapshots = memorySnapshots();
     const competing = {
-      sql: "INSERT INTO releases (site, number, locales, note, by, at, snapshot) VALUES ('blog', 2, '[]', '', '', '', 'x')",
+      sql: "INSERT INTO releases (project, number, locales, note, by, at, snapshot) VALUES ('blog', 2, '[]', '', '', '', 'x')",
     };
     app = createConstellation({
       db,
@@ -387,9 +387,9 @@ describe("server", () => {
       BLOG,
       SHARED_DE,
       BLOG_DE,
-      { site: "shared", locale: "ja-JP" },
-      { site: "blog", locale: "ja-JP" },
-      { site: "www", locale: "global" },
+      { project: "shared", locale: "ja-JP" },
+      { project: "blog", locale: "ja-JP" },
+      { project: "www", locale: "global" },
     ];
     await call("POST", "/api/drafts", { items: scopes.map((scope) => ({ after: { kind: "readme", value: { scope, body: huge } } })) });
     user = EDITOR;
@@ -411,17 +411,17 @@ describe("server", () => {
   });
 
   it("normalizes locale casing and accepts any Bearer casing", async () => {
-    await draft({ kind: "site", value: site("blog", ["de-de"]) });
+    await draft({ kind: "project", value: project("blog", ["de-de"]) });
     await publishAll();
-    const { body } = await call("POST", "/api/sites/blog/token", {});
+    const { body } = await call("POST", "/api/projects/blog/token", {});
     const bundle = await call("GET", "/glossaries/blog.json", undefined, { authorization: `bearer ${String(body.token)}` });
     expect(Object.keys(bundle.body.locales as object)).toEqual(["de-DE"]);
-    expect((await call("POST", "/api/sites/blog/pin", { release: true })).status).toBe(400);
+    expect((await call("POST", "/api/projects/blog/pin", { release: true })).status).toBe(400);
   });
 });
 
 describe("server edge cases", () => {
-  const grant = (email: string, grants: { site: string; locale: string }[], name = "Roberta") =>
+  const grant = (email: string, grants: { project: string; locale: string }[], name = "Roberta") =>
     call("POST", "/api/people", { email, name, grants });
   const stateOf = async () => (await call("GET", "/api/state")).body;
 
@@ -436,7 +436,7 @@ describe("server edge cases", () => {
 
   it("rejects a publish that mixes permitted and denied changes and writes nothing", async () => {
     await seedBlog();
-    await grant(EDITOR.email, [{ site: "shared", locale: "de-DE" }]);
+    await grant(EDITOR.email, [{ project: "shared", locale: "de-DE" }]);
     user = EDITOR;
     await draft({ kind: "term", value: term("t1", SHARED_DE, "data center", "Rechenzentrum") });
     await draft({ kind: "rule", value: rule("g-dates", "dates", GLOBAL, "ISO dates.") });
@@ -465,18 +465,18 @@ describe("server edge cases", () => {
     expect((await call("POST", "/api/publish", {})).status).toBe(400);
   });
 
-  it("serves a release number only for its own site", async () => {
+  it("serves a release number only for its own project", async () => {
     const blogToken = await seedBlog();
     await draft({ kind: "rule", value: rule("b-tone", "tone", BLOG, "Short.") });
     await publishAll();
-    await draft({ kind: "site", value: site("www", ["de-DE"]) });
+    await draft({ kind: "project", value: project("www", ["de-DE"]) });
     await publishAll();
-    const { body } = await call("POST", "/api/sites/www/token", {});
+    const { body } = await call("POST", "/api/projects/www/token", {});
     const wwwToken = String(body.token);
-    const releases = (await stateOf()).releases as { site: string; number: number }[];
-    expect(releases.map((r) => `${r.site}@${r.number}`)).toEqual(["blog@1", "blog@2", "www@1"]);
+    const releases = (await stateOf()).releases as { project: string; number: number }[];
+    expect(releases.map((r) => `${r.project}@${r.number}`)).toEqual(["blog@1", "blog@2", "www@1"]);
 
-    expect((await fetchBundle("/glossaries/www@1.json", wwwToken)).body.site).toBe("www");
+    expect((await fetchBundle("/glossaries/www@1.json", wwwToken)).body.project).toBe("www");
     expect((await fetchBundle("/glossaries/www@2.json", wwwToken)).status).toBe(404);
     expect((await fetchBundle("/glossaries/blog@2.json", blogToken)).body.release).toBe(2);
     expect((await fetchBundle("/glossaries/blog@0.json", blogToken)).status).toBe(404);
@@ -485,33 +485,33 @@ describe("server edge cases", () => {
     expect((await fetchBundle("/glossaries/ghost.json", blogToken)).status).toBe(401);
   });
 
-  it("answers 404 for a token holder whose site has no release yet", async () => {
-    await draft({ kind: "site", value: site("blog", []) });
+  it("answers 404 for a token holder whose project has no release yet", async () => {
+    await draft({ kind: "project", value: project("blog", []) });
     expect((await publishAll()).body.releases).toEqual([]);
     expect((await fetchBundle("/glossaries/blog.json", "anything")).status).toBe(401);
-    const { body } = await call("POST", "/api/sites/blog/token", {});
+    const { body } = await call("POST", "/api/projects/blog/token", {});
     const response = await fetchBundle("/glossaries/blog.json", String(body.token));
     expect(response.status).toBe(404);
     expect(response.body.error).toMatch(/no release/);
   });
 
-  it("rejects exports of unknown sites, unused locales and bad parameters", async () => {
+  it("rejects exports of unknown projects, unused locales and bad parameters", async () => {
     await seedBlog();
     const exportOf = (query: string) => app.fetch(new Request(`https://constellation.test/api/export?${query}`));
-    const ok = await exportOf("format=polystella-yaml&site=blog&locale=de-de");
+    const ok = await exportOf("format=polystella-yaml&project=blog&locale=de-de");
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-disposition")).toContain("blog-de-DE.yaml");
     for (const query of [
-      "format=polystella-yaml&site=ghost&locale=de-DE",
-      "format=polystella-yaml&site=blog&locale=ja-JP",
-      "format=polystella-yaml&site=shared&locale=de-DE",
-      "format=polystella-yaml&site=blog",
+      "format=polystella-yaml&project=ghost&locale=de-DE",
+      "format=polystella-yaml&project=blog&locale=ja-JP",
+      "format=polystella-yaml&project=shared&locale=de-DE",
+      "format=polystella-yaml&project=blog",
       "format=polystella-yaml&locale=de-DE",
-      "format=polystella-yaml&site=blog&locale=not%20a%20locale",
-      "format=polystella-yaml&site=a%2Fb&locale=de-DE",
-      "format=nope&site=blog&locale=de-DE",
-      "format=&site=blog&locale=de-DE",
-      "site=blog&locale=de-DE",
+      "format=polystella-yaml&project=blog&locale=not%20a%20locale",
+      "format=polystella-yaml&project=a%2Fb&locale=de-DE",
+      "format=nope&project=blog&locale=de-DE",
+      "format=&project=blog&locale=de-DE",
+      "project=blog&locale=de-DE",
     ]) {
       const response = await exportOf(query);
       expect(response.status, query).toBe(400);
@@ -520,8 +520,8 @@ describe("server edge cases", () => {
   });
 
   it("needs sign-in to export and only exports published state", async () => {
-    await draft({ kind: "site", value: site("blog", ["de-DE"]) });
-    const url = "https://constellation.test/api/export?format=polystella-yaml&site=blog&locale=de-DE";
+    await draft({ kind: "project", value: project("blog", ["de-DE"]) });
+    const url = "https://constellation.test/api/export?format=polystella-yaml&project=blog&locale=de-DE";
     expect((await app.fetch(new Request(url))).status).toBe(400);
     user = null;
     expect((await app.fetch(new Request(url))).status).toBe(401);
@@ -530,15 +530,15 @@ describe("server edge cases", () => {
   it("validates publish grants for people", async () => {
     const people = async () => (await stateOf()).people as { email: string; name: string; grants: unknown[] }[];
     const bad: [string, unknown][] = [
-      ["bad locale", [{ site: "blog", locale: "de_DE" }]],
-      ["empty locale", [{ site: "blog", locale: "" }]],
-      ["missing locale", [{ site: "blog" }]],
-      ["missing site", [{ locale: "de-DE" }]],
-      ["bad site", [{ site: "a b", locale: "de-DE" }]],
-      ["site wildcard in a pattern", [{ site: "bl*", locale: "*" }]],
-      ["locale wildcard in a pattern", [{ site: "blog", locale: "de-*" }]],
+      ["bad locale", [{ project: "blog", locale: "de_DE" }]],
+      ["empty locale", [{ project: "blog", locale: "" }]],
+      ["missing locale", [{ project: "blog" }]],
+      ["missing project", [{ locale: "de-DE" }]],
+      ["bad project", [{ project: "a b", locale: "de-DE" }]],
+      ["project wildcard in a pattern", [{ project: "bl*", locale: "*" }]],
+      ["locale wildcard in a pattern", [{ project: "blog", locale: "de-*" }]],
       ["non-object grant", ["blog"]],
-      ["number locale", [{ site: "blog", locale: 5 }]],
+      ["number locale", [{ project: "blog", locale: 5 }]],
     ];
     for (const [name, grants] of bad) {
       expect((await grant(EDITOR.email, grants as never)).status, name).toBe(400);
@@ -551,24 +551,24 @@ describe("server edge cases", () => {
 
   it("accepts wildcard, shared and all-locales grants and normalizes locale casing and email", async () => {
     const result = await grant("Roberta@Example.com", [
-      { site: "*", locale: "*" },
-      { site: "shared", locale: "global" },
-      { site: "blog", locale: "de-de" },
-      { site: "*", locale: "global" },
+      { project: "*", locale: "*" },
+      { project: "shared", locale: "global" },
+      { project: "blog", locale: "de-de" },
+      { project: "*", locale: "global" },
     ]);
     expect(result.status).toBe(200);
     const saved = (result.body.people as { email: string; grants: unknown[] }[]).find((p) => p.email === EDITOR.email);
     expect(saved?.grants).toEqual([
-      { site: "*", locale: "*" },
-      { site: "shared", locale: "global" },
-      { site: "blog", locale: "de-DE" },
-      { site: "*", locale: "global" },
+      { project: "*", locale: "*" },
+      { project: "shared", locale: "global" },
+      { project: "blog", locale: "de-DE" },
+      { project: "*", locale: "global" },
     ]);
   });
 
   it("makes grants matter: an all-locales grant publishes Global but not a shared locale", async () => {
     await seedBlog();
-    await grant(EDITOR.email, [{ site: "shared", locale: "global" }]);
+    await grant(EDITOR.email, [{ project: "shared", locale: "global" }]);
     user = EDITOR;
     await draft({ kind: "term", value: term("t", SHARED_DE, "edge", "Rand") });
     expect((await publishAll()).status).toBe(403);
@@ -578,11 +578,11 @@ describe("server edge cases", () => {
   });
 
   it("refuses grants that aren't a list instead of clearing them", async () => {
-    await grant(EDITOR.email, [{ site: "blog", locale: "*" }]);
+    await grant(EDITOR.email, [{ project: "blog", locale: "*" }]);
     expect((await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: "everything" })).status).toBe(400);
     const person = ((await call("GET", "/api/state")).body.people as { email: string; grants: unknown[] }[]).find(
       (p) => p.email === EDITOR.email,
     );
-    expect(person?.grants).toEqual([{ site: "blog", locale: "*" }]);
+    expect(person?.grants).toEqual([{ project: "blog", locale: "*" }]);
   });
 });

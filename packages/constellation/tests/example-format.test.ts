@@ -9,7 +9,7 @@ const terms = (entities: Entity[]) => entities.map((e) => (e.kind === "dnt" ? e.
 
 describe("plainTextDoNotTranslate", () => {
   const importInto = (content: string, ws = workspace(), target = BLOG_DE) => format.import?.({ content, target, workspace: ws }) ?? [];
-  const exportFor = (ws = workspace()) => format.export?.({ workspace: ws, releases: [], site: "blog", locale: "de-DE" });
+  const exportFor = (ws = workspace()) => format.export?.({ workspace: ws, releases: [], project: "blog", locale: "de-DE" });
 
   it("dedupes, trims, skips blanks and handles CRLF", () => {
     const entities = importInto("  Workers \r\n\r\nR2\r\nWorkers\n\n   \nR2\n");
@@ -35,7 +35,7 @@ describe("plainTextDoNotTranslate", () => {
       dnt: [
         dnt("mine", BLOG_DE, "workers"),
         dnt("other-locale", SHARED_DE, "R2"),
-        dnt("other-site", BLOG, "Pages"),
+        dnt("other-project", BLOG, "Pages"),
         dnt("global", GLOBAL, "KV"),
         dnt("removal", BLOG_DE, "Zaraz", { action: "remove" }),
       ],
@@ -46,7 +46,7 @@ describe("plainTextDoNotTranslate", () => {
     expect(ids.get("WORKERS")).toBe("mine");
     for (const term of ["R2", "Pages", "KV", "Zaraz"]) {
       expect(ids.get(term)).toBeTruthy();
-      expect(["other-locale", "other-site", "global", "removal"]).not.toContain(ids.get(term));
+      expect(["other-locale", "other-project", "global", "removal"]).not.toContain(ids.get(term));
     }
   });
 
@@ -59,7 +59,7 @@ describe("plainTextDoNotTranslate", () => {
     });
   });
 
-  it("exports the effective terms for a site and locale, one per line", () => {
+  it("exports the effective terms for a project and locale, one per line", () => {
     const file = exportFor(workspace({ dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", BLOG_DE, "R2"), dnt("d3", SHARED_DE, "Pages")] }));
     expect(file?.name).toBe("blog-de-DE-do-not-translate.txt");
     expect(file?.contentType).toBe("text/plain");
@@ -69,7 +69,7 @@ describe("plainTextDoNotTranslate", () => {
 
   it("exports an empty file with no terms, and leaves out other locales", () => {
     expect(exportFor()?.content).toBe("");
-    expect(exportFor(workspace({ dnt: [dnt("d1", { site: "blog", locale: "ja-JP" }, "Workers")] }))?.content).toBe("");
+    expect(exportFor(workspace({ dnt: [dnt("d1", { project: "blog", locale: "ja-JP" }, "Workers")] }))?.content).toBe("");
   });
 
   it("round-trips an export back onto the same ids", () => {

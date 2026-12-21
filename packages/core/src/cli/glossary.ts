@@ -143,8 +143,8 @@ async function loadGlossaryBundle(
 
   const logger = opts.logger ?? CONSOLE_LOGGER;
   const release = bundle.release === undefined ? "" : `@${bundle.release}`;
-  const site = bundle.site?.replace(/\p{Cc}/gu, "") ?? "<unnamed>";
-  logger.info(`glossary bundle ${site}${release} from ${label}`);
+  const name = (bundle.project ?? bundle.site)?.replace(/\p{Cc}/gu, "") ?? "<unnamed>";
+  logger.info(`glossary bundle ${name}${release} from ${label}`);
   const result = new Map<string, LoadedGlossary>();
   const missing: string[] = [];
   for (const locale of locales) {

@@ -13,20 +13,20 @@ const ws = workspace({
   dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "null", { matchCase: true })],
   terms: [term("t1", SHARED_DE, "yes", "ja"), term("t2", BLOG_DE, "data center", "Rechenzentrum", { warning: "Not RZ" })],
 });
-const releases = [{ site: "blog", number: 4, locales: ["de-DE", "ja-JP"], note: "", by: "", at: "" }];
+const releases = [{ project: "blog", number: 4, locales: ["de-DE", "ja-JP"], note: "", by: "", at: "" }];
 
 describe("polystellaYaml", () => {
   it("writes YAML that parses back to the exact glossary, YAML keywords included", () => {
-    const file = polystellaYaml.export?.({ workspace: ws, releases, site: "blog", locale: "de-DE" });
+    const file = polystellaYaml.export?.({ workspace: ws, releases, project: "blog", locale: "de-DE" });
     expect(file?.name).toBe("blog-de-DE.yaml");
     expect(parse(file?.content ?? "")).toEqual(buildBundle(ws, releases, "blog", 4).locales["de-DE"]);
     expect(file?.content.startsWith("# blog release 4, de-DE\n")).toBe(true);
   });
 
-  it("exports the highest release of the requested site only, whatever the order", () => {
-    const release = (site: string, number: number) => ({ site, number, locales: ["de-DE"], note: "", by: "", at: "" });
+  it("exports the highest release of the requested project only, whatever the order", () => {
+    const release = (project: string, number: number) => ({ project, number, locales: ["de-DE"], note: "", by: "", at: "" });
     const many = [release("blog", 2), release("www", 9), release("blog", 5), release("blog", 1)];
-    const file = polystellaYaml.export?.({ workspace: ws, releases: many, site: "blog", locale: "de-DE" });
+    const file = polystellaYaml.export?.({ workspace: ws, releases: many, project: "blog", locale: "de-DE" });
     expect(file?.content.startsWith("# blog release 5, de-DE\n")).toBe(true);
   });
 
@@ -43,7 +43,7 @@ describe("polystellaYaml", () => {
         term("t3", SHARED_DE, "edge", "Rand"),
       ],
     });
-    const file = polystellaYaml.export?.({ workspace: flagged, releases, site: "blog", locale: "de-DE" });
+    const file = polystellaYaml.export?.({ workspace: flagged, releases, project: "blog", locale: "de-DE" });
     const parsed = parse(file?.content ?? "");
     expect(parsed.doNotTranslate).toEqual([
       { term: "Worker", ignoreCase: true, inflections: true },
@@ -61,7 +61,7 @@ describe("polystellaYaml", () => {
   });
 
   it("writes empty lists inline", () => {
-    const file = polystellaYaml.export?.({ workspace: workspace(), releases: [], site: "www", locale: "de-DE" });
+    const file = polystellaYaml.export?.({ workspace: workspace(), releases: [], project: "www", locale: "de-DE" });
     expect(parse(file?.content ?? "")).toEqual({ version: "0", doNotTranslate: [], preferredTranslations: {}, styleRules: [] });
   });
 });
@@ -110,7 +110,7 @@ describe("polystellaYaml with YAML-special text", () => {
       dnt: [dnt("d1", GLOBAL, `${value}x`), dnt("d2", GLOBAL, `${value}y`, { matchCase: true })],
       terms: [term("t1", BLOG_DE, `${value}z`, value)],
     });
-    const file = polystellaYaml.export?.({ workspace: ws, releases: [], site: "blog", locale: "de-DE" });
+    const file = polystellaYaml.export?.({ workspace: ws, releases: [], project: "blog", locale: "de-DE" });
     return { ws, content: file?.content ?? "" };
   };
 
@@ -124,7 +124,7 @@ describe("polystellaYaml with YAML-special text", () => {
   it("round-trips keys that look like YAML syntax", () => {
     const sources = ["- x", "a: b", "#c", '"q"', "yes", "null", "~", "? k", "{a}", "[a]", "a\nb", "é", "x".repeat(500)];
     const ws = workspace({ terms: sources.map((s, i) => term(`t${i}`, BLOG_DE, s, `v${i}`)) });
-    const file = polystellaYaml.export?.({ workspace: ws, releases: [], site: "blog", locale: "de-DE" });
+    const file = polystellaYaml.export?.({ workspace: ws, releases: [], project: "blog", locale: "de-DE" });
     expect(parse(file?.content ?? "")).toEqual(buildBundle(ws, [], "blog", 0).locales["de-DE"]);
   });
 
@@ -144,10 +144,10 @@ describe("polystellaYaml with YAML-special text", () => {
     expect(content.split("\n")[0]).toBe("# blog release 0, de-DE");
   });
 
-  it("refuses to export a site or locale the bundle doesn't have", () => {
-    expect(() => polystellaYaml.export?.({ workspace: workspace(), releases: [], site: "www", locale: "ja-JP" })).toThrow(
+  it("refuses to export a project or locale the bundle doesn't have", () => {
+    expect(() => polystellaYaml.export?.({ workspace: workspace(), releases: [], project: "www", locale: "ja-JP" })).toThrow(
       /www doesn't use ja-JP/,
     );
-    expect(() => polystellaYaml.export?.({ workspace: workspace(), releases: [], site: "nope", locale: "de-DE" })).toThrow(/nope/);
+    expect(() => polystellaYaml.export?.({ workspace: workspace(), releases: [], project: "nope", locale: "de-DE" })).toThrow(/nope/);
   });
 });

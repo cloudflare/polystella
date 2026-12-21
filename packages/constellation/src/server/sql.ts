@@ -45,9 +45,14 @@ const MIGRATIONS: string[][] = [
     // Made only by the operator's recover command. Kept apart from sign_in_links so neither kind can stand in for the other.
     `CREATE TABLE IF NOT EXISTS recovery_links (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at TEXT NOT NULL)`,
   ],
+  [
+    // Columns only: stored JSON and snapshot keys still say "site". Constellation is unreleased, so installations start fresh.
+    `ALTER TABLE releases RENAME COLUMN site TO project`,
+    `ALTER TABLE delivery RENAME COLUMN site TO project`,
+  ],
 ];
 
-// shortcut: two isolates can run the same migration at once; fine while every statement is idempotent, add a lock before the first ALTER.
+// shortcut: two isolates can run the same migration at once; the rename's ALTERs are not idempotent, so the loser's batch rolls back and fails once. Add a lock before the next ALTER.
 export async function migrate(db: SqlDatabase): Promise<void> {
   await db.batch([{ sql: "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)" }]);
   const [row] = await db.all("SELECT MAX(version) AS version FROM schema_version");

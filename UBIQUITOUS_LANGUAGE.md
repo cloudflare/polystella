@@ -22,7 +22,7 @@ Read down a column to follow one example from project to European Portuguese (`p
 
 ## Content and identity
 
-- **Project** — the boundary for related content, translation settings and access. One installation can serve several projects.
+- **Project** — the boundary for related content, translation settings and access. One installation can serve several projects. Constellation no longer says _site_ for this: use _project_, and _website_ only for something a project publishes.
 - **Content source** — a named collection within a project, such as the help center or the mobile app’s interface. It can have its own rules. A source is not necessarily a repository, file format or integration.
 - **Content item** (short form: **item**) — something a project identifies and tracks across changes. Use a specific name like _article_, _product entry_ or _message_ when the type is known.
 - **Revision** — one version of an item. Editing a returns policy creates a new revision, not a new article.
@@ -97,4 +97,4 @@ For example, the bookshop can keep the original article in its repository and se
 
 ## Contributor references
 
-The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. The proposed project and content-source model extends the current site-based glossary model in [Constellation](./packages/constellation/README.md).
+The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. Constellation's glossary model is organised by project today; content sources are proposed and extend it. See the [Constellation README](./packages/constellation/README.md).

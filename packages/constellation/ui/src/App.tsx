@@ -19,7 +19,7 @@ import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
 import { Rules } from "./screens/Rules";
-import { Sites } from "./screens/Sites";
+import { Projects } from "./screens/Projects";
 import { Terminology } from "./screens/Terminology";
 import { type Tab, useStore } from "./state";
 import { Avatar, Card, LISTS, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
@@ -29,7 +29,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
   { value: "terms", label: "Terminology" },
-  { value: "sites", label: "Sites & releases" },
+  { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
 ];
 
@@ -40,8 +40,8 @@ export function App() {
   const pending = server.requests.filter(
     (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublish(me.grants, c.scope)),
   ).length;
-  const noSites = Object.keys(draft.sites).length === 0;
-  const scoped = tab !== "sites" && tab !== "activity" && !noSites;
+  const noProjects = Object.keys(draft.projects).length === 0;
+  const scoped = tab !== "projects" && tab !== "activity" && !noProjects;
   const tabs = TABS.map((t) =>
     t.value === "activity" && pending > 0
       ? {
@@ -56,12 +56,13 @@ export function App() {
       : t,
   );
 
-  // A discarded site or locale leaves the view pointing at nothing.
-  const staleSite = view.site !== SHARED && !draft.sites[view.site];
+  // A discarded project or locale leaves the view pointing at nothing.
+  const staleProject = view.project !== SHARED && !draft.projects[view.project];
   const staleLocale = view.locale !== ALL_LOCALES && !locales.includes(view.locale);
   useEffect(() => {
-    if (staleSite || staleLocale) setView({ site: staleSite ? SHARED : view.site, locale: staleLocale ? ALL_LOCALES : view.locale });
-  }, [staleSite, staleLocale, view, setView]);
+    if (staleProject || staleLocale)
+      setView({ project: staleProject ? SHARED : view.project, locale: staleLocale ? ALL_LOCALES : view.locale });
+  }, [staleProject, staleLocale, view, setView]);
 
   return (
     <div className="mx-auto flex min-h-screen max-w-6xl flex-col gap-3 p-4">
@@ -90,12 +91,12 @@ export function App() {
         {scoped ? (
           <>
             <Select
-              aria-label="Site"
+              aria-label="Project"
               size="sm"
               className="w-36"
-              items={{ [SHARED]: "All sites", ...Object.fromEntries(Object.values(draft.sites).map((s) => [s.id, s.name])) }}
-              value={view.site}
-              onValueChange={(v) => v && setView({ ...view, site: v })}
+              items={{ [SHARED]: "All projects", ...Object.fromEntries(Object.values(draft.projects).map((s) => [s.id, s.name])) }}
+              value={view.project}
+              onValueChange={(v) => v && setView({ ...view, project: v })}
             />
             <Select
               aria-label="Locale"
@@ -118,14 +119,14 @@ export function App() {
       </div>
 
       <main className="flex-1">
-        {noSites && tab !== "sites" && tab !== "activity" ? (
+        {noProjects && tab !== "projects" && tab !== "activity" ? (
           <Card>
             <Empty
-              title="Add your first site"
-              description="Constellation publishes one glossary bundle per site. Add a site and its locales to start writing rules and terms for it."
+              title="Add your first project"
+              description="Constellation publishes one glossary bundle per project. Add a project and its locales to start writing rules and terms for it."
               contents={
-                <Button variant="primary" icon={<PlusIcon />} onClick={() => setTab("sites")}>
-                  Add a site
+                <Button variant="primary" icon={<PlusIcon />} onClick={() => setTab("projects")}>
+                  Add a project
                 </Button>
               }
             />
@@ -136,7 +137,7 @@ export function App() {
             {tab === "humans" && <ForHumans />}
             {tab === "dnt" && <DoNotTranslate />}
             {tab === "terms" && <Terminology />}
-            {tab === "sites" && <Sites />}
+            {tab === "projects" && <Projects />}
             {tab === "activity" && <Activity />}
           </>
         )}
@@ -195,17 +196,17 @@ function Me() {
 
 function LanguageVersion() {
   const { server, draft, view } = useStore();
-  const { site, locale } = view;
+  const { project, locale } = view;
   if (locale === ALL_LOCALES) return null;
-  if (site !== SHARED)
-    return <span className="text-sm text-kumo-subtle tabular-nums">· published as v{localeVersion(server.releases, site, locale)}</span>;
-  const perSite = Object.values(draft.sites)
+  if (project !== SHARED)
+    return <span className="text-sm text-kumo-subtle tabular-nums">· published as v{localeVersion(server.releases, project, locale)}</span>;
+  const perProject = Object.values(draft.projects)
     .filter((s) => s.locales.includes(locale))
     .map((s) => `v${localeVersion(server.releases, s.id, locale)} on ${s.name}`);
-  if (perSite.length === 0) return null;
+  if (perProject.length === 0) return null;
   return (
     <span className="text-sm text-kumo-subtle tabular-nums">
-      · {locale} is {perSite.join(", ")}
+      · {locale} is {perProject.join(", ")}
     </span>
   );
 }
@@ -216,7 +217,7 @@ function WhatWins() {
   const cells = LISTS.length * layers.length;
 
   const cell = (kind: ListKind, layer: Scope): string => {
-    if (view.site !== SHARED && layer.site === SHARED && draft.sites[view.site]?.useShared[kind] === false) return "off";
+    if (view.project !== SHARED && layer.project === SHARED && draft.projects[view.project]?.useShared[kind] === false) return "off";
     if (kind === "rules") return String(draft.rules.filter((r) => sameScope(r.scope, layer)).length);
     if (kind === "terms") return layer.locale === ALL_LOCALES ? "–" : String(draft.terms.filter((t) => sameScope(t.scope, layer)).length);
     const entries = draft.dnt.filter((d) => sameScope(d.scope, layer));
@@ -242,7 +243,9 @@ function WhatWins() {
                     <th key={scopeKey(l)} className="pb-1 align-bottom font-normal">
                       <ScopeBadge
                         scope={l}
-                        {...(l.site !== SHARED && l.locale === ALL_LOCALES ? { label: draft.sites[l.site]?.name ?? l.site } : {})}
+                        {...(l.project !== SHARED && l.locale === ALL_LOCALES
+                          ? { label: draft.projects[l.project]?.name ?? l.project }
+                          : {})}
                       />
                     </th>
                   ))}

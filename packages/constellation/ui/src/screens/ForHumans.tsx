@@ -53,13 +53,13 @@ function ReadmeEditor({ saved }: { saved: string }) {
   const { server, draft, view, label, save, remove } = useStore();
   const [text, setText] = useState(saved);
   const [mode, setMode] = useState("edit");
-  const siteLocale = view.site !== SHARED && view.locale !== ALL_LOCALES;
-  const affected = Object.values(draft.sites)
-    .filter((s) => (view.site === SHARED || s.id === view.site) && (view.locale === ALL_LOCALES || s.locales.includes(view.locale)))
+  const projectLocale = view.project !== SHARED && view.locale !== ALL_LOCALES;
+  const affected = Object.values(draft.projects)
+    .filter((s) => (view.project === SHARED || s.id === view.project) && (view.locale === ALL_LOCALES || s.locales.includes(view.locale)))
     .map((s) => s.id);
-  // One publish makes a release on each site at the same moment; list it once.
+  // One publish makes a release on each project at the same moment; list it once.
   const publishes = new Map<string, Release[]>();
-  for (const r of server.releases.filter((r) => affected.includes(r.site))) publishes.set(r.at, [...(publishes.get(r.at) ?? []), r]);
+  for (const r of server.releases.filter((r) => affected.includes(r.project))) publishes.set(r.at, [...(publishes.get(r.at) ?? []), r]);
   const history = [...publishes.values()].reverse();
 
   const onSave = () =>
@@ -122,8 +122,8 @@ function ReadmeEditor({ saved }: { saved: string }) {
         <Card>
           <div className="font-medium">Revision history</div>
           <p className="mt-1 text-xs text-kumo-subtle">
-            Releases of the sites this layer reaches, so nobody has to keep it by hand.
-            {siteLocale ? ` Numbers are ${view.locale}'s own versions on ${draft.sites[view.site]?.name ?? view.site}.` : ""}
+            Releases of the projects this layer reaches, so nobody has to keep it by hand.
+            {projectLocale ? ` Numbers are ${view.locale}'s own versions on ${draft.projects[view.project]?.name ?? view.project}.` : ""}
           </p>
           <ul className="mt-3 flex flex-col gap-2 text-sm">
             {history.length === 0 ? <li className="text-kumo-subtle">Nothing published yet.</li> : null}
@@ -132,14 +132,15 @@ function ReadmeEditor({ saved }: { saved: string }) {
               if (!first) return null;
               return (
                 <li key={first.at}>
-                  {siteLocale && first.locales.includes(view.locale) ? (
+                  {projectLocale && first.locales.includes(view.locale) ? (
                     <b className="font-semibold tabular-nums">
-                      v{localeVersion(server.releases, first.site, view.locale, first.number)} ·{" "}
+                      v{localeVersion(server.releases, first.project, view.locale, first.number)} ·{" "}
                     </b>
                   ) : null}
                   <span className="text-kumo-subtle tabular-nums">{formatTime(first.at)}</span> · {first.note || "No note"}
                   <span className="block text-xs text-kumo-subtle">
-                    {personName(server, first.by)} · {releases.map((r) => `${draft.sites[r.site]?.name ?? r.site} ${r.number}`).join(", ")}
+                    {personName(server, first.by)} ·{" "}
+                    {releases.map((r) => `${draft.projects[r.project]?.name ?? r.project} ${r.number}`).join(", ")}
                   </span>
                 </li>
               );

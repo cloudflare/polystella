@@ -1,11 +1,21 @@
-import { ALL_LOCALES, type DntEntry, type Readme, type Rule, type Scope, type Site, type Term, type Workspace, scopeKey } from "./model.js";
+import {
+  ALL_LOCALES,
+  type DntEntry,
+  type Readme,
+  type Rule,
+  type Scope,
+  type Project,
+  type Term,
+  type Workspace,
+  scopeKey,
+} from "./model.js";
 
 export type Entity =
   | { kind: "rule"; value: Rule }
   | { kind: "dnt"; value: DntEntry }
   | { kind: "term"; value: Term }
   | { kind: "readme"; value: Readme }
-  | { kind: "site"; value: Site };
+  | { kind: "project"; value: Project };
 
 export type EntityKind = Entity["kind"];
 
@@ -14,7 +24,7 @@ export interface Change {
   id: string;
   /** One pending change per entity, see entityRef. */
   ref: string;
-  /** The layer the entity lives in: decides who can publish it and which sites it reaches. */
+  /** The layer the entity lives in: decides who can publish it and which projects it reaches. */
   scope: Scope;
   before: Entity | null;
   after: Entity | null;
@@ -27,7 +37,7 @@ const entityId = (e: Entity): string => (e.kind === "readme" ? scopeKey(e.value.
 
 export const entityRef = (e: Entity): string => `${e.kind}:${entityId(e)}`;
 
-export const entityScope = (e: Entity): Scope => (e.kind === "site" ? { site: e.value.id, locale: ALL_LOCALES } : e.value.scope);
+export const entityScope = (e: Entity): Scope => (e.kind === "project" ? { project: e.value.id, locale: ALL_LOCALES } : e.value.scope);
 
 // Key order is stable for values built the same way, which is all drafts need to spot an undo.
 const sameEntity = (a: Entity | null, b: Entity | null): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -43,9 +53,9 @@ export function recordChange(pending: Change[], change: Change): Change[] {
   return sameEntity(merged.before, merged.after) ? rest : [...rest, merged];
 }
 
-/** Every entity in `ws`, sites first, then rules, DNT, terms and READMEs, each in list order. */
+/** Every entity in `ws`, projects first, then rules, DNT, terms and READMEs, each in list order. */
 export const toEntities = (ws: Workspace): Entity[] => [
-  ...Object.values(ws.sites).map((value): Entity => ({ kind: "site", value })),
+  ...Object.values(ws.projects).map((value): Entity => ({ kind: "project", value })),
   ...ws.rules.map((value): Entity => ({ kind: "rule", value })),
   ...ws.dnt.map((value): Entity => ({ kind: "dnt", value })),
   ...ws.terms.map((value): Entity => ({ kind: "term", value })),
@@ -53,9 +63,9 @@ export const toEntities = (ws: Workspace): Entity[] => [
 ];
 
 export function toWorkspace(entities: Entity[]): Workspace {
-  const ws: Workspace = { sites: {}, rules: [], dnt: [], terms: [], readmes: [] };
+  const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [] };
   for (const e of entities) {
-    if (e.kind === "site") ws.sites[e.value.id] = e.value;
+    if (e.kind === "project") ws.projects[e.value.id] = e.value;
     else if (e.kind === "rule") ws.rules.push(e.value);
     else if (e.kind === "dnt") ws.dnt.push(e.value);
     else if (e.kind === "term") ws.terms.push(e.value);
