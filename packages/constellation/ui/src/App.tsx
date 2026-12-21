@@ -17,7 +17,7 @@ import {
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
-import { bundleLocales } from "./sources";
+import { bundleLocales, showsSources } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
@@ -62,8 +62,9 @@ export function App() {
   // A discarded project, source or locale leaves the view pointing at nothing.
   const project = draft.projects[view.project];
   const staleProject = view.project !== SHARED && !project;
-  // The Source picker hides with one source, so a view left on a source couldn't get back to the project's layers.
-  const staleSource = view.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === view.source) || project.sources.length < 2);
+  const sourcePicker = project !== undefined && showsSources(draft, project);
+  // A view left on a source with the picker hidden couldn't get back to the project's layers.
+  const staleSource = view.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === view.source) || !sourcePicker);
   const staleLocale = view.locale !== ALL_LOCALES && !locales.includes(view.locale);
   useEffect(() => {
     if (staleProject || staleSource || staleLocale)
@@ -108,7 +109,7 @@ export function App() {
               value={view.project}
               onValueChange={(v) => v && setView({ ...view, project: v, source: ALL_SOURCES })}
             />
-            {project && project.sources.length > 1 ? (
+            {project && sourcePicker ? (
               <Select
                 aria-label="Source"
                 size="sm"
