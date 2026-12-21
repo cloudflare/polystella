@@ -16,9 +16,9 @@ import {
   sourceLocales,
   termsOverlap,
 } from "../../../src/index.js";
-import { languageName } from "../describe";
+import { languageName, offText, refHere } from "../describe";
 import { newId, useStore } from "../state";
-import { Card, ExportMenu, ScopeBadge, SectionHeader, Stat } from "../ui";
+import { Card, EntryStateButton, ExportMenu, ReviewNote, ScopeBadge, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "attention" | "dnt" | "same";
 
@@ -32,12 +32,12 @@ export function Terminology() {
 function LocaleTerms() {
   const { server, draft, view, label: labelOf, save, remove, edit, act } = useStore();
   const label = labelOf(view);
-  const rows = useMemo(() => effectiveTerms(draft.terms, view, draft.projects), [draft, view]);
+  const rows = useMemo(() => effectiveTerms(draft.terms, view, draft.projects, draft.markers, { includeOff: true }), [draft, view]);
   const beatingDnt = useMemo(() => {
-    const dnt = effectiveDnt(draft.dnt, draft.terms, view, draft.projects).filter((d) => !d.removedBy);
+    const dnt = effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers);
     return new Set(
       rows
-        .filter(({ term: t }) => dnt.some((d) => termsOverlap(d.entry.term, d.entry.matchCase, t.source, t.matchCase)))
+        .filter(({ term: t, offBy }) => !offBy && dnt.some((d) => termsOverlap(d.entry.term, d.entry.matchCase, t.source, t.matchCase)))
         .map((r) => r.term.id),
     );
   }, [draft, view, rows]);
@@ -56,7 +56,7 @@ function LocaleTerms() {
   const attention = (t: Term) => same(t) || t.warning !== undefined;
   const own = (t: Term) => sameScope(t.scope, view);
   const counts: Record<Filter, number> = {
-    all: rows.length,
+    all: rows.filter((r) => !r.offBy).length,
     attention: rows.filter((r) => attention(r.term)).length,
     dnt: rows.filter((r) => beatsDnt(r.term)).length,
     same: rows.filter((r) => same(r.term)).length,
@@ -79,7 +79,7 @@ function LocaleTerms() {
   };
 
   const moveToDnt = (t: Term) => {
-    const listed = draft.dnt.some((d) => sameScope(d.scope, view) && d.action === "add" && d.term === t.source);
+    const listed = draft.dnt.some((d) => sameScope(d.scope, view) && d.term === t.source);
     void edit([
       { ref: termRef(t), after: null },
       ...(listed
@@ -89,7 +89,7 @@ function LocaleTerms() {
               after: {
                 kind: "dnt",
                 // Keeps how the term matched: terminology matches plurals unless turned off, Do not translate doesn't.
-                value: { id: newId(), scope: view, term: t.source, matchCase: t.matchCase, plurals: pluralsOn(t), action: "add" },
+                value: { id: newId(), scope: view, term: t.source, matchCase: t.matchCase, plurals: pluralsOn(t) },
               },
             } as const,
           ]),
@@ -218,98 +218,107 @@ function LocaleTerms() {
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {shown.map(({ term: t, replaces }) => (
-              <Table.Row key={t.id}>
-                <Table.Cell className="font-medium">{t.source}</Table.Cell>
-                <Table.Cell>
-                  {editing === t.id ? (
-                    <Input
+            {shown.map((r) => {
+              const { term: t, replaces, offBy } = r;
+              const row = { entry: t, markers: r.markers, offBy };
+              return (
+                <Table.Row key={t.id}>
+                  <Table.Cell className={`font-medium ${offBy ? "text-kumo-subtle line-through" : ""}`}>{t.source}</Table.Cell>
+                  <Table.Cell>
+                    {editing === t.id ? (
+                      <Input
+                        size="sm"
+                        autoFocus
+                        aria-label={`Translation for ${t.source}`}
+                        value={text}
+                        onChange={(e) => setText(e.target.value)}
+                        onBlur={() => {
+                          if (cancelEdit.current) setEditing(null);
+                          else void saveEdit(t);
+                          cancelEdit.current = false;
+                        }}
+                        onKeyDown={(e) => {
+                          // Both keys end through blur, so the edit saves or cancels exactly once.
+                          if (e.key === "Escape") cancelEdit.current = true;
+                          if ((e.key === "Enter" && !e.nativeEvent.isComposing) || e.key === "Escape") e.currentTarget.blur();
+                        }}
+                      />
+                    ) : (
+                      t.translation
+                    )}
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {beatsDnt(t) ? <Badge variant="info">Beats Do not translate</Badge> : null}
+                      {same(t) ? <Badge variant="warning">Same as source</Badge> : null}
+                      {t.warning ? <Badge variant="warning">{t.warning}</Badge> : null}
+                      {offBy ? <Badge variant="neutral">{offText(offBy, draft.projects)}</Badge> : null}
+                    </div>
+                    <ReviewNote flagRef={refHere("term", row, view)} />
+                    {same(t) && own(t) && replaces[0] ? (
+                      <p className="mt-1 text-xs text-kumo-subtle">
+                        Can't move to Do not translate: this overrides {labelOf(replaces[0].scope)}, whose translation would come back and
+                        win.
+                      </p>
+                    ) : null}
+                  </Table.Cell>
+                  <Table.Cell>
+                    <Switch
                       size="sm"
-                      autoFocus
-                      aria-label={`Translation for ${t.source}`}
-                      value={text}
-                      onChange={(e) => setText(e.target.value)}
-                      onBlur={() => {
-                        if (cancelEdit.current) setEditing(null);
-                        else void saveEdit(t);
-                        cancelEdit.current = false;
-                      }}
-                      onKeyDown={(e) => {
-                        // Both keys end through blur, so the edit saves or cancels exactly once.
-                        if (e.key === "Escape") cancelEdit.current = true;
-                        if ((e.key === "Enter" && !e.nativeEvent.isComposing) || e.key === "Escape") e.currentTarget.blur();
-                      }}
+                      aria-label={`Match case for ${t.source}`}
+                      checked={t.matchCase}
+                      disabled={!own(t)}
+                      onCheckedChange={() => save({ kind: "term", value: { ...t, matchCase: !t.matchCase } })}
                     />
-                  ) : (
-                    t.translation
-                  )}
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {beatsDnt(t) ? <Badge variant="info">Beats Do not translate</Badge> : null}
-                    {same(t) ? <Badge variant="warning">Same as source</Badge> : null}
-                    {t.warning ? <Badge variant="warning">{t.warning}</Badge> : null}
-                  </div>
-                  {same(t) && own(t) && replaces[0] ? (
-                    <p className="mt-1 text-xs text-kumo-subtle">
-                      Can't move to Do not translate: this overrides {labelOf(replaces[0].scope)}, whose translation would come back and
-                      win.
-                    </p>
-                  ) : null}
-                </Table.Cell>
-                <Table.Cell>
-                  <Switch
-                    size="sm"
-                    aria-label={`Match case for ${t.source}`}
-                    checked={t.matchCase}
-                    disabled={!own(t)}
-                    onCheckedChange={() => save({ kind: "term", value: { ...t, matchCase: !t.matchCase } })}
-                  />
-                </Table.Cell>
-                <Table.Cell>
-                  <Switch
-                    size="sm"
-                    aria-label={`Match plurals for ${t.source}`}
-                    checked={pluralsOn(t)}
-                    disabled={!own(t)}
-                    onCheckedChange={() => save({ kind: "term", value: { ...t, plurals: !pluralsOn(t) } })}
-                  />
-                </Table.Cell>
-                <Table.Cell>
-                  {own(t) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={t.scope} />}
-                </Table.Cell>
-                <Table.Cell className="text-right whitespace-nowrap">
-                  {same(t) && own(t) ? (
-                    <Button size="xs" variant="ghost" disabled={replaces.length > 0} onClick={() => moveToDnt(t)}>
-                      Move to Do not translate
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon={<PencilSimpleIcon />}
-                    onClick={() => {
-                      setEditing(t.id);
-                      setText(t.translation);
-                    }}
-                  >
-                    {own(t) ? "Edit" : `Override for ${label}`}
-                  </Button>
-                  {own(t) ? (
+                  </Table.Cell>
+                  <Table.Cell>
+                    <Switch
+                      size="sm"
+                      aria-label={`Match plurals for ${t.source}`}
+                      checked={pluralsOn(t)}
+                      disabled={!own(t)}
+                      onCheckedChange={() => save({ kind: "term", value: { ...t, plurals: !pluralsOn(t) } })}
+                    />
+                  </Table.Cell>
+                  <Table.Cell>
+                    {own(t) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={t.scope} />}
+                  </Table.Cell>
+                  <Table.Cell className="text-right whitespace-nowrap">
+                    {same(t) && own(t) ? (
+                      <Button size="xs" variant="ghost" disabled={replaces.length > 0} onClick={() => moveToDnt(t)}>
+                        Move to Do not translate
+                      </Button>
+                    ) : null}
                     <Button
                       size="xs"
                       variant="ghost"
-                      shape="square"
-                      icon={<TrashIcon />}
-                      aria-label={`Delete ${t.source}`}
-                      onClick={() => remove(termRef(t))}
-                    />
-                  ) : null}
-                </Table.Cell>
-              </Table.Row>
-            ))}
+                      icon={<PencilSimpleIcon />}
+                      onClick={() => {
+                        setEditing(t.id);
+                        setText(t.translation);
+                      }}
+                    >
+                      {own(t) ? "Edit" : `Override for ${label}`}
+                    </Button>
+                    {own(t) ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        shape="square"
+                        icon={<TrashIcon />}
+                        aria-label={`${replaces.length > 0 ? "Reset" : "Delete"} ${t.source}`}
+                        onClick={() => remove(termRef(t))}
+                      />
+                    ) : (
+                      <EntryStateButton list="terms" row={row} />
+                    )}
+                  </Table.Cell>
+                </Table.Row>
+              );
+            })}
           </Table.Body>
         </Table>
         {shown.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No terms match.</p> : null}
       </div>
+      {filter === "all" ? <UnmatchedMarkers list="terms" rows={rows} /> : null}
       <p className="mt-2 text-xs text-kumo-subtle">
         English plurals are matched too (“data centers”). Do not translate entries need an exact match. Import adds drafts; Export reads
         what's published.

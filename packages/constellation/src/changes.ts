@@ -2,6 +2,7 @@ import {
   ALL_LOCALES,
   ALL_SOURCES,
   type DntEntry,
+  type Marker,
   type Readme,
   type Rule,
   type Scope,
@@ -16,6 +17,7 @@ export type Entity =
   | { kind: "dnt"; value: DntEntry }
   | { kind: "term"; value: Term }
   | { kind: "readme"; value: Readme }
+  | { kind: "marker"; value: Marker }
   | { kind: "project"; value: Project };
 
 export type EntityKind = Entity["kind"];
@@ -55,22 +57,24 @@ export function recordChange(pending: Change[], change: Change): Change[] {
   return sameEntity(merged.before, merged.after) ? rest : [...rest, merged];
 }
 
-/** Every entity in `ws`, projects first, then rules, DNT, terms and READMEs, each in list order. */
+/** Every entity in `ws`, projects first, then rules, DNT, terms, READMEs and markers, each in list order. */
 export const toEntities = (ws: Workspace): Entity[] => [
   ...Object.values(ws.projects).map((value): Entity => ({ kind: "project", value })),
   ...ws.rules.map((value): Entity => ({ kind: "rule", value })),
   ...ws.dnt.map((value): Entity => ({ kind: "dnt", value })),
   ...ws.terms.map((value): Entity => ({ kind: "term", value })),
   ...ws.readmes.map((value): Entity => ({ kind: "readme", value })),
+  ...ws.markers.map((value): Entity => ({ kind: "marker", value })),
 ];
 
 export function toWorkspace(entities: Entity[]): Workspace {
-  const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [] };
+  const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [], markers: [] };
   for (const e of entities) {
     if (e.kind === "project") ws.projects[e.value.id] = e.value;
     else if (e.kind === "rule") ws.rules.push(e.value);
     else if (e.kind === "dnt") ws.dnt.push(e.value);
     else if (e.kind === "term") ws.terms.push(e.value);
+    else if (e.kind === "marker") ws.markers.push(e.value);
     else ws.readmes.push(e.value);
   }
   return ws;

@@ -126,7 +126,10 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   writes nothing. Grants name a project and locale, so a project grant covers
   every content source in it. Deleting a source deletes its entries in the
   same publish, and the server keeps its id retired so a later source can't
-  reuse it.
+  reuse it. Review flags are written only by the server, inside a publish.
+  Keeping a flagged entry changes no bundle, so it applies at once, but only
+  for people whose grants cover that entry's layer, and only for the flag they
+  were shown.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),

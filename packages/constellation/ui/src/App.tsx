@@ -239,11 +239,10 @@ function WhatWins() {
 
   const cell = (kind: ListKind, layer: Scope): string => {
     if (view.project !== SHARED && layer.project === SHARED && draft.projects[view.project]?.useShared[kind] === false) return "off";
-    if (kind === "rules") return String(draft.rules.filter((r) => sameScope(r.scope, layer)).length);
-    if (kind === "terms") return layer.locale === ALL_LOCALES ? "–" : String(draft.terms.filter((t) => sameScope(t.scope, layer)).length);
-    const entries = draft.dnt.filter((d) => sameScope(d.scope, layer));
-    const removed = entries.filter((d) => d.action === "remove").length;
-    return `${entries.length - removed}${removed > 0 ? ` −${removed}` : ""}`;
+    if (kind === "terms" && layer.locale === ALL_LOCALES) return "–";
+    const entries = (kind === "rules" ? draft.rules : kind === "terms" ? draft.terms : draft.dnt).filter((e) => sameScope(e.scope, layer));
+    const off = draft.markers.filter((m) => m.list === kind && m.state === "off" && sameScope(m.scope, layer)).length;
+    return `${entries.length}${off > 0 ? ` −${off}` : ""}`;
   };
 
   return (

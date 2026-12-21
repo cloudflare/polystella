@@ -11,7 +11,7 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, rule, project, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, rule, project, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -731,6 +731,181 @@ describe("content sources", () => {
     expect((await stateOf()).workspace.projects.blog?.sources).toEqual([DEFAULT]);
     expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(404);
     expect((await fetchBundle("/glossaries/blog.json", token)).body).toMatchObject({ project: "blog", release: 1 });
+  });
+});
+
+describe("entry states and review flags", () => {
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const editVoice = async (instruction: string) => {
+    await draft({ kind: "rule", value: rule("g-voice", "voice", GLOBAL, instruction) });
+    await publishAll();
+  };
+  const keep = (flags: unknown) => call("POST", "/api/reviews/keep", { flags });
+
+  it("checks markers", async () => {
+    await seedBlog();
+    const bad: [unknown, RegExp][] = [
+      [marker("m", GLOBAL, "rules", "voice", "off"), /below Global/],
+      [marker("m", BLOG, "terms", "basket", "off"), /needs a locale/],
+      [marker("m", BLOG, "rules", "not an id", "off"), /marker.key/],
+      [{ ...marker("m", BLOG, "rules", "voice", "off"), state: "maybe" }, /marker.state/],
+      [{ ...marker("m", BLOG, "dnt", "Workers", "off"), matchCase: undefined }, /marker.matchCase/],
+      [{ ...marker("m", BLOG, "rules", "voice", "off"), list: "readmes" }, /marker.list/],
+    ];
+    for (const [value, error] of bad) {
+      const response = await draft({ kind: "marker", value } as Entity);
+      expect(response.status).toBe(400);
+      expect(response.body.error).toMatch(error);
+    }
+    expect((await draft({ kind: "marker", value: marker("m", BLOG, "rules", "voice", "off") })).status).toBe(200);
+    const second = await draft({ kind: "marker", value: marker("m2", BLOG, "rules", "voice", "on") });
+    expect(second.status).toBe(400);
+    expect(second.body.error).toMatch(/already turns that entry on or off/);
+    expect((await draft({ kind: "marker", value: marker("m", BLOG, "rules", "voice", "on") })).status).toBe(200);
+    expect((await draft({ kind: "marker", value: marker("m3", BLOG_DE, "rules", "voice", "on") })).status).toBe(200);
+  });
+
+  it("flags an edited version when its parent changes, and clears the flag when the entry is published again or reset", async () => {
+    const token = await seedBlog();
+    await draft({ kind: "rule", value: rule("p-voice", "voice", BLOG, "Be warm.") });
+    await publishAll();
+    expect((await stateOf()).reviews).toEqual([]);
+    await editVoice("Be kind.");
+    expect((await stateOf()).reviews).toEqual([{ ref: "rule:p-voice", reason: "changed", at: expect.any(String) }]);
+    // The project's own version still wins until someone acts on the flag.
+    expect((await fetchBundle("/glossaries/blog.json", token)).body.locales).toMatchObject({
+      "de-DE": { styleRules: [{ instruction: "Be warm." }] },
+    });
+
+    await draft({ kind: "rule", value: rule("p-voice", "voice", BLOG, "Be warm and kind.") });
+    await publishAll();
+    expect((await stateOf()).reviews).toEqual([]);
+
+    await editVoice("Be gentle.");
+    expect((await stateOf()).reviews).toHaveLength(1);
+    await remove("rule:p-voice");
+    await publishAll();
+    expect((await stateOf()).reviews).toEqual([]);
+  });
+
+  it("keeps a flagged entry only for people who can publish its layer, and only the flag they saw", async () => {
+    await seedBlog();
+    await draft({ kind: "marker", value: marker("off", BLOG, "rules", "voice", "off") });
+    await publishAll();
+    await editVoice("Be kind.");
+    const [flag] = (await stateOf()).reviews;
+    expect(flag).toMatchObject({ ref: "marker:off", reason: "changed" });
+
+    expect((await keep([])).status).toBe(400);
+    expect((await keep([{ ref: "marker:nope", at: flag?.at }])).status).toBe(409);
+    expect((await keep([{ ref: flag?.ref, at: "2000-01-01T00:00:00.000Z" }])).status).toBe(409);
+    user = EDITOR;
+    const denied = await keep([flag]);
+    expect(denied.status).toBe(403);
+    expect(denied.body.error).toMatch(/blog:global/);
+
+    user = ADMIN;
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "blog", locale: "*" }] });
+    user = EDITOR;
+    const kept = await keep([flag]);
+    expect(kept.status).toBe(200);
+    const after = kept.body as unknown as ConstellationState;
+    expect(after.reviews).toEqual([]);
+    expect(after.events[0]).toMatchObject({ by: EDITOR.email, title: "Roberta kept 1 entry after a parent change" });
+    expect((await keep([flag])).status).toBe(409);
+  });
+
+  const withMobile = async () => {
+    await draft({
+      kind: "project",
+      value: project("blog", ["de-DE"], {
+        sources: [
+          { id: "default", name: "Default" },
+          { id: "mobile", name: "Mobile" },
+        ],
+      }),
+    });
+    await publishAll();
+  };
+  const MOBILE = at("blog", "global", "mobile");
+
+  it("keeps a flag across an unrelated publish, and a re-raise gives it a new `at` so the old one is stale", async () => {
+    await seedBlog();
+    await draft({ kind: "marker", value: marker("off", BLOG, "rules", "voice", "off") });
+    await publishAll();
+    await editVoice("Be kind.");
+    const [first] = (await stateOf()).reviews;
+    await draft({ kind: "rule", value: rule("g-dates", "dates", GLOBAL, "ISO dates.") });
+    await publishAll();
+    expect((await stateOf()).reviews).toEqual([first]);
+    await new Promise((r) => setTimeout(r, 5));
+    await editVoice("Be gentle.");
+    const [second] = (await stateOf()).reviews;
+    expect(second?.ref).toBe("marker:off");
+    expect(second?.at).not.toBe(first?.at);
+    expect((await keep([first])).status).toBe(409);
+    expect((await keep([second])).status).toBe(200);
+  });
+
+  it("deleting a source clears the flags of its entries", async () => {
+    await seedBlog();
+    await withMobile();
+    await draft({ kind: "rule", value: rule("m-voice", "voice", MOBILE, "Be brief.") });
+    await publishAll();
+    await editVoice("Be kind.");
+    expect((await stateOf()).reviews.map((r) => r.ref)).toEqual(["rule:m-voice"]);
+    await draft({ kind: "project", value: project("blog", ["de-DE"]) });
+    await publishAll();
+    expect((await stateOf()).reviews).toEqual([]);
+  });
+
+  it("keeping a mix of permitted and denied flags writes nothing", async () => {
+    await seedBlog();
+    await draft({ kind: "marker", value: marker("blog-off", BLOG, "rules", "voice", "off") });
+    await draft({ kind: "project", value: project("www", ["de-DE"]) });
+    await draft({ kind: "marker", value: marker("www-off", at("www", "global"), "rules", "voice", "off") });
+    await publishAll();
+    await editVoice("Be kind.");
+    const flags = (await stateOf()).reviews;
+    expect(flags.map((f) => f.ref).sort()).toEqual(["marker:blog-off", "marker:www-off"]);
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "blog", locale: "*" }] });
+    user = EDITOR;
+    const denied = await keep(flags);
+    expect(denied.status).toBe(403);
+    user = ADMIN;
+    const after = await stateOf();
+    expect(after.reviews).toEqual(flags);
+    expect(after.events.map((e) => e.title)).not.toContain("Roberta kept 2 entries after a parent change");
+  });
+
+  it("keeps independent drafts of one rule at project and source level, linked by the rule's id", async () => {
+    const token = await seedBlog();
+    await draft({
+      kind: "project",
+      value: project("blog", ["de-DE"], {
+        sources: [
+          { id: "default", name: "Default" },
+          { id: "mobile", name: "Mobile" },
+        ],
+      }),
+    });
+    await publishAll();
+    await draft({ kind: "rule", value: rule("p-voice", "voice", BLOG, "Be warm.") });
+    await draft({ kind: "rule", value: rule("m-voice", "voice", at("blog", "global", "mobile"), "Be brief.") });
+    await draft({ kind: "marker", value: marker("m-off", at("blog", "de-DE", "mobile"), "rules", "voice", "off") });
+    expect((await stateOf()).drafts.map((d) => d.ref)).toEqual(["rule:p-voice", "rule:m-voice", "marker:m-off"]);
+    await call("POST", "/api/drafts/discard", { refs: ["rule:m-voice"] });
+    expect((await stateOf()).drafts.map((d) => d.ref)).toEqual(["rule:p-voice", "marker:m-off"]);
+    await publishAll();
+    const { workspace } = await stateOf();
+    expect(workspace.rules.map((r) => [r.id, r.ruleId])).toEqual([
+      ["g-voice", "voice"],
+      ["p-voice", "voice"],
+    ]);
+    expect(workspace.markers).toEqual([marker("m-off", at("blog", "de-DE", "mobile"), "rules", "voice", "off", { matchCase: undefined })]);
+    expect((await fetchBundle("/glossaries/blog.json", token)).body.locales).toMatchObject({
+      "de-DE": { styleRules: [{ instruction: "Be warm." }] },
+    });
   });
 });
 

@@ -68,19 +68,19 @@ export const localeVersion = (releases: Release[], project: string, locale: stri
 export function localeGlossary(ws: Workspace, project: string, locale: string, source = DEFAULT_SOURCE): LocaleGlossary {
   const view = { project, source, locale };
   return {
-    doNotTranslate: effectiveDnt(ws.dnt, ws.terms, view, ws.projects)
-      .filter((d) => !d.removedBy && !d.beatenBy)
+    doNotTranslate: effectiveDnt(ws.dnt, ws.terms, view, ws.projects, ws.markers)
+      .filter((d) => !d.beatenBy)
       .map(({ entry }) => {
         const flags = flagsOf(entry);
         return flags ? { term: entry.term, ...flags } : entry.term;
       }),
     preferredTranslations: Object.fromEntries(
-      effectiveTerms(ws.terms, view, ws.projects).map(({ term }) => {
+      effectiveTerms(ws.terms, view, ws.projects, ws.markers).map(({ term }) => {
         const flags = flagsOf(term);
         return [term.source, flags ? { translation: term.translation, ...flags } : term.translation];
       }),
     ),
-    styleRules: effectiveRules(ws.rules, view, ws.projects).map(({ rule }) => ({
+    styleRules: effectiveRules(ws.rules, view, ws.projects, ws.markers).map(({ rule }) => ({
       category: rule.category,
       instruction: rule.instruction,
       ...(rule.send === "contains" ? { when: { terms: rule.terms } } : rule.send === "matches" ? { when: { pattern: rule.pattern } } : {}),
@@ -112,6 +112,29 @@ export function buildBundle(ws: Workspace, releases: Release[], project: string,
   };
 }
 
+export interface SourceChange {
+  project: string;
+  source: string;
+  /** Locales whose glossary changes, including ones the source starts using. */
+  locales: string[];
+}
+
+/** Content sources whose glossary output changes when `before` becomes `after`, with the locales that change. `only` limits it to one source id. */
+export function changedSources(before: Workspace, after: Workspace, only?: string | undefined): SourceChange[] {
+  return Object.values(after.projects).flatMap((project) => {
+    const old = before.projects[project.id];
+    return project.sources.flatMap((source) => {
+      if (only !== undefined && source.id !== only) return [];
+      const previous = old ? sourceLocales(old, source.id) : [];
+      const glossary = (ws: Workspace, locale: string) => JSON.stringify(localeGlossary(ws, project.id, locale, source.id));
+      const locales = sourceLocales(project, source.id).filter(
+        (locale) => !previous.includes(locale) || glossary(before, locale) !== glossary(after, locale),
+      );
+      return locales.length > 0 ? [{ project: project.id, source: source.id, locales }] : [];
+    });
+  });
+}
+
 export interface ReleasePlan {
   project: string;
   locales: string[];
@@ -119,18 +142,15 @@ export interface ReleasePlan {
 
 /**
  * Which projects get a release when `changes` turn `before` into `after`. A locale counts only when
- * its glossary really changes, so an edit hidden by a project override moves nothing.
+ * the bundle's glossary (the default source's) really changes, so an edit hidden by a project override moves nothing.
  */
 export function planReleases(before: Workspace, after: Workspace, changes: Change[]): ReleasePlan[] {
   const plans: ReleasePlan[] = [];
+  const changed = changedSources(before, after, DEFAULT_SOURCE);
   for (const project of Object.values(after.projects)) {
     const current = bundleLocales(after, project.id);
     const previous = bundleLocales(before, project.id);
-    const locales = current.filter(
-      (locale) =>
-        !previous.includes(locale) ||
-        JSON.stringify(localeGlossary(before, project.id, locale)) !== JSON.stringify(localeGlossary(after, project.id, locale)),
-    );
+    const locales = changed.find((c) => c.project === project.id && c.source === DEFAULT_SOURCE)?.locales ?? [];
     const readmeChanged = changes.some(
       (c) =>
         (c.before ?? c.after)?.kind === "readme" &&

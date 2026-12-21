@@ -44,8 +44,6 @@ export interface Rule {
   send: SendMode;
   terms: string[];
   pattern: string;
-  /** Set when the rule this one overrides became a different rule. */
-  review?: string | undefined;
 }
 
 /** Compiles a rule pattern exactly as PolyStella runs `when.pattern`: no flags, so case-sensitive. */
@@ -64,8 +62,6 @@ export interface DntEntry {
   matchCase: boolean;
   /** Also match plural forms. Unset takes `PLURALS_BY_DEFAULT.dnt`. */
   plurals?: boolean | undefined;
-  /** "remove" drops a term inherited from a lower layer. */
-  action: "add" | "remove";
 }
 
 export interface Term {
@@ -85,6 +81,21 @@ export const PLURALS_BY_DEFAULT = { dnt: false, term: true } as const;
 
 export const pluralsOn = (entry: DntEntry | Term): boolean =>
   entry.plurals ?? ("source" in entry ? PLURALS_BY_DEFAULT.term : PLURALS_BY_DEFAULT.dnt);
+
+/**
+ * Turns inherited entries off or back on in one layer. Never a copy: an on marker follows the nearest
+ * real version below it, so edits there keep flowing.
+ */
+export interface Marker {
+  id: string;
+  scope: Scope;
+  list: ListKind;
+  /** The ruleId, or the source text of a preferred translation or Do not translate term. */
+  key: string;
+  /** Preferred translations and Do not translate only: links to entries the way their Match case does. */
+  matchCase?: boolean | undefined;
+  state: "on" | "off";
+}
 
 /** Notes for people. Never sent to the model. */
 export interface Readme {
@@ -107,7 +118,7 @@ export interface Project {
   name: string;
   /** Every locale the project's sources may use. */
   locales: string[];
-  /** Off means the project starts empty for that list instead of inheriting shared layers. */
+  /** Off turns every shared entry of that list off for the project; an on marker in its layers brings one back. */
   useShared: Record<ListKind, boolean>;
   /** Always includes DEFAULT_SOURCE, whose view the project's bundle serves. */
   sources: ContentSource[];
@@ -126,6 +137,7 @@ export interface Workspace {
   dnt: DntEntry[];
   terms: Term[];
   readmes: Readme[];
+  markers: Marker[];
 }
 
 /** Every locale some project uses: the locales that get shared layers. */
