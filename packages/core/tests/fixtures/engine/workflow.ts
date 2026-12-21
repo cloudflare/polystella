@@ -58,7 +58,7 @@ function fakeWorkersAIAccount(turns: Readonly<Record<string, readonly ModelTurn[
       if (turn === undefined) throw new Error(`no scripted turn left for ${modelId}`);
       answer = turn(messages);
     } catch (error) {
-      return new Response(String(error), { status: 400 });
+      return new Response(error instanceof Error ? error.message : "fake account error", { status: 400 });
     }
     const usage = { prompt_tokens: 40 * messages.length, completion_tokens: 10 * messages.length };
     if (body.stream !== true) return jsonResponse({ success: true, errors: [], messages: [], result: { response: answer.reply, usage } });
