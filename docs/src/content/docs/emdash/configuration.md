@@ -62,7 +62,10 @@ excludes. A limit can't be below the default it bounds: set the matching
 `provider` field within it when you lower a limit beneath PolyStella's
 built-in default (`maxTokens` 8192, `timeoutMs` 200000,
 `firstTokenTimeoutMs` 60000, `idleTimeoutMs` 30000), and a `provider`
-value can't be above its own limit. A run's settings win over Translation
+value can't be above a `limits` value you set for it. PolyStella's own
+ceilings apply to what administrators and runs set; a `provider` value
+is yours to choose, so it isn't checked against a ceiling you left
+alone. A run's settings win over Translation
 settings, which win over `provider`. None of these settings is part of
 the cache key.
 

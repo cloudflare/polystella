@@ -409,6 +409,8 @@ describe("polystellaEmdash", () => {
     );
     expect(invalid({ timeoutMs: 400_000, limits: { timeoutMs: 300_000 } })).toThrow("options.provider.timeoutMs cannot be above");
     expect(invalid({ temperature: 1.5, limits: { temperature: 1 } })).toThrow("options.provider.temperature cannot be above");
+    // `provider` values are deployment-owned: PolyStella's ceilings bound administrators and runs, not these.
+    expect(invalid({ timeoutMs: 900_000, maxTokens: 200_000, firstTokenTimeoutMs: 900_000 })).not.toThrow();
     expect(invalid({ temperature: 0.5, limits: { timeoutMs: 300_000 } })).not.toThrow();
     // A limit below PolyStella's built-in default needs a `provider` value within it.
     expect(invalid({ limits: { timeoutMs: 100_000 } })).toThrow(

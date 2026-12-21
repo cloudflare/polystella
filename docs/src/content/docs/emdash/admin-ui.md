@@ -236,7 +236,7 @@ sets a lower one). A value outside that range is flagged under the field
 and turns **Save** off.
 
 **Temperature**, **Reply timeout**, **First token timeout** and **Idle
-timeout** work the same way. Empty, each uses the `provider` value from
+timeout** work the same way. When left empty, each uses the `provider` value from
 configuration, or the model's own temperature and PolyStella's built-in
 deadlines (200 s reply, 60 s first token, 30 s idle) when the
 deployment sets none; the placeholder shows which. Temperature runs
