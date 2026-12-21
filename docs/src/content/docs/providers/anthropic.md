@@ -38,6 +38,33 @@ model: {
 The model id is part of the cache key; switching is an explicit
 invalidation.
 
+## Temperature and deadlines
+
+`createAnthropicTranslator` takes these options. Unset, the request is
+the same as before: no temperature, one complete reply, no time limit.
+
+| Option                | What it does                                                                   | Default once streamed |
+| --------------------- | ------------------------------------------------------------------------------ | --------------------- |
+| `temperature`         | Sampling temperature, 0 to 1                                                   | Not sent              |
+| `timeoutMs`           | Total: stop waiting for the whole request                                      | 10 minutes            |
+| `firstTokenTimeoutMs` | First token: from the request to the first token. Setting it streams the reply | 60 s                  |
+| `idleTimeoutMs`       | Idle: between tokens. Setting it streams the reply                             | 30 s                  |
+
+A stream is what lets PolyStella notice a slow or stalled reply early,
+so setting `firstTokenTimeoutMs` or `idleTimeoutMs` asks for one. Translation still gets one
+complete reply with its usage, and a stream that ends before the
+model's stop reason is never used. A deadline that passes throws
+`ProviderTimeoutError`, which is retried like any timeout; cancelling
+the run stops the request at once.
+
+Claude 4.7 and later models accept only the default temperature
+([Anthropic's migration guide](https://platform.claude.com/docs/en/api/migration-2026-10-21#sampling-parameters-are-removed)).
+Setting `temperature` for one of them, or a value outside 0 to 1, throws
+`PermanentProviderError` when the translator is built, before any
+request. `modelAcceptsTemperature(modelId)` from
+`@cloudflare/polystella-core/providers` tells whether a model takes a
+temperature. None of these options is part of the cache key.
+
 ## Cost
 
 Anthropic bills per token at production rates. For a typical site

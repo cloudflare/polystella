@@ -4823,7 +4823,7 @@ describe("EmDash thinking effort", () => {
     const deepSeek = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
     const configured = options();
     configured.models.allowed = [...configured.models.allowed, deepSeek];
-    configured.models.params = { "model-a": { enable_thinking: false, temperature: 0.2 } };
+    configured.models.params = { "model-a": { enable_thinking: false, top_p: 0.9 } };
     const routes = createPluginRoutes(configured, {
       ...dependencies(),
       getEnv: async () => ({ AI: { run: async () => ({ response: "@@sandbox:0@@\nBonjour" }) } }),
@@ -4836,7 +4836,7 @@ describe("EmDash thinking effort", () => {
         context({ targetLocale: "fr-FR", model, text: "Hello" }, "POST", kv, storage),
       ) as Promise<TranslationSandboxResponse>;
     await expect(sandbox("model-a")).resolves.toMatchObject({
-      debug: { requestInput: { temperature: 0.2, chat_template_kwargs: { enable_thinking: false } } },
+      debug: { requestInput: { top_p: 0.9, chat_template_kwargs: { enable_thinking: false } } },
     });
     await expect(sandbox("model-b")).resolves.toMatchObject({ debug: { requestInput: null } });
     // DeepSeek's thinking default is part of what it receives.
@@ -4845,7 +4845,7 @@ describe("EmDash thinking effort", () => {
 
   it("shows the request input in content and catalog debug traces, only to administrators", async () => {
     const configured = options();
-    configured.models.params = { "model-b": { enable_thinking: false, temperature: 0.2 } };
+    configured.models.params = { "model-b": { enable_thinking: false, top_p: 0.9 } };
     const responseFor = (input: WorkersAIInput) =>
       JSON.stringify(input).includes("@@catalog:0@@") ? "@@catalog:0@@\nBonjour" : "@@field:0@@\nBonjour";
     const routes = createPluginRoutes(configured, {
@@ -4856,7 +4856,7 @@ describe("EmDash thinking effort", () => {
     const storage = createStorage();
     await enablePosts(kv);
     await enableDebug(routes, kv, storage);
-    const expected = { debug: { requestInput: { temperature: 0.2, chat_template_kwargs: { enable_thinking: false } } } };
+    const expected = { debug: { requestInput: { top_p: 0.9, chat_template_kwargs: { enable_thinking: false } } } };
     const content = { collection: "posts", entryId: "entry-1", targetLocale: "fr-FR", fields: ["title"] };
     const catalog = { locale: "fr-FR", keys: ["greeting"] };
 
@@ -4870,7 +4870,7 @@ describe("EmDash thinking effort", () => {
     editorContext.user = { ...editorContext.user, role: 40 };
     const result = await route(routes, "translate-content").handler(editorContext);
     expect(result).not.toHaveProperty("debug");
-    expect(JSON.stringify(result)).not.toContain("temperature");
+    expect(JSON.stringify(result)).not.toContain("top_p");
   });
 
   it("uses models.reasoningInput for the extra input", async () => {
@@ -4927,13 +4927,13 @@ describe("translatorParams", () => {
   };
 
   it("returns models.params unchanged without an admin choice", () => {
-    expect(translatorParams(configured({ temperature: 0.2 }), "model-a", "fr-FR", undefined)).toEqual({ temperature: 0.2 });
+    expect(translatorParams(configured({ top_p: 0.9 }), "model-a", "fr-FR", undefined)).toEqual({ top_p: 0.9 });
     expect(translatorParams(options(), "model-a", "fr-FR", undefined)).toBeUndefined();
   });
 
   it("layers the admin's thinking input over models.params", () => {
-    expect(translatorParams(configured({ temperature: 0.2 }), "model-a", "fr-FR", { reasoning_effort: "high" })).toEqual({
-      temperature: 0.2,
+    expect(translatorParams(configured({ top_p: 0.9 }), "model-a", "fr-FR", { reasoning_effort: "high" })).toEqual({
+      top_p: 0.9,
       reasoning_effort: "high",
     });
   });
