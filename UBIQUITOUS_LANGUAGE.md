@@ -22,7 +22,7 @@ Read down a column to follow one example from project to European Portuguese (`p
 
 ## Content and identity
 
-- **Project** — the boundary for related content, translation settings and access. One installation can serve several projects. Constellation no longer says _site_ for this: use _project_, and _website_ only for something a project publishes.
+- **Project** — the boundary for related content, translation settings and access. One installation can serve several projects. Use _website_ for something a project publishes.
 - **Content source** — a named collection within a project, such as the help center or the mobile app’s interface. It can have its own rules. A source is not necessarily a repository, file format or integration.
 - **Content item** (short form: **item**) — something a project identifies and tracks across changes. Use a specific name like _article_, _product entry_ or _message_ when the type is known.
 - **Revision** — one version of an item. Editing a returns policy creates a new revision, not a new article.

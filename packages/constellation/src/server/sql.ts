@@ -46,18 +46,28 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE IF NOT EXISTS recovery_links (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at TEXT NOT NULL)`,
   ],
   [
-    // Columns only: stored JSON and snapshot keys still say "site". Constellation is unreleased, so installations start fresh.
+    // Columns only: existing installs keep "site" in stored JSON. Constellation is unreleased, so installations start fresh.
     `ALTER TABLE releases RENAME COLUMN site TO project`,
     `ALTER TABLE delivery RENAME COLUMN site TO project`,
   ],
 ];
 
-// shortcut: two isolates can run the same migration at once; the rename's ALTERs are not idempotent, so the loser's batch rolls back and fails once. Add a lock before the next ALTER.
+async function schemaVersion(db: SqlDatabase): Promise<number> {
+  const [row] = await db.all("SELECT MAX(version) AS version FROM schema_version");
+  return Number(row?.version ?? 0);
+}
+
 export async function migrate(db: SqlDatabase): Promise<void> {
   await db.batch([{ sql: "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)" }]);
-  const [row] = await db.all("SELECT MAX(version) AS version FROM schema_version");
-  for (let version = Number(row?.version ?? 0); version < MIGRATIONS.length; version++) {
+  for (let version = await schemaVersion(db); version < MIGRATIONS.length; version++) {
     const statements = (MIGRATIONS[version] ?? []).map((sql) => ({ sql }));
-    await db.batch([...statements, { sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version + 1] }]);
+    try {
+      await db.batch([...statements, { sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version + 1] }]);
+    } catch (error) {
+      // Two isolates can race. An ALTER can't run twice, so the loser fails after the winner's work is already done.
+      const applied = await schemaVersion(db);
+      if (applied <= version) throw error;
+      version = applied - 1;
+    }
   }
 }

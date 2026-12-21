@@ -85,6 +85,31 @@ describe("server", () => {
     expect((await call("GET", "/elsewhere")).status).toBe(404);
   });
 
+  it("answers the old /api/sites routes like any unknown route", async () => {
+    await seedBlog();
+    for (const [method, path, body] of [
+      ["POST", "/api/sites/blog/token", {}],
+      ["POST", "/api/sites/blog/pin", { release: 1 }],
+    ] as const) {
+      const unknown = await call(method, "/api/elsewhere/blog/token", body);
+      const old = await call(method, path, body);
+      expect(old).toEqual(unknown);
+      expect(old.status).toBe(404);
+    }
+    user = null;
+    expect((await call("POST", "/api/sites/blog/token", {})).status).toBe((await call("POST", "/api/elsewhere/x", {})).status);
+  });
+
+  it("keeps the project routes behind sign-in and admin rights", async () => {
+    await seedBlog();
+    user = null;
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(401);
+    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(401);
+    user = EDITOR;
+    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(403);
+    expect((await call("GET", "/api/state")).body.delivery).toMatchObject([{ project: "blog", pin: null }]);
+  });
+
   it("publishes drafts into a numbered release and serves the bundle to token holders", async () => {
     const token = await seedBlog();
     const { body: state } = await call("GET", "/api/state");

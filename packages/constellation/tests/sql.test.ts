@@ -4,11 +4,12 @@ import { sqlite } from "../src/node/index.js";
 import { migrate } from "../src/server/sql.js";
 
 describe("migrate", () => {
-  it("renames the site columns of a database made before projects, keeping its rows", async () => {
+  it("renames the columns of a pre-rename schema", async () => {
     const db = sqlite();
     await db.batch([
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
-      ...[1, 2, 3].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
+      ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
+      { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (site, number))" },
       { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, pin INTEGER)" },
       { sql: "INSERT INTO releases (site, number) VALUES ('blog', 1)" },
@@ -19,5 +20,55 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, number FROM releases")).toEqual([{ project: "blog", number: 1 }]);
     expect(await db.all("SELECT project, pin FROM delivery")).toEqual([{ project: "blog", pin: 1 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 5 }]);
+  });
+
+  it("creates project columns on a fresh database and can run twice", async () => {
+    const db = sqlite();
+    await migrate(db);
+    await migrate(db);
+    await db.batch([
+      { sql: "INSERT INTO releases (project, number, snapshot, locales, note, by, at) VALUES ('blog', 1, '{}', '[]', '', 'a', 't')" },
+    ]);
+    expect(await db.all("SELECT project FROM delivery")).toEqual([]);
+    expect(await db.all("SELECT project FROM releases")).toEqual([{ project: "blog" }]);
+  });
+
+  it("does not fail when another isolate applied the rename first", async () => {
+    const db = sqlite();
+    await db.batch([
+      { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
+      ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
+      { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL)" },
+      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY)" },
+    ]);
+    let raced = false;
+    const losing: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      async batch(statements) {
+        if (!raced && statements.some((s) => s.sql.includes("RENAME COLUMN"))) {
+          raced = true;
+          await db.batch(statements);
+        }
+        return db.batch(statements);
+      },
+    };
+
+    await expect(migrate(losing)).resolves.toBeUndefined();
+
+    expect(raced).toBe(true);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 5 }]);
+  });
+
+  it("still fails when a migration breaks and the database stays behind", async () => {
+    const db = sqlite();
+    const broken: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      batch: (statements) =>
+        statements.some((s) => s.sql.includes("passkeys")) ? Promise.reject(new Error("boom")) : db.batch(statements),
+    };
+
+    await expect(migrate(broken)).rejects.toThrow("boom");
   });
 });

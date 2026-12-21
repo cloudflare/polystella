@@ -469,7 +469,7 @@ describe("passkey sign-in: hostile input", () => {
     expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(401);
   });
 
-  it("only signs out on a JSON request, so another project's form can't do it", async () => {
+  it("only signs out on a JSON request, so another site's form can't do it", async () => {
     const admin = await setUp();
     const form = await app.fetch(
       new Request(`${ORIGIN}/api/auth/sign-out`, {

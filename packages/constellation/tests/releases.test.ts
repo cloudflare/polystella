@@ -101,7 +101,7 @@ describe("versions and bundles", () => {
     expect(bundle.locales["ja-JP"]?.version).toBe("1");
     expect(bundle.locales["ja-JP"]?.doNotTranslate).toContainEqual({ term: "data center", ignoreCase: true });
 
-    // PolyStella projects load this exact shape, so it must pass their parser unchanged.
+    // PolyStella builds load this exact shape, so it must pass their parser unchanged.
     const parsed = parseGlossaryBundle(JSON.parse(JSON.stringify(bundle)), "bundle");
     expect(parsed.project).toBe("blog");
     expect(parsed.release).toBe(3);

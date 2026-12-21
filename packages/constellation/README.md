@@ -1,10 +1,10 @@
 # @cloudflare/polystella-constellation
 
-Constellation is a central place where teams manage the glossaries of many PolyStella projects: style rules, Do not translate lists, terminology, and notes for people. They edit shared drafts, publishes them as numbered releases, and each project's build fetches **one bundle with every locale** in a single request.
+Constellation is a central place where teams manage the glossaries of many PolyStella projects: style rules, Do not translate lists, preferred translations, and notes for people. They edit shared drafts, publish them as numbered releases, and each project's build fetches **one bundle with every locale** in a single request.
 
 > **Status:** private and in development. Not published to npm yet.
 
-> **Test installations start fresh.** Constellation's "site" is now a "project", in the API, stored data and bundles. The one migration only renames two columns and does not convert stored entries, so an installation made before the rename must be recreated.
+> **Test installations start fresh.** Constellation's "site" is now a "project", in the API, stored data and bundles. The one migration only renames two columns and does not convert stored entries, so an installation made before the rename must be recreated (for the dev playground, delete `packages/constellation/.data/`).
 
 ## How it works
 

@@ -115,7 +115,8 @@ YAML files below:
 - `locales` is required. `project`, `source` and `release` are optional and
   only `project` and `release` appear in the build log
   (`glossary bundle blog@12 from …`). Older bundles name the project `site`;
-  the reader still returns it and logs it when there is no `project`. Other
+  the reader still returns it and logs it when there is no `project`.
+  `source` names the content source the bundle was built for. Other
   top-level keys are ignored.
 - A configured locale missing from `locales` logs a warning and is
   translated without a glossary.
