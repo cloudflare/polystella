@@ -1804,10 +1804,10 @@ describe("runTranslationPass — token usage and cost", () => {
     return translator;
   }
 
-  async function setup(provider: Record<string, unknown>, maxRetries = 0) {
+  async function setup(provider: Record<string, unknown>, maxRetries: number | "default" = 0) {
     const { rootDir, stagingDir } = await makeProjectFixture({ files: { "content/publications/sample.md": SAMPLE_MD } });
     const resolved = resolveOptions(
-      { sourceDir: "./content", include: ["**/*.md"], maxRetries },
+      { sourceDir: "./content", include: ["**/*.md"], ...(maxRetries === "default" ? {} : { maxRetries }) },
       { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
     );
     resolved.provider = {
@@ -1907,6 +1907,14 @@ describe("runTranslationPass — token usage and cost", () => {
     const { run } = await setup({ prices: { "stub/m1": PRICE } }, 1);
     const result = await run(makeReportingTranslator("stub/m1", REPORTED, "no segment markers here"));
     expect(result.entries[0]).toMatchObject({ outcome: "error", tokens: { in: 2_000_000, out: 1_000_000 }, estimatedCostUsd: 6 });
+  });
+
+  it("with the default maxRetries, gives a failing batch three calls and fails the page", async () => {
+    const { run, logs } = await setup({ prices: { "stub/m1": PRICE } }, "default");
+    const result = await run(makeReportingTranslator("stub/m1", REPORTED, "no segment markers here"));
+    expect(result.counts.failed).toBe(1);
+    expect(result.entries[0]).toMatchObject({ outcome: "error", tokens: { in: 3_000_000, out: 1_500_000 }, estimatedCostUsd: 9 });
+    expect(logs.find((line) => line.startsWith("AI usage:"))).toMatch(/^AI usage: 3 model calls,/);
   });
 
   it("reads the Workers AI catalog for a model without an override, and survives its failure", async () => {
