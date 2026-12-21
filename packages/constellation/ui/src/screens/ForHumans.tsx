@@ -75,7 +75,8 @@ function ReadmeEditor({ saved }: { saved: string }) {
   const publishes = new Map<string, Release[]>();
   const usesProjectLocale = (r: Release) => {
     const project = draft.projects[r.project];
-    return project !== undefined && usesLocale(project, r.source, view.locale);
+    // A deleted source is no longer in the project; its releases stay in the history.
+    return project !== undefined && (!project.sources.some((s) => s.id === r.source) || usesLocale(project, r.source, view.locale));
   };
   const reached = (r: Release) =>
     affected.includes(r.project) &&

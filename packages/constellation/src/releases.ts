@@ -149,7 +149,9 @@ export function changedSources(before: Workspace, after: Workspace, only?: strin
 /** "Bookshop · Help center", or just "Bookshop" for a project with one source. */
 export function sourceLabel(project: Project, source: string): string {
   const name = project.sources.find((s) => s.id === source)?.name ?? source;
-  return project.sources.length > 1 ? `${project.name} · ${name}` : project.name;
+  // A deleted source keeps its releases, so it must stay distinguishable from the one left.
+  const named = project.sources.length > 1 || !project.sources.some((s) => s.id === source);
+  return named ? `${project.name} · ${name}` : project.name;
 }
 
 /** `sourceLabel` and the release number, as the activity feed and publish dialog name a release. */

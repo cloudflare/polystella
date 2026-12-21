@@ -220,17 +220,20 @@ function LanguageVersion() {
   const { server, draft, view } = useStore();
   const { project, source, locale } = view;
   if (locale === ALL_LOCALES) return null;
-  // Project and shared layers feed every source; their version is the default source's.
-  const versioned = source === ALL_SOURCES ? DEFAULT_SOURCE : source;
   if (project !== SHARED) {
     const config = draft.projects[project];
-    if (!config || !usesLocale(config, versioned, locale)) return null;
+    if (!config) return null;
+    const using = config.sources.filter((s) => (source === ALL_SOURCES || s.id === source) && usesLocale(config, s.id, locale));
+    if (using.length === 0) return null;
+    const version = (id: string) => localeVersion(server.releases, project, id, locale);
+    const [only] = using;
     return (
       <span className="text-sm text-kumo-subtle tabular-nums">
-        · published as v{localeVersion(server.releases, project, versioned, locale)}
+        · published as {only && using.length === 1 ? `v${version(only.id)}` : using.map((s) => `v${version(s.id)} on ${s.name}`).join(", ")}
       </span>
     );
   }
+  // Shared layers feed every source; show the default source's version per project.
   const perProject = Object.values(draft.projects)
     .filter((s) => sourceLocales(s, DEFAULT_SOURCE).includes(locale))
     .map((s) => `v${localeVersion(server.releases, s.id, DEFAULT_SOURCE, locale)} on ${s.name}`);

@@ -659,6 +659,8 @@ describe("source-level release edge cases", () => {
     expect(sourceLabel(one, "default")).toBe("Blog");
     expect(sourceLabel(many, "mobile")).toBe("Www · Mobile app");
     expect(sourceLabel(many, "ghost")).toBe("Www · ghost");
+    // A deleted source in a project left with one source keeps its own name.
+    expect(sourceLabel(one, "mobile")).toBe("Blog · mobile");
     expect(releaseLabel(ws, { project: "blog", source: "default", number: 4 })).toBe("Blog 4");
     expect(releaseLabel(ws, { project: "www", source: "default", number: 2 })).toBe("Www · Help center 2");
     expect(releaseLabel(ws, { project: "gone", source: "mobile", number: 1 })).toBe("gone/mobile 1");
