@@ -18,7 +18,7 @@ import {
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
-import { showsSources } from "./sources";
+import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
@@ -222,12 +222,15 @@ function LanguageVersion() {
   if (locale === ALL_LOCALES) return null;
   // Project and shared layers feed every source; their version is the default source's.
   const versioned = source === ALL_SOURCES ? DEFAULT_SOURCE : source;
-  if (project !== SHARED)
+  if (project !== SHARED) {
+    const config = draft.projects[project];
+    if (!config || !usesLocale(config, versioned, locale)) return null;
     return (
       <span className="text-sm text-kumo-subtle tabular-nums">
         · published as v{localeVersion(server.releases, project, versioned, locale)}
       </span>
     );
+  }
   const perProject = Object.values(draft.projects)
     .filter((s) => sourceLocales(s, DEFAULT_SOURCE).includes(locale))
     .map((s) => `v${localeVersion(server.releases, s.id, DEFAULT_SOURCE, locale)} on ${s.name}`);
