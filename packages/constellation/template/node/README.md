@@ -70,7 +70,7 @@ Setup is open to anyone who can reach the app and types an email from `ADMINS`; 
 
 ## Invite people
 
-In **Sites & releases** → **People**, create an invite link and send it to the person however you like. It works once and expires after 7 days. They open it, create a passkey and are in. Give them publish rights in the same list.
+In **Projects & releases** → **People**, create an invite link and send it to the person however you like. It works once and expires after 7 days. They open it, create a passkey and are in. Give them publish rights in the same list.
 
 **Remove access** signs a person out everywhere, deletes their passkeys and sign-in links, and clears their publish rights.
 
@@ -125,20 +125,20 @@ The `snapshots` folder appears with the first release, so a fresh install has no
 
 Also keep `.env` somewhere safe: restoring under a different `ORIGIN` makes every passkey stop working.
 
-To restore, stop the app, replace `data/` with the backup (both the database and `snapshots/`), keep the same `ORIGIN`, and start it again. The restored database brings back the people, passkeys, sessions and sign-in links it had when it was backed up, so remove access again for anyone you removed after that backup. Releases published after the backup are gone, and the next publish reuses their numbers. Site builds keep working unless a site's token was rotated after the backup; rotate it again in that case.
+To restore, stop the app, replace `data/` with the backup (both the database and `snapshots/`), keep the same `ORIGIN`, and start it again. The restored database brings back the people, passkeys, sessions and sign-in links it had when it was backed up, so remove access again for anyone you removed after that backup. Releases published after the backup are gone, and the next publish reuses their numbers. Project builds keep working unless a project's token was rotated after the backup; rotate it again in that case.
 
-## Connect a site
+## Connect a project
 
-In the app, add the site and its locales, then use **Rotate token** to get its access token. The site's build fetches its glossary with that token:
+In the app, add the project and its locales, then use **Rotate token** to get its access token. The project's build fetches its glossary with that token:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://glossary.example.com/glossaries/<site>.json
+curl -H "Authorization: Bearer $TOKEN" https://glossary.example.com/glossaries/<project>.json
 ```
 
 ## Sign in with Cloudflare Access instead
 
-If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` as a public path so site builds can fetch bundles with their token.
+If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` as a public path so project builds can fetch bundles with their token.
 
 ## Add your own formats
 
-Formats import files into the draft and export a site's glossary for one locale. `src/example-format.ts` reads and writes a Do not translate list as plain text. Copy it for your own files and add yours to `formats` in `src/server.ts`.
+Formats import files into the draft and export a project's glossary for one locale. `src/example-format.ts` reads and writes a Do not translate list as plain text. Copy it for your own files and add yours to `formats` in `src/server.ts`.

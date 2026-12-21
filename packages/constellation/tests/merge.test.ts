@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { canPublish, effectiveDnt, effectiveRules, effectiveTerms, layersFor, scopeKey, termsOverlap } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, site, term, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term, workspace } from "./fixtures.js";
 
 describe("layersFor", () => {
-  it("orders site·locale, site, shared·locale, global and drops repeats", () => {
+  it("orders project·locale, project, shared·locale, global and drops repeats", () => {
     expect(layersFor(BLOG_DE).map(scopeKey)).toEqual(["blog:de-DE", "blog:global", "shared:de-DE", "shared:global"]);
     expect(layersFor(GLOBAL).map(scopeKey)).toEqual(["shared:global"]);
     expect(layersFor(BLOG).map(scopeKey)).toEqual(["blog:global", "shared:global"]);
@@ -19,27 +19,27 @@ describe("effectiveRules", () => {
   ];
 
   it("takes each ruleId from the highest layer and keeps first-defined order", () => {
-    const result = effectiveRules(rules, BLOG_DE, workspace().sites);
+    const result = effectiveRules(rules, BLOG_DE, workspace().projects);
     expect(result.map((e) => e.rule.id)).toEqual(["b-voice", "g-dates"]);
     expect(result[0]?.replaces.map((r) => r.id)).toEqual(["g-voice"]);
   });
 
-  it("drops shared layers when the site switched shared rules off", () => {
-    const sites = { blog: site("blog", ["de-DE"], { useShared: { rules: false, dnt: true, terms: true } }) };
-    expect(effectiveRules(rules, BLOG_DE, sites).map((e) => e.rule.id)).toEqual(["b-voice"]);
+  it("drops shared layers when the project switched shared rules off", () => {
+    const projects = { blog: project("blog", ["de-DE"], { useShared: { rules: false, dnt: true, terms: true } }) };
+    expect(effectiveRules(rules, BLOG_DE, projects).map((e) => e.rule.id)).toEqual(["b-voice"]);
   });
 });
 
 describe("effectiveTerms", () => {
-  it("lets a site term replace a shared one and ignores other locales", () => {
+  it("lets a project term replace a shared one and ignores other locales", () => {
     const terms = [
       term("s1", SHARED_DE, "data center", "Rechenzentrum"),
       term("b1", BLOG_DE, "Data Center", "RZ"),
-      term("j1", { site: "shared", locale: "ja-JP" }, "data center", "データセンター"),
+      term("j1", { project: "shared", locale: "ja-JP" }, "data center", "データセンター"),
     ];
-    const result = effectiveTerms(terms, BLOG_DE, workspace().sites);
+    const result = effectiveTerms(terms, BLOG_DE, workspace().projects);
     expect(result.map((e) => [e.term.id, e.replaces.map((r) => r.id)])).toEqual([["b1", ["s1"]]]);
-    expect(effectiveTerms(terms, BLOG, workspace().sites)).toEqual([]);
+    expect(effectiveTerms(terms, BLOG, workspace().projects)).toEqual([]);
   });
 
   it("keeps match-case terms that differ in case apart", () => {
@@ -47,7 +47,7 @@ describe("effectiveTerms", () => {
       term("a", SHARED_DE, "API", "API", { matchCase: true }),
       term("b", SHARED_DE, "api", "Schnittstelle", { matchCase: true }),
     ];
-    expect(effectiveTerms(terms, BLOG_DE, workspace().sites)).toHaveLength(2);
+    expect(effectiveTerms(terms, BLOG_DE, workspace().projects)).toHaveLength(2);
   });
 });
 
@@ -60,30 +60,30 @@ describe("effectiveDnt", () => {
       dnt("b2", BLOG_DE, "pages", { action: "remove" }),
     ];
     const terms = [term("t1", SHARED_DE, "Workers", "Worker")];
-    const result = effectiveDnt(entries, terms, BLOG_DE, workspace().sites);
+    const result = effectiveDnt(entries, terms, BLOG_DE, workspace().projects);
     expect(result.map((r) => r.entry.id)).toEqual(["g1", "g2", "b1"]);
     expect(result.find((r) => r.entry.id === "g1")?.beatenBy?.id).toBe("t1");
     expect(result.find((r) => r.entry.id === "g2")?.removedBy?.id).toBe("b2");
   });
 
   it("flags case-insensitive duplicates", () => {
-    const result = effectiveDnt([dnt("a", GLOBAL, "Workers"), dnt("b", BLOG, "workers")], [], BLOG_DE, workspace().sites);
+    const result = effectiveDnt([dnt("a", GLOBAL, "Workers"), dnt("b", BLOG, "workers")], [], BLOG_DE, workspace().projects);
     expect(result.map((r) => r.duplicateOf)).toEqual(["workers", "Workers"]);
   });
 });
 
 describe("canPublish", () => {
-  it("matches wildcards per site and locale", () => {
-    expect(canPublish([{ site: "*", locale: "*" }], BLOG_DE)).toBe(true);
-    expect(canPublish([{ site: "shared", locale: "de-DE" }], SHARED_DE)).toBe(true);
-    expect(canPublish([{ site: "shared", locale: "de-DE" }], GLOBAL)).toBe(false);
-    expect(canPublish([{ site: "blog", locale: "*" }], BLOG_DE)).toBe(true);
+  it("matches wildcards per project and locale", () => {
+    expect(canPublish([{ project: "*", locale: "*" }], BLOG_DE)).toBe(true);
+    expect(canPublish([{ project: "shared", locale: "de-DE" }], SHARED_DE)).toBe(true);
+    expect(canPublish([{ project: "shared", locale: "de-DE" }], GLOBAL)).toBe(false);
+    expect(canPublish([{ project: "blog", locale: "*" }], BLOG_DE)).toBe(true);
   });
 });
 
 describe("effectiveRules with overrides on several layers", () => {
-  const sites = workspace().sites;
-  const SHARED_JA = { site: "shared", locale: "ja-JP" };
+  const projects = workspace().projects;
+  const SHARED_JA = { project: "shared", locale: "ja-JP" };
 
   it("picks the highest layer, lists replaced versions highest first and ignores unrelated layers", () => {
     const rules = [
@@ -92,15 +92,15 @@ describe("effectiveRules with overrides on several layers", () => {
       rule("b", "voice", BLOG, "b"),
       rule("bd", "voice", BLOG_DE, "bd"),
       rule("sj", "voice", SHARED_JA, "ja"),
-      rule("w", "voice", { site: "www", locale: "global" }, "other site"),
+      rule("w", "voice", { project: "www", locale: "global" }, "other project"),
     ];
-    const [only, ...none] = effectiveRules(rules, BLOG_DE, sites);
+    const [only, ...none] = effectiveRules(rules, BLOG_DE, projects);
     expect(none).toEqual([]);
     expect(only?.rule.id).toBe("bd");
     expect(only?.replaces.map((r) => r.id)).toEqual(["b", "sd", "g"]);
-    expect(effectiveRules(rules, BLOG, sites)[0]?.rule.id).toBe("b");
-    expect(effectiveRules(rules, SHARED_DE, sites)[0]?.rule.id).toBe("sd");
-    expect(effectiveRules(rules, GLOBAL, sites)[0]?.replaces).toEqual([]);
+    expect(effectiveRules(rules, BLOG, projects)[0]?.rule.id).toBe("b");
+    expect(effectiveRules(rules, SHARED_DE, projects)[0]?.rule.id).toBe("sd");
+    expect(effectiveRules(rules, GLOBAL, projects)[0]?.replaces).toEqual([]);
   });
 
   it("orders by where each ruleId first appears in the list, not by layer", () => {
@@ -110,11 +110,11 @@ describe("effectiveRules with overrides on several layers", () => {
       rule("g-b", "b", GLOBAL, "b"),
       rule("sd-c", "c", SHARED_DE, "c"),
     ];
-    expect(effectiveRules(rules, BLOG_DE, sites).map((e) => e.rule.id)).toEqual(["bd-b", "g-a", "sd-c"]);
+    expect(effectiveRules(rules, BLOG_DE, projects).map((e) => e.rule.id)).toEqual(["bd-b", "g-a", "sd-c"]);
   });
 
-  it("omits a rule that only exists in a switched-off shared layer and treats unknown sites as using shared lists", () => {
-    const off = { blog: site("blog", ["de-DE"], { useShared: { rules: false, dnt: true, terms: true } }) };
+  it("omits a rule that only exists in a switched-off shared layer and treats unknown projects as using shared lists", () => {
+    const off = { blog: project("blog", ["de-DE"], { useShared: { rules: false, dnt: true, terms: true } }) };
     const rules = [rule("g", "voice", GLOBAL, "g"), rule("b", "own", BLOG, "b")];
     expect(effectiveRules(rules, BLOG_DE, off).map((e) => e.rule.id)).toEqual(["b"]);
     expect(effectiveRules(rules, BLOG_DE, {}).map((e) => e.rule.id)).toEqual(["g", "b"]);
@@ -122,7 +122,7 @@ describe("effectiveRules with overrides on several layers", () => {
 });
 
 describe("effectiveTerms and matchCase", () => {
-  const sites = workspace().sites;
+  const projects = workspace().projects;
 
   it("lets one any-case term replace both match-case spellings below it", () => {
     const terms = [
@@ -130,7 +130,7 @@ describe("effectiveTerms and matchCase", () => {
       term("lo1", SHARED_DE, "API", "API", { matchCase: true }),
       term("lo2", SHARED_DE, "api", "api", { matchCase: true }),
     ];
-    const result = effectiveTerms(terms, BLOG_DE, sites);
+    const result = effectiveTerms(terms, BLOG_DE, projects);
     expect(result.map((e) => [e.term.id, e.replaces.map((r) => r.id)])).toEqual([["hi", ["lo1", "lo2"]]]);
   });
 
@@ -140,7 +140,7 @@ describe("effectiveTerms and matchCase", () => {
       term("any", SHARED_DE, "api", "B"),
       term("other", SHARED_DE, "api", "C", { matchCase: true }),
     ];
-    const result = effectiveTerms(terms, BLOG_DE, sites);
+    const result = effectiveTerms(terms, BLOG_DE, projects);
     expect(result.map((e) => [e.term.id, e.replaces.map((r) => r.id)])).toEqual([
       ["other", []],
       ["hi", ["any"]],
@@ -149,8 +149,8 @@ describe("effectiveTerms and matchCase", () => {
 
   it("is sorted by source and empty for the all-locales view or switched-off shared terms", () => {
     const terms = [term("z", SHARED_DE, "zebra", "Z"), term("a", SHARED_DE, "apple", "A"), term("b", BLOG_DE, "Banana", "B")];
-    expect(effectiveTerms(terms, BLOG_DE, sites).map((e) => e.term.id)).toEqual(["a", "b", "z"]);
-    const off = { blog: site("blog", ["de-DE"], { useShared: { rules: true, dnt: true, terms: false } }) };
+    expect(effectiveTerms(terms, BLOG_DE, projects).map((e) => e.term.id)).toEqual(["a", "b", "z"]);
+    const off = { blog: project("blog", ["de-DE"], { useShared: { rules: true, dnt: true, terms: false } }) };
     expect(effectiveTerms(terms, BLOG_DE, off).map((e) => e.term.id)).toEqual(["b"]);
   });
 
@@ -165,9 +165,9 @@ describe("effectiveTerms and matchCase", () => {
 });
 
 describe("effectiveDnt and matchCase", () => {
-  const sites = workspace().sites;
+  const projects = workspace().projects;
   const run = (entries: ReturnType<typeof dnt>[], terms: ReturnType<typeof term>[] = [], view = BLOG_DE) =>
-    effectiveDnt(entries, terms, view, sites);
+    effectiveDnt(entries, terms, view, projects);
 
   it("removals follow the same overlap rule as terminology", () => {
     const cases: [boolean, boolean, boolean][] = [
@@ -222,10 +222,10 @@ describe("effectiveDnt and matchCase", () => {
 
   it("ignores terms from other locales, the all-locales view and switched-off shared terms", () => {
     const entries = [dnt("e", GLOBAL, "Workers")];
-    const ja = term("t", { site: "shared", locale: "ja-JP" }, "Workers", "ワーカー");
+    const ja = term("t", { project: "shared", locale: "ja-JP" }, "Workers", "ワーカー");
     expect(run(entries, [ja])[0]?.beatenBy).toBeUndefined();
     expect(run(entries, [term("t", SHARED_DE, "Workers", "W")], BLOG)[0]?.beatenBy).toBeUndefined();
-    const off = { blog: site("blog", ["de-DE"], { useShared: { rules: true, dnt: true, terms: false } }) };
+    const off = { blog: project("blog", ["de-DE"], { useShared: { rules: true, dnt: true, terms: false } }) };
     expect(effectiveDnt(entries, [term("t", SHARED_DE, "Workers", "W")], BLOG_DE, off)[0]?.beatenBy).toBeUndefined();
   });
 
@@ -247,7 +247,7 @@ describe("effectiveDnt and matchCase", () => {
   });
 
   it("honours switched-off shared Do not translate lists", () => {
-    const off = { blog: site("blog", ["de-DE"], { useShared: { rules: true, dnt: false, terms: true } }) };
+    const off = { blog: project("blog", ["de-DE"], { useShared: { rules: true, dnt: false, terms: true } }) };
     const result = effectiveDnt([dnt("g", GLOBAL, "Workers"), dnt("b", BLOG, "Blog")], [], BLOG_DE, off);
     expect(result.map((r) => r.entry.id)).toEqual(["b"]);
   });

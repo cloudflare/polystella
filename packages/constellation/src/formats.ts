@@ -12,8 +12,8 @@ export interface ExportFile {
 export interface GlossaryFormat {
   id: string;
   label: string;
-  /** One site and locale as published. */
-  export?: ((input: { workspace: Workspace; releases: Release[]; site: string; locale: string }) => ExportFile) | undefined;
+  /** One project and locale as published. */
+  export?: ((input: { workspace: Workspace; releases: Release[]; project: string; locale: string }) => ExportFile) | undefined;
   /**
    * Entities to add to the draft. `target` is the layer the user picked; formats that carry their own layers may ignore it.
    * `workspace` is the draft view, so matching existing entries makes a re-import update them instead of duplicating.
@@ -44,14 +44,14 @@ function toYaml(value: Json, indent = ""): string {
 export const polystellaYaml: GlossaryFormat = {
   id: "polystella-yaml",
   label: "PolyStella glossary (YAML)",
-  export({ workspace, releases, site, locale }) {
-    const release = latestRelease(releases, site);
-    const glossary = buildBundle(workspace, releases, site, release).locales[locale];
-    if (!glossary) throw new Error(`${site} doesn't use ${locale}`);
+  export({ workspace, releases, project, locale }) {
+    const release = latestRelease(releases, project);
+    const glossary = buildBundle(workspace, releases, project, release).locales[locale];
+    if (!glossary) throw new Error(`${project} doesn't use ${locale}`);
     return {
-      name: `${site}-${locale}.yaml`,
+      name: `${project}-${locale}.yaml`,
       contentType: "application/yaml",
-      content: `# ${site} release ${release}, ${locale}\n${toYaml(glossary as unknown as Json).trimStart()}\n`,
+      content: `# ${project} release ${release}, ${locale}\n${toYaml(glossary as unknown as Json).trimStart()}\n`,
     };
   },
 };

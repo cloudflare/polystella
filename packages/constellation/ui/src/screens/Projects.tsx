@@ -6,7 +6,7 @@ import {
   type PublishGrant,
   SHARED,
   type Scope,
-  type Site,
+  type Project,
   allLocales,
   canPublish,
   latestRelease,
@@ -28,37 +28,37 @@ function parseLocales(text: string): { locales: string[]; localeError: string | 
   };
 }
 
-export function Sites() {
+export function Projects() {
   const { server, draft } = useStore();
-  const sites = Object.values(draft.sites);
+  const projects = Object.values(draft.projects);
   const [chosen, setChosen] = useState<string | null>(null);
-  // Starts open with no sites, so the form outlives the first site appearing in the draft before the save answers.
-  const [adding, setAdding] = useState(sites.length === 0);
-  const site = (chosen ? draft.sites[chosen] : undefined) ?? sites[0];
+  // Starts open with no projects, so the form outlives the first project appearing in the draft before the save answers.
+  const [adding, setAdding] = useState(projects.length === 0);
+  const project = (chosen ? draft.projects[chosen] : undefined) ?? projects[0];
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        {site ? (
+        {project ? (
           <Tabs
             variant="segmented"
             size="sm"
-            value={site.id}
+            value={project.id}
             onValueChange={(v) => {
               setChosen(v);
               setAdding(false);
             }}
-            tabs={sites.map((s) => ({ value: s.id, label: s.name }))}
+            tabs={projects.map((s) => ({ value: s.id, label: s.name }))}
           />
         ) : null}
-        <Button size="sm" variant="ghost" icon={<PlusIcon />} disabled={adding || !site} onClick={() => setAdding(true)}>
-          Add site
+        <Button size="sm" variant="ghost" icon={<PlusIcon />} disabled={adding || !project} onClick={() => setAdding(true)}>
+          Add project
         </Button>
       </div>
 
-      {adding || !site ? (
-        <AddSite
-          canCancel={site !== undefined}
+      {adding || !project ? (
+        <AddProject
+          canCancel={project !== undefined}
           onDone={(id) => {
             setAdding(false);
             if (id) setChosen(id);
@@ -67,10 +67,10 @@ export function Sites() {
       ) : (
         <>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <SiteSettings key={site.id} site={site} />
-            <Delivery key={site.id} site={site} />
+            <ProjectSettings key={project.id} project={project} />
+            <Delivery key={project.id} project={project} />
           </div>
-          <Releases key={site.id} site={site} />
+          <Releases key={project.id} project={project} />
         </>
       )}
 
@@ -79,7 +79,7 @@ export function Sites() {
   );
 }
 
-function AddSite({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: string) => void }) {
+function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: string) => void }) {
   const { draft, save } = useStore();
   const [id, setId] = useState("");
   const [name, setName] = useState("");
@@ -93,20 +93,20 @@ function AddSite({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: stri
         ? "Use up to 100 letters, digits, - and _."
         : id === SHARED
           ? `“${SHARED}” is reserved for the shared layers.`
-          : draft.sites[id]
-            ? "A site with this id already exists."
+          : draft.projects[id]
+            ? "A project with this id already exists."
             : undefined;
   const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError;
 
   return (
     <Card>
       <SectionHeader
-        title={canCancel ? "Add a site" : "Add your first site"}
-        sub="Each site gets one glossary bundle with every locale it lists. The site joins the draft and gets its first release when you publish."
+        title={canCancel ? "Add a project" : "Add your first project"}
+        sub="Each project gets one glossary bundle with every locale it lists. The project joins the draft and gets its first release when you publish."
       />
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <Input
-          label="Site id"
+          label="Project id"
           description="Part of the bundle URL, e.g. blog. Can't change later."
           placeholder="blog"
           value={id}
@@ -139,7 +139,7 @@ function AddSite({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: stri
           onClick={async () => {
             setBusy(true);
             const saved = await save({
-              kind: "site",
+              kind: "project",
               value: { id, name: name.trim(), locales, useShared: { rules: true, dnt: true, terms: true } },
             });
             setBusy(false);
@@ -153,15 +153,15 @@ function AddSite({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: stri
   );
 }
 
-function SiteSettings({ site }: { site: Site }) {
+function ProjectSettings({ project }: { project: Project }) {
   const { server, save, setView, setTab } = useStore();
-  const [name, setName] = useState(site.name);
-  const [localesText, setLocalesText] = useState(site.locales.join(", "));
+  const [name, setName] = useState(project.name);
+  const [localesText, setLocalesText] = useState(project.locales.join(", "));
   const { locales, localeError } = parseLocales(localesText);
-  const dropped = localeError ? [] : site.locales.filter((l) => !locales.includes(l));
-  const dirty = name.trim() !== site.name || locales.join() !== site.locales.join();
-  const allShared = LISTS.every((l) => !site.useShared[l.kind]);
-  const exampleLocale = site.locales[0] ?? ALL_LOCALES;
+  const dropped = localeError ? [] : project.locales.filter((l) => !locales.includes(l));
+  const dirty = name.trim() !== project.name || locales.join() !== project.locales.join();
+  const allShared = LISTS.every((l) => !project.useShared[l.kind]);
+  const exampleLocale = project.locales[0] ?? ALL_LOCALES;
 
   const editLayer = (scope: Scope) => {
     setView(scope);
@@ -171,34 +171,34 @@ function SiteSettings({ site }: { site: Site }) {
   const layers: { n: number; scope: Scope; title: string; sub: string; own: boolean }[] = [
     {
       n: 1,
-      scope: { site: site.id, locale: exampleLocale },
-      title: `${site.name} · per locale`,
-      sub: "Changes for one locale on this site only",
+      scope: { project: project.id, locale: exampleLocale },
+      title: `${project.name} · per locale`,
+      sub: "Changes for one locale on this project only",
       own: true,
     },
     {
       n: 2,
-      scope: { site: site.id, locale: ALL_LOCALES },
-      title: `${site.name} · all locales`,
-      sub: "Changes for every locale on this site",
+      scope: { project: project.id, locale: ALL_LOCALES },
+      title: `${project.name} · all locales`,
+      sub: "Changes for every locale on this project",
       own: true,
     },
     {
       n: 3,
-      scope: { site: SHARED, locale: exampleLocale },
+      scope: { project: SHARED, locale: exampleLocale },
       title: "Shared · per locale",
       sub: "Each locale's rules, terms and Do not translate changes",
       own: false,
     },
-    { n: 4, scope: { site: SHARED, locale: ALL_LOCALES }, title: "Global", sub: "Shared by every site and locale", own: false },
+    { n: 4, scope: { project: SHARED, locale: ALL_LOCALES }, title: "Global", sub: "Shared by every project and locale", own: false },
   ];
 
   return (
     <Card>
       <SectionHeader
-        title={site.name}
-        sub={`${site.locales.length} locale${site.locales.length === 1 ? "" : "s"} · bundle id ${site.id}`}
-        actions={server.workspace.sites[site.id] ? null : <Badge variant="warning">Not published yet</Badge>}
+        title={project.name}
+        sub={`${project.locales.length} locale${project.locales.length === 1 ? "" : "s"} · bundle id ${project.id}`}
+        actions={server.workspace.projects[project.id] ? null : <Badge variant="warning">Not published yet</Badge>}
       />
       <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_2fr]">
         <Input size="sm" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -212,7 +212,7 @@ function SiteSettings({ site }: { site: Site }) {
       </div>
       {dropped.length > 0 ? (
         <p className="mt-2 text-xs text-kumo-warning">
-          {site.name}'s rules and terms for {dropped.join(", ")} stay, but {site.name} no longer gets them once this is published.
+          {project.name}'s rules and terms for {dropped.join(", ")} stay, but {project.name} no longer gets them once this is published.
         </p>
       ) : null}
       <div className="mt-2 flex justify-end gap-2">
@@ -221,8 +221,8 @@ function SiteSettings({ site }: { site: Site }) {
           variant="ghost"
           disabled={!dirty}
           onClick={() => {
-            setName(site.name);
-            setLocalesText(site.locales.join(", "));
+            setName(project.name);
+            setLocalesText(project.locales.join(", "));
           }}
         >
           Reset
@@ -231,13 +231,13 @@ function SiteSettings({ site }: { site: Site }) {
           size="xs"
           variant="primary"
           disabled={!dirty || name.trim() === "" || Boolean(localeError)}
-          onClick={() => save({ kind: "site", value: { ...site, name: name.trim(), locales } })}
+          onClick={() => save({ kind: "project", value: { ...project, name: name.trim(), locales } })}
         >
           Save to draft
         </Button>
       </div>
       <p className="mt-3 mb-2 text-sm font-medium">
-        What {site.name}'s glossary is made of <span className="font-normal text-kumo-subtle">· higher wins</span>
+        What {project.name}'s glossary is made of <span className="font-normal text-kumo-subtle">· higher wins</span>
       </p>
       <ol className="flex flex-col gap-1.5">
         {layers.map((l) => (
@@ -259,19 +259,19 @@ function SiteSettings({ site }: { site: Site }) {
         ))}
       </ol>
       <p className="mt-4 mb-1 text-sm font-medium">
-        Use shared <span className="font-normal text-kumo-subtle">· off means {site.name} starts empty for that list</span>
+        Use shared <span className="font-normal text-kumo-subtle">· off means {project.name} starts empty for that list</span>
       </p>
       <div className="flex flex-col">
         {LISTS.map((l) => (
           <div key={l.kind} className="flex items-center gap-2 py-1.5 text-sm">
             <span className="flex-1">{l.label}</span>
-            {!site.useShared[l.kind] ? <Badge variant="warning">Only {site.name}'s own</Badge> : null}
+            {!project.useShared[l.kind] ? <Badge variant="warning">Only {project.name}'s own</Badge> : null}
             <Switch
               size="sm"
               aria-label={`Use shared ${l.label}`}
-              checked={site.useShared[l.kind]}
+              checked={project.useShared[l.kind]}
               onCheckedChange={() =>
-                save({ kind: "site", value: { ...site, useShared: { ...site.useShared, [l.kind]: !site.useShared[l.kind] } } })
+                save({ kind: "project", value: { ...project, useShared: { ...project.useShared, [l.kind]: !project.useShared[l.kind] } } })
               }
             />
           </div>
@@ -283,7 +283,7 @@ function SiteSettings({ site }: { site: Site }) {
           size="sm"
           variant="alert"
           icon={<WarningIcon />}
-          description={`${site.name} uses nothing shared. Only its own layers reach the model.`}
+          description={`${project.name} uses nothing shared. Only its own layers reach the model.`}
         />
       ) : null}
       <p className="mt-3 border-t border-kumo-hairline pt-2 text-xs text-kumo-subtle">
@@ -293,23 +293,23 @@ function SiteSettings({ site }: { site: Site }) {
   );
 }
 
-function Delivery({ site }: { site: Site }) {
+function Delivery({ project }: { project: Project }) {
   const { server, act, post } = useStore();
   const [token, setToken] = useState<string | null>(null);
   const [askRotate, setAskRotate] = useState(false);
-  const published = server.workspace.sites[site.id];
-  const delivery = server.delivery.find((d) => d.site === site.id);
+  const published = server.workspace.projects[project.id];
+  const delivery = server.delivery.find((d) => d.project === project.id);
   const pin = delivery?.pin ?? null;
-  const releases = server.releases.filter((r) => r.site === site.id);
-  const latest = latestRelease(server.releases, site.id);
+  const releases = server.releases.filter((r) => r.project === project.id);
+  const latest = latestRelease(server.releases, project.id);
   const serving = pin ?? latest;
   const newer = pin === null ? [] : releases.filter((r) => r.number > pin);
-  const canDeliver = canPublish(server.me.grants, { site: site.id, locale: ALL_LOCALES });
-  const url = `${location.origin}/glossaries/${site.id}.json`;
-  const setPin = (release: number | null) => void act(`/api/sites/${site.id}/pin`, { release });
+  const canDeliver = canPublish(server.me.grants, { project: project.id, locale: ALL_LOCALES });
+  const url = `${location.origin}/glossaries/${project.id}.json`;
+  const setPin = (release: number | null) => void act(`/api/projects/${project.id}/pin`, { release });
 
   const rotate = async () => {
-    const answer = await post<{ token: string }>(`/api/sites/${site.id}/token`, {});
+    const answer = await post<{ token: string }>(`/api/projects/${project.id}/token`, {});
     if (answer) setToken(answer.token);
   };
 
@@ -318,7 +318,7 @@ function Delivery({ site }: { site: Site }) {
       <Card>
         <SectionHeader title="How it connects" sub="These settings apply right away. They aren't part of a release." />
         <p className="mt-4 text-sm text-kumo-subtle">
-          Publish {site.name} first. Its bundle URL and access token are ready once it has a release.
+          Publish {project.name} first. Its bundle URL and access token are ready once it has a release.
         </p>
       </Card>
     );
@@ -327,7 +327,7 @@ function Delivery({ site }: { site: Site }) {
   return (
     <Card>
       <SectionHeader title="How it connects" sub="These settings apply right away. They aren't part of a release." />
-      {!canDeliver ? <p className="mt-2 text-xs text-kumo-warning">Only publishers for all of {site.name} can change these.</p> : null}
+      {!canDeliver ? <p className="mt-2 text-xs text-kumo-warning">Only publishers for all of {project.name} can change these.</p> : null}
       <p className="mt-4 mb-1.5 text-sm font-medium">Release</p>
       <div className="flex flex-wrap items-center gap-2">
         <fieldset disabled={!canDeliver} className="disabled:opacity-60">
@@ -357,8 +357,8 @@ function Delivery({ site }: { site: Site }) {
       {pin !== null ? (
         <p className="mt-2 rounded-lg bg-kumo-warning-tint px-3 py-2 text-sm text-kumo-warning">
           {newer.length > 0
-            ? `${newer.length} newer release${newer.length === 1 ? "" : "s"} (${newer.map((r) => r.number).join(", ")}) won't reach ${site.name} until you move the pin.`
-            : `Releases after ${pin} won't reach ${site.name} until you change this.`}
+            ? `${newer.length} newer release${newer.length === 1 ? "" : "s"} (${newer.map((r) => r.number).join(", ")}) won't reach ${project.name} until you move the pin.`
+            : `Releases after ${pin} won't reach ${project.name} until you change this.`}
         </p>
       ) : null}
       <p className="mt-4 mb-1.5 text-sm font-medium">
@@ -403,18 +403,18 @@ function Delivery({ site }: { site: Site }) {
         <dd className="flex flex-wrap gap-1">
           {published.locales.map((l) => (
             <Badge key={l} variant="neutral">
-              {l} v{localeVersion(server.releases, site.id, l, serving)}
+              {l} v{localeVersion(server.releases, project.id, l, serving)}
             </Badge>
           ))}
         </dd>
       </dl>
       <p className="mt-2 text-xs text-kumo-subtle">
-        Each language counts its own changes on {site.name}, so editing one language doesn't re-translate the others.
+        Each language counts its own changes on {project.name}, so editing one language doesn't re-translate the others.
       </p>
 
       <Dialog.Root open={askRotate} onOpenChange={setAskRotate}>
         <Dialog className="p-6" size="lg">
-          <Dialog.Title className="text-lg font-semibold">Rotate {site.name}'s access token?</Dialog.Title>
+          <Dialog.Title className="text-lg font-semibold">Rotate {project.name}'s access token?</Dialog.Title>
           <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
             Builds using the current token stop working right away, until they get the new one.
           </Dialog.Description>
@@ -436,20 +436,20 @@ function Delivery({ site }: { site: Site }) {
   );
 }
 
-function Releases({ site }: { site: Site }) {
+function Releases({ project }: { project: Project }) {
   const { server, act } = useStore();
-  const releases = server.releases.filter((r) => r.site === site.id).reverse();
-  const pin = server.delivery.find((d) => d.site === site.id)?.pin ?? null;
-  const serving = pin ?? latestRelease(server.releases, site.id);
-  const locales = server.workspace.sites[site.id]?.locales ?? [];
+  const releases = server.releases.filter((r) => r.project === project.id).reverse();
+  const pin = server.delivery.find((d) => d.project === project.id)?.pin ?? null;
+  const serving = pin ?? latestRelease(server.releases, project.id);
+  const locales = server.workspace.projects[project.id]?.locales ?? [];
   const [exportLocale, setExportLocale] = useState(locales[0] ?? "");
-  const canDeliver = canPublish(server.me.grants, { site: site.id, locale: ALL_LOCALES });
+  const canDeliver = canPublish(server.me.grants, { project: project.id, locale: ALL_LOCALES });
 
   return (
     <Card>
       <SectionHeader
-        title={`${site.name} releases`}
-        sub={`Numbered per site, and each language inside counts its own changes. One publish makes at most one release for ${site.name}, and a release never changes.`}
+        title={`${project.name} releases`}
+        sub={`Numbered per project, and each language inside counts its own changes. One publish makes at most one release for ${project.name}, and a release never changes.`}
         actions={
           locales.length > 0 ? (
             <>
@@ -461,7 +461,7 @@ function Releases({ site }: { site: Site }) {
                 value={exportLocale}
                 onValueChange={(v) => v && setExportLocale(v)}
               />
-              <ExportMenu site={site.id} locale={exportLocale} />
+              <ExportMenu project={project.id} locale={exportLocale} />
             </>
           ) : null
         }
@@ -493,7 +493,7 @@ function Releases({ site }: { site: Site }) {
                   ) : (
                     r.locales.map((l) => (
                       <span key={l} className="block">
-                        {l} → v{localeVersion(server.releases, site.id, l, r.number)}
+                        {l} → v{localeVersion(server.releases, project.id, l, r.number)}
                       </span>
                     ))
                   )}
@@ -505,7 +505,7 @@ function Releases({ site }: { site: Site }) {
                 </Table.Cell>
                 <Table.Cell className="text-right">
                   {canDeliver && r.number !== pin ? (
-                    <Button size="xs" variant="ghost" onClick={() => void act(`/api/sites/${site.id}/pin`, { release: r.number })}>
+                    <Button size="xs" variant="ghost" onClick={() => void act(`/api/projects/${project.id}/pin`, { release: r.number })}>
                       Pin to {r.number}
                     </Button>
                   ) : null}
@@ -582,7 +582,9 @@ function People() {
         <p>
           <b className="font-medium text-kumo-default">Everyone else</b> edits anything, then asks a publisher to approve.
         </p>
-        <p>A change that touches several areas needs a publisher for all of them. Pins and tokens need a publisher for the whole site.</p>
+        <p>
+          A change that touches several areas needs a publisher for all of them. Pins and tokens need a publisher for the whole project.
+        </p>
       </div>
     </Card>
   );
@@ -594,11 +596,11 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
   const [askRevoke, setAskRevoke] = useState(false);
   const [name, setName] = useState(person.name);
   const [grants, setGrants] = useState(person.grants);
-  const [site, setSite] = useState("*");
+  const [project, setProject] = useState("*");
   const [locale, setLocale] = useState("*");
   const isMe = person.email === server.me.email;
   const dirty = name.trim() !== person.name || JSON.stringify(grants) !== JSON.stringify(person.grants);
-  const has = (g: PublishGrant) => grants.some((o) => o.site === g.site && o.locale === g.locale);
+  const has = (g: PublishGrant) => grants.some((o) => o.project === g.project && o.locale === g.locale);
 
   return (
     <li className="py-3">
@@ -659,13 +661,13 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
           {grants.length === 0 ? <span className="text-kumo-subtle">nothing, editor only</span> : null}
           {grants.map((g, i) => (
             <span
-              key={`${g.site}-${g.locale}`}
+              key={`${g.project}-${g.locale}`}
               className="inline-flex items-center gap-1 rounded-md bg-kumo-tint px-1.5 py-0.5 ring ring-kumo-hairline"
             >
-              {grantLabel(g, draft.sites)}
+              {grantLabel(g, draft.projects)}
               <button
                 type="button"
-                aria-label={`Remove ${grantLabel(g, draft.sites)}`}
+                aria-label={`Remove ${grantLabel(g, draft.projects)}`}
                 className="cursor-pointer text-kumo-subtle hover:text-kumo-default"
                 onClick={() => setGrants(grants.filter((_, j) => j !== i))}
               >
@@ -675,16 +677,16 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
           ))}
           <span className="flex-1" />
           <Select
-            aria-label="Site to grant"
+            aria-label="Project to grant"
             size="xs"
             className="w-32"
             items={{
-              "*": "All sites",
+              "*": "All projects",
               [SHARED]: "Shared layers",
-              ...Object.fromEntries(Object.values(draft.sites).map((s) => [s.id, s.name])),
+              ...Object.fromEntries(Object.values(draft.projects).map((s) => [s.id, s.name])),
             }}
-            value={site}
-            onValueChange={(v) => v && setSite(v)}
+            value={project}
+            onValueChange={(v) => v && setProject(v)}
           />
           <Select
             aria-label="Locale to grant"
@@ -698,8 +700,8 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
             size="xs"
             variant="ghost"
             icon={<PlusIcon />}
-            disabled={has({ site, locale })}
-            onClick={() => setGrants([...grants, { site, locale }])}
+            disabled={has({ project, locale })}
+            onClick={() => setGrants([...grants, { project, locale }])}
           >
             Add
           </Button>

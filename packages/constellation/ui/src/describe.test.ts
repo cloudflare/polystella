@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Scope, type Workspace, entityRef, entityScope } from "../../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, site, term, workspace } from "../../tests/fixtures.js";
-import { describeChange, describeRule, formatTime, grantLabel, languageName, readmeFile, scopeLabel, siteName } from "./describe";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term, workspace } from "../../tests/fixtures.js";
+import { describeChange, describeRule, formatTime, grantLabel, languageName, readmeFile, scopeLabel, projectName } from "./describe";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -47,11 +47,11 @@ describe("describeChange", () => {
     });
   });
 
-  it("lists only the site settings that changed", () => {
-    const before = site("blog", ["de-DE"]);
+  it("lists only the project settings that changed", () => {
+    const before = project("blog", ["de-DE"]);
     const after = { ...before, locales: ["de-DE", "ja-JP"], useShared: { ...before.useShared, dnt: false } };
-    expect(describeChange(change({ kind: "site", value: before }, { kind: "site", value: after }), ws)).toEqual({
-      kind: "Site setting",
+    expect(describeChange(change({ kind: "project", value: before }, { kind: "project", value: after }), ws)).toEqual({
+      kind: "Project setting",
       title: "blog",
       diff: [
         { sign: "-", text: "Locales: de-DE" },
@@ -60,21 +60,21 @@ describe("describeChange", () => {
         { sign: "+", text: "Shared Do not translate: off" },
       ],
     });
-    expect(describeChange(change(null, { kind: "site", value: before }), ws).kind).toBe("New site");
+    expect(describeChange(change(null, { kind: "project", value: before }), ws).kind).toBe("New project");
   });
 });
 
 describe("labels", () => {
-  it("names layers and grants with site names", () => {
-    const sites = { blog: site("blog", ["de-DE"], { name: "Blog" }) };
-    expect([GLOBAL, SHARED_DE, BLOG, BLOG_DE].map((s) => scopeLabel(s, sites))).toEqual([
+  it("names layers and grants with project names", () => {
+    const projects = { blog: project("blog", ["de-DE"], { name: "Blog" }) };
+    expect([GLOBAL, SHARED_DE, BLOG, BLOG_DE].map((s) => scopeLabel(s, projects))).toEqual([
       "Global",
       "Shared · de-DE",
       "Blog · all locales",
       "Blog · de-DE",
     ]);
-    expect(grantLabel({ site: "*", locale: "*" }, sites)).toBe("Everything");
-    expect(grantLabel({ site: "blog", locale: "*" }, sites)).toBe("Blog, every locale");
+    expect(grantLabel({ project: "*", locale: "*" }, projects)).toBe("Everything");
+    expect(grantLabel({ project: "blog", locale: "*" }, projects)).toBe("Blog, every locale");
   });
 });
 
@@ -141,7 +141,7 @@ describe("describeChange for every entity kind", () => {
     const readme = (body: string, scope = BLOG_DE): Entity => ({ kind: "readme", value: { scope, body } });
     expect(describeChange(change(null, readme("One\nTwo")), ws)).toEqual({
       kind: "New README",
-      title: "sites/blog/README.de-DE.md",
+      title: "projects/blog/README.de-DE.md",
       diff: [
         { sign: "+", text: "One" },
         { sign: "+", text: "Two" },
@@ -156,13 +156,13 @@ describe("describeChange for every entity kind", () => {
     expect(describeChange(change(readme("x", SHARED_DE), null), ws)).toMatchObject({ kind: "Removed README", title: "README.de-DE.md" });
   });
 
-  it("labels sites: new, removed and settings", () => {
-    const blog = site("blog", ["de-DE"], { name: "Blog" });
-    const created = describeChange(change(null, { kind: "site", value: blog }), ws);
-    expect(created).toMatchObject({ kind: "New site", title: "Blog" });
+  it("labels projects: new, removed and settings", () => {
+    const blog = project("blog", ["de-DE"], { name: "Blog" });
+    const created = describeChange(change(null, { kind: "project", value: blog }), ws);
+    expect(created).toMatchObject({ kind: "New project", title: "Blog" });
     expect(created.diff.map((l) => l.text)).toContain("Locales: de-DE");
-    expect(describeChange(change({ kind: "site", value: blog }, null), ws).kind).toBe("Removed site");
-    expect(describeChange(change(null, { kind: "site", value: site("x", []) }), ws).diff).toContainEqual({
+    expect(describeChange(change({ kind: "project", value: blog }, null), ws).kind).toBe("Removed project");
+    expect(describeChange(change(null, { kind: "project", value: project("x", []) }), ws).diff).toContainEqual({
       sign: "+",
       text: "Locales: none",
     });
@@ -191,7 +191,7 @@ describe("describeChange for every entity kind", () => {
 });
 
 describe("New override versus New rule", () => {
-  const SHARED_JA = { site: "shared", locale: "ja-JP" };
+  const SHARED_JA = { project: "shared", locale: "ja-JP" };
   const kindOf = (e: Entity, workspaceView: Workspace = ws) => describeChange(change(null, e), workspaceView).kind;
 
   it("is an override only when a lower layer that feeds the view already has the rule", () => {
@@ -201,7 +201,7 @@ describe("New override versus New rule", () => {
     expect(kindOf(at(SHARED_DE))).toBe("New override");
     expect(kindOf(at(GLOBAL))).toBe("New rule");
     expect(kindOf(at(BLOG, "other"))).toBe("New rule");
-    expect(kindOf(at({ site: "www", locale: "global" }))).toBe("New override");
+    expect(kindOf(at({ project: "www", locale: "global" }))).toBe("New override");
   });
 
   it("ignores a rule that only exists on a higher layer or in an unrelated one", () => {
@@ -229,7 +229,7 @@ describe("New override versus New rule", () => {
     expect(kindOf(newTerm("other", false), lower)).toBe("New term");
   });
 
-  it("never treats Do not translate, READMEs or sites as overrides", () => {
+  it("never treats Do not translate, READMEs or projects as overrides", () => {
     expect(kindOf({ kind: "dnt", value: dnt("d", BLOG, "Workers") }, workspace({ dnt: [dnt("g", GLOBAL, "Workers")] }))).toBe("New term");
     expect(kindOf({ kind: "readme", value: { scope: BLOG, body: "x" } }, workspace({ readmes: [{ scope: GLOBAL, body: "y" }] }))).toBe(
       "New README",
@@ -239,26 +239,26 @@ describe("New override versus New rule", () => {
 
 describe("other labels", () => {
   it("names grants for every shape", () => {
-    const sites = { blog: site("blog", ["de-DE"], { name: "Blog" }) };
-    expect(grantLabel({ site: "*", locale: "de-DE" }, sites)).toBe("All sites · de-DE");
-    expect(grantLabel({ site: "*", locale: "global" }, sites)).toBe("All sites · all locales");
-    expect(grantLabel({ site: "shared", locale: "*" }, sites)).toBe("Shared, every locale");
-    expect(grantLabel({ site: "blog", locale: "de-DE" }, sites)).toBe("Blog · de-DE");
-    expect(grantLabel({ site: "unknown", locale: "*" }, sites)).toBe("unknown, every locale");
+    const projects = { blog: project("blog", ["de-DE"], { name: "Blog" }) };
+    expect(grantLabel({ project: "*", locale: "de-DE" }, projects)).toBe("All projects · de-DE");
+    expect(grantLabel({ project: "*", locale: "global" }, projects)).toBe("All projects · all locales");
+    expect(grantLabel({ project: "shared", locale: "*" }, projects)).toBe("Shared, every locale");
+    expect(grantLabel({ project: "blog", locale: "de-DE" }, projects)).toBe("Blog · de-DE");
+    expect(grantLabel({ project: "unknown", locale: "*" }, projects)).toBe("unknown, every locale");
   });
 
   it("builds README file names", () => {
     expect(readmeFile(GLOBAL)).toBe("README.md");
     expect(readmeFile(SHARED_DE)).toBe("README.de-DE.md");
-    expect(readmeFile(BLOG)).toBe("sites/blog/README.md");
-    expect(readmeFile(BLOG_DE)).toBe("sites/blog/README.de-DE.md");
+    expect(readmeFile(BLOG)).toBe("projects/blog/README.md");
+    expect(readmeFile(BLOG_DE)).toBe("projects/blog/README.de-DE.md");
   });
 
   it("describes rules and language names, and falls back for invalid tags", () => {
     expect(describeRule(rule("r", "voice", GLOBAL, "Hi"))).toBe("[voice] Hi");
     expect(languageName("de")).toBe("German");
     expect(languageName("not a tag!")).toBe("not a tag!");
-    expect(siteName({}, "ghost")).toBe("ghost");
+    expect(projectName({}, "ghost")).toBe("ghost");
   });
 
   it("shows the time for today and the date for other days", () => {

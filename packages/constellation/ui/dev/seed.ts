@@ -15,10 +15,10 @@ async function post<T>(app: Constellation, path: string, body: unknown): Promise
 export async function seed(as: (email: string) => Constellation): Promise<void> {
   const admin = as(ADMIN);
   const state = (await (await admin.fetch(new Request("http://localhost/api/state"))).json()) as {
-    workspace: { sites: object };
+    workspace: { projects: object };
     releases: unknown[];
   };
-  if (Object.keys(state.workspace.sites).length > 0 || state.releases.length > 0) return;
+  if (Object.keys(state.workspace.projects).length > 0 || state.releases.length > 0) return;
   for (const person of PEOPLE) await post(admin, "/api/people", person);
   const { drafts } = await post<{ drafts: { ref: string }[] }>(admin, "/api/drafts", { items: PUBLISHED.map((after) => ({ after })) });
   await post(admin, "/api/publish", { refs: drafts.map((d) => d.ref), note: "Sample data" });

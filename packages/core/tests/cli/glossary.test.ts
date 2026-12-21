@@ -457,6 +457,31 @@ describe("external glossaries", () => {
       expect(log.warn).not.toHaveBeenCalled();
     });
 
+    it("logs the project name of a bundle that has project and source", async () => {
+      const log = logger();
+      await loadGlossaries({
+        config: { locales: ["de-DE"], glossary: { bundle: { url } } },
+        fetch: async () => Response.json({ ...bundle, site: undefined, project: "bookshop", source: "web" }),
+        logger: log,
+      });
+      expect(log.info).toHaveBeenCalledWith(expect.stringContaining("glossary bundle bookshop@12 from"));
+    });
+
+    it.each([
+      ["falls back to site", { site: "blog" }, "blog@12"],
+      ["prefers project over site", { site: "blog", project: "bookshop" }, "bookshop@12"],
+      ["strips control characters", { project: "boo\u001b[31mk\nshop" }, "boo[31mkshop@12"],
+      ["uses <unnamed> with neither", {}, "<unnamed>@12"],
+    ])("logs the bundle name: %s", async (_label, names, expected) => {
+      const log = logger();
+      await loadGlossaries({
+        config: { locales: ["de-DE"], glossary: { bundle: { url } } },
+        fetch: async () => Response.json({ release: 12, locales: bundle.locales, ...names }),
+        logger: log,
+      });
+      expect(log.info).toHaveBeenCalledWith(expect.stringContaining(`glossary bundle ${expected} from`));
+    });
+
     it("hashes a bundle locale like the same YAML glossary", async () => {
       const fromBundle = await loadGlossaries({
         config: { locales: ["de-DE"], glossary: { bundle: { url } } },

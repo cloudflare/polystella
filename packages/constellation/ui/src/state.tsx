@@ -7,7 +7,7 @@ import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
-export type Tab = "rules" | "humans" | "dnt" | "terms" | "sites" | "activity";
+export type Tab = "rules" | "humans" | "dnt" | "terms" | "projects" | "activity";
 
 interface Store {
   server: ConstellationState;
@@ -48,7 +48,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [server, setServer] = useState<ConstellationState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("rules");
-  const [view, setView] = useState<Scope>({ site: SHARED, locale: ALL_LOCALES });
+  const [view, setView] = useState<Scope>({ project: SHARED, locale: ALL_LOCALES });
   const [publishOpen, setPublishOpen] = useState(false);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [token, setToken] = useState(() => linkToken(location.hash));
@@ -161,7 +161,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const store: Store = {
     server,
     draft,
-    label: (scope) => scopeLabel(scope, draft.sites),
+    label: (scope) => scopeLabel(scope, draft.projects),
     tab,
     setTab,
     view,
