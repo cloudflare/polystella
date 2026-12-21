@@ -164,8 +164,9 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 
 - `/api/` requests without an identity get 401. The Access adapter checks the
   JWT signature, issuer, audience (one of the configured AUD tags) and expiry.
-  A JWT with an email is a person; one with an empty `sub` and a Client ID in
-  `common_name`, as Access signs for a service token, is a machine identity.
+  A JWT with an email is a person; one with an empty `sub` and a service token
+  Client ID (32 hex characters, then `.access`) in `common_name`, as Access
+  signs for a service token, is a machine identity; other names never are.
   Raw service-token headers without a verified JWT count for nothing.
 - `POST` bodies must be JSON.
 - **Service accounts** call `/glossaries/*` and `/api/v1/*` with a

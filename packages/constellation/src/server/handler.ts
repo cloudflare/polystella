@@ -53,7 +53,7 @@ import {
 } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
-import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
+import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
   type StoredRelease,
   insertCredential,
@@ -292,6 +292,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     } catch (error) {
       const message = String(error);
       if (message.includes(SETTLED)) throw new HttpError(409, "This request is already closed");
+      if (message.includes(REVOKED)) throw new HttpError(409, "This is already revoked");
       if (message.includes(TOO_MANY_REQUESTS)) {
         throw new HttpError(429, "This service account has 20 requests that are pending or less than an hour old. Try again later.");
       }
@@ -827,7 +828,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!caller || caller.account.disabled || !credentialActive(caller.credential, at)) throw new HttpError(401, NO_SERVICE_ACCOUNT);
     const { lastUsedAt } = caller.credential;
     if (lastUsedAt === null || Date.parse(at) - Date.parse(lastUsedAt) >= LAST_USED_EVERY_MS) {
-      await db.batch([touchCredential(caller.credential.id, at)]);
+      await db.batch([touchCredential(caller.credential.id, at, new Date(Date.parse(at) - LAST_USED_EVERY_MS).toISOString())]);
     }
     return caller;
   }

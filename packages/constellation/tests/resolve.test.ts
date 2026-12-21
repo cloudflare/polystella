@@ -71,4 +71,26 @@ describe("resolveSource", () => {
     // Shared layers and unknown projects named in grants resolve to nothing.
     expect(resolve(account([grant("shared", "*", "*"), grant("ghost", "*", "*")]))).toBeNull();
   });
+
+  it("treats a * project grant as every project, and needs a name once several qualify", () => {
+    const star = account([grant("*", "*", "*")]);
+    expect(resolve(star)).toBeNull();
+    expect(resolve(star, { project: "www" })).toEqual({ project: "www", source: "default" });
+    expect(resolve(star, { source: "mobile" })).toBeNull();
+    expect(resolve(star, { project: "blog", source: "mobile" })).toEqual({ project: "blog", source: "mobile" });
+  });
+
+  it("skips a project whose only granted source is retired, so another one becomes the only choice", () => {
+    const a = account([grant("blog", "mobile", "*"), grant("www", "*", "*")]);
+    const retired = [{ project: "blog", source: "mobile" }];
+    expect(resolveSource(a, "translate", {}, ws, retired)).toEqual({ project: "www", source: "default" });
+    expect(resolveSource(a, "translate", { project: "blog" }, ws, retired)).toBeNull();
+  });
+
+  it("never picks the project from a source name when several projects are eligible", () => {
+    const a = account([grant("blog", "web", "*"), grant("www", "*", "*")]);
+    expect(resolve(a, { source: "web" })).toBeNull();
+    expect(resolve(a, { project: "blog", source: "web" })).toEqual({ project: "blog", source: "web" });
+    expect(resolve(a, { project: "www", source: "web" })).toBeNull();
+  });
 });

@@ -13,6 +13,7 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { sha256 } from "../src/sha256.js";
+import { touchCredential } from "../src/server/store.js";
 import {
   type ConstellationState,
   type MachineIdentity,
@@ -248,6 +249,27 @@ describe("service account keys and machine identities", () => {
     expect((await link("00000000-0000-0000-0000-000000000000")).status).toBe(404);
   });
 
+  it("records a revoke once when two admins revoke the same credential at once", async () => {
+    const ci = await createAccount("CI", readGrant("blog"));
+    const answers = await Promise.all([revoke(ci.id, ci.keyId), revoke(ci.id, ci.keyId)]);
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
+    expect(answers.find((a) => a.status === 409)?.body).toEqual({ error: "This is already revoked" });
+    expect((await stateOf()).events.filter((e) => e.title.includes("revoked")).map((e) => e.title)).toEqual([
+      "Inger revoked the key “First key” of CI (service account)",
+    ]);
+  });
+
+  it("writes last use once for calls that arrive together", async () => {
+    const ci = await createAccount("CI", readGrant("blog"));
+    const lastUsed = async () => (await credentialOf(ci.keyId))?.lastUsedAt;
+    await db.batch([{ sql: "UPDATE credentials SET last_used_at = '2026-01-01T00:00:00.000Z' WHERE id = ?", params: [ci.keyId] }]);
+    // Both calls saw the old value and are a minute past it; only the first one writes.
+    const staleBefore = "2026-01-01T00:00:30.000Z";
+    await db.batch([touchCredential(ci.keyId, "2026-01-01T00:01:30.000Z", staleBefore)]);
+    await db.batch([touchCredential(ci.keyId, "2026-01-01T00:01:31.000Z", staleBefore)]);
+    expect(await lastUsed()).toBe("2026-01-01T00:01:30.000Z");
+  });
+
   it("names keys and identities in activity when they're added and revoked", async () => {
     const ci = await createAccount("CI", readGrant("blog"));
     await link(ci.id);
@@ -261,6 +283,79 @@ describe("service account keys and machine identities", () => {
       ["Inger added the key “First key” to CI (service account)", ""],
       ["Inger created CI (service account)", ""],
     ]);
+  });
+
+  it("stores expiresAt as an ISO UTC time whatever offset it was sent with", async () => {
+    const ci = await createAccount("CI", readGrant("blog"));
+    const offset = new Date(Date.now() + 3_600_000).toISOString().replace("Z", "-02:00");
+    const key = await addKey(ci.id, { name: "Offset", expiresAt: offset });
+    expect(key.status).toBe(200);
+    expect((await credentialOf(key.id))?.expiresAt).toBe(new Date(offset).toISOString());
+    expect((await credentialOf(key.id))?.expiresAt).toMatch(/Z$/);
+  });
+
+  it("never lets an identity's id or subject act as a key", async () => {
+    const ci = await createAccount("CI", readGrant("blog"));
+    await link(ci.id);
+    const [identity] = (await stateOf()).credentials.filter((c) => c.kind === "identity");
+    await revoke(ci.id, identity?.id ?? "");
+    for (const value of [identity?.id ?? "", CLIENT_ID, `cst_${CLIENT_ID}`]) {
+      expect((await fetchBundle("/glossaries/blog.json", value)).status, value).toBe(401);
+    }
+    expect((await asMachine("GET", "/glossaries/blog.json")).status).toBe(401);
+  });
+
+  it("keeps an account's keys across a disable and re-enable, and across grant changes", async () => {
+    const ci = await createAccount("CI", readGrant("blog"));
+    const quiet = (list: ConstellationState["credentials"]) => list.map((c) => ({ ...c, lastUsedAt: null }));
+    const before = quiet((await stateOf()).credentials);
+    const update = (body: object) => call("POST", `/api/service-accounts/${ci.id}`, { name: "CI", ...body });
+    await update({ grants: readGrant("blog"), disabled: true });
+    expect((await fetchBundle("/glossaries/blog.json", ci.key)).status).toBe(401);
+    await update({ grants: readGrant("blog"), disabled: false });
+    expect((await fetchBundle("/glossaries/blog.json", ci.key)).status).toBe(200);
+    await update({ grants: [], disabled: false });
+    expect((await fetchBundle("/glossaries/blog.json", ci.key)).status).toBe(404);
+    await update({ grants: readGrant("blog"), disabled: false });
+    expect((await fetchBundle("/glossaries/blog.json", ci.key)).status).toBe(200);
+    expect(quiet((await stateOf()).credentials)).toEqual(before);
+  });
+
+  it("doesn't record a use for an expired key or a disabled account", async () => {
+    const ci = await createAccount("CI", readGrant("blog"));
+    const soon = await addKey(ci.id, { name: "Soon", expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    await setColumn(soon.id, "expires_at", 1);
+    expect((await fetchBundle("/glossaries/blog.json", soon.secret)).status).toBe(401);
+    expect((await credentialOf(soon.id))?.lastUsedAt).toBeNull();
+    await call("POST", `/api/service-accounts/${ci.id}`, { name: "CI", grants: readGrant("blog"), disabled: true });
+    expect((await fetchBundle("/glossaries/blog.json", ci.key)).status).toBe(401);
+    expect((await credentialOf(ci.keyId))?.lastUsedAt).toBeNull();
+  });
+
+  it("links a revoked identity's subject again to the same account as a new credential", async () => {
+    const ci = await createAccount("CI", readGrant("blog"));
+    await link(ci.id);
+    const [first] = (await stateOf()).credentials.filter((c) => c.kind === "identity");
+    await revoke(ci.id, first?.id ?? "");
+    expect((await link(ci.id, { name: "Again", subject: CLIENT_ID })).status).toBe(200);
+    const identities = (await stateOf()).credentials.filter((c) => c.kind === "identity");
+    expect(identities).toHaveLength(2);
+    expect(identities.filter((c) => c.revokedAt === null).map((c) => c.name)).toEqual(["Again"]);
+    expect((await asMachine("GET", "/glossaries/blog.json")).status).toBe(200);
+    expect((await credentialOf(first?.id ?? ""))?.lastUsedAt).toBeNull();
+  });
+
+  it("records the credential on request and withdraw events too", async () => {
+    const ci = await createAccount("CI", READ_AND_DRAFT);
+    const authorization = `Bearer ${ci.key}`;
+    const body = { items: [{ after: { kind: "rule", value: rule("r", "r", BLOG, "x") } }] };
+    const submitted = await call("POST", "/api/v1/requests", body, { authorization });
+    expect(submitted.status).toBe(200);
+    const withdrawn = await call("POST", `/api/v1/requests/${String(submitted.body.id)}/withdraw`, undefined, { authorization });
+    expect(withdrawn.status).toBe(200);
+    const machineEvents = (await stateOf()).events.filter((e) => e.by.startsWith("service-account:"));
+    expect(machineEvents.length).toBeGreaterThanOrEqual(2);
+    expect(machineEvents.every((e) => e.credential === ci.keyId)).toBe(true);
   });
 });
 

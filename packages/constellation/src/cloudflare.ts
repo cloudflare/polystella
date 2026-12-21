@@ -65,6 +65,8 @@ function decodePart(part: string): Record<string, unknown> | null {
 }
 
 const KEY_REFRESH_MS = 60_000;
+// Access service token Client IDs look like this; checking the shape keeps other certificate names from passing as one.
+const CLIENT_ID = /^[0-9a-f]{32}\.access$/;
 
 /**
  * Verifies the Cloudflare Access JWT on each request with Web Crypto. A person's token gives their email; a service
@@ -72,13 +74,15 @@ const KEY_REFRESH_MS = 60_000;
  */
 export function access(options: AccessOptions): Identity {
   const issuer = `https://${options.teamDomain}`;
-  const accepted = new Set(typeof options.audience === "string" ? [options.audience] : options.audience);
+  // A blank AUD tag, such as an unset variable, must not match a token with an empty aud.
+  const accepted = new Set([options.audience].flat().filter((aud) => aud !== ""));
   let keys: Promise<Map<string, CryptoKey>> | undefined;
   let fetchedAt = 0;
 
   async function loadKeys(): Promise<Map<string, CryptoKey>> {
     fetchedAt = Date.now();
-    const response = await fetch(`${issuer}/cdn-cgi/access/certs`);
+    // Machine paths run this for anonymous callers too, so a slow key endpoint can't hold requests open.
+    const response = await fetch(`${issuer}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error(`Couldn't load Access signing keys: HTTP ${response.status}`);
     const body = (await response.json()) as { keys?: (JsonWebKey & { kid?: string })[] };
     // Skip keys Web Crypto can't import (other algorithms), so one odd key doesn't lock everyone out.
@@ -126,7 +130,7 @@ export function access(options: AccessOptions): Identity {
     if (!valid) return null;
     if (typeof claims.email === "string" && claims.email !== "") return { email: claims.email };
     // Access signs a service token's JWT with an empty sub and the token's Client ID as common_name.
-    return claims.sub === "" && typeof claims.common_name === "string" && claims.common_name !== ""
+    return claims.sub === "" && typeof claims.common_name === "string" && CLIENT_ID.test(claims.common_name)
       ? { machine: claims.common_name }
       : null;
   };

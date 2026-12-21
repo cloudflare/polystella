@@ -91,6 +91,31 @@ describe("migrate", () => {
     expect(await db.all("SELECT * FROM credentials")).toEqual([]);
   });
 
+  it("keeps pending requests and events, and gives old events no credential", async () => {
+    const db = sqlite();
+    const beforeKeys: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      batch: (statements) =>
+        statements.some((s) => s.sql.includes("credentials")) ? Promise.reject(new Error("stop before keys")) : db.batch(statements),
+    };
+    await expect(migrate(beforeKeys)).rejects.toThrow("stop before keys");
+    await db.batch([
+      { sql: "INSERT INTO service_accounts (id, name, grants, disabled, token_hash) VALUES ('a', 'CI', '[]', 0, 'h')" },
+      {
+        sql: "INSERT INTO requests (id, by, at, note, changes, status, comment) VALUES ('r', 'service-account:a', '2026-01-01T00:00:00.000Z', '', '[]', 'pending', '')",
+      },
+      {
+        sql: "INSERT INTO events (id, at, by, type, title, detail, request_id) VALUES ('e', '2026-01-01T00:00:00.000Z', 'service-account:a', 'request', 't', '', 'r')",
+      },
+    ]);
+
+    await migrate(db);
+
+    expect(await db.all("SELECT id, status FROM requests")).toEqual([{ id: "r", status: "pending" }]);
+    expect(await db.all("SELECT id, credential FROM events")).toEqual([{ id: "e", credential: null }]);
+    expect(await db.all("SELECT id, disabled FROM service_accounts")).toEqual([{ id: "a", disabled: 0 }]);
+  });
+
   it("still fails when a migration breaks and the database stays behind", async () => {
     const db = sqlite();
     const broken: typeof db = {

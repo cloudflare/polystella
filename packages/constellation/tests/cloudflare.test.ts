@@ -46,7 +46,8 @@ describe("access", () => {
     expect(await identity(request(await jwt(valid())))).toEqual({ email: "inger@example.com" });
     expect(await identity(request(await jwt(valid())))).toEqual({ email: "inger@example.com" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(`https://${TEAM}/cdn-cgi/access/certs`);
+    // With a timeout, so a slow key endpoint can't hold requests open.
+    expect(fetchMock).toHaveBeenCalledWith(`https://${TEAM}/cdn-cgi/access/certs`, { signal: expect.any(AbortSignal) as AbortSignal });
   });
 
   it("rejects wrong audience, issuer, expiry, signature and garbage", async () => {
@@ -107,6 +108,11 @@ describe("access", () => {
         { ...machine(), common_name: "" },
         { ...machine(), common_name: 42 },
         { ...machine(), common_name: undefined },
+        // Only a service token Client ID, never another certificate name such as one from a client certificate.
+        { ...machine(), common_name: "build.example.com" },
+        { ...machine(), common_name: "x.access" },
+        { ...machine(), common_name: CLIENT_ID.toUpperCase() },
+        { ...machine(), common_name: `${CLIENT_ID} ` },
         { ...person, email: "" },
       ]) {
         expect(await identity(request(await jwt(claims))), JSON.stringify(claims)).toBeNull();
@@ -135,6 +141,19 @@ describe("access", () => {
       expect(await identity(request(await jwt({ ...machine(), aud: ["third-aud"] })))).toBeNull();
       expect(await access({ teamDomain: TEAM, audience: [] })(request(await jwt(machine())))).toBeNull();
     });
+  });
+
+  it("takes the audience as a string or a list, and never matches an empty one", async () => {
+    stubCerts();
+    const asString = access({ teamDomain: TEAM, audience: AUD });
+    expect(await asString(request(await jwt({ ...valid(), aud: AUD })))).toEqual({ email: "inger@example.com" });
+    expect(await asString(request(await jwt({ ...valid(), aud: [AUD] })))).toEqual({ email: "inger@example.com" });
+    const withEmpty = access({ teamDomain: TEAM, audience: ["", AUD] });
+    expect(await withEmpty(request(await jwt(valid())))).toEqual({ email: "inger@example.com" });
+    for (const aud of ["", [""], undefined]) {
+      expect(await withEmpty(request(await jwt({ ...valid(), aud }))), JSON.stringify(aud)).toBeNull();
+    }
+    expect(await access({ teamDomain: TEAM, audience: "" })(request(await jwt({ ...valid(), aud: undefined })))).toBeNull();
   });
 
   it("refetches keys for an unknown kid at most once a minute", async () => {

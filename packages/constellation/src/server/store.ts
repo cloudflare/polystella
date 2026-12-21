@@ -171,13 +171,14 @@ export const insertCredential = (c: Credential, secretHash: string | null): SqlS
 });
 
 export const revokeCredential = (id: string, at: string, by: string): SqlStatement => ({
-  sql: "UPDATE credentials SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL",
+  sql: "UPDATE credentials SET revoked_at = ?, revoked_by = ? WHERE id = ?",
   params: [at, by, id],
 });
 
-export const touchCredential = (id: string, at: string): SqlStatement => ({
-  sql: "UPDATE credentials SET last_used_at = ? WHERE id = ?",
-  params: [at, id],
+/** Records a use unless one after `staleBefore` already was, so calls arriving together write once. */
+export const touchCredential = (id: string, at: string, staleBefore: string): SqlStatement => ({
+  sql: "UPDATE credentials SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)",
+  params: [at, id, staleBefore],
 });
 
 export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
