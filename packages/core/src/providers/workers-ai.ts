@@ -2,9 +2,10 @@ import type { ModelPrice, ModelPriceLookup } from "../cost.js";
 import { resolveModelChoice, type ModelChoiceSpec, type ProviderResponseInfo, type Translator } from "../translator.js";
 
 import { createProviderHttpError } from "./http-error.js";
+import { checkDeadlines, checkTemperature, streamDeadlines, type ModelSettingsOptions } from "./model-settings.js";
 import { outOfTokensError } from "./out-of-tokens.js";
+import { collectStream, type StreamDeadlines, type StreamFormat } from "./stream.js";
 import { withRequestTimeout } from "./timeout.js";
-import { collectChatStream, type StreamDeadlines } from "./workers-ai-stream.js";
 
 export { ProviderTimeoutError } from "./timeout.js";
 
@@ -26,6 +27,7 @@ export const RESERVED_WORKERS_AI_PARAMS: readonly string[] = [
   "prompt",
   "max_tokens",
   "max_completion_tokens",
+  "temperature",
   "stream",
   "response_format",
   "guided_json",
@@ -41,9 +43,7 @@ function streamsByDefault(modelId: string): boolean {
   return isDeepSeek(modelId) || modelId.startsWith("@cf/zai-org/glm-");
 }
 
-const STREAM_DEFAULTS: StreamDeadlines = { firstTokenMs: 60_000, idleMs: 30_000, totalMs: 600_000 };
-
-interface WorkersAITranslatorOptions {
+interface WorkersAITranslatorOptions extends ModelSettingsOptions {
   modelId: string;
   maxTokens: number;
   /**
@@ -51,18 +51,12 @@ interface WorkersAITranslatorOptions {
    * as `chat_template_kwargs.enable_thinking`, the form Workers AI reads. Other keys pass through unchanged.
    */
   params?: Readonly<Record<string, unknown>> | undefined;
-  /** Stop waiting after this many milliseconds and throw `ProviderTimeoutError`. Default: no limit, or 600,000 for a streamed reply. */
-  timeoutMs?: number | undefined;
   /**
    * Ask for a streamed reply and collect it into one string, so the deadlines below catch a slow or stalled reply.
    * Default `true` for DeepSeek (`@cf/deepseek-ai/deepseek-v*`) and GLM (`@cf/zai-org/glm-*`); other models always get
    * one complete reply.
    */
   stream?: boolean | undefined;
-  /** For a streamed reply: throw `ProviderTimeoutError` when no token arrives this many milliseconds after the request. Default 60,000. */
-  firstTokenTimeoutMs?: number | undefined;
-  /** For a streamed reply: throw `ProviderTimeoutError` when this many milliseconds pass between tokens. Default 30,000. */
-  idleTimeoutMs?: number | undefined;
 }
 
 export interface WorkersAIHttpTranslatorOptions extends WorkersAITranslatorOptions {
@@ -82,7 +76,7 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
   const { accountId, apiToken, modelId, maxTokens, endpoint, fetchImpl = fetch } = options;
   const url = endpoint ?? `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${modelId}`;
   const params = workersAIRequestParams(options.params, modelId);
-  const deadlines = streamDeadlines(options);
+  const deadlines = workersAIDeadlines(options);
 
   return {
     modelId,
@@ -95,7 +89,7 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
             Authorization: `Bearer ${apiToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(createInput(modelId, systemPrompt, userPrompt, maxTokens, params, deadlines !== undefined)),
+          body: JSON.stringify(createInput(options, systemPrompt, userPrompt, params, deadlines !== undefined)),
           ...(requestSignal !== undefined ? { signal: requestSignal } : {}),
         });
         requestSignal?.throwIfAborted();
@@ -111,7 +105,7 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
       const data =
         deadlines === undefined
           ? await withRequestTimeout(options.timeoutMs, signal, request)
-          : await collectChatStream(request, deadlines, signal, modelId);
+          : await collectStream(request, deadlines, signal, modelId, CHAT_STREAM);
       signal?.throwIfAborted();
       if (property(data, "success") === false) {
         throw new Error(`[polystella] Workers AI returned errors: ${JSON.stringify(property(data, "errors") ?? [])}`);
@@ -126,16 +120,16 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
 export function createWorkersAIBindingTranslator(options: WorkersAIBindingTranslatorOptions): Translator {
   const { modelId, maxTokens, run } = options;
   const params = workersAIRequestParams(options.params, modelId);
-  const deadlines = streamDeadlines(options);
+  const deadlines = workersAIDeadlines(options);
   return {
     modelId,
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
-      const input = createInput(modelId, systemPrompt, userPrompt, maxTokens, params, deadlines !== undefined);
+      const input = createInput(options, systemPrompt, userPrompt, params, deadlines !== undefined);
       const data =
         deadlines === undefined
           ? await withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input))
-          : await collectChatStream(async () => await run(modelId, input), deadlines, signal, modelId);
+          : await collectStream(async () => await run(modelId, input), deadlines, signal, modelId, CHAT_STREAM);
       signal?.throwIfAborted();
       onResponse?.(responseInfo(data));
       return normalizeWorkersAIBindingResponse(data, modelId, maxTokens);
@@ -143,32 +137,57 @@ export function createWorkersAIBindingTranslator(options: WorkersAIBindingTransl
   };
 }
 
-/** The deadlines for a streamed reply, or `undefined` when `options` get one complete reply. */
-function streamDeadlines(options: WorkersAITranslatorOptions): StreamDeadlines | undefined {
+/**
+ * Checks the settings, then the deadlines for a streamed reply, or `undefined` when `options` get one complete reply.
+ * Other models' streams are another format, so first-token and idle deadlines don't apply to them.
+ */
+function workersAIDeadlines(options: WorkersAITranslatorOptions): StreamDeadlines | undefined {
+  checkTemperature("Workers AI", options.modelId, options.temperature);
+  checkDeadlines("Workers AI", options);
   if (options.stream === false || !streamsByDefault(options.modelId)) return undefined;
-  const { firstTokenTimeoutMs = STREAM_DEFAULTS.firstTokenMs, idleTimeoutMs = STREAM_DEFAULTS.idleMs } = options;
-  const { timeoutMs = STREAM_DEFAULTS.totalMs } = options;
-  for (const [name, ms] of Object.entries({ firstTokenTimeoutMs, idleTimeoutMs, timeoutMs })) {
-    if (!(ms > 0)) throw new Error(`[polystella] Workers AI ${name} must be a positive number of milliseconds`);
-  }
-  return { firstTokenMs: firstTokenTimeoutMs, idleMs: idleTimeoutMs, totalMs: timeoutMs };
+  return streamDeadlines(options);
 }
 
+/** Reads chat completion chunks, and builds the chat completion the single-reply path reads. */
+const CHAT_STREAM: StreamFormat = {
+  provider: "Workers AI",
+  read(frame) {
+    const choices = property(frame, "choices");
+    const choice: unknown = Array.isArray(choices) ? choices[0] : undefined;
+    const delta = property(choice, "delta");
+    const errors = property(frame, "errors");
+    const error =
+      choices === undefined ? (property(frame, "error") ?? (Array.isArray(errors) && errors.length > 0 ? errors : undefined)) : undefined;
+    return {
+      text: property(delta, "content"),
+      reasoning: property(delta, "reasoning_content") ?? property(delta, "reasoning"),
+      finishReason: property(choice, "finish_reason"),
+      usage: property(frame, "usage"),
+      error,
+    };
+  },
+  reply({ content, reasoning, finishReason, usage }) {
+    const message = { role: "assistant", content, ...(reasoning === "" ? {} : { reasoning_content: reasoning }) };
+    return { choices: [{ index: 0, message, finish_reason: finishReason }], ...(usage === undefined ? {} : { usage }) };
+  },
+};
+
 function createInput(
-  modelId: string,
+  options: WorkersAITranslatorOptions,
   systemPrompt: string,
   userPrompt: string,
-  maxTokens: number,
   params: Readonly<Record<string, unknown>> | undefined,
   streamed: boolean,
 ): WorkersAIInput {
+  const { modelId, maxTokens, temperature } = options;
   const messages: WorkersAIInput["messages"] = [
     { role: "system", content: systemPrompt },
     { role: "user", content: userPrompt },
   ];
+  const sampling = temperature === undefined ? {} : { temperature };
   const input = isDeepSeek(modelId)
-    ? { ...params, messages, max_completion_tokens: maxTokens }
-    : { ...params, messages, max_tokens: maxTokens };
+    ? { ...params, messages, max_completion_tokens: maxTokens, ...sampling }
+    : { ...params, messages, max_tokens: maxTokens, ...sampling };
   // Usage comes in a frame after the finish reason only when asked for; `params` can choose otherwise.
   return streamed ? { stream_options: { include_usage: true }, ...input, stream: true } : input;
 }
@@ -176,6 +195,7 @@ function createInput(
 /** Why `params` can't be sent, or `undefined` when it can. */
 export function workersAIParamsProblem(params: Readonly<Record<string, unknown>> | undefined): string | undefined {
   const reserved = Object.keys(params ?? {}).find((key) => RESERVED_WORKERS_AI_PARAMS.includes(key));
+  if (reserved === "temperature") return 'cannot set "temperature"; use the temperature option';
   if (reserved !== undefined) return `cannot set "${reserved}"; PolyStella sets it`;
   if (params === undefined || !Object.hasOwn(params, "enable_thinking")) return undefined;
   if (typeof params.enable_thinking !== "boolean") return "enable_thinking must be true or false";

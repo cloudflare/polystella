@@ -522,8 +522,8 @@ describe("core retry integration", () => {
 
 describe("workersAIRequestParams", () => {
   it("moves a top-level enable_thinking into chat_template_kwargs, keeping other kwargs", () => {
-    expect(workersAIRequestParams({ enable_thinking: false, temperature: 0.2 })).toEqual({
-      temperature: 0.2,
+    expect(workersAIRequestParams({ enable_thinking: false, top_p: 0.9 })).toEqual({
+      top_p: 0.9,
       chat_template_kwargs: { enable_thinking: false },
     });
     expect(workersAIRequestParams({ enable_thinking: true, chat_template_kwargs: { clear_thinking: true } })).toEqual({

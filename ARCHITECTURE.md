@@ -568,8 +568,16 @@ attaches it to a failed attempt's error as `providerResponse`, so
 server logs show why a reply failed. Workers AI translators also take
 model `params` (extra input such as `reasoning_effort`; keys
 PolyStella sets are rejected; `enable_thinking` is moved into
-`chat_template_kwargs`, because Workers AI ignores it at the top level)
-and `timeoutMs`. Requests follow each model's documented schema, chosen
+`chat_template_kwargs`, because Workers AI ignores it at the top level).
+Both providers take `temperature` and three deadlines: `timeoutMs`
+(total), `firstTokenTimeoutMs` and `idleTimeoutMs`
+([`model-settings.ts`](./packages/core/src/providers/model-settings.ts)).
+Unset, nothing changes: no temperature is sent, and only streamed
+replies get deadlines (60 s first token, 30 s idle, 10 minutes total).
+A model that refuses a temperature (Claude 4.7 and later) or a value
+out of range throws `PermanentProviderError` when the translator is
+built, before any call; `modelAcceptsTemperature` lets hosts refuse
+earlier. None of these settings is in the cache key. Requests follow each model's documented schema, chosen
 by model id: DeepSeek gets `max_completion_tokens` and
 `reasoning_effort: "none"` unless `params` set an effort or turn
 thinking on; every other model, GPT OSS included, gets `messages` and
@@ -577,11 +585,12 @@ thinking on; every other model, GPT OSS included, gets `messages` and
 `{ response }`, or Responses-style `output` items in any order), never
 by model or position. Requests
 never carry `response_format` or `guided_json`: a JSON schema would
-fight the marker reply format. DeepSeek and GLM replies are streamed
-by default and collected
-([`workers-ai-stream.ts`](./packages/core/src/providers/workers-ai-stream.ts))
-into the same chat completion shape, so the rest of the reply path is
-shared. First-token, idle and total deadlines throw
+fight the marker reply format, and `params` can't set `temperature`
+either. DeepSeek and GLM replies are streamed by default; Anthropic
+replies stream once a first-token or idle deadline is set. Each stream
+is collected ([`stream.ts`](./packages/core/src/providers/stream.ts))
+into the provider's single-reply shape, so the rest of the reply path
+is shared. First-token, idle and total deadlines throw
 `ProviderTimeoutError`, and a stream that ends before its finish reason
 is never accepted. A binding result that isn't JSON, such as a stream
 the request didn't ask for, fails instead of becoming text. A timeout

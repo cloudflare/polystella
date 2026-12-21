@@ -9,6 +9,32 @@ export interface StreamDeadlines {
   totalMs: number;
 }
 
+/** What one parsed server-sent event carries, in any provider's stream format. */
+export interface StreamFrame {
+  text?: unknown;
+  reasoning?: unknown;
+  finishReason?: unknown;
+  usage?: unknown;
+  /** An error the stream reports instead of a reply. */
+  error?: unknown;
+  /** The provider's last event. */
+  end?: boolean;
+}
+
+export interface CollectedStream {
+  content: string;
+  reasoning: string;
+  finishReason: string;
+  usage: Record<string, unknown> | undefined;
+}
+
+/** How one provider's stream reads: its name in errors, its events, and the complete reply its single-reply path reads. */
+export interface StreamFormat {
+  provider: string;
+  read(frame: unknown): StreamFrame;
+  reply(collected: CollectedStream): unknown;
+}
+
 // Usage frames and [DONE] usually follow the finish reason at once; a reply without usage is still complete.
 const TRAILING_USAGE_MS = 1000;
 // setTimeout fires at once for longer delays.
@@ -16,17 +42,19 @@ const MAX_TIMER_MS = 2_147_483_647;
 const TRAILING_USAGE_WAIT_OVER = Symbol("trailing usage wait over");
 
 /**
- * Opens a streamed request and collects its server-sent chat completion chunks into one chat completion, under the
+ * Opens a streamed request and collects its server-sent events into the one reply `format` builds, under the
  * deadlines. `open` gets a signal that aborts on cancellation or a deadline, and a callback to call when a JSON reply
  * starts instead, which leaves only the total deadline; a value it returns that isn't a stream is returned as is. A
  * stream that ends before a finish reason throws, so a truncated reply is never accepted.
  */
-export async function collectChatStream(
+export async function collectStream(
   open: (signal: AbortSignal, jsonReplyStarted: () => void) => Promise<unknown>,
   deadlines: StreamDeadlines,
   signal: AbortSignal | undefined,
   modelId: string,
+  format: StreamFormat,
 ): Promise<unknown> {
+  const { provider } = format;
   signal?.throwIfAborted();
   const controller = new AbortController();
   const stop = (reason: unknown): void => controller.abort(reason);
@@ -60,25 +88,24 @@ export async function collectChatStream(
     let content = "";
     let reasoning = "";
     let finishReason: string | undefined;
-    let usage: unknown;
+    let usage: Record<string, unknown> | undefined;
     let doneSeen = false;
     const parser = createSseParser((data) => {
       if (doneSeen) return;
+      // The chat completions end marker; other formats end with an event `read` marks as the end.
       if (data === "[DONE]") {
         doneSeen = true;
         return;
       }
-      const chunk = parseChunk(data, modelId);
-      const choices = property(chunk, "choices");
-      throwIfErrorFrame(chunk, choices, modelId);
-      const chunkUsage = property(chunk, "usage");
-      if (isRecord(chunkUsage)) usage = largestUsage(usage, chunkUsage);
+      const frame = format.read(parseChunk(data, modelId, provider));
+      throwIfErrorFrame(frame.error, modelId, provider);
+      if (isRecord(frame.usage)) usage = largestUsage(usage, frame.usage);
+      if (frame.end === true) {
+        doneSeen = true;
+        return;
+      }
       if (finishReason !== undefined) return;
-      const choice: unknown = Array.isArray(choices) ? choices[0] : undefined;
-      const delta = property(choice, "delta");
-      const text = property(delta, "content");
-      const thought = property(delta, "reasoning_content") ?? property(delta, "reasoning");
-      const finish = property(choice, "finish_reason");
+      const { text, reasoning: thought, finishReason: finish } = frame;
       if (typeof text === "string") content += text;
       if (typeof thought === "string") reasoning += thought;
       if (typeof finish === "string") {
@@ -103,17 +130,16 @@ export async function collectChatStream(
           throw controller.signal.reason;
         }
         if (finishReason !== undefined) break;
-        throw new Error(earlyEndMessage(modelId), { cause: error });
+        throw new Error(earlyEndMessage(modelId, provider), { cause: error });
       }
       if (next.done) {
         parser.end(decoder.decode());
         break;
       }
-      parser.push(decodeChunk(next.value, decoder, modelId));
+      parser.push(decodeChunk(next.value, decoder, modelId, provider));
     }
-    if (finishReason === undefined) throw new Error(earlyEndMessage(modelId));
-    const message = { role: "assistant", content, ...(reasoning === "" ? {} : { reasoning_content: reasoning }) };
-    return { choices: [{ index: 0, message, finish_reason: finishReason }], ...(usage === undefined ? {} : { usage }) };
+    if (finishReason === undefined) throw new Error(earlyEndMessage(modelId, provider));
+    return format.reply({ content, reasoning, finishReason, usage });
   } finally {
     clearTimeout(totalTimer);
     clearTimeout(waitTimer);
@@ -185,35 +211,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseChunk(data: string, modelId: string): unknown {
+function parseChunk(data: string, modelId: string, provider: string): unknown {
   try {
     return JSON.parse(data) as unknown;
   } catch {
     const preview = data.length > 200 ? `${data.slice(0, 200)}...` : data;
     // The frame may hold model output, so it goes on its own line, which translation outcomes leave out.
-    throw new Error(`[polystella] unexpected Workers AI stream frame (model="${modelId}")\n${preview}`);
+    throw new Error(`[polystella] unexpected ${provider} stream frame (model="${modelId}")\n${preview}`);
   }
 }
 
-/** A frame that reports an error instead of choices, so the reply fails with that error, not as cut short. */
-function throwIfErrorFrame(chunk: unknown, choices: unknown, modelId: string): void {
-  if (choices !== undefined) return;
-  const errors = property(chunk, "errors");
-  const failure = property(chunk, "error") ?? (Array.isArray(errors) && errors.length > 0 ? errors : undefined);
+/** A frame that reports an error instead of a reply, so the reply fails with that error, not as cut short. */
+function throwIfErrorFrame(failure: unknown, modelId: string, provider: string): void {
   if (failure === undefined || failure === null) return;
   const detail = JSON.stringify(failure);
   const preview = detail.length > 300 ? `${detail.slice(0, 300)}...` : detail;
-  throw new Error(`[polystella] Workers AI stream reported an error (model="${modelId}"): ${preview}`);
+  throw new Error(`[polystella] ${provider} stream reported an error (model="${modelId}"): ${preview}`);
 }
 
-function decodeChunk(value: unknown, decoder: TextDecoder, modelId: string): string {
+function decodeChunk(value: unknown, decoder: TextDecoder, modelId: string, provider: string): string {
   if (typeof value === "string") return value;
   if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return decoder.decode(value, { stream: true });
-  throw new Error(`[polystella] unexpected Workers AI stream chunk (model="${modelId}"): not text or bytes`);
+  throw new Error(`[polystella] unexpected ${provider} stream chunk (model="${modelId}"): not text or bytes`);
 }
 
-function earlyEndMessage(modelId: string): string {
-  return `[polystella] Workers AI stream ended before the model finished its reply (model="${modelId}"); the partial reply was not used`;
+function earlyEndMessage(modelId: string, provider: string): string {
+  return `[polystella] ${provider} stream ended before the model finished its reply (model="${modelId}"); the partial reply was not used`;
 }
 
 /** Keeps `ProviderTimeoutError`'s type, so hosts treat every deadline as a timeout and it stays retriable. */
