@@ -278,8 +278,8 @@ emphasis and code spans are replaced with placeholders before the model
 sees the text, so URLs are never sent and lost links are caught. Inline
 tags such as `<gradient>…</gradient>` are protected the same way in
 every translated string. When a reply loses, repeats or reorders a
-placeholder, that text is resent once with the problem explained; if it
-fails again, the translation fails with "model changed inline markup".
+placeholder, that text is resent once with the problem explained, using
+the batch's one retry; if it fails again, the translation fails with "model changed inline markup".
 
 [`blocks` fields](https://docs.emdashcms.com/guides/blocks/) use the same
 map, keyed by block type slug:

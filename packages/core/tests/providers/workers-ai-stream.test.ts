@@ -206,7 +206,7 @@ describe.each(transports)("Workers AI streamed replies over %s", (_transport, ha
     live.send("data: <html>502 Bad Gateway</html>\n\n");
     const { error } = (await result) as { error: Error };
 
-    expect(error.message).toContain(`unexpected Workers AI stream frame (model="${DEEPSEEK}"): <html>502`);
+    expect(error.message).toContain(`unexpected Workers AI stream frame (model="${DEEPSEEK}")\n<html>502`);
     expect(error).not.toBeInstanceOf(PermanentProviderError);
     expect(live.state.cancelled).toBe(true);
   });

@@ -79,33 +79,39 @@ form, so existing cache entries stay valid. A quoted rule such as
 
 ## When a field fails
 
-If the model breaks a field's inline markup twice, or a field still
-misses a strict [glossary](/concepts/glossaries/) entry after the
-resend, `translateSegments` throws `InlineMarkupError` (named
-`GlossaryMismatchError` when only glossary entries were missed). Its
-`corrections` name every failed field by key path, and its
-`translations` hold every field that passed. Apply those, and each
-failed field keeps its source text:
+A field fails when its inline markup or a strict
+[glossary](/concepts/glossaries/) entry still comes back wrong once its
+batch has no calls left (resends count toward `maxRetries`). By default
+`translateSegments` then throws `InlineMarkupError` (named
+`GlossaryMismatchError` when only glossary entries were missed), whose
+`corrections` name every failed field by key path.
+
+Pass `partialResults: true` to keep the fields that passed instead. Each
+field's entry in `outcomes` says whether it was translated or why it
+failed. Apply `translations`, and each failed field keeps its source
+text:
 
 ```ts
-let translations: ReadonlyMap<string, string>;
-try {
-  ({ translations } = await translateSegments({ translator, segments, glossary, sourceLocale, targetLocale }));
-} catch (error) {
-  if (!(error instanceof InlineMarkupError)) throw error;
-  translations = error.translations;
-  console.warn(error.corrections.map(({ id }) => id)); // e.g. ['["shipping.note"]']
+const { translations, outcomes } = await translateSegments({
+  translator,
+  segments,
+  glossary,
+  sourceLocale,
+  targetLocale,
+  maxRetries: 1,
+  partialResults: true,
+});
+for (const [id, outcome] of outcomes ?? []) {
+  if (outcome.status === "failed") console.warn(id, outcome.reasons); // e.g. '["shipping.note"]'
 }
 const output = jsonAdapter.applyTranslations(parsed, source, translations);
 ```
 
-With a host `validator`, `translations` also leaves out every resent
-field, because the validator has not rechecked it, and a field the
-validator still blocks after the resend fails the whole call.
-
-`InlineMarkupError.translations` is temporary: a later release replaces
-it with per-message results on the normal result, so don't build
-long-term code on it.
+A field a host `validator` still blocks fails too: by default the call
+throws an error naming it, and with `partialResults` it is a failed
+outcome with the finding's message as its reason. With `partialResults`, a batch whose
+provider call still fails after its retries fails only its own fields;
+cancellation and permanent provider errors still throw.
 
 A catalog behaves differently: a message that fails its placeholder
 checks is left out of the result and reported in `tokenFailures`.

@@ -244,7 +244,7 @@ export async function outputCheckOutcome(
       targetLocale: check.targetLocale,
       ...(check.inflectionRules === undefined ? {} : { inflectionRules: check.inflectionRules }),
     });
-    return result.warnings === undefined ? "pass" : "warn";
+    return [...(result.outcomes?.values() ?? [])].some(({ warnings }) => warnings !== undefined) ? "warn" : "pass";
   } catch (error) {
     if (error instanceof Error && error.message.includes("missed glossary entries")) return "reject";
     throw error;

@@ -20,11 +20,26 @@ segment. It used to name a key called `**`. To select such a key, quote
 it: `["**"]`. A rule such as `*.x` over a document with a key named
 `**` now fails with `"**" must be the last segment`.
 
+### Corrective resends count toward `maxRetries`
+
+A segment that fails a check (inline markup, placeholders, a strict
+glossary entry or a blocking validator finding) is resent with what was
+wrong only while its batch has calls left. Resends now count toward the
+batch's `maxRetries + 1` provider calls, together with retries and the
+smaller requests sent after output exhaustion.
+
+- Core's `translateSegments` with its default `maxRetries: 0` no longer
+  resends a failed segment. Pass `maxRetries: 1` to keep one resend.
+- Astro's default `maxRetries: 2` means at most 3 calls per batch, with
+  up to 2 rounds of corrections. An `.mdx` page whose MDX placeholders
+  don't come back is still translated again as a whole, as before.
+- EmDash content translation keeps one retry or resend per batch.
+
 ### Translations must use the glossary's plain entries
 
 Each translation is now checked against the glossary entries its source
 uses. A plain preferred translation or do-not-translate term that the
-translation still misses after one resend fails that page's translation
+translation still misses after its resends fails that page's translation
 (`polystella translate` exits with code 2), fails the EmDash entry's
 translation, or leaves the catalog key empty (`translate-ui` exits with
 code 2). There are two fixes per entry:

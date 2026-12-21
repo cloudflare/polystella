@@ -390,6 +390,39 @@ describe("runTranslateUi", () => {
     }
   });
 
+  it("writes the keys that passed and exits 2 when another key's reply loses a placeholder", async () => {
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: `export default {
+  maxRetries: 0,
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`,
+      files: {
+        "src/content/i18n/en.json": `{\n  "save": "Save",\n  "greeting": "Hello {{name}}"\n}\n`,
+        "src/content/i18n/de.json": `{\n  "save": "",\n  "greeting": ""\n}\n`,
+      },
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ result: { response: "@@catalog:0@@\nSpeichern\n\n@@catalog:1@@\nHallo" }, success: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    try {
+      const warn = vi.fn();
+      const code = await runTranslateUi({ syncOnly: false, help: false }, { cwd, log: vi.fn(), warn, err: vi.fn() });
+      expect(code).toBe(2);
+      expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).toContain("greeting: missing {{name}}");
+      expect(await readFile(path.resolve(cwd, "src/content/i18n/de.json"), "utf8")).toBe(
+        '{\n  "save": "Speichern",\n  "greeting": ""\n}\n',
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("fills keys whose translation misses a warnOnly glossary entry, and prints the glossary warnings", async () => {
     const cwd = await tmpProjectWithAstroConfig({
       defaultLocale: "en",

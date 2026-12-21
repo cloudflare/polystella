@@ -57,7 +57,7 @@ match other forms (`policy` matches "policies" on an English source), and
 `glossaryInflectionRules` adds suffix and whole-word rules per source language.
 `glossaryMatchInflections: true` lets any letters follow every term, so
 `Access` also matches "Accessibility". Each translation is checked for the
-terms its source uses: a miss is sent back once and then fails, unless the
+terms its source uses: a miss is sent back once (the batch's one retry) and then fails, unless the
 entry sets `warnOnly: true` (the default with `inflections: true`) or the check
 can't be sure (a loose `glossaryMatchInflections` match, or an inflected entry
 for a target language without inflection rules). Those keep the translation and
@@ -174,7 +174,7 @@ Mark a Markdown string with `{ path: "answer", format: "markdown" }`. It is
 translated one paragraph, heading or list item at a time, with links, emphasis
 and code replaced by placeholders, so URLs never reach the model. Inline tags
 such as `<gradient>` are protected the same way in every string. A reply that
-loses or reorders a placeholder is resent once, then fails.
+loses or reorders a placeholder is resent once (the batch's one retry), then fails.
 
 For [`blocks` fields](https://docs.emdashcms.com/guides/blocks/), list each
 block type's text fields the same way, keyed by the block type slug, such as

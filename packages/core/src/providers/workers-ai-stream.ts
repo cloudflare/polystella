@@ -190,7 +190,8 @@ function parseChunk(data: string, modelId: string): unknown {
     return JSON.parse(data) as unknown;
   } catch {
     const preview = data.length > 200 ? `${data.slice(0, 200)}...` : data;
-    throw new Error(`[polystella] unexpected Workers AI stream frame (model="${modelId}"): ${preview}`);
+    // The frame may hold model output, so it goes on its own line, which translation outcomes leave out.
+    throw new Error(`[polystella] unexpected Workers AI stream frame (model="${modelId}")\n${preview}`);
   }
 }
 

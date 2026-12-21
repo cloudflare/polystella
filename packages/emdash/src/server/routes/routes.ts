@@ -446,6 +446,8 @@ export function createPluginRoutes(
             inflectionRules: settings.inflectionRules,
             sourceLocale: localeTag(options, options.catalogs.defaultLocale),
             targetLocale: localeTag(options, targetLocale),
+            // One call for a retry or a corrective resend, as content translation gets.
+            maxRetries: 1,
             ...(settings.promptInstruction === undefined ? {} : { promptInstruction: settings.promptInstruction }),
             onBatchAttempt: providerCallListener(
               ctx.log,
@@ -455,8 +457,9 @@ export function createPluginRoutes(
             logger: ctx.log,
             signal: ctx.request.signal,
           });
-          for (const [id, problems] of result.warnings ?? []) {
-            debug?.markValidationIssue(`[polystella-emdash] translation kept with glossary warnings: ${problems.join("; ")}`, [id]);
+          for (const [id, outcome] of result.outcomes ?? []) {
+            if (outcome.status !== "translated" || outcome.warnings === undefined) continue;
+            debug?.markValidationIssue(`[polystella-emdash] translation kept with glossary warnings: ${outcome.warnings.join("; ")}`, [id]);
           }
           const translation = result.translations.get(segment.id);
           if (translation === undefined) {
