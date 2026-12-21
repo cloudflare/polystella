@@ -63,12 +63,12 @@ const MIGRATIONS: string[][] = [
   [
     // Releases, pins and fetches belong to a content source; the token stays per project. Existing rows are the default source's.
     // Created first on purpose: an isolate that lost a race to another one fails here, before it rewrites any rows.
-    `CREATE TABLE source_delivery (project TEXT NOT NULL, source TEXT NOT NULL, pin INTEGER, fetched_at TEXT, fetched_release INTEGER, PRIMARY KEY (project, source))`,
+    `CREATE TABLE source_delivery (project TEXT NOT NULL, source TEXT NOT NULL, pin INTEGER, fetched_at TEXT, fetched_release INTEGER, highest_release INTEGER, PRIMARY KEY (project, source))`,
     `CREATE TABLE releases_by_source (project TEXT NOT NULL, source TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, source, number))`,
     `INSERT INTO releases_by_source SELECT project, 'default', number, locales, note, by, at, snapshot FROM releases`,
     `DROP TABLE releases`,
     `ALTER TABLE releases_by_source RENAME TO releases`,
-    `INSERT INTO source_delivery SELECT project, 'default', pin, fetched_at, fetched_release FROM delivery WHERE pin IS NOT NULL OR fetched_at IS NOT NULL`,
+    `INSERT INTO source_delivery (project, source, pin, fetched_at, fetched_release, highest_release) SELECT project, 'default', pin, fetched_at, fetched_release, fetched_release FROM delivery WHERE pin IS NOT NULL OR fetched_at IS NOT NULL`,
     `CREATE TABLE delivery_tokens (project TEXT PRIMARY KEY, token_hash TEXT)`,
     `INSERT INTO delivery_tokens SELECT project, token_hash FROM delivery`,
     `DROP TABLE delivery`,

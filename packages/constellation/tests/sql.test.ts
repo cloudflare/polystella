@@ -47,7 +47,7 @@ describe("migrate", () => {
       { project: "blog", source: "default", number: 2, snapshot: "bundles/blog/2-x.json" },
     ]);
     expect(await db.all("SELECT * FROM source_delivery")).toEqual([
-      { project: "blog", source: "default", pin: 1, fetched_at: "then", fetched_release: 2 },
+      { project: "blog", source: "default", pin: 1, fetched_at: "then", fetched_release: 2, highest_release: 2 },
     ]);
     expect(await db.all("SELECT * FROM delivery ORDER BY project")).toEqual([
       { project: "blog", token_hash: "hash" },

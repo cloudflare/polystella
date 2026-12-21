@@ -183,6 +183,8 @@ Each project has an access token, rotated from the app and stored only as a hash
 
 Ids are letters, digits, `-` and `_`, up to 100, so neither `@` nor `.` can be part of one. Any other shape, including the old one-segment `/glossaries/{project}.json`, answers `404`. Release numbers and pins belong to one source: `blog/mobile@3.json` is the third release of Blog's `mobile` source, whatever other sources or projects number. A deleted source answers `410 Gone` at its latest and numbered URLs alike, only to a valid token; its release history stays in the app.
 
+Each fetch updates the source's last-fetch time and release. Activity records a fetch only when its release is higher than any fetched before, so builds switching between a pin and the latest release stay quiet.
+
 Send the token as `Authorization: Bearer <token>`. The response:
 
 ```json

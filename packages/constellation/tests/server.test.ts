@@ -1264,6 +1264,39 @@ describe("one bundle per content source", () => {
     ]);
   });
 
+  it("writes an activity event only for a release higher than any fetched before, while the last fetch keeps moving", async () => {
+    const { blog } = await setup("blog");
+    const token = String(blog);
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    await publishAll();
+    await addTerm("blog", "mobile", "m2", "cart", "Wagen");
+    await publishAll();
+    // A pin row created before any fetch has no highest release yet.
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 3 });
+    const fetched = async () => (await stateOf()).events.filter((e) => e.title.startsWith("blog/mobile build fetched")).map((e) => e.title);
+    const last = async () => (await stateOf()).sourceDelivery.find((d) => d.source === "mobile");
+
+    // One caller stays on the pin, another asks for an older release: switching never repeats an event.
+    for (const path of ["mobile.json", "mobile@1.json", "mobile.json", "mobile@1.json", "mobile@2.json", "mobile.json"]) {
+      expect((await fetchBundle(`/glossaries/blog/${path}`, token)).status).toBe(200);
+    }
+    expect(await fetched()).toEqual(["blog/mobile build fetched release 3"]);
+    expect(await last()).toMatchObject({ pin: 3, fetchedRelease: 3, fetchedAt: expect.any(String) });
+    await fetchBundle("/glossaries/blog/mobile@1.json", token);
+    expect(await last()).toMatchObject({ fetchedRelease: 1 });
+    expect(await fetched()).toHaveLength(1);
+
+    // A newer release is news again, once.
+    await addTerm("blog", "mobile", "m3", "bag", "Tasche");
+    await publishAll();
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: null });
+    await fetchBundle("/glossaries/blog/mobile.json", token);
+    await fetchBundle("/glossaries/blog/mobile@3.json", token);
+    await fetchBundle("/glossaries/blog/mobile.json", token);
+    expect(await fetched()).toEqual(["blog/mobile build fetched release 4", "blog/mobile build fetched release 3"]);
+    expect(await last()).toMatchObject({ fetchedRelease: 4 });
+  });
+
   it("records the last fetch and the activity per source", async () => {
     const { blog } = await setup("blog");
     await fetchBundle("/glossaries/blog/mobile.json", String(blog));

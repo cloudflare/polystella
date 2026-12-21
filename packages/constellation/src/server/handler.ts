@@ -625,15 +625,30 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const body = release && (await snapshots.get(release.snapshot));
     if (!release || !body) return json({ error: `${project}/${source} has no release ${number ?? "yet"}` }, 404);
     const build: Person = { email: `${project} build`, name: `${project} build`, grants: [] };
+    // Activity only hears about a release higher than any fetched before, so builds switching between a pin and
+    // latest stay quiet. The event goes first: the upsert below raises `highest_release`.
     await commit([
+      insertEvent(
+        {
+          id: crypto.randomUUID(),
+          at: now(),
+          by: build.email,
+          type: "delivery",
+          title: `${project}/${source} build fetched release ${release.number}`,
+          detail: "",
+          requestId: null,
+        },
+        {
+          sql: "NOT EXISTS (SELECT 1 FROM source_delivery WHERE project = ? AND source = ? AND highest_release >= ?)",
+          params: [project, source, release.number],
+        },
+      ),
       {
-        sql: `INSERT INTO source_delivery (project, source, fetched_at, fetched_release) VALUES (?, ?, ?, ?)
-              ON CONFLICT(project, source) DO UPDATE SET fetched_at = excluded.fetched_at, fetched_release = excluded.fetched_release`,
-        params: [project, source, now(), release.number],
+        sql: `INSERT INTO source_delivery (project, source, fetched_at, fetched_release, highest_release) VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(project, source) DO UPDATE SET fetched_at = excluded.fetched_at, fetched_release = excluded.fetched_release,
+                highest_release = MAX(COALESCE(source_delivery.highest_release, 0), excluded.highest_release)`,
+        params: [project, source, now(), release.number, release.number],
       },
-      ...(row?.fetchedRelease === release.number
-        ? []
-        : [event(build, "delivery", `${project}/${source} build fetched release ${release.number}`)]),
     ]);
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
