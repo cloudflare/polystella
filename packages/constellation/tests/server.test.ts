@@ -151,7 +151,7 @@ describe("server", () => {
   it("stores an empty otherTranslations list as none", async () => {
     const ok = await draft({ kind: "term", value: { ...term("e", SHARED_DE, "a", "b"), otherTranslations: [] } });
     expect(ok.status).toBe(200);
-    expect((ok.body.drafts as { after: { value: object } }[])[0]?.after.value).not.toHaveProperty("otherTranslations", []);
+    expect((ok.body.drafts as { after: { value: object } }[])[0]?.after.value).not.toHaveProperty("otherTranslations");
   });
 
   it("publishes drafts into a numbered release and serves the bundle to token holders", async () => {

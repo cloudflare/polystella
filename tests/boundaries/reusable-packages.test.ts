@@ -10,6 +10,8 @@ const ROOT = process.cwd();
 const NODE_ONLY_ROOTS = { core: "src/cli", constellation: "src/node" } as const;
 /** Packages a portable entrypoint may import only through their root, which is Web-API-only; their subpaths include Node code. */
 const ROOT_ONLY_DEPENDENCIES: Record<string, string[]> = { constellation: ["@cloudflare/polystella-core"] };
+/** Other directories that ship or bundle the package, where the root-only rule applies too. */
+const ROOT_ONLY_EXTRA_DIRECTORIES: Record<string, string[]> = { constellation: ["ui", "template"] };
 const PACKAGE_NAMES = Object.keys(NODE_ONLY_ROOTS) as (keyof typeof NODE_ONLY_ROOTS)[];
 const NODE_BUILTINS = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const FORBIDDEN_PACKAGES = new Set(["astro", "react", "react-dom", "satteri", "dotenv", "std-env", "wrangler"]);
@@ -44,6 +46,14 @@ describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
         violations.push(...cliGraphViolations(source, filePath, cliRoot));
       }
       violations.push(...rootOnlyViolations(source, filePath, ROOT_ONLY_DEPENDENCIES[packageName] ?? []));
+    }
+
+    for (const directory of ROOT_ONLY_EXTRA_DIRECTORIES[packageName] ?? []) {
+      for (const filePath of await listTypeScriptFiles(join(packageRoot, directory))) {
+        violations.push(
+          ...rootOnlyViolations(await readFile(filePath, "utf8"), relative(ROOT, filePath), ROOT_ONLY_DEPENDENCIES[packageName] ?? []),
+        );
+      }
     }
 
     for (const dependencyName of declaredRuntimeDependencies) {

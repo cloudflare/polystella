@@ -22,6 +22,7 @@ import {
 } from "../../../src/index.js";
 import { languageName } from "../describe";
 import { MatchingSection } from "../MatchingControls";
+import { editedTerm } from "../terms";
 import { newId, useStore } from "../state";
 import { Card, ExportMenu, ScopeBadge, SectionHeader, Stat } from "../ui";
 
@@ -74,17 +75,14 @@ function LocaleTerms() {
 
   /** Updates this layer's entry for `source`, or adds one (an override when a lower layer has the term). */
   const termEntity = (
+    existing: Term | undefined,
     source: string,
-    [translation, ...others]: [string, ...string[]],
+    translations: [string, ...string[]],
     flags: GlossaryEntryFlags,
-    existing: Term | undefined = ownMatch(source, entryFlag(flags, "ignoreCase")),
-  ): Entity => {
-    const { ignoreCase, inflections, warnOnly } = flags;
-    const fields = { translation, otherTranslations: others.length > 0 ? others : undefined, ignoreCase, inflections, warnOnly };
-    if (!existing) return { kind: "term", value: { id: newId(), scope: view, source, ...fields } };
-    const { warning: _warning, ...rest } = existing;
-    return { kind: "term", value: { ...rest, ...fields } };
-  };
+  ): Entity => ({
+    kind: "term",
+    value: editedTerm(existing, { id: newId(), scope: view, source }, translations, flags),
+  });
 
   const moveToDnt = (t: Term) => {
     const listed = draft.dnt.some((d) => sameScope(d.scope, view) && d.action === "add" && d.term === t.source);
@@ -135,7 +133,9 @@ function LocaleTerms() {
               label={label}
               locale={view.locale}
               exists={(source, ignoreCase) => ownMatch(source, ignoreCase) !== undefined}
-              onAdd={(terms, flags) => save(...terms.map((t) => termEntity(t.source, t.translations, flags)))}
+              onAdd={(terms, flags) =>
+                save(...terms.map((t) => termEntity(ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, t.translations, flags)))
+              }
             />
             <input ref={fileInput} type="file" hidden onChange={(e) => void importFile(e.currentTarget)} />
             {importFormats.length > 0 ? (
@@ -253,7 +253,9 @@ function LocaleTerms() {
                     term={t}
                     label={own(t) ? "Edit" : `Override for ${label}`}
                     locale={view.locale}
-                    onSave={(translations, flags) => save(termEntity(t.source, translations, flags, own(t) ? t : undefined))}
+                    onSave={(translations, flags) =>
+                      save(termEntity(own(t) ? t : ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, translations, flags))
+                    }
                   />
                   {own(t) ? (
                     <Button

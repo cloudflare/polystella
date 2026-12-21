@@ -8,7 +8,7 @@ import {
   TrashIcon,
   UploadSimpleIcon,
 } from "@phosphor-icons/react";
-import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
+import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
 import { useRef, useState } from "react";
 import {
   ALL_LOCALES,
@@ -17,8 +17,10 @@ import {
   type Entity,
   effectiveDnt,
   entityRef,
+  ignoresCase,
   sameScope,
   scopeKey,
+  termsOverlap,
   translationsOf,
 } from "../../../src/index.js";
 import { MatchingDialog, MatchingSection } from "../MatchingControls";
@@ -70,7 +72,9 @@ export function DoNotTranslate() {
     if (filter === "warnings") return r.duplicateOf && !r.removedBy;
     return !r.removedBy || removedHere(r);
   });
-  const exists = (term: string) => rows.some((r) => !r.removedBy && r.entry.term.toLowerCase() === term.trim().toLowerCase());
+  // Two entries clash when they can match the same text, so with exact case "api" and "API" can both be listed.
+  const exists = (term: string, ignoreCase: boolean) =>
+    rows.some((r) => !r.removedBy && termsOverlap(r.entry.term, ignoresCase(r.entry), term.trim(), ignoreCase));
 
   const addTerms = (terms: string[], flags: GlossaryEntryFlags): Promise<boolean> =>
     save(...terms.map((term): Entity => ({ kind: "dnt", value: { id: newId(), scope: view, term, ...flags, action: "add" } })));
@@ -85,7 +89,7 @@ export function DoNotTranslate() {
     if (!Array.isArray(parsed)) return setError('Expected a JSON list of terms, like ["Acme Cloud", "WidgetDB"].');
     const terms = parsed.filter((t): t is string => typeof t === "string" && t.trim() !== "").map((t) => t.trim());
     await addTerms(
-      terms.filter((t, i) => !exists(t) && terms.findIndex((o) => o.toLowerCase() === t.toLowerCase()) === i),
+      terms.filter((t, i) => !exists(t, false) && terms.findIndex((o) => o === t) === i),
       {},
     );
   };
@@ -261,7 +265,7 @@ function AddTermsDialog({
   onAdd,
 }: {
   label: string;
-  exists: (term: string) => boolean;
+  exists: (term: string, ignoreCase: boolean) => boolean;
   onAdd: (terms: string[], flags: GlossaryEntryFlags) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
@@ -272,8 +276,9 @@ function AddTermsDialog({
     .split("\n")
     .map((t) => t.trim())
     .filter(Boolean);
-  const terms = lines.filter((t, i) => lines.findIndex((o) => o.toLowerCase() === t.toLowerCase()) === i);
-  const fresh = terms.filter((t) => !exists(t));
+  const ignoreCase = entryFlag(flags, "ignoreCase");
+  const terms = lines.filter((t, i) => lines.findIndex((o) => termsOverlap(o, ignoreCase, t, ignoreCase)) === i);
+  const fresh = terms.filter((t) => !exists(t, ignoreCase));
 
   const close = () => {
     setOpen(false);
@@ -314,7 +319,7 @@ function AddTermsDialog({
         {terms.length > 0 ? (
           <div className="mt-3 flex flex-wrap gap-1.5">
             {terms.map((t) =>
-              exists(t) ? (
+              exists(t, ignoreCase) ? (
                 <Badge key={t} variant="neutral">
                   <span className="line-through">{t}</span>&nbsp;already on the list
                 </Badge>
