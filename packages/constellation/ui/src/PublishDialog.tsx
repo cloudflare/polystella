@@ -1,9 +1,19 @@
 import { Badge, Banner, Button, Checkbox, Dialog, Input, Table } from "@cloudflare/kumo";
 import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useMemo, useState } from "react";
-import { ALL_LOCALES, applyChanges, canPublish, findConflicts, latestRelease, localeVersion, planReleases } from "../../src/index.js";
+import {
+  ALL_LOCALES,
+  applyChanges,
+  canPublish,
+  findConflicts,
+  latestRelease,
+  localeVersion,
+  planReleases,
+  releaseLabel,
+  sourceLabel,
+  sourceLocales,
+} from "../../src/index.js";
 import { describeChange } from "./describe";
-import { bundleLocales } from "./sources";
 import { personName, useStore } from "./state";
 import { Diff, ScopeBadge, plural } from "./ui";
 
@@ -27,7 +37,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const published = server.workspace;
   const [selected, setSelected] = useState(() => new Set(server.drafts.map((c) => c.ref)));
   const [openDiff, setOpenDiff] = useState<string | null>(null);
-  const [moveProjects, setMoveProjects] = useState<string[]>([]);
+  const [moveSources, setMoveSources] = useState<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,10 +59,15 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const defaultNote = titles.length > 5 ? `${titles.slice(0, 5).join(", ")} and ${titles.length - 5} more` : titles.join(", ");
   const releaseNote = note ?? defaultNote.slice(0, NOTE_LIMIT);
   const authors = [...new Set(server.drafts.map((c) => personName(server, c.by)))].join(" and ");
-  const pinOf = (project: string) => server.delivery.find((d) => d.project === project)?.pin ?? null;
+  const pinOf = (project: string, source: string) =>
+    server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
   const canMove = (project: string) => canPublish(me.grants, { project, locale: ALL_LOCALES });
-  const projectName = (id: string) => draft.projects[id]?.name ?? published.projects[id]?.name ?? id;
-  const pinned = plans.filter((p) => pinOf(p.project) !== null);
+  const keyOf = (p: { project: string; source: string }) => `${p.project}/${p.source}`;
+  const nameOf = (p: { project: string; source: string }) => {
+    const project = draft.projects[p.project] ?? published.projects[p.project];
+    return project ? sourceLabel(project, p.source) : keyOf(p);
+  };
+  const pinned = plans.filter((p) => pinOf(p.project, p.source) !== null);
 
   if (done) {
     return (
@@ -85,8 +100,10 @@ function PublishBody({ onClose }: { onClose: () => void }) {
     setError(null);
     const outcomes: string[] = [];
     if (direct.length > 0) {
-      const names = plans.map((p) => `${projectName(p.project)} ${latestRelease(server.releases, p.project) + 1}`).join(" and ");
-      const movePins = moveProjects.filter((s) => plans.some((p) => p.project === s));
+      const names = plans
+        .map((p) => releaseLabel(draft, { ...p, number: latestRelease(server.releases, p.project, p.source) + 1 }))
+        .join(" and ");
+      const movePins = plans.filter((p) => moveSources.includes(keyOf(p))).map(({ project, source }) => ({ project, source }));
       if (!(await act("/api/publish", { refs: direct.map((c) => c.ref), note: releaseNote, movePins }))) return setBusy(false);
       outcomes.push(names ? `Published ${names}` : "Published");
     }
@@ -170,62 +187,65 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           <Table>
             <Table.Header>
               <Table.Row>
-                <Table.Head>Project</Table.Head>
+                <Table.Head>Source</Table.Head>
                 <Table.Head>New release</Table.Head>
                 <Table.Head>Locales that change</Table.Head>
                 <Table.Head>On its next build</Table.Head>
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {Object.values(draft.projects).map((project) => {
-                const plan = plans.find((p) => p.project === project.id);
-                if (!plan)
+              {Object.values(draft.projects).flatMap((project) =>
+                project.sources.map((source) => {
+                  const plan = plans.find((p) => p.project === project.id && p.source === source.id);
+                  const key = `${project.id}/${source.id}`;
+                  if (!plan)
+                    return (
+                      <Table.Row key={key}>
+                        <Table.Cell>{sourceLabel(project, source.id)}</Table.Cell>
+                        <Table.Cell className="text-kumo-subtle">No new release</Table.Cell>
+                        <Table.Cell className="text-kumo-subtle">—</Table.Cell>
+                        <Table.Cell className="text-kumo-subtle">Nothing changes</Table.Cell>
+                      </Table.Row>
+                    );
+                  const latest = latestRelease(server.releases, project.id, source.id);
+                  const locales = sourceLocales(project, source.id);
+                  const all = plan.locales.length > 1 && plan.locales.length === locales.length;
+                  const pin = pinOf(project.id, source.id);
                   return (
-                    <Table.Row key={project.id}>
-                      <Table.Cell>{project.name}</Table.Cell>
-                      <Table.Cell className="text-kumo-subtle">No new release</Table.Cell>
-                      <Table.Cell className="text-kumo-subtle">—</Table.Cell>
-                      <Table.Cell className="text-kumo-subtle">Nothing changes</Table.Cell>
+                    <Table.Row key={key}>
+                      <Table.Cell>{sourceLabel(project, source.id)}</Table.Cell>
+                      <Table.Cell className="tabular-nums">
+                        {latest} → <b className="font-semibold">{latest + 1}</b>
+                      </Table.Cell>
+                      <Table.Cell className="tabular-nums">
+                        {all
+                          ? `All ${locales.length} · each +1`
+                          : plan.locales.length === 0
+                            ? "None (README only)"
+                            : plan.locales.map((l) => {
+                                const v = localeVersion(server.releases, project.id, source.id, l);
+                                return (
+                                  <span key={l} className="block whitespace-nowrap">
+                                    {l} v{v} → <b className="font-semibold">v{v + 1}</b>
+                                  </span>
+                                );
+                              })}
+                      </Table.Cell>
+                      <Table.Cell>
+                        {pin !== null && !moveSources.includes(key) ? (
+                          <span className="text-sm text-kumo-subtle">Pinned to {pin}: nothing until the pin moves</span>
+                        ) : plan.locales.length === 0 ? (
+                          <span className="text-sm text-kumo-subtle">Nothing re-translates</span>
+                        ) : all ? (
+                          <Badge variant="warning">Re-translates every page in {locales.length} locales</Badge>
+                        ) : (
+                          `Re-translates ${plan.locales.join(", ")} pages`
+                        )}
+                      </Table.Cell>
                     </Table.Row>
                   );
-                const latest = latestRelease(server.releases, project.id);
-                const locales = bundleLocales(project);
-                const all = plan.locales.length > 1 && plan.locales.length === locales.length;
-                const pin = pinOf(project.id);
-                return (
-                  <Table.Row key={project.id}>
-                    <Table.Cell>{project.name}</Table.Cell>
-                    <Table.Cell className="tabular-nums">
-                      {latest} → <b className="font-semibold">{latest + 1}</b>
-                    </Table.Cell>
-                    <Table.Cell className="tabular-nums">
-                      {all
-                        ? `All ${locales.length} · each +1`
-                        : plan.locales.length === 0
-                          ? "None (README only)"
-                          : plan.locales.map((l) => {
-                              const v = localeVersion(server.releases, project.id, l);
-                              return (
-                                <span key={l} className="block whitespace-nowrap">
-                                  {l} v{v} → <b className="font-semibold">v{v + 1}</b>
-                                </span>
-                              );
-                            })}
-                    </Table.Cell>
-                    <Table.Cell>
-                      {pin !== null && !moveProjects.includes(project.id) ? (
-                        <span className="text-sm text-kumo-subtle">Pinned to {pin}: nothing until the pin moves</span>
-                      ) : plan.locales.length === 0 ? (
-                        <span className="text-sm text-kumo-subtle">Nothing re-translates</span>
-                      ) : all ? (
-                        <Badge variant="warning">Re-translates every page in {locales.length} locales</Badge>
-                      ) : (
-                        `Re-translates ${plan.locales.join(", ")} pages`
-                      )}
-                    </Table.Cell>
-                  </Table.Row>
-                );
-              })}
+                }),
+              )}
             </Table.Body>
           </Table>
         </div>
@@ -237,22 +257,20 @@ function PublishBody({ onClose }: { onClose: () => void }) {
       </Section>
 
       {pinned.length > 0 ? (
-        <Section title="Pinned projects">
+        <Section title="Pinned sources">
           {pinned.map((p) => {
-            const next = latestRelease(server.releases, p.project) + 1;
+            const next = latestRelease(server.releases, p.project, p.source) + 1;
             return (
-              <div key={p.project} className="flex items-start gap-2 py-1 text-sm">
+              <div key={keyOf(p)} className="flex items-start gap-2 py-1 text-sm">
                 <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
                 <div>
-                  {projectName(p.project)} is pinned to {pinOf(p.project)}, so it won't get release {next} on its own.
+                  {nameOf(p)} is pinned to {pinOf(p.project, p.source)}, so it won't get release {next} on its own.
                   {canMove(p.project) && direct.length > 0 ? (
                     <div className="mt-1">
                       <Checkbox
-                        label={`Move ${projectName(p.project)} to ${next} after publishing`}
-                        checked={moveProjects.includes(p.project)}
-                        onCheckedChange={(on) =>
-                          setMoveProjects((prev) => (on ? [...prev, p.project] : prev.filter((s) => s !== p.project)))
-                        }
+                        label={`Move ${nameOf(p)} to ${next} after publishing`}
+                        checked={moveSources.includes(keyOf(p))}
+                        onCheckedChange={(on) => setMoveSources((prev) => (on ? [...prev, keyOf(p)] : prev.filter((s) => s !== keyOf(p))))}
                       />
                     </div>
                   ) : null}
@@ -271,7 +289,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           value={releaseNote}
           onChange={(e) => setNote(e.target.value)}
         />
-        <p className="mt-1.5 text-xs text-kumo-subtle">Shown in each project's release history and in the README revision history.</p>
+        <p className="mt-1.5 text-xs text-kumo-subtle">Shown in each source's release history and in the README revision history.</p>
       </Section>
 
       {needsApproval.length > 0 ? (

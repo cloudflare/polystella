@@ -129,15 +129,15 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 
 ## Connect a project
 
-In the app, add the project and its locales, then use **Rotate token** to get its access token. The project's build fetches its glossary with that token:
+In the app, add the project and its locales, then use **Rotate token** to get its access token. Every content source of the project has its own bundle URL (a project with one source uses `default`), and the build fetches it with that token:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://glossary.example.com/glossaries/<project>.json
+curl -H "Authorization: Bearer $TOKEN" https://glossary.example.com/glossaries/<project>/<source>.json
 ```
 
 ## Sign in with Cloudflare Access instead
 
-If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` as a public path so project builds can fetch bundles with their token.
+If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` as a public path so project builds can fetch bundles with their token. Bundle URLs have two segments (`/glossaries/<project>/<source>.json`); a reverse proxy or Access rule that matches only one segment after `/glossaries/` must be changed to cover both.
 
 ## Add your own formats
 

@@ -1,6 +1,6 @@
 # @cloudflare/polystella-constellation
 
-Constellation is a central place where teams manage the glossaries of many PolyStella projects: style rules, Do not translate lists, preferred translations, and notes for people. They edit shared drafts, publish them as numbered releases, and each project's build fetches **one bundle with every locale** in a single request.
+Constellation is a central place where teams manage the glossaries of many PolyStella projects: style rules, Do not translate lists, preferred translations, and notes for people. They edit shared drafts, publish them as numbered releases, and each content source's build fetches **one bundle with every locale** in a single request.
 
 > **Status:** private and in development. Not published to npm yet.
 
@@ -31,9 +31,9 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 **Review flags.** When a publish changes what an edited version or an off builds on, the server flags it for review in that same publish; an on just follows along and is never flagged. A flag says the parent changed, or that nothing below matches any more, for example after the parent's text changed. **Keep mine** clears the flag at once and needs a grant on the entry's layer, since it changes no bundle. **Use parent** deletes your version or off through the draft, like any other edit; publishing it, or a new edit of the entry, clears the flag.
 
-**Content sources.** Every project has a `default` source, which can't be deleted, so a project with one source never has to think about sources. A source has a permanent id (letters, digits, `-` and `_`, up to 100) and a name you can change. Its locales are a subset of the project's; a source that doesn't choose any uses all of them, including ones added later. Sources are part of the project's settings, so adding, renaming or deleting one goes through the draft and publish like any other edit. Deleting a source deletes its published entries in the same publish, and its id can never be used again in that project, though another project may have a source with the same id and name. Unpublished changes in a deleted source stay in the draft but can't be published; discard them. A source that picks its own locales picks at least one. The project's bundle serves its `default` source, so for now an edit that changes only another source's view cuts no release; `changedSources` already reports every source whose output changes, ready for per-source bundles.
+**Content sources.** Every project has a `default` source, which can't be deleted, so a project with one source never has to think about sources. A source has a permanent id (letters, digits, `-` and `_`, up to 100) and a name you can change. Its locales are a subset of the project's; a source that doesn't choose any uses all of them, including ones added later. Sources are part of the project's settings, so adding, renaming or deleting one goes through the draft and publish like any other edit. Deleting a source deletes its published entries in the same publish, and its id can never be used again in that project, though another project may have a source with the same id and name. Unpublished changes in a deleted source stay in the draft but can't be published; discard them. A source that picks its own locales picks at least one. Every source publishes its own bundle, with its own release numbers and pin (see [Bundles](#bundles)); deleting a source makes its bundle URLs answer `410 Gone`, and its release history stays.
 
-Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest. A grant names a project and locale, so it covers every source in that project. Each publish cuts a release for every project whose glossary actually changed. Release numbers count per project; each language also has its own version per project that only moves when that language changes, so unrelated edits don't re-translate a project.
+Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest. A grant names a project and locale, so it covers every source in that project. Each publish cuts a release for every content source whose glossary actually changed, and for no other. Release numbers count per source; each language also has its own version per source that only moves when that language changes, so unrelated edits don't re-translate a source.
 
 ## Packages and subpaths
 
@@ -176,16 +176,19 @@ Passkeys need HTTPS, except on `localhost`. Set `origin` to the exact address pe
 
 ## Bundles
 
-Each project has an access token, rotated from the app and stored only as a hash. Builds fetch:
+Each project has an access token, rotated from the app and stored only as a hash. One token opens every source of its project. Builds fetch a content source's bundle at exactly two path segments, the project id and the source id (a project with one source uses `default`):
 
-- `GET /glossaries/{project}.json`: the release the project is pinned to, or the latest.
-- `GET /glossaries/{project}@{release}.json`: an exact release.
+- `GET /glossaries/{project}/{source}.json`: the release the source is pinned to, or its latest.
+- `GET /glossaries/{project}/{source}@{release}.json`: an exact release of that source. Pinned and numbered reads keep working after later releases.
+
+Ids are letters, digits, `-` and `_`, up to 100, so neither `@` nor `.` can be part of one. Any other shape, including the old one-segment `/glossaries/{project}.json`, answers `404`. Release numbers and pins belong to one source: `blog/mobile@3.json` is the third release of Blog's `mobile` source, whatever other sources or projects number. A deleted source answers `410 Gone` at its latest and numbered URLs alike, only to a valid token; its release history stays in the app.
 
 Send the token as `Authorization: Bearer <token>`. The response:
 
 ```json
 {
   "project": "blog",
+  "source": "default",
   "release": 12,
   "locales": {
     "de-DE": {
@@ -200,6 +203,8 @@ Send the token as `Authorization: Bearer <token>`. The response:
   }
 }
 ```
+
+**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a token: you should get Constellation's `401`, not a sign-in page. Rules in front of the app keep passing `/api/*` through the normal sign-in.
 
 Entries carry PolyStella's flags only where they differ from its defaults (exact case, no inflections): an entry without **Match case** gets `ignoreCase: true`, and an entry whose **Plurals** setting is on (preferred translations by default, Do not translate when set) gets `inflections: true`. An entry with Match case and Plurals off stays a plain string.
 
@@ -228,17 +233,17 @@ There are three groups of endpoints: the workspace endpoints in the first table,
 
 The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with two exceptions: token rotation answers `{ "token": "…" }`, the only time the token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
-| Endpoint                                                            | Does                                                                                                                                            |
-| :------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/state`                                                    | Everything the app shows: published entries, drafts, releases, people, delivery, deleted source ids, review flags, requests, activity, formats. |
-| `POST /api/drafts`                                                  | Save or delete entries in the shared draft.                                                                                                     |
-| `POST /api/drafts/discard`                                          | Drop drafts.                                                                                                                                    |
-| `POST /api/publish`                                                 | Publish drafts in layers you have grants for.                                                                                                   |
-| `POST /api/requests`, `/api/requests/{id}/{action}`                 | Ask for approval; approve, ask for changes, or withdraw.                                                                                        |
-| `POST /api/projects/{project}/token`, `/api/projects/{project}/pin` | Rotate a project's token; pin it to a release or follow latest.                                                                                 |
-| `POST /api/people`                                                  | Set a person's name and publish grants (admins).                                                                                                |
-| `POST /api/reviews/keep`                                            | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                             |
-| `GET /api/export`, `POST /api/import`                               | Run a format.                                                                                                                                   |
+| Endpoint                                                            | Does                                                                                                                                                                                              |
+| :------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/state`                                                    | Everything the app shows: published entries, drafts, releases, people, delivery (tokens per project, pins and fetches per source), deleted source ids, review flags, requests, activity, formats. |
+| `POST /api/drafts`                                                  | Save or delete entries in the shared draft.                                                                                                                                                       |
+| `POST /api/drafts/discard`                                          | Drop drafts.                                                                                                                                                                                      |
+| `POST /api/publish`                                                 | Publish drafts in layers you have grants for. `movePins: [{ project, source }]` moves those pinned sources to the release this publish cuts for them.                                             |
+| `POST /api/requests`, `/api/requests/{id}/{action}`                 | Ask for approval; approve, ask for changes, or withdraw.                                                                                                                                          |
+| `POST /api/projects/{project}/token`, `/api/projects/{project}/pin` | Rotate a project's token; pin one of its sources (`{ source, release }`) to a release or follow latest (`release: null`).                                                                         |
+| `POST /api/people`                                                  | Set a person's name and publish grants (admins).                                                                                                                                                  |
+| `POST /api/reviews/keep`                                            | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                                                                               |
+| `GET /api/export`, `POST /api/import`                               | Run a format.                                                                                                                                                                                     |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 

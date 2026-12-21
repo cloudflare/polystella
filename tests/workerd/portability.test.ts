@@ -441,10 +441,11 @@ describe("constellation in workerd", () => {
     const { token } = (await (await post(app, "/api/projects/blog/token", {})).json()) as { token: string };
 
     const bundle = await app.fetch(
-      new Request("https://example.test/glossaries/blog.json", { headers: { authorization: `Bearer ${token}` } }),
+      new Request("https://example.test/glossaries/blog/default.json", { headers: { authorization: `Bearer ${token}` } }),
     );
     expect(await bundle.json()).toEqual({
       project: "blog",
+      source: "default",
       release: 1,
       locales: {
         "de-DE": { version: "1", doNotTranslate: [{ term: "Workers", ignoreCase: true }], preferredTranslations: {}, styleRules: [] },
@@ -452,7 +453,7 @@ describe("constellation in workerd", () => {
     });
     const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([
-      "blog build fetched release 1",
+      "blog/default build fetched release 1",
       "admin@example.com rotated the Blog access token",
       "admin@example.com published Blog 1",
     ]);

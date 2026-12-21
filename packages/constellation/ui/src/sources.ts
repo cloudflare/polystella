@@ -1,12 +1,4 @@
-import {
-  ALL_SOURCES,
-  type Change,
-  type ContentSource,
-  DEFAULT_SOURCE,
-  type Project,
-  type Workspace,
-  sourceLocales,
-} from "../../src/index.js";
+import { ALL_SOURCES, type Change, type ContentSource, type Project, type Workspace, sourceLocales } from "../../src/index.js";
 import { ID } from "../../src/server/parse.js";
 
 /** Why `id` can't name a new source in `project`, or undefined when it can. `retired` are the project's deleted source ids. */
@@ -19,8 +11,9 @@ export function sourceIdError(id: string, project: Project, retired: string[]): 
   return undefined;
 }
 
-/** The locales the project's bundle carries: its default source's. */
-export const bundleLocales = (project: Project): string[] => sourceLocales(project, DEFAULT_SOURCE);
+/** Whether a source, or any source for ALL_SOURCES, publishes a locale. */
+export const usesLocale = (project: Project, source: string, locale: string): boolean =>
+  project.sources.some((s) => (source === ALL_SOURCES || s.id === source) && sourceLocales(project, s.id).includes(locale));
 
 /** Sources with chosen locales keep only the ones the project still has. */
 export const trimSources = (sources: ContentSource[], locales: string[]): ContentSource[] =>

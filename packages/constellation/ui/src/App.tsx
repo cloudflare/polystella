@@ -14,10 +14,11 @@ import {
   localeVersion,
   sameScope,
   scopeKey,
+  sourceLocales,
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
-import { bundleLocales, showsSources } from "./sources";
+import { showsSources } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
@@ -144,7 +145,7 @@ export function App() {
           <Card>
             <Empty
               title="Add your first project"
-              description="Constellation publishes one glossary bundle per project. Add a project and its locales to start writing rules and terms for it."
+              description="Constellation publishes one glossary bundle per content source. Add a project and its locales to start writing rules and terms for it."
               contents={
                 <Button variant="primary" icon={<PlusIcon />} onClick={() => setTab("projects")}>
                   Add a project
@@ -218,13 +219,18 @@ function Me() {
 function LanguageVersion() {
   const { server, draft, view } = useStore();
   const { project, source, locale } = view;
-  // Versions count the project bundle's changes, which only the default source's view reaches.
-  if (locale === ALL_LOCALES || (source !== ALL_SOURCES && source !== DEFAULT_SOURCE)) return null;
+  if (locale === ALL_LOCALES) return null;
+  // Project and shared layers feed every source; their version is the default source's.
+  const versioned = source === ALL_SOURCES ? DEFAULT_SOURCE : source;
   if (project !== SHARED)
-    return <span className="text-sm text-kumo-subtle tabular-nums">· published as v{localeVersion(server.releases, project, locale)}</span>;
+    return (
+      <span className="text-sm text-kumo-subtle tabular-nums">
+        · published as v{localeVersion(server.releases, project, versioned, locale)}
+      </span>
+    );
   const perProject = Object.values(draft.projects)
-    .filter((s) => bundleLocales(s).includes(locale))
-    .map((s) => `v${localeVersion(server.releases, s.id, locale)} on ${s.name}`);
+    .filter((s) => sourceLocales(s, DEFAULT_SOURCE).includes(locale))
+    .map((s) => `v${localeVersion(server.releases, s.id, DEFAULT_SOURCE, locale)} on ${s.name}`);
   if (perProject.length === 0) return null;
   return (
     <span className="text-sm text-kumo-subtle tabular-nums">

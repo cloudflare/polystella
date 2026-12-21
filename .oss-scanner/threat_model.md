@@ -44,7 +44,7 @@ policy; and AI spend.
 | Constellation signed-in people              | Read state and edit the shared draft; publish only where a grant covers every change.                                                                                                                                                               |
 | Constellation admins                        | Named by the deployment; publish everywhere and manage grants. With built-in sign-in, also invite people and remove access.                                                                                                                         |
 | Constellation operator                      | Trusted. Picks the identity and `admins`, and holds the database, snapshots and server or Workers account.                                                                                                                                          |
-| Project builds                              | One bearer token per project, for that project's bundles.                                                                                                                                                                                           |
+| Project builds                              | One bearer token per project, for that project's sources' bundles.                                                                                                                                                                                  |
 | Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation bundle paths, which need a project token. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
 ## Tested guarantees
@@ -145,7 +145,12 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   JWT signature, issuer, audience and expiry.
 - `POST` bodies must be JSON.
 - State responses show only whether a project has a token. A bundle token works
-  for one project, and deleting the project revokes it.
+  for every content source of one project, and deleting the project revokes it.
+  Bundle paths have exactly two segments, `/glossaries/{project}/{source}`, and
+  the token is checked first, so only a token holder learns that a deleted
+  source answers 410 rather than 404. Releases, pins and snapshots are keyed by
+  project and source, so identically named sources in two projects never share
+  a release or a snapshot.
 - **Passkeys:** a passkey response must match the configured origin (not
   cross-origin), the rpId hash, user presence and the stored public key
   (ES256 or RS256), and its counter must move forward. A new passkey's ID
@@ -225,8 +230,8 @@ Observed behaviour, not retention guarantees:
 3. **Constellation sign-in** is a deployment choice. The `admins` list is
    always a deployment setting.
    - **Workers** ([template](../packages/constellation/template/workers/)):
-     Cloudflare Access policy, the `/glossaries/*` bypass and the `DEV_EMAIL`
-     localhost rule.
+     Cloudflare Access policy, the `/glossaries/*` bypass (it covers the
+     two-segment bundle paths) and the `DEV_EMAIL` localhost rule.
    - **Node** ([template](../packages/constellation/template/node/)):
      built-in passkeys by default, or Access behind Cloudflare Tunnel. HTTPS
      comes from a reverse proxy; the app listens on loopback by default.
