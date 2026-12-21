@@ -635,6 +635,9 @@ describe("content sources", () => {
     const missing = await call("POST", "/api/import", { format: "terms", scope: target, content });
     expect(missing.status).toBe(400);
     expect(missing.body.error).toMatch(/blog has no source mobile/);
+    // The target is checked even when the file holds nothing to import.
+    const empty = await call("POST", "/api/import", { format: "terms", scope: target, content: JSON.stringify({ terms: [] }) });
+    expect(empty.status).toBe(400);
     await draft(blog([DEFAULT, MOBILE], ["de-DE"]));
     const imported = await call("POST", "/api/import", { format: "terms", scope: target, content });
     expect(imported.body).toMatchObject({ imported: 1, drafts: expect.arrayContaining([expect.objectContaining({ scope: target })]) });
