@@ -2,10 +2,13 @@ import type { Entity } from "../changes.js";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type AccountGrant,
   type ContentSource,
   DEFAULT_SOURCE,
   type ListKind,
+  PERMISSIONS,
   type PublishGrant,
+  accountGrantProblem,
   SHARED,
   type Scope,
   type SendMode,
@@ -79,6 +82,20 @@ export function publishGrant(value: unknown, at: string): PublishGrant {
   if (source !== "*" && (project === "*" || project === SHARED)) fail(`${at}.source must be "*" unless ${at}.project names one project`);
   const loc = g.locale === "*" || g.locale === ALL_LOCALES ? g.locale : locale(g.locale, `${at}.locale`);
   return { project, source, locale: loc };
+}
+
+export function accountGrant(value: unknown, at: string): AccountGrant {
+  const grant = publishGrant(value, at);
+  const listed = object(value, at).permissions;
+  const permissions =
+    Array.isArray(listed) && listed.length > 0 && listed.length <= PERMISSIONS.length
+      ? listed.map(
+          (p, i) => PERMISSIONS.find((known) => known === p) ?? fail(`${at}.permissions[${i}] must be one of ${PERMISSIONS.join(", ")}`),
+        )
+      : fail(`${at}.permissions must list between 1 and ${PERMISSIONS.length} permissions`);
+  const parsed = { ...grant, permissions: [...new Set(permissions)] };
+  const problem = accountGrantProblem(parsed);
+  return problem ? fail(`${at}: ${problem}`) : parsed;
 }
 
 export function scope(value: unknown, at: string): Scope {

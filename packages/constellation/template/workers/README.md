@@ -29,16 +29,16 @@ A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/co
 
 4. Put the Worker behind Cloudflare Access:
    1. In the dashboard, open the Worker, go to **Settings** → **Domains & Routes**, and turn on **Cloudflare Access** for `workers.dev`. This creates an Access application.
-   2. In **Zero Trust** → **Access controls** → **Applications**, edit that application. Under **Destinations** → **Public path overrides**, add `/glossaries/*` and save. Project builds fetch bundles there with their own token, without signing in.
+   2. In **Zero Trust** → **Access controls** → **Applications**, edit that application. Under **Destinations** → **Public path overrides**, add `/glossaries/*` and `/api/v1/*` and save. Service accounts, such as project builds, use those paths with their own token instead of signing in; every other path stays behind Access.
    3. Copy your team domain and the application's **Application Audience (AUD) tag** into `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.jsonc`.
 
-5. Put your email in `ADMINS` (comma-separated). Admins can publish everywhere and give other people publish rights in the app. Then deploy again.
+5. Put your email in `ADMINS` (comma-separated). Admins can publish everywhere, give other people publish rights and manage service accounts in the app. Then deploy again.
 
 The schema creates itself on the first request, and updates itself after you upgrade the package.
 
 ## Connect a project
 
-In the app, add the project and its locales, then use **Rotate token** to get its access token. The project's build fetches its glossary with that token:
+In the app, add the project and its locales and publish it. Then an admin uses **Create read token**, which makes a service account that can download that project's glossary, and copies its token. The project's build fetches its glossary with that token:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" https://{{name}}.<your-subdomain>.workers.dev/glossaries/<project>.json

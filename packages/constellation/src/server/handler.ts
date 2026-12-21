@@ -14,22 +14,29 @@ import { type GlossaryFormat, builtInFormats } from "../formats.js";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type AccountGrant,
   type ActivityEvent,
+  DEFAULT_SOURCE,
   type Person,
   type Project,
   type PublishGrant,
   type RetiredSource,
+  SERVICE_ACCOUNT_PREFIX,
   SHARED,
   type Scope,
+  type ServiceAccount,
   type ProjectDelivery,
   type Workspace,
+  accountCan,
   canPublish,
   scopeKey,
+  serviceAccountLabel,
+  serviceAccountRef,
 } from "../model.js";
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
+import { HttpError, accountGrant, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { SETTLED, type SqlDatabase, type SqlStatement, migrate } from "./sql.js";
@@ -38,21 +45,27 @@ import {
   insertEvent,
   insertPublish,
   insertRelease,
+  insertServiceAccount,
   lastPublish,
   loadDelivery,
   loadDrafts,
   loadEvents,
   loadPeople,
   loadPerson,
+  loadProject,
   loadReleases,
   loadRequests,
   loadRetiredSources,
+  loadServiceAccount,
+  loadServiceAccounts,
   loadWorkspace,
   publishEntity,
+  replaceServiceAccountToken,
   retireSource,
   saveDraft,
   savePerson,
   saveRequest,
+  updateServiceAccount,
 } from "./store.js";
 
 export interface ConstellationOptions {
@@ -60,7 +73,7 @@ export interface ConstellationOptions {
   snapshots: SnapshotStore;
   /** Who sent a request: an external sign-in such as `access()`, or `passkeys()` for Constellation's own sign-in. */
   identity: Identity | PasskeySignIn;
-  /** Emails that can publish everywhere and manage people. */
+  /** Emails that can publish everywhere and manage people and service accounts. */
   admins: string[];
   /** Export and import formats. Defaults to the built-ins. */
   formats?: GlossaryFormat[] | undefined;
@@ -76,6 +89,8 @@ export interface ConstellationState {
   releases: Release[];
   /** `admin` people publish everywhere; their stored grants are ignored. */
   people: (Person & { admin: boolean })[];
+  /** Machine callers and their grants; never their tokens. */
+  serviceAccounts: ServiceAccount[];
   delivery: ProjectDelivery[];
   /** Deleted source ids, which their projects can't use again. */
   retiredSources: RetiredSource[];
@@ -130,8 +145,43 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
   );
 
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]+)(?:@(\d+))?\.json$/;
-const PROJECT_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/(token|pin)$/;
+const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)\/(approve|return|withdraw)$/;
+const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(\/token)?$/;
+const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/;
+
+// One answer for a missing, unknown or disabled token, so a token can't tell which one it is.
+const NO_SERVICE_ACCOUNT = "Send a service account token as a Bearer token";
+
+const isServiceAccount = (by: string): boolean => by.startsWith(SERVICE_ACCOUNT_PREFIX);
+
+/** A service account in the shape activity, requests and changes record callers in. */
+const actorOf = (account: ServiceAccount): Person => ({
+  email: serviceAccountRef(account.id),
+  name: serviceAccountLabel(account),
+  grants: [],
+});
+
+/** An entity to save, or a ref with `after: null` to delete. */
+type DraftItem = { ref: string; after: Entity | null };
+
+function itemsOf(body: Record<string, unknown>): DraftItem[] {
+  const items = Array.isArray(body.items) ? body.items : [];
+  if (items.length === 0 || items.length > 5000) throw new HttpError(400, "Send between 1 and 5000 items");
+  return items.map((value, i) => {
+    const item = object(value, `items[${i}]`);
+    const after = item.after === null ? null : parseEntity(item.after);
+    return { ref: after ? entityRef(after) : string(item.ref, `items[${i}].ref`, 300), after };
+  });
+}
+
+function accountFields(body: Record<string, unknown>): { name: string; grants: AccountGrant[] } {
+  if (!Array.isArray(body.grants)) throw new HttpError(400, "grants must be a list");
+  const grants: unknown[] = body.grants;
+  const name = string(body.name, "name", 200).trim();
+  if (name === "") throw new HttpError(400, "name can't be empty");
+  return { name, grants: grants.map((g, i) => accountGrant(g, `grants[${i}]`)) };
+}
 
 export function createConstellation(options: ConstellationOptions): Constellation {
   const { db, snapshots } = options;
@@ -143,7 +193,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   async function signedIn(request: Request): Promise<Person> {
     const user = await identity(request);
-    if (!user) throw new HttpError(401, "Sign in to use Constellation");
+    // A person named like a service account could withdraw its requests and sign its activity.
+    if (!user || isServiceAccount(user.email.toLowerCase())) throw new HttpError(401, "Sign in to use Constellation");
     const email = user.email.toLowerCase();
     let person = await loadPerson(db, email);
     if (!person) {
@@ -157,17 +208,22 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return admins.has(email) ? { ...person, grants: [EVERYWHERE] } : person;
   }
 
-  const nameOf = async (email: string): Promise<string> => (await loadPerson(db, email))?.name ?? email;
+  async function nameOf(by: string): Promise<string> {
+    if (!isServiceAccount(by)) return (await loadPerson(db, by))?.name ?? by;
+    const account = await loadServiceAccount(db, { id: by.slice(SERVICE_ACCOUNT_PREFIX.length) });
+    return account ? serviceAccountLabel(account) : by;
+  }
 
   const event = (me: Person, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, delivery, retiredSources, requests, events] = await Promise.all([
+    const [workspace, drafts, releases, people, serviceAccounts, delivery, retiredSources, requests, events] = await Promise.all([
       loadWorkspace(db),
       loadDrafts(db),
       loadReleases(db),
       loadPeople(db),
+      loadServiceAccounts(db),
       loadDelivery(db),
       loadRetiredSources(db),
       loadRequests(db),
@@ -180,7 +236,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       drafts,
       releases: releases.map(({ snapshot: _snapshot, ...release }) => release),
       people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
-      delivery: delivery.map(({ tokenHash: _tokenHash, ...d }) => d),
+      serviceAccounts,
+      delivery,
       retiredSources,
       requests,
       events,
@@ -275,7 +332,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       stored.length > 0
         ? stored.map((r) => `${after.projects[r.project]?.name ?? r.project} ${r.number}`).join(", ")
         : plural(changes.length, "change");
-    // A deleted project's token must stop working: the project can't be managed anymore.
+    // A deleted project's pin and fetch record go with it; its bundle is refused because the project is gone.
     const deletedProjects = changes
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
@@ -292,26 +349,43 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     ]);
   }
 
-  /** Adds edits to the shared draft. Each item is an entity to save, or a ref with `after: null` to delete. */
-  async function draft(me: Person, items: { ref: string; after: Entity | null }[]): Promise<void> {
-    const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
+  /**
+   * Records `items` as `by` on top of `pending`, each against the published entry it replaces.
+   * `allow` sees every item before any other check, so a refused caller learns nothing about entries outside it.
+   */
+  function recordItems(
+    published: Workspace,
+    retired: RetiredSource[],
+    pending: Change[],
+    by: string,
+    items: DraftItem[],
+    allow?: (ref: string, change: Change | null) => void,
+  ): Change[] {
     const publishedByRef = new Map(toEntities(published).map((e) => [entityRef(e), e]));
-    let pending = drafts;
     const at = now();
     for (const { ref, after } of items) {
       const before = publishedByRef.get(ref) ?? null;
       const subject = after ?? before ?? pending.find((d) => d.ref === ref)?.after;
-      if (!subject) throw new HttpError(404, `Nothing to delete at ${ref}`);
+      const change: Change | null = subject ? { id: crypto.randomUUID(), ref, scope: entityScope(subject), before, after, by, at } : null;
+      allow?.(ref, change);
+      if (!change) throw new HttpError(404, `Nothing to delete at ${ref}`);
       if (before && after && scopeKey(entityScope(before)) !== scopeKey(entityScope(after))) {
         throw new HttpError(400, "An entry can't move to another layer; delete it and add it there");
       }
-      pending = recordChange(pending, { id: crypto.randomUUID(), ref, scope: entityScope(subject), before, after, by: me.email, at });
+      pending = recordChange(pending, change);
     }
     const view = applyChanges(published, pending);
     for (const { after } of items) {
       const problem = !after ? null : after.kind === "project" ? reusedSource(after.value, retired) : missingScope(view, after.value.scope);
       if (problem) throw new HttpError(400, problem);
     }
+    return pending;
+  }
+
+  /** Adds edits to the shared draft. */
+  async function draft(me: Person, items: DraftItem[]): Promise<void> {
+    const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
+    const pending = recordItems(published, retired, drafts, me.email, items);
     const refs = new Set(items.map((i) => i.ref));
     await commit(
       [...refs].map((ref) => {
@@ -322,16 +396,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function saveDraftRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
-    const items = Array.isArray(body.items) ? body.items : [];
-    if (items.length === 0 || items.length > 5000) throw new HttpError(400, "Send between 1 and 5000 items");
-    await draft(
-      me,
-      items.map((value, i) => {
-        const item = object(value, `items[${i}]`);
-        const after = item.after === null ? null : parseEntity(item.after);
-        return { ref: after ? entityRef(after) : string(item.ref, `items[${i}].ref`, 300), after };
-      }),
-    );
+    await draft(me, itemsOf(body));
     return json(await state(me));
   }
 
@@ -417,16 +482,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
-  async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
-    const changes = await pickDrafts(body);
-    const note = noteOf(body);
+  /** Stores a pending request for `changes` with what it would publish now. Returns its id. */
+  async function submitRequest(by: Person, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
     if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
       throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
     }
     const request: ApprovalRequest = {
       id: crypto.randomUUID(),
-      by: me.email,
+      by: by.email,
       at: now(),
       note,
       changes,
@@ -438,10 +502,47 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     };
     await commit([
       saveRequest(request),
-      ...removeDrafts(changes),
-      event(me, "request", `${me.name} asked to publish ${plural(changes.length, "change")}`, note, request.id),
+      ...extra,
+      event(by, "request", `${by.name} asked to publish ${plural(changes.length, "change")}`, note, request.id),
     ]);
+    return request.id;
+  }
+
+  async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    const changes = await pickDrafts(body);
+    await submitRequest(me, changes, noteOf(body), removeDrafts(changes));
     return json(await state(me));
+  }
+
+  /** glossary:draft: the items become an approval request straight away, never drafts in the shared pool. */
+  async function machineRequestRoute(account: ServiceAccount, body: Record<string, unknown>): Promise<Response> {
+    const items = itemsOf(body);
+    const note = noteOf(body);
+    const [published, retired] = await Promise.all([loadWorkspace(db), loadRetiredSources(db)]);
+    const actor = actorOf(account);
+    const changes = recordItems(published, retired, [], actor.email, items, (ref, change) => {
+      // Missing entries and layers outside the grants get the same answer.
+      if (!change || !changeScopes(change).every((s) => accountCan(account, "glossary:draft", s, retired))) {
+        throw new HttpError(403, `This service account can't draft ${ref}`);
+      }
+    });
+    if (changes.length === 0) throw new HttpError(400, "Nothing to request: every item matches what's published");
+    const id = await submitRequest(actor, changes, note, []);
+    return json({ id, status: "pending" });
+  }
+
+  /** A service account withdraws only its own pending requests; nothing returns to the shared draft. */
+  async function machineWithdrawRoute(account: ServiceAccount, requestId: string): Promise<Response> {
+    const actor = actorOf(account);
+    const [request] = await loadRequests(db, requestId);
+    // Someone else's request and a missing one look the same.
+    if (request?.by !== actor.email) throw new HttpError(404, "This service account has no such request");
+    if (request.status !== "pending") throw new HttpError(409, "This request is already closed");
+    await commit([
+      saveRequest({ ...request, status: "withdrawn", settledBy: actor.email, settledAt: now(), comment: "" }),
+      event(actor, "request", `${actor.name} withdrew a request`, "", request.id),
+    ]);
+    return json({ id: request.id, status: "withdrawn" });
   }
 
   /** Sends a request's changes back to the draft, keeping any newer edit to the same entry on top. */
@@ -476,7 +577,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const comment = noteOf(body, "comment");
       await commit([
         settle("changes", comment),
-        ...(await returnToDraft(request)),
+        // A service account's changes never enter the shared draft; it submits again instead.
+        ...(isServiceAccount(request.by) ? [] : await returnToDraft(request)),
         event(me, "request", `${me.name} asked ${requester} for changes`, comment, request.id),
       ]);
       return json(await state(me));
@@ -513,21 +615,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
-  async function projectRoute(me: Person, project: string, action: string, body: Record<string, unknown>): Promise<Response> {
+  async function pinRoute(me: Person, project: string, body: Record<string, unknown>): Promise<Response> {
     if (!canManage(me, project)) throw new HttpError(403, `You can't change how ${project} is delivered`);
     const config = (await loadWorkspace(db)).projects[project];
     if (!config) throw new HttpError(404, `No project called ${project}`);
-    if (action === "token") {
-      const token = newToken();
-      await commit([
-        {
-          sql: "INSERT INTO delivery (project, token_hash) VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET token_hash = excluded.token_hash",
-          params: [project, await sha256(token)],
-        },
-        event(me, "delivery", `${me.name} rotated the ${config.name} access token`, "Builds need the new token from now on."),
-      ]);
-      return json({ token });
-    }
     const pin = body.release === null ? null : body.release;
     if (pin !== null && (typeof pin !== "number" || !(await loadReleases(db, project)).some((r) => r.number === pin))) {
       throw new HttpError(400, `${project} has no release ${String(pin)}`);
@@ -560,25 +651,93 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
-  async function bundleRoute(request: Request, project: string, pinned: string | undefined): Promise<Response> {
-    const [delivery] = await loadDelivery(db, project);
+  function assertAdmin(me: Person): void {
+    if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage service accounts");
+  }
+
+  async function createAccountRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    assertAdmin(me);
+    const account: ServiceAccount = { id: crypto.randomUUID(), ...accountFields(body), disabled: false, hasToken: true };
+    const token = newToken();
+    await commit([
+      insertServiceAccount(account, await sha256(token)),
+      event(me, "people", `${me.name} created ${serviceAccountLabel(account)}`),
+    ]);
+    return json({ id: account.id, token });
+  }
+
+  async function updateAccountRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Response> {
+    assertAdmin(me);
+    const before = await loadServiceAccount(db, { id: accountId });
+    if (!before) throw new HttpError(404, "No such service account");
+    if (typeof body.disabled !== "boolean") throw new HttpError(400, "disabled must be true or false");
+    const after: ServiceAccount = { ...before, ...accountFields(body), disabled: body.disabled };
+    const verb = after.disabled === before.disabled ? "updated" : after.disabled ? "disabled" : "enabled";
+    await commit([updateServiceAccount(after), event(me, "people", `${me.name} ${verb} ${serviceAccountLabel(after)}`)]);
+    return json(await state(me));
+  }
+
+  async function accountTokenRoute(me: Person, accountId: string): Promise<Response> {
+    assertAdmin(me);
+    const account = await loadServiceAccount(db, { id: accountId });
+    if (!account) throw new HttpError(404, "No such service account");
+    const token = newToken();
+    await commit([
+      replaceServiceAccountToken(account.id, await sha256(token)),
+      event(
+        me,
+        "people",
+        `${me.name} replaced the token of ${serviceAccountLabel(account)}`,
+        "Its callers need the new token from now on.",
+      ),
+    ]);
+    return json({ token });
+  }
+
+  /** The account a machine request's Bearer token belongs to, if it's enabled. */
+  async function serviceAccountFor(request: Request): Promise<ServiceAccount> {
     const token = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-    if (!delivery?.tokenHash || !token || (await sha256(token)) !== delivery.tokenHash) {
-      return json({ error: `Send the ${project} access token as a Bearer token` }, 401);
+    const account = token ? await loadServiceAccount(db, { tokenHash: await sha256(token) }) : null;
+    if (!account || account.disabled) throw new HttpError(401, NO_SERVICE_ACCOUNT);
+    return account;
+  }
+
+  async function bundleRoute(request: Request, project: string, pinned: string | undefined): Promise<Response> {
+    const account = await serviceAccountFor(request);
+    const [config, retired] = await Promise.all([loadProject(db, project), loadRetiredSources(db)]);
+    // The one-segment bundle serves the project's default source. A missing project and one the account can't read look the same.
+    if (!config || !accountCan(account, "glossary:read", { project, source: DEFAULT_SOURCE, locale: ALL_LOCALES }, retired)) {
+      return json({ error: `No glossary ${project} for this service account` }, 404);
     }
-    const number = pinned === undefined ? delivery.pin : Number(pinned);
+    const [delivery] = await loadDelivery(db, project);
+    const number = pinned === undefined ? (delivery?.pin ?? null) : Number(pinned);
     const releases = await loadReleases(db, project);
     const release = number === null ? releases.at(-1) : releases.find((r) => r.number === number);
     const body = release && (await snapshots.get(release.snapshot));
     if (!release || !body) return json({ error: `${project} has no release ${number ?? "yet"}` }, 404);
-    const build: Person = { email: `${project} build`, name: `${project} build`, grants: [] };
+    const actor = actorOf(account);
     await commit([
-      { sql: "UPDATE delivery SET fetched_at = ?, fetched_release = ? WHERE project = ?", params: [now(), release.number, project] },
-      ...(delivery.fetchedRelease === release.number
+      {
+        sql: `INSERT INTO delivery (project, fetched_at, fetched_release) VALUES (?, ?, ?)
+              ON CONFLICT(project) DO UPDATE SET fetched_at = excluded.fetched_at, fetched_release = excluded.fetched_release`,
+        params: [project, now(), release.number],
+      },
+      ...(delivery?.fetchedRelease === release.number
         ? []
-        : [event(build, "delivery", `${project} build fetched release ${release.number}`)]),
+        : [event(actor, "delivery", `${actor.name} fetched ${config.name} release ${release.number}`)]),
     ]);
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+  }
+
+  /** /api/v1/*: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
+  async function machineRoute(request: Request, pathname: string): Promise<Response> {
+    const account = await serviceAccountFor(request);
+    if (request.method !== "POST") return json({ error: "Not found" }, 404);
+    const body = await readJson(request);
+    if (pathname === "/api/v1/requests") return machineRequestRoute(account, body);
+    const withdraw = MACHINE_WITHDRAW_PATH.exec(pathname);
+    if (withdraw?.[1]) return machineWithdrawRoute(account, withdraw[1]);
+    return json({ error: "Not found" }, 404);
   }
 
   async function route(request: Request): Promise<Response> {
@@ -587,6 +746,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const bundle = BUNDLE_PATH.exec(pathname);
     if (bundle?.[1] && request.method === "GET") return bundleRoute(request, bundle[1], bundle[2]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
+    if (pathname.startsWith("/api/v1/")) return machineRoute(request, pathname);
     if (passkeys && pathname.startsWith("/api/auth/")) {
       return authRoute(request, pathname, {
         db,
@@ -615,10 +775,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/publish") return publishRoute(me, body);
     if (pathname === "/api/requests") return requestRoute(me, body);
     if (pathname === "/api/people") return peopleRoute(me, body);
+    if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
+    const account = ACCOUNT_PATH.exec(pathname);
+    if (account?.[1]) return account[2] ? accountTokenRoute(me, account[1]) : updateAccountRoute(me, account[1], body);
     const settle = REQUEST_PATH.exec(pathname);
     if (settle?.[1] && settle[2]) return settleRoute(me, settle[1], settle[2], body);
-    const project = PROJECT_PATH.exec(pathname);
-    if (project?.[1] && project[2]) return projectRoute(me, project[1], project[2], body);
+    const pin = PIN_PATH.exec(pathname);
+    if (pin?.[1]) return pinRoute(me, pin[1], body);
     return json({ error: "Not found" }, 404);
   }
 

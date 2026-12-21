@@ -12,7 +12,7 @@ describe("migrate", () => {
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (site, number))" },
-      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, pin INTEGER)" },
+      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER)" },
       { sql: "INSERT INTO releases (site, number) VALUES ('blog', 1)" },
       { sql: "INSERT INTO delivery (site, pin) VALUES ('blog', 1)" },
     ]);
@@ -21,7 +21,7 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, number FROM releases")).toEqual([{ project: "blog", number: 1 }]);
     expect(await db.all("SELECT project, pin FROM delivery")).toEqual([{ project: "blog", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 7 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 8 }]);
   });
 
   it("creates project columns on a fresh database and can run twice", async () => {
@@ -36,6 +36,8 @@ describe("migrate", () => {
     expect(await db.all("SELECT project, source FROM retired_sources")).toEqual([]);
     expect(await db.all("SELECT number FROM publishes")).toEqual([]);
     expect(await db.all("SELECT preview FROM requests")).toEqual([]);
+    expect(await db.all("SELECT id, name, grants, disabled, token_hash FROM service_accounts")).toEqual([]);
+    await expect(db.all("SELECT token_hash FROM delivery")).rejects.toThrow(/token_hash/);
   });
 
   it("does not fail when another isolate applied the rename first", async () => {
@@ -46,7 +48,7 @@ describe("migrate", () => {
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL)" },
-      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT)" },
     ]);
     let raced = false;
     const losing: typeof db = {
@@ -63,7 +65,7 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 7 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 8 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {

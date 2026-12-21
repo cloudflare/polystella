@@ -593,6 +593,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - A publish cuts one numbered release per affected project, and a release's snapshot key is never reused: `publish` writes a fresh key.
 - Layers are `{project, source, locale}`, six per source view (`layersFor`); the project's bundle is its `default` source's view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
 - The bundle maps the editor's `matchCase` and `plurals` (`pluralsOn`) to PolyStella's `ignoreCase` and `inflections`, using the object form only when a flag differs from PolyStella's defaults; keep drafts, merge and bundle in agreement.
+- Service accounts reach only `/glossaries/*` and `/api/v1/*`, which check the Bearer token before anything else and never answer with `state()`; workspace routes never read a Bearer token. A `glossary:draft` request never reads or writes `drafts`, and checks grants before any other check so refusals reveal nothing.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
 - Changeset: the package is private, so Constellation-only changes get an empty changeset (`pnpm changeset add --empty`) with a one-line description; a change that also touches a public package needs that package's release entry.
@@ -705,10 +706,10 @@ For example, the bookshop can keep the original article in its repository and se
 ## Access
 
 - **User** — a person who signs in to work on a project.
-- **Service account** — a named identity for an automated consumer, such as the bookshop’s build process. It can have different permissions in different projects.
+- **Service account** — a named identity for an automated consumer, such as the bookshop’s build process. It belongs to no project and can have different permissions in different projects. It is disabled, never deleted, so its history keeps its name. A **read token** is a service account that can only download one content source’s glossary.
 - **Credential** — proof of identity, such as an API key. Replacing a credential does not replace the service account.
-- **Permission** — an action an identity may take within a scope. Permission to request a translation does not imply permission to download a glossary or publish a release.
-- **Grant** — the scope where a user may publish and approve: a project, a content source and a locale, each of which can be “every”. A grant for the bookshop’s mobile app covers only that source’s own rules, not the bookshop’s project-wide ones or the help center’s.
+- **Permission** — an action a service account may take within a scope: `translate`, `glossary:read` (download glossaries), `glossary:draft` (ask to publish glossary changes) or `usage:read`. Permission to request a translation does not imply permission to download a glossary, and no permission publishes or approves a release.
+- **Grant** — the scope where a user may publish and approve: a project, a content source and a locale, each of which can be “every”. A grant for the bookshop’s mobile app covers only that source’s own rules, not the bookshop’s project-wide ones or the help center’s. A service account’s grant uses the same scope and lists its permissions there.
 
 ## Contributor references
 

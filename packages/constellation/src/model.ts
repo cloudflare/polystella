@@ -136,7 +136,6 @@ export interface ProjectDelivery {
   project: string;
   /** The release `{project}.json` serves; null serves the latest. */
   pin: number | null;
-  hasToken: boolean;
   fetchedAt: string | null;
   fetchedRelease: number | null;
 }
@@ -181,11 +180,52 @@ export const canPublish = (grants: PublishGrant[], scope: Scope, retired: Retire
       (g.locale === "*" || g.locale === scope.locale),
   );
 
+/** What a service account may do. `translate` never implies `glossary:read`; publishing and approving stay with people. */
+export const PERMISSIONS = ["translate", "glossary:read", "glossary:draft", "usage:read"] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+/** A service account grant: the people scope, each part allowing "*", and what the account may do there. */
+export interface AccountGrant extends PublishGrant {
+  permissions: Permission[];
+}
+
+/** A named machine caller, independent of projects. Disabled, never deleted, so its history keeps its name. */
+export interface ServiceAccount {
+  /** Permanent; `serviceAccountRef` names the account wherever a person's email would be. */
+  id: string;
+  name: string;
+  grants: AccountGrant[];
+  disabled: boolean;
+  hasToken: boolean;
+}
+
+/** Never an email, which always holds "@", so a service account can't pass for a person or the reverse. */
+export const SERVICE_ACCOUNT_PREFIX = "service-account:";
+export const serviceAccountRef = (id: string): string => `${SERVICE_ACCOUNT_PREFIX}${id}`;
+/** How activity names a service account, so nobody mistakes it for a person. */
+export const serviceAccountLabel = (account: { name: string }): string => `${account.name} (service account)`;
+
+/** Why a grant can't hold its permissions, or null. A bundle and a usage report hold every locale. */
+export const accountGrantProblem = (g: AccountGrant): string | null =>
+  g.locale !== "*" && g.permissions.some((p) => p === "glossary:read" || p === "usage:read")
+    ? 'glossary:read and usage:read need locale "*", because a bundle and a usage report hold every locale'
+    : null;
+
+/** Whether an enabled account may do `permission` in `scope`, counting only the grants that list it. */
+export const accountCan = (account: ServiceAccount, permission: Permission, scope: Scope, retired: RetiredSource[]): boolean =>
+  !account.disabled &&
+  canPublish(
+    account.grants.filter((g) => g.permissions.includes(permission)),
+    scope,
+    retired,
+  );
+
 export type ActivityType = "publish" | "request" | "delivery" | "people";
 
 export interface ActivityEvent {
   id: string;
   at: string;
+  /** A person's email, or `serviceAccountRef(id)`. */
   by: string;
   type: ActivityType;
   title: string;

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { type Change, type Entity, type Scope, type Workspace, entityRef, entityScope } from "../../src/index.js";
+import {
+  type Change,
+  type Entity,
+  type Permission,
+  type Scope,
+  type ServiceAccount,
+  type Workspace,
+  entityRef,
+  entityScope,
+} from "../../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
   describeChange,
@@ -12,7 +21,7 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { bundleLocales, draftsIn, entriesIn, showsSources, sourceIdError, trimSources } from "./sources";
+import { bundleLocales, bundleReaders, draftsIn, entriesIn, readTokenAccount, showsSources, sourceIdError, trimSources } from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -170,6 +179,37 @@ describe("content source helpers", () => {
   it("gives the bundle the default source's locales", () => {
     expect(bundleLocales(blog)).toEqual(["de-DE", "ja-JP"]);
     expect(bundleLocales({ ...blog, sources: [{ id: "default", name: "Default", locales: ["ja-JP"] }] })).toEqual(["ja-JP"]);
+  });
+
+  it("makes a read token for one source that only downloads that source's bundle", () => {
+    expect(readTokenAccount(blog, "default")).toEqual({
+      name: "blog read token",
+      grants: [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }],
+    });
+    const mobile = readTokenAccount(blog, "mobile");
+    expect(mobile.name).toBe("blog · Mobile read token");
+    const account = { id: "m", ...mobile, disabled: false, hasToken: true };
+    expect(bundleReaders([account], "blog", "mobile", [])).toEqual([account]);
+    expect(bundleReaders([account], "blog", "default", [])).toEqual([]);
+  });
+
+  it("lists only enabled accounts whose glossary:read covers the bundle", () => {
+    const account = (id: string, permissions: Permission[], disabled = false, source = "*"): ServiceAccount => ({
+      id,
+      name: id,
+      grants: [{ project: "blog", source, locale: "*", permissions }],
+      disabled,
+      hasToken: true,
+    });
+    const accounts = [
+      account("reader", ["glossary:read"]),
+      account("translator", ["translate"]),
+      account("off", ["glossary:read"], true),
+      account("gone", ["glossary:read"], false, "mobile"),
+    ];
+    expect(bundleReaders(accounts, "blog", "default", []).map((a) => a.id)).toEqual(["reader"]);
+    expect(bundleReaders(accounts, "blog", "mobile", [{ project: "blog", source: "mobile" }]).map((a) => a.id)).toEqual(["reader"]);
+    expect(bundleReaders(accounts, "www", "default", [])).toEqual([]);
   });
 });
 

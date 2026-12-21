@@ -1,5 +1,7 @@
 import {
+  ALL_LOCALES,
   ALL_SOURCES,
+  type AccountGrant,
   type Change,
   type ContentSource,
   DEFAULT_SOURCE,
@@ -7,7 +9,9 @@ import {
   type PublishGrant,
   type RetiredSource,
   SHARED,
+  type ServiceAccount,
   type Workspace,
+  accountCan,
   sourceLocales,
 } from "../../src/index.js";
 import { ID } from "../../src/server/parse.js";
@@ -44,6 +48,19 @@ export const entriesIn = (ws: Workspace, project: string, source: string): numbe
 /** Sources a grant can name: only a specific project's, because all-project and shared grants take source "*". */
 export const grantSources = (projects: Record<string, Project>, project: string): ContentSource[] =>
   project === "*" || project === SHARED ? [] : (projects[project]?.sources ?? []);
+
+/** Enabled accounts that can download one source's bundle. */
+export const bundleReaders = (accounts: ServiceAccount[], project: string, source: string, retired: RetiredSource[]): ServiceAccount[] =>
+  accounts.filter((a) => accountCan(a, "glossary:read", { project, source, locale: ALL_LOCALES }, retired));
+
+/** What "Create read token" makes for one source: an account that can only download that source's bundle. */
+export function readTokenAccount(project: Project, source: string): { name: string; grants: AccountGrant[] } {
+  const sourceName = source === DEFAULT_SOURCE ? "" : ` · ${project.sources.find((s) => s.id === source)?.name ?? source}`;
+  return {
+    name: `${project.name}${sourceName} read token`,
+    grants: [{ project: project.id, source, locale: "*", permissions: ["glossary:read"] }],
+  };
+}
 
 /** Why a stored grant covers nothing: it names a deleted source, or was saved before grants named sources. */
 export function deadGrant(g: PublishGrant, retired: RetiredSource[]): string | null {

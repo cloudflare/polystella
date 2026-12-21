@@ -60,6 +60,12 @@ const MIGRATIONS: string[][] = [
     // What a request would publish when it was made, so approving can tell when inherited entries moved under it.
     `ALTER TABLE requests ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
   ],
+  [
+    // Machine callers, kept when disabled so history keeps their names. Only a token's SHA-256 is stored.
+    `CREATE TABLE IF NOT EXISTS service_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, token_hash TEXT UNIQUE)`,
+    // Project tokens became service accounts with glossary:read; installations start fresh.
+    `ALTER TABLE delivery DROP COLUMN token_hash`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

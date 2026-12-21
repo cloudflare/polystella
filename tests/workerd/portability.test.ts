@@ -438,7 +438,8 @@ describe("constellation in workerd", () => {
     ];
     const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
     expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
-    const { token } = (await (await post(app, "/api/projects/blog/token", {})).json()) as { token: string };
+    const grants = [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }];
+    const { token } = (await (await post(app, "/api/service-accounts", { name: "Blog read token", grants })).json()) as { token: string };
 
     const bundle = await app.fetch(
       new Request("https://example.test/glossaries/blog.json", { headers: { authorization: `Bearer ${token}` } }),
@@ -452,8 +453,8 @@ describe("constellation in workerd", () => {
     });
     const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([
-      "blog build fetched release 1",
-      "admin@example.com rotated the Blog access token",
+      "Blog read token (service account) fetched Blog release 1",
+      "admin@example.com created Blog read token (service account)",
       "admin@example.com published Blog 1",
     ]);
   });
