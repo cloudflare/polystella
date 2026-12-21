@@ -5,10 +5,12 @@ import {
   type ContentSource,
   type DntEntry,
   type Entity,
+  type GlossaryLine,
   type PublishGrant,
   type Rule,
   SHARED,
   type Scope,
+  type SourceLocaleDiff,
   type Project,
   type Term,
   type Workspace,
@@ -34,9 +36,43 @@ export function scopeLabel(s: Scope, projects: Projects): string {
 export function grantLabel(g: PublishGrant, projects: Projects): string {
   if (g.project === "*" && g.locale === "*") return "Everything";
   if (g.project === "*") return `All projects · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
-  if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${projectName(projects, g.project)}, every locale`;
-  return scopeLabel({ ...g, source: ALL_SOURCES }, projects);
+  const where =
+    g.source === "*"
+      ? projectName(projects, g.project)
+      : `${projectName(projects, g.project)} · ${sourceName(projects, g.project, g.source)}`;
+  if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${where}, every locale`;
+  return scopeLabel({ ...g, source: g.source === "*" ? ALL_SOURCES : g.source }, projects);
 }
+
+const flagText = (e: { ignoreCase?: true; inflections?: true }): string => {
+  const flags = [...(e.ignoreCase ? ["any case"] : []), ...(e.inflections ? ["inflections"] : [])];
+  return flags.length > 0 ? ` (${flags.join(", ")})` : "";
+};
+
+/** One effective glossary entry, as a publish preview lists it. */
+export function glossaryLineText(line: GlossaryLine): string {
+  if (line.list === "doNotTranslate") {
+    return typeof line.entry === "string"
+      ? `Don't translate “${line.entry}”`
+      : `Don't translate “${line.entry.term}”${flagText(line.entry)}`;
+  }
+  if (line.list === "preferredTranslations") {
+    const e = line.entry;
+    return typeof e === "string" ? `“${line.source}” → “${e}”` : `“${line.source}” → “${e.translation}”${flagText(e)}`;
+  }
+  const { category, instruction, when } = line.entry;
+  const condition = !when
+    ? ""
+    : "terms" in when
+      ? ` (when text contains ${when.terms.join(", ")})`
+      : ` (when text matches /${when.pattern}/)`;
+  return `[${category}] ${instruction}${condition}`;
+}
+
+export const glossaryDiff = (d: SourceLocaleDiff): DiffLine[] => [
+  ...d.removed.map((l): DiffLine => ({ sign: "-", text: glossaryLineText(l) })),
+  ...d.added.map((l): DiffLine => ({ sign: "+", text: glossaryLineText(l) })),
+];
 
 const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
 

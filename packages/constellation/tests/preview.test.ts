@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+
+import { type Change, type Entity, entityRef, entityScope, previewChanges, previewDigest } from "../src/index.js";
+import { BLOG_DE, GLOBAL, SHARED_DE, at, dnt, project, rule, term, workspace } from "./fixtures.js";
+
+const SOURCES = [
+  { id: "default", name: "Help center" },
+  { id: "mobile", name: "Mobile app", locales: ["de-DE"] },
+];
+const MOBILE_DE = at("blog", "de-DE", "mobile");
+
+const published = workspace({
+  projects: { blog: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES }), www: project("www", ["de-DE"]) },
+  terms: [term("p-cart", BLOG_DE, "cart", "Warenkorb"), term("m-cart", MOBILE_DE, "cart", "Korb")],
+});
+
+const add = (after: Entity): Change => ({
+  id: "c",
+  ref: entityRef(after),
+  scope: entityScope(after),
+  before: null,
+  after,
+  by: "a",
+  at: "t",
+});
+const drop = (before: Entity): Change => ({
+  id: "c",
+  ref: entityRef(before),
+  scope: entityScope(before),
+  before,
+  after: null,
+  by: "a",
+  at: "t",
+});
+
+describe("previewChanges", () => {
+  it("shows a project edit only in the sources that don't override it", () => {
+    const diffs = previewChanges(published, [add({ kind: "term", value: term("p-cart", BLOG_DE, "cart", "Einkaufswagen") })]);
+    expect(diffs.map((d) => `${d.project}:${d.source}:${d.locale}`)).toEqual(["blog:default:de-DE"]);
+    expect(diffs[0]?.removed).toMatchObject([{ list: "preferredTranslations", source: "cart", entry: { translation: "Warenkorb" } }]);
+    expect(diffs[0]?.added).toMatchObject([{ list: "preferredTranslations", source: "cart", entry: { translation: "Einkaufswagen" } }]);
+  });
+
+  it("shows a shared edit in every source and project that uses the locale", () => {
+    const diffs = previewChanges(published, [add({ kind: "dnt", value: dnt("d", SHARED_DE, "Workers") })]);
+    expect(diffs.map((d) => `${d.project}:${d.source}:${d.locale}`)).toEqual([
+      "blog:default:de-DE",
+      "blog:mobile:de-DE",
+      "www:default:de-DE",
+    ]);
+    expect(diffs[0]).toMatchObject({ removed: [], added: [{ list: "doNotTranslate", entry: { term: "Workers", ignoreCase: true } }] });
+  });
+
+  it("lists a global rule once per source locale", () => {
+    const diffs = previewChanges(published, [add({ kind: "rule", value: rule("r", "voice", GLOBAL, "Be brief.") })]);
+    expect(diffs).toHaveLength(4);
+    expect(diffs[0]?.added).toEqual([{ list: "styleRules", entry: { category: "voice", instruction: "Be brief." } }]);
+  });
+
+  it("shows a deleted source losing everything, and lists nothing for changes outside glossaries", () => {
+    const withoutMobile = project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.slice(0, 1) });
+    expect(previewChanges(published, [add({ kind: "project", value: withoutMobile })])).toMatchObject([
+      { project: "blog", source: "mobile", locale: "de-DE", added: [], removed: [{ entry: { translation: "Korb" } }] },
+    ]);
+    expect(previewChanges(published, [drop({ kind: "readme", value: { scope: GLOBAL, body: "x" } })])).toEqual([]);
+  });
+
+  it("fingerprints the preview, so the same outcome matches and a moved inherited value doesn't", async () => {
+    const base = { ...published, terms: [...published.terms, term("p-box", BLOG_DE, "box", "Karton")] };
+    const edit = [add({ kind: "term", value: term("m-box", MOBILE_DE, "box", "Kiste") })];
+    const digest = await previewDigest(base, edit);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    const unrelated = { ...base, terms: [...base.terms, term("s", at("shared", "ja-JP"), "x", "y")] };
+    expect(await previewDigest(unrelated, edit)).toBe(digest);
+    const moved = { ...base, terms: base.terms.map((t) => (t.id === "p-box" ? { ...t, translation: "Schachtel" } : t)) };
+    expect(await previewDigest(moved, edit)).not.toBe(digest);
+  });
+});

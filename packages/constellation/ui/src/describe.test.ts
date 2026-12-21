@@ -84,8 +84,8 @@ describe("labels", () => {
       "Blog · all locales",
       "Blog · de-DE",
     ]);
-    expect(grantLabel({ project: "*", locale: "*" }, projects)).toBe("Everything");
-    expect(grantLabel({ project: "blog", locale: "*" }, projects)).toBe("Blog, every locale");
+    expect(grantLabel({ project: "*", source: "*", locale: "*" }, projects)).toBe("Everything");
+    expect(grantLabel({ project: "blog", source: "*", locale: "*" }, projects)).toBe("Blog, every locale");
   });
 
   it("names source layers, their README files and their locales", () => {
@@ -326,11 +326,20 @@ describe("New override versus New rule", () => {
 describe("other labels", () => {
   it("names grants for every shape", () => {
     const projects = { blog: project("blog", ["de-DE"], { name: "Blog" }) };
-    expect(grantLabel({ project: "*", locale: "de-DE" }, projects)).toBe("All projects · de-DE");
-    expect(grantLabel({ project: "*", locale: "global" }, projects)).toBe("All projects · all locales");
-    expect(grantLabel({ project: "shared", locale: "*" }, projects)).toBe("Shared, every locale");
-    expect(grantLabel({ project: "blog", locale: "de-DE" }, projects)).toBe("Blog · de-DE");
-    expect(grantLabel({ project: "unknown", locale: "*" }, projects)).toBe("unknown, every locale");
+    expect(grantLabel({ project: "*", source: "*", locale: "de-DE" }, projects)).toBe("All projects · de-DE");
+    expect(grantLabel({ project: "*", source: "*", locale: "global" }, projects)).toBe("All projects · all locales");
+    expect(grantLabel({ project: "shared", source: "*", locale: "*" }, projects)).toBe("Shared, every locale");
+    expect(grantLabel({ project: "blog", source: "*", locale: "de-DE" }, projects)).toBe("Blog · de-DE");
+    expect(grantLabel({ project: "unknown", source: "*", locale: "*" }, projects)).toBe("unknown, every locale");
+    const sources = [
+      { id: "default", name: "Help center" },
+      { id: "mobile", name: "Mobile app" },
+    ];
+    const withSources = { blog: project("blog", ["de-DE"], { name: "Blog", sources }) };
+    expect(grantLabel({ project: "blog", source: "mobile", locale: "*" }, withSources)).toBe("Blog · Mobile app, every locale");
+    expect(grantLabel({ project: "blog", source: "mobile", locale: "de-DE" }, withSources)).toBe("Blog · Mobile app · de-DE");
+    expect(grantLabel({ project: "blog", source: "mobile", locale: "global" }, withSources)).toBe("Blog · Mobile app · all locales");
+    expect(grantLabel({ project: "blog", source: "gone", locale: "*" }, withSources)).toBe("Blog · gone, every locale");
   });
 
   it("builds README file names", () => {

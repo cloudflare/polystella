@@ -4,6 +4,9 @@ import {
   type ContentSource,
   DEFAULT_SOURCE,
   type Project,
+  type PublishGrant,
+  type RetiredSource,
+  SHARED,
   type Workspace,
   sourceLocales,
 } from "../../src/index.js";
@@ -33,3 +36,11 @@ export const draftsIn = (drafts: Change[], project: string, source: string): num
 /** How many rules, Do not translate entries, terms and READMEs live in one source's layers. */
 export const entriesIn = (ws: Workspace, project: string, source: string): number =>
   [...ws.rules, ...ws.dnt, ...ws.terms, ...ws.readmes].filter((e) => e.scope.project === project && e.scope.source === source).length;
+
+/** Sources a grant can name: only a specific project's, because all-project and shared grants take source "*". */
+export const grantSources = (projects: Record<string, Project>, project: string): ContentSource[] =>
+  project === "*" || project === SHARED ? [] : (projects[project]?.sources ?? []);
+
+/** A grant left over from a deleted source. It stays stored but covers nothing. */
+export const grantNamesDeletedSource = (g: PublishGrant, retired: RetiredSource[]): boolean =>
+  g.source !== "*" && retired.some((r) => r.project === g.project && r.source === g.source);

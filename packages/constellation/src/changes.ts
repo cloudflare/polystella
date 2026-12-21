@@ -112,4 +112,6 @@ export interface ApprovalRequest {
   settledAt: string | null;
   /** The publisher's reply when asking for changes. */
   comment: string;
+  /** `previewDigest` when the request was made. Approving needs a fresh confirmation once it no longer matches. */
+  preview: string;
 }

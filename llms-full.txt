@@ -708,6 +708,7 @@ For example, the bookshop can keep the original article in its repository and se
 - **Service account** — a named identity for an automated consumer, such as the bookshop’s build process. It can have different permissions in different projects.
 - **Credential** — proof of identity, such as an API key. Replacing a credential does not replace the service account.
 - **Permission** — an action an identity may take within a scope. Permission to request a translation does not imply permission to download a glossary or publish a release.
+- **Grant** — the scope where a user may publish and approve: a project, a content source and a locale, each of which can be “every”. A grant for the bookshop’s mobile app covers only that source’s own rules, not the bookshop’s project-wide ones or the help center’s.
 
 ## Contributor references
 

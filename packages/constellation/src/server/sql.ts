@@ -56,6 +56,10 @@ const MIGRATIONS: string[][] = [
     // One row per publish. Two publishes checked against the same state take the same number, so the later one writes nothing.
     `CREATE TABLE IF NOT EXISTS publishes (number INTEGER PRIMARY KEY)`,
   ],
+  [
+    // What a request would publish when it was made, so approving can tell when inherited entries moved under it.
+    `ALTER TABLE requests ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

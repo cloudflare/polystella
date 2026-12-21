@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { type Change, type Entity, type Release, entityRef, entityScope } from "../../src/index.js";
+import { BLOG_DE, GLOBAL, at, project, term, workspace } from "../../tests/fixtures.js";
+import { glossaryDiff, glossaryLineText } from "./describe";
+import { grantNamesDeletedSource, grantSources } from "./sources";
+import { summarizeSources } from "./summary";
+
+const SOURCES = [
+  { id: "default", name: "Help center" },
+  { id: "mobile", name: "Mobile app", locales: ["de-DE"] },
+];
+const MOBILE_DE = at("blog", "de-DE", "mobile");
+const published = workspace({
+  projects: {
+    blog: project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: SOURCES }),
+    www: project("www", ["de-DE"], { name: "Website" }),
+  },
+  terms: [term("p-cart", BLOG_DE, "cart", "Warenkorb")],
+});
+const releases: Release[] = [{ project: "blog", number: 4, locales: ["de-DE"], note: "", by: "", at: "" }];
+const add = (after: Entity): Change => ({
+  id: "c",
+  ref: entityRef(after),
+  scope: entityScope(after),
+  before: null,
+  after,
+  by: "a",
+  at: "t",
+});
+
+describe("summarizeSources", () => {
+  it("gives the default source the next release and a source-only edit no release", () => {
+    const summary = summarizeSources(published, [add({ kind: "term", value: term("m", MOBILE_DE, "cart", "Korb") })], releases);
+    expect(summary.unchanged).toEqual(["Website"]);
+    expect(summary.rows.map((r) => [r.name, r.release, r.diffs.map((d) => d.locale), r.deleted])).toEqual([
+      ["Bookshop · Help center", null, [], false],
+      ["Bookshop · Mobile app", null, ["de-DE"], false],
+    ]);
+  });
+
+  it("shows a project edit reaching the default source's release and every source that inherits it", () => {
+    const summary = summarizeSources(published, [add({ kind: "term", value: term("p-box", BLOG_DE, "box", "Karton") })], releases);
+    expect(summary.rows.map((r) => [r.source, r.release, r.diffs.map((d) => d.locale)])).toEqual([
+      ["default", { number: 5, locales: ["de-DE"] }, ["de-DE"]],
+      ["mobile", null, ["de-DE"]],
+    ]);
+  });
+
+  it("names a one-source project by itself and marks a deleted source", () => {
+    const global = summarizeSources(published, [add({ kind: "readme", value: { scope: GLOBAL, body: "Hi" } })], releases);
+    expect(global.rows.map((r) => [r.name, r.release])).toEqual([
+      ["Bookshop · Help center", { number: 5, locales: [] }],
+      ["Bookshop · Mobile app", null],
+      ["Website", { number: 1, locales: [] }],
+    ]);
+    const withoutMobile = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: SOURCES.slice(0, 1) });
+    const deleted = summarizeSources(published, [add({ kind: "project", value: withoutMobile })], releases);
+    expect(deleted.rows.map((r) => [r.name, r.deleted])).toEqual([
+      ["Bookshop · Help center", false],
+      ["Bookshop · Mobile app", true],
+    ]);
+  });
+});
+
+describe("glossary lines", () => {
+  it("reads like the entries people edit", () => {
+    expect(glossaryLineText({ list: "doNotTranslate", entry: "Workers" })).toBe("Don't translate “Workers”");
+    expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", ignoreCase: true } })).toBe("Don't translate “KV” (any case)");
+    expect(glossaryLineText({ list: "preferredTranslations", source: "cart", entry: { translation: "Korb", inflections: true } })).toBe(
+      "“cart” → “Korb” (inflections)",
+    );
+    expect(glossaryLineText({ list: "styleRules", entry: { category: "tone", instruction: "Short.", when: { pattern: "^A" } } })).toBe(
+      "[tone] Short. (when text matches /^A/)",
+    );
+    expect(
+      glossaryDiff({
+        project: "blog",
+        source: "mobile",
+        locale: "de-DE",
+        removed: [{ list: "preferredTranslations", source: "cart", entry: "Warenkorb" }],
+        added: [{ list: "styleRules", entry: { category: "tone", instruction: "Short.", when: { terms: ["a", "b"] } } }],
+      }),
+    ).toEqual([
+      { sign: "-", text: "“cart” → “Warenkorb”" },
+      { sign: "+", text: "[tone] Short. (when text contains a, b)" },
+    ]);
+  });
+});
+
+describe("grant helpers", () => {
+  it("offers sources only for one project, and spots grants left over from deleted sources", () => {
+    expect(grantSources(published.projects, "blog").map((s) => s.id)).toEqual(["default", "mobile"]);
+    expect(grantSources(published.projects, "*")).toEqual([]);
+    expect(grantSources(published.projects, "shared")).toEqual([]);
+    expect(grantSources(published.projects, "ghost")).toEqual([]);
+    const retired = [{ project: "blog", source: "old" }];
+    expect(grantNamesDeletedSource({ project: "blog", source: "old", locale: "*" }, retired)).toBe(true);
+    expect(grantNamesDeletedSource({ project: "www", source: "old", locale: "*" }, retired)).toBe(false);
+    expect(grantNamesDeletedSource({ project: "blog", source: "*", locale: "*" }, retired)).toBe(false);
+  });
+});

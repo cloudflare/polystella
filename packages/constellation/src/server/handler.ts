@@ -25,9 +25,10 @@ import {
   canPublish,
   scopeKey,
 } from "../model.js";
+import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, id, locale, object, parseEntity, scope, string } from "./parse.js";
+import { HttpError, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { SETTLED, type SqlDatabase, type SqlStatement, migrate } from "./sql.js";
@@ -87,7 +88,11 @@ export interface Constellation {
   fetch(request: Request): Promise<Response>;
 }
 
-const EVERYWHERE: PublishGrant = { project: "*", locale: "*" };
+const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
+
+// Delivery is project-wide. ALL_SOURCES layers name no source, so deleted sources can't matter here.
+const canManage = (me: Person, project: string): boolean =>
+  canPublish(me.grants, { project, source: ALL_SOURCES, locale: ALL_LOCALES }, []);
 
 const now = (): string => new Date().toISOString();
 
@@ -194,20 +199,28 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
   }
 
-  function assertCanPublish(me: Person, changes: Change[]): void {
-    // Grants name a project and locale, so that's what a refusal names.
-    const denied = [...new Set(changes.filter((c) => !canPublish(me.grants, c.scope)).map((c) => `${c.scope.project}:${c.scope.locale}`))];
+  function assertCanPublish(me: Person, changes: Change[], retired: RetiredSource[]): void {
+    const denied = [...new Set(changes.filter((c) => !canPublish(me.grants, c.scope, retired)).map((c) => scopeKey(c.scope)))];
     if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}. Request approval instead.`);
   }
 
   /**
    * Writes `changes`, cuts one release per affected project and stores their bundles, all or nothing.
    * Deleting a source deletes its published entries in the same write and retires its id.
+   * `approval` holds a request's preview digest and the one its approver confirmed, if any.
    */
-  async function publish(me: Person, changes: Change[], note: string, movePins: Set<string>, extra: (titles: string) => SqlStatement[]) {
+  async function publish(
+    me: Person,
+    changes: Change[],
+    note: string,
+    movePins: Set<string>,
+    extra: (titles: string) => SqlStatement[],
+    approval?: { requested: string; confirmed: string | undefined },
+  ) {
     // Read before the state, so any publish that lands in between takes this number first and this one fails.
     const sequence = await lastPublish(db);
     const [published, releases, retired] = await Promise.all([loadWorkspace(db), loadReleases(db), loadRetiredSources(db)]);
+    assertCanPublish(me, changes, retired);
     const edited = applyChanges(published, changes);
     const problemWith = ({ before, after }: Change): string | null => {
       if (after) return after.kind === "project" ? reusedSource(after.value, retired) : missingScope(edited, after.value.scope);
@@ -223,6 +236,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
     if (findConflicts(published, changes).length > 0)
       throw new HttpError(409, "Someone published over some of these changes. Review them first.");
+    if (approval) {
+      // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
+      const current = await previewDigest(published, changes);
+      if (current !== approval.requested && current !== approval.confirmed)
+        throw new HttpError(
+          409,
+          "Inherited entries changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
+        );
+    }
     const removed = removedSources(published, edited);
     const inRemoved = (scope: Scope) => removed.some((r) => r.project === scope.project && r.source === scope.source);
     const cleanup = toEntities(edited)
@@ -237,7 +259,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         at: now(),
       }));
     // Deleting a source deletes its locale entries too, so the publisher needs those layers as well.
-    assertCanPublish(me, cleanup);
+    assertCanPublish(me, cleanup, retired);
     const written = [...changes, ...cleanup];
     const after = applyChanges(edited, cleanup);
     const created = nextReleases(releases, planReleases(published, after, written), { note, by: me.email, at: now() });
@@ -374,14 +396,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   function movePinsOf(me: Person, body: Record<string, unknown>): Set<string> {
     const projects = new Set(Array.isArray(body.movePins) ? body.movePins.map((s, i) => id(s, `movePins[${i}]`)) : []);
-    const denied = [...projects].filter((project) => !canPublish(me.grants, { project, locale: ALL_LOCALES }));
+    const denied = [...projects].filter((project) => !canManage(me, project));
     if (denied.length > 0) throw new HttpError(403, `You can't move the pin of ${denied.join(", ")}`);
     return projects;
   }
 
   async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     const changes = await pickDrafts(body);
-    assertCanPublish(me, changes);
     const note = noteOf(body);
     await publish(me, changes, note, movePinsOf(me, body), (names) => [
       ...removeDrafts(changes),
@@ -403,6 +424,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       settledBy: null,
       settledAt: null,
       comment: "",
+      preview: await previewDigest(await loadWorkspace(db), changes),
     };
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
     if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
@@ -443,7 +465,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ]);
       return json(await state(me));
     }
-    assertCanPublish(me, request.changes);
+    assertCanPublish(me, request.changes, await loadRetiredSources(db));
     if (action === "return") {
       const comment = noteOf(body, "comment");
       await commit([
@@ -454,6 +476,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return json(await state(me));
     }
     const note = noteOf(body) || request.note;
+    const confirmed = body.confirm === undefined ? undefined : string(body.confirm, "confirm", 100);
     // Drafts made while the request waited were based on the old published entry; rebase them onto what this publishes.
     const drafts = await loadDrafts(db);
     const rebased = request.changes.flatMap((change) => {
@@ -462,22 +485,29 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const [kept] = recordChange([], { ...newer, before: change.after });
       return [kept ? saveDraft(kept) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [change.ref] }];
     });
-    await publish(me, request.changes, note, movePinsOf(me, body), (names) => [
-      settle("approved"),
-      ...rebased,
-      event(
-        me,
-        "publish",
-        `${me.name} approved and published ${names}`,
-        [`Requested by ${requester}`, note].filter(Boolean).join(" · "),
-        request.id,
-      ),
-    ]);
+    await publish(
+      me,
+      request.changes,
+      note,
+      movePinsOf(me, body),
+      (names) => [
+        settle("approved"),
+        ...rebased,
+        event(
+          me,
+          "publish",
+          `${me.name} approved and published ${names}`,
+          [`Requested by ${requester}`, note].filter(Boolean).join(" · "),
+          request.id,
+        ),
+      ],
+      { requested: request.preview, confirmed },
+    );
     return json(await state(me));
   }
 
   async function projectRoute(me: Person, project: string, action: string, body: Record<string, unknown>): Promise<Response> {
-    if (!canPublish(me.grants, { project, locale: ALL_LOCALES })) throw new HttpError(403, `You can't change how ${project} is delivered`);
+    if (!canManage(me, project)) throw new HttpError(403, `You can't change how ${project} is delivered`);
     const config = (await loadWorkspace(db)).projects[project];
     if (!config) throw new HttpError(404, `No project called ${project}`);
     if (action === "token") {
@@ -516,13 +546,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const person: Person = {
       email: string(body.email, "email", 320).trim().toLowerCase(),
       name: string(body.name, "name", 200),
-      grants: grants.map((g, i) => {
-        const grant = object(g, `grants[${i}]`);
-        return {
-          project: grant.project === "*" || grant.project === SHARED ? grant.project : id(grant.project, `grants[${i}].project`),
-          locale: grant.locale === "*" || grant.locale === ALL_LOCALES ? grant.locale : locale(grant.locale, `grants[${i}].locale`),
-        };
-      }),
+      grants: grants.map((g, i) => publishGrant(g, `grants[${i}]`)),
     };
     if (!person.email.includes("@")) throw new HttpError(400, "email must be an email address");
     await commit([savePerson(person), event(me, "people", `${me.name} updated ${person.name}'s publish rights`)]);

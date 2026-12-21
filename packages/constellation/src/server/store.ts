@@ -133,6 +133,7 @@ const toRequest = (r: SqlRow): ApprovalRequest => ({
   settledBy: textOrNull(r.settled_by),
   settledAt: textOrNull(r.settled_at),
   comment: text(r.comment),
+  preview: text(r.preview),
 });
 
 export const loadRequests = async (db: SqlDatabase, id?: string): Promise<ApprovalRequest[]> =>
@@ -144,9 +145,9 @@ export const loadRequests = async (db: SqlDatabase, id?: string): Promise<Approv
   ).map(toRequest);
 
 export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
-  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, settled_by = excluded.settled_by, settled_at = excluded.settled_at, comment = excluded.comment`,
-  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment],
+  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment, r.preview],
 });
 
 export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>

@@ -1,0 +1,64 @@
+import {
+  type Change,
+  DEFAULT_SOURCE,
+  type Release,
+  type SourceLocaleDiff,
+  type Workspace,
+  applyChanges,
+  latestRelease,
+  planReleases,
+  previewChanges,
+} from "../../src/index.js";
+
+/** What publishing does to one content source. */
+export interface SourceRow {
+  project: string;
+  source: string;
+  /** The project's name, plus the source's when the project has more than one. */
+  name: string;
+  /** Locales whose effective glossary changes, with what each gains and loses. */
+  diffs: SourceLocaleDiff[];
+  /** The bundle release this cuts. Only the default source has a bundle. */
+  release: { number: number; locales: string[] } | null;
+  /** The publish deletes this source, or its whole project. */
+  deleted: boolean;
+}
+
+export interface PublishSummary {
+  rows: SourceRow[];
+  /** Names of projects nothing happens to. */
+  unchanged: string[];
+}
+
+/** One row per content source of every project the changes reach, so a publisher sees each source's outcome first. */
+export function summarizeSources(published: Workspace, changes: Change[], releases: Release[]): PublishSummary {
+  const after = applyChanges(published, changes);
+  const diffs = previewChanges(published, changes);
+  const plans = planReleases(published, after, changes);
+  const projects = [...new Set([...Object.keys(published.projects), ...Object.keys(after.projects)])];
+  const rows: SourceRow[] = [];
+  const unchanged: string[] = [];
+  for (const id of projects) {
+    const now = after.projects[id];
+    const before = published.projects[id];
+    const config = now ?? before;
+    if (!config) continue;
+    const plan = plans.find((p) => p.project === id);
+    if (!plan && !diffs.some((d) => d.project === id) && now) {
+      unchanged.push(now.name);
+      continue;
+    }
+    const sources = [...(now?.sources ?? []), ...(before?.sources ?? []).filter((s) => !now?.sources.some((n) => n.id === s.id))];
+    for (const source of sources) {
+      rows.push({
+        project: id,
+        source: source.id,
+        name: sources.length > 1 ? `${config.name} · ${source.name}` : config.name,
+        diffs: diffs.filter((d) => d.project === id && d.source === source.id),
+        release: plan && source.id === DEFAULT_SOURCE ? { number: latestRelease(releases, id) + 1, locales: plan.locales } : null,
+        deleted: !now?.sources.some((s) => s.id === source.id),
+      });
+    }
+  }
+  return { rows, unchanged };
+}
