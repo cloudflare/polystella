@@ -125,7 +125,7 @@ The `snapshots` folder appears with the first release, so a fresh install has no
 
 Also keep `.env` somewhere safe: restoring under a different `ORIGIN` makes every passkey stop working.
 
-To restore, stop the app, replace `data/` with the backup (both the database and `snapshots/`), keep the same `ORIGIN`, and start it again. The restored database brings back the people, passkeys, sessions and sign-in links it had when it was backed up, so remove access again for anyone you removed after that backup. Releases published after the backup are gone, and the next publish reuses their numbers. Service accounts go back to the backup too: keys and links added after it are gone, so add them again and update their callers, and any key or link revoked, grant removed or account disabled after it is live again, so revoke, remove or disable it again.
+To restore, stop the app, replace `data/` with the backup (both the database and `snapshots/`), keep the same `ORIGIN`, and start it again. The restored database brings back the people, passkeys, sessions and sign-in links it had when it was backed up, so remove access again for anyone you removed after that backup. Releases published after the backup are gone, and the next publish reuses their numbers. Service accounts go back to the backup too. Keys and links added after the backup are gone, so add them again and update their callers. A key or link revoked after the backup works again, so revoke it again right away (above all if it leaked). Any grant removed or account disabled after the backup is live again, so remove or disable it again.
 
 ## Connect a project
 
