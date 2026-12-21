@@ -224,11 +224,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const [published, releases, retired] = await Promise.all([loadWorkspace(db), loadReleases(db), loadRetiredSources(db)]);
     assertCanPublish(me, changes, retired);
     const edited = applyChanges(published, changes);
-    const problemWith = ({ before, after }: Change): string | null => {
+    const publishedRefs = new Set(toEntities(published).map(entityRef));
+    const problemWith = ({ ref, before, after }: Change): string | null => {
       if (after) return after.kind === "project" ? reusedSource(after.value, retired) : missingScope(edited, after.value.scope);
-      // A deletion is checked against what's published, so an entry can still go along with its source.
-      if (before && before.kind !== "project" && published.projects[before.value.scope.project])
-        return missingScope(published, before.value.scope);
+      // Deleting a published entry is always fine, even one a deleted project left behind.
+      // One already deleted with its source gets this clearer message rather than a conflict.
+      if (before && before.kind !== "project" && !publishedRefs.has(ref)) return missingScope(published, before.value.scope);
       return null;
     };
     for (const change of changes) {
@@ -345,9 +346,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const target = scope(body.scope, "scope");
     const content = string(body.content, "content", 5_000_000);
     const [published, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
+    const workspace = applyChanges(published, drafts);
+    const missing = missingScope(workspace, target);
+    if (missing) throw new HttpError(400, missing);
     let entities: Entity[];
     try {
-      entities = format.import?.({ content, target, workspace: applyChanges(published, drafts) }) ?? [];
+      entities = format.import?.({ content, target, workspace }) ?? [];
     } catch (error) {
       throw new HttpError(400, `Couldn't import this file: ${error instanceof Error ? error.message : String(error)}`);
     }

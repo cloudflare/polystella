@@ -645,6 +645,9 @@ describe("content sources", () => {
     const missing = await call("POST", "/api/import", { format: "terms", scope: target, content });
     expect(missing.status).toBe(400);
     expect(missing.body.error).toMatch(/blog has no source mobile/);
+    // The target is checked even when the file holds nothing to import.
+    const empty = await call("POST", "/api/import", { format: "terms", scope: target, content: JSON.stringify({ terms: [] }) });
+    expect(empty.status).toBe(400);
     await draft(blog([DEFAULT, MOBILE], ["de-DE"]));
     const imported = await call("POST", "/api/import", { format: "terms", scope: target, content });
     expect(imported.body).toMatchObject({ imported: 1, drafts: expect.arrayContaining([expect.objectContaining({ scope: target })]) });
@@ -672,6 +675,20 @@ describe("content sources", () => {
     }
     const ws = (await stateOf()).workspace;
     expect([...ws.rules, ...ws.terms]).toEqual([]);
+  });
+
+  it("still deletes entries a deleted project left in a source it no longer has", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
+    await publishAll();
+    await remove("project:blog");
+    await publishAll();
+    await draft(blog([DEFAULT]));
+    await publishAll();
+    expect((await stateOf()).workspace.rules).toHaveLength(1);
+    await remove("rule:m");
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).workspace.rules).toEqual([]);
   });
 
   it("needs grants for the locale entries a source deletion removes", async () => {
