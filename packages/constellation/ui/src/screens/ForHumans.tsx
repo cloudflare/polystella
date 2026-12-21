@@ -3,6 +3,7 @@ import { EyeSlashIcon } from "@phosphor-icons/react";
 import { type ReactNode, useState } from "react";
 import { ALL_LOCALES, type Release, SHARED, entityRef, localeVersion, sameScope, scopeKey } from "../../../src/index.js";
 import { formatTime, readmeFile } from "../describe";
+import { bundleLocales } from "../sources";
 import { personName, useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
 
@@ -55,7 +56,9 @@ function ReadmeEditor({ saved }: { saved: string }) {
   const [mode, setMode] = useState("edit");
   const projectLocale = view.project !== SHARED && view.locale !== ALL_LOCALES;
   const affected = Object.values(draft.projects)
-    .filter((s) => (view.project === SHARED || s.id === view.project) && (view.locale === ALL_LOCALES || s.locales.includes(view.locale)))
+    .filter(
+      (s) => (view.project === SHARED || s.id === view.project) && (view.locale === ALL_LOCALES || bundleLocales(s).includes(view.locale)),
+    )
     .map((s) => s.id);
   // One publish makes a release on each project at the same moment; list it once.
   const publishes = new Map<string, Release[]>();

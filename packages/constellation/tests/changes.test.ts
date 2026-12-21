@@ -119,19 +119,19 @@ describe("applyChanges sequences", () => {
   });
 
   it("applies every entity kind, keyed by id (projects) and layer (READMEs)", () => {
-    const scope = { project: "blog", locale: "global" };
+    const scope = { project: "blog", source: "all", locale: "global" };
     const base = workspace({ readmes: [{ scope, body: "old" }] });
     const result = applyChanges(base, [
       change({ kind: "readme", value: { scope, body: "old" } }, { kind: "readme", value: { scope, body: "new" } }),
-      change(null, { kind: "readme", value: { scope: { project: "blog", locale: "de-DE" }, body: "de" } }, "c2"),
+      change(null, { kind: "readme", value: { scope: { project: "blog", source: "all", locale: "de-DE" }, body: "de" } }, "c2"),
       change(null, { kind: "project", value: project("docs", ["fr-FR"]) }, "c3"),
       change({ kind: "project", value: base.projects.www as NonNullable<typeof base.projects.www> }, null, "c4"),
       change(null, { kind: "dnt", value: dnt("d", GLOBAL, "Workers") }, "c5"),
       change(null, { kind: "term", value: term("t", BLOG_DE, "edge", "Rand") }, "c6"),
     ]);
     expect(result.readmes.map((r) => [scopeKey(r.scope), r.body])).toEqual([
-      ["blog:global", "new"],
-      ["blog:de-DE", "de"],
+      ["blog:all:global", "new"],
+      ["blog:all:de-DE", "de"],
     ]);
     expect(Object.keys(result.projects)).toEqual(["blog", "docs"]);
     expect(result.dnt).toHaveLength(1);
@@ -152,11 +152,11 @@ describe("applyChanges sequences", () => {
       "rule:g-voice",
       "dnt:d",
       "term:t",
-      "readme:shared:global",
+      "readme:shared:all:global",
     ]);
     expect(currentEntity(full, "term:t")).toMatchObject({ kind: "term" });
     expect(currentEntity(full, "term:missing")).toBeNull();
-    expect(entityScope({ kind: "project", value: project("blog", []) })).toEqual({ project: "blog", locale: "global" });
+    expect(entityScope({ kind: "project", value: project("blog", []) })).toEqual({ project: "blog", source: "all", locale: "global" });
   });
 });
 

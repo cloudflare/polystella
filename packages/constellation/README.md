@@ -4,18 +4,22 @@ Constellation is a central place where teams manage the glossaries of many PolyS
 
 > **Status:** private and in development. Not published to npm yet.
 
-> **Test installations start fresh.** Constellation's "site" is now a "project", in the API, stored data and bundles. The one migration only renames two columns and does not convert stored entries, so an installation made before the rename must be recreated (for the dev playground, delete `packages/constellation/.data/`).
+> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`).
 
 ## How it works
 
-Every entry lives in a **layer**. A view of a project and locale merges four layers, highest priority first:
+Every entry lives in a **layer**. A project holds one or more **content sources**, such as its help center and its mobile app. A view of a source and locale merges six layers, highest priority first. For the same rule, the narrower scope wins first, then the locale within that scope:
 
-| Layer                 | Example        | Applies to                    |
-| :-------------------- | :------------- | :---------------------------- |
-| Project · locale      | Blog · de-DE   | One project, one language     |
-| Project · all locales | Blog           | One project, every language   |
-| Shared · locale       | Shared · de-DE | Every project, one language   |
-| Global                | Global         | Every project, every language |
+| Layer                 | Example                   | Applies to                    |
+| :-------------------- | :------------------------ | :---------------------------- |
+| Source · locale       | Bookshop · Mobile · fr-FR | One source, one language      |
+| Source · all locales  | Bookshop · Mobile         | One source, every language    |
+| Project · locale      | Bookshop · fr-FR          | One project, one language     |
+| Project · all locales | Bookshop                  | One project, every language   |
+| Shared · locale       | Shared · fr-FR            | Every project, one language   |
+| Global                | Global                    | Every project, every language |
+
+So if Bookshop asks for formal French but its Mobile source asks for a casual tone in every language, French mobile labels are casual, unless Mobile's own French layer says otherwise.
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
 - **Do not translate** lists add up from Global upwards. A higher layer can remove an inherited term. Adding the same term again with other settings keeps both entries, so to turn off Match case or Plurals, remove the term and add it back.
@@ -23,7 +27,9 @@ Every entry lives in a **layer**. A view of a project and locale merges four lay
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A project can switch off any shared list and start from nothing.
 
-Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest. Each publish cuts a release for every project whose glossary actually changed. Release numbers count per project; each language also has its own version per project that only moves when that language changes, so unrelated edits don't re-translate a project.
+**Content sources.** Every project has a `default` source, which can't be deleted, so a project with one source never has to think about sources. A source has a permanent id (letters, digits, `-` and `_`, up to 100) and a name you can change. Its locales are a subset of the project's; a source that doesn't choose any uses all of them, including ones added later. Sources are part of the project's settings, so adding, renaming or deleting one goes through the draft and publish like any other edit. Deleting a source deletes its published entries in the same publish, and its id can never be used again in that project, though another project may have a source with the same id and name. Unpublished changes in a deleted source stay in the draft but can't be published; discard them. A source always has at least one locale. The project's bundle serves its `default` source.
+
+Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest. A grant names a project and locale, so it covers every source in that project. Each publish cuts a release for every project whose glossary actually changed. Release numbers count per project; each language also has its own version per project that only moves when that language changes, so unrelated edits don't re-translate a project.
 
 ## Packages and subpaths
 
@@ -218,16 +224,16 @@ There are three groups of endpoints: the workspace endpoints in the first table,
 
 The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with two exceptions: token rotation answers `{ "token": "…" }`, the only time the token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
-| Endpoint                                                            | Does                                                                                                          |
-| :------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------ |
-| `GET /api/state`                                                    | Everything the app shows: published entries, drafts, releases, people, delivery, requests, activity, formats. |
-| `POST /api/drafts`                                                  | Save or delete entries in the shared draft.                                                                   |
-| `POST /api/drafts/discard`                                          | Drop drafts.                                                                                                  |
-| `POST /api/publish`                                                 | Publish drafts in layers you have grants for.                                                                 |
-| `POST /api/requests`, `/api/requests/{id}/{action}`                 | Ask for approval; approve, ask for changes, or withdraw.                                                      |
-| `POST /api/projects/{project}/token`, `/api/projects/{project}/pin` | Rotate a project's token; pin it to a release or follow latest.                                               |
-| `POST /api/people`                                                  | Set a person's name and publish grants (admins).                                                              |
-| `GET /api/export`, `POST /api/import`                               | Run a format.                                                                                                 |
+| Endpoint                                                            | Does                                                                                                                              |
+| :------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/state`                                                    | Everything the app shows: published entries, drafts, releases, people, delivery, deleted source ids, requests, activity, formats. |
+| `POST /api/drafts`                                                  | Save or delete entries in the shared draft.                                                                                       |
+| `POST /api/drafts/discard`                                          | Drop drafts.                                                                                                                      |
+| `POST /api/publish`                                                 | Publish drafts in layers you have grants for.                                                                                     |
+| `POST /api/requests`, `/api/requests/{id}/{action}`                 | Ask for approval; approve, ask for changes, or withdraw.                                                                          |
+| `POST /api/projects/{project}/token`, `/api/projects/{project}/pin` | Rotate a project's token; pin it to a release or follow latest.                                                                   |
+| `POST /api/people`                                                  | Set a person's name and publish grants (admins).                                                                                  |
+| `GET /api/export`, `POST /api/import`                               | Run a format.                                                                                                                     |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 

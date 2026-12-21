@@ -3,6 +3,8 @@ import { CaretDownIcon, InfoIcon, LinkIcon, PlusIcon, SignOutIcon, SparkleIcon, 
 import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
+  DEFAULT_SOURCE,
   type ListKind,
   SHARED,
   type Scope,
@@ -13,8 +15,9 @@ import {
   sameScope,
   scopeKey,
 } from "../../src/index.js";
-import { languageName } from "./describe";
+import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
+import { bundleLocales } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
@@ -56,13 +59,20 @@ export function App() {
       : t,
   );
 
-  // A discarded project or locale leaves the view pointing at nothing.
-  const staleProject = view.project !== SHARED && !draft.projects[view.project];
+  // A discarded project, source or locale leaves the view pointing at nothing.
+  const project = draft.projects[view.project];
+  const staleProject = view.project !== SHARED && !project;
+  // The Source picker hides with one source, so a view left on a source couldn't get back to the project's layers.
+  const staleSource = view.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === view.source) || project.sources.length < 2);
   const staleLocale = view.locale !== ALL_LOCALES && !locales.includes(view.locale);
   useEffect(() => {
-    if (staleProject || staleLocale)
-      setView({ project: staleProject ? SHARED : view.project, locale: staleLocale ? ALL_LOCALES : view.locale });
-  }, [staleProject, staleLocale, view, setView]);
+    if (staleProject || staleSource || staleLocale)
+      setView({
+        project: staleProject ? SHARED : view.project,
+        source: staleSource ? ALL_SOURCES : view.source,
+        locale: staleLocale ? ALL_LOCALES : view.locale,
+      });
+  }, [staleProject, staleSource, staleLocale, view, setView]);
 
   return (
     <div className="mx-auto flex min-h-screen max-w-6xl flex-col gap-3 p-4">
@@ -96,8 +106,18 @@ export function App() {
               className="w-36"
               items={{ [SHARED]: "All projects", ...Object.fromEntries(Object.values(draft.projects).map((s) => [s.id, s.name])) }}
               value={view.project}
-              onValueChange={(v) => v && setView({ ...view, project: v })}
+              onValueChange={(v) => v && setView({ ...view, project: v, source: ALL_SOURCES })}
             />
+            {project && project.sources.length > 1 ? (
+              <Select
+                aria-label="Source"
+                size="sm"
+                className="w-40"
+                items={{ [ALL_SOURCES]: "All sources", ...Object.fromEntries(project.sources.map((s) => [s.id, s.name])) }}
+                value={view.source}
+                onValueChange={(v) => v && setView({ ...view, source: v })}
+              />
+            ) : null}
             <Select
               aria-label="Locale"
               size="sm"
@@ -196,12 +216,13 @@ function Me() {
 
 function LanguageVersion() {
   const { server, draft, view } = useStore();
-  const { project, locale } = view;
-  if (locale === ALL_LOCALES) return null;
+  const { project, source, locale } = view;
+  // Versions count the project bundle's changes, which only the default source's view reaches.
+  if (locale === ALL_LOCALES || (source !== ALL_SOURCES && source !== DEFAULT_SOURCE)) return null;
   if (project !== SHARED)
     return <span className="text-sm text-kumo-subtle tabular-nums">· published as v{localeVersion(server.releases, project, locale)}</span>;
   const perProject = Object.values(draft.projects)
-    .filter((s) => s.locales.includes(locale))
+    .filter((s) => bundleLocales(s).includes(locale))
     .map((s) => `v${localeVersion(server.releases, s.id, locale)} on ${s.name}`);
   if (perProject.length === 0) return null;
   return (
@@ -230,7 +251,7 @@ function WhatWins() {
       <Popover.Trigger render={<Button size="sm" icon={<InfoIcon />} />}>What wins</Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="end">
-          <Popover.Popup className="w-[28rem] max-w-[calc(100vw-2rem)]">
+          <Popover.Popup className={`${view.source === ALL_SOURCES ? "w-[28rem]" : "w-[38rem]"} max-w-[calc(100vw-2rem)]`}>
             <Popover.Title>What wins in {label(view)}</Popover.Title>
             <Popover.Description>
               Lower rows beat higher rows. Within a row, right beats left. The darker the cell, the more it wins.
@@ -244,7 +265,12 @@ function WhatWins() {
                       <ScopeBadge
                         scope={l}
                         {...(l.project !== SHARED && l.locale === ALL_LOCALES
-                          ? { label: draft.projects[l.project]?.name ?? l.project }
+                          ? {
+                              label:
+                                l.source === ALL_SOURCES
+                                  ? projectName(draft.projects, l.project)
+                                  : sourceName(draft.projects, l.project, l.source),
+                            }
                           : {})}
                       />
                     </th>

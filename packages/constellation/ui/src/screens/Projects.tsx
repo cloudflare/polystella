@@ -1,8 +1,11 @@
-import { Badge, Banner, Button, ClipboardText, Dialog, Input, Select, Switch, Table, Tabs } from "@cloudflare/kumo";
-import { LinkIcon, PencilSimpleIcon, PlusIcon, UserMinusIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { Badge, Banner, Button, Checkbox, ClipboardText, Dialog, Input, Select, Switch, Table, Tabs } from "@cloudflare/kumo";
+import { LinkIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UserMinusIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
+import { Fragment, useState } from "react";
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
+  type ContentSource,
+  DEFAULT_SOURCE,
   type PublishGrant,
   SHARED,
   type Scope,
@@ -14,9 +17,10 @@ import {
 } from "../../../src/index.js";
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
-import { formatTime, grantLabel } from "../describe";
+import { formatTime, grantLabel, sourceLocalesText } from "../describe";
+import { bundleLocales, draftsIn, entriesIn, sourceIdError, trimSources } from "../sources";
 import { personName, useStore } from "../state";
-import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink } from "../ui";
+import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink, plural } from "../ui";
 
 /** Canonical tags (de-de becomes de-DE), as the server stores them, and the first one that isn't a tag. */
 function parseLocales(text: string): { locales: string[]; localeError: string | undefined } {
@@ -65,13 +69,15 @@ export function Projects() {
           }}
         />
       ) : (
-        <>
+        // One key for the group resets every card's local state when another project is picked.
+        <Fragment key={project.id}>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <ProjectSettings key={project.id} project={project} />
-            <Delivery key={project.id} project={project} />
+            <ProjectSettings project={project} />
+            <Delivery project={project} />
           </div>
-          <Releases key={project.id} project={project} />
-        </>
+          <Sources project={project} />
+          <Releases project={project} />
+        </Fragment>
       )}
 
       {server.me.admin ? <People /> : null}
@@ -140,7 +146,13 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
             setBusy(true);
             const saved = await save({
               kind: "project",
-              value: { id, name: name.trim(), locales, useShared: { rules: true, dnt: true, terms: true } },
+              value: {
+                id,
+                name: name.trim(),
+                locales,
+                useShared: { rules: true, dnt: true, terms: true },
+                sources: [{ id: DEFAULT_SOURCE, name: "Default" }],
+              },
             });
             setBusy(false);
             if (saved) onDone(id);
@@ -159,6 +171,8 @@ function ProjectSettings({ project }: { project: Project }) {
   const [localesText, setLocalesText] = useState(project.locales.join(", "));
   const { locales, localeError } = parseLocales(localesText);
   const dropped = localeError ? [] : project.locales.filter((l) => !locales.includes(l));
+  const narrowedDropped = project.sources.filter((src) => src.locales?.some((l) => dropped.includes(l)));
+  const emptied = trimSources(project.sources, locales).filter((src) => src.locales?.length === 0);
   const dirty = name.trim() !== project.name || locales.join() !== project.locales.join();
   const allShared = LISTS.every((l) => !project.useShared[l.kind]);
   const exampleLocale = project.locales[0] ?? ALL_LOCALES;
@@ -171,26 +185,32 @@ function ProjectSettings({ project }: { project: Project }) {
   const layers: { n: number; scope: Scope; title: string; sub: string; own: boolean }[] = [
     {
       n: 1,
-      scope: { project: project.id, locale: exampleLocale },
+      scope: { project: project.id, source: ALL_SOURCES, locale: exampleLocale },
       title: `${project.name} · per locale`,
       sub: "Changes for one locale on this project only",
       own: true,
     },
     {
       n: 2,
-      scope: { project: project.id, locale: ALL_LOCALES },
+      scope: { project: project.id, source: ALL_SOURCES, locale: ALL_LOCALES },
       title: `${project.name} · all locales`,
       sub: "Changes for every locale on this project",
       own: true,
     },
     {
       n: 3,
-      scope: { project: SHARED, locale: exampleLocale },
+      scope: { project: SHARED, source: ALL_SOURCES, locale: exampleLocale },
       title: "Shared · per locale",
       sub: "Each locale's rules, terms and Do not translate changes",
       own: false,
     },
-    { n: 4, scope: { project: SHARED, locale: ALL_LOCALES }, title: "Global", sub: "Shared by every project and locale", own: false },
+    {
+      n: 4,
+      scope: { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES },
+      title: "Global",
+      sub: "Shared by every project and locale",
+      own: false,
+    },
   ];
 
   return (
@@ -213,6 +233,13 @@ function ProjectSettings({ project }: { project: Project }) {
       {dropped.length > 0 ? (
         <p className="mt-2 text-xs text-kumo-warning">
           {project.name}'s rules and terms for {dropped.join(", ")} stay, but {project.name} no longer gets them once this is published.
+          {narrowedDropped.length > 0 ? ` ${narrowedDropped.map((src) => src.name).join(", ")} stop using them too.` : ""}
+        </p>
+      ) : null}
+      {emptied.length > 0 ? (
+        <p className="mt-2 text-xs text-kumo-danger">
+          {emptied.map((src) => src.name).join(", ")} would have no locales left. Give {emptied.length === 1 ? "it" : "them"} another locale
+          under Content sources first.
         </p>
       ) : null}
       <div className="mt-2 flex justify-end gap-2">
@@ -230,8 +257,10 @@ function ProjectSettings({ project }: { project: Project }) {
         <Button
           size="xs"
           variant="primary"
-          disabled={!dirty || name.trim() === "" || Boolean(localeError)}
-          onClick={() => save({ kind: "project", value: { ...project, name: name.trim(), locales } })}
+          disabled={!dirty || name.trim() === "" || Boolean(localeError) || emptied.length > 0}
+          onClick={() =>
+            save({ kind: "project", value: { ...project, name: name.trim(), locales, sources: trimSources(project.sources, locales) } })
+          }
         >
           Save to draft
         </Button>
@@ -401,7 +430,7 @@ function Delivery({ project }: { project: Project }) {
         <dd>{delivery?.fetchedAt ? `${formatTime(delivery.fetchedAt)}, release ${delivery.fetchedRelease ?? "?"}` : "Never"}</dd>
         <dt className="text-kumo-subtle">Locale versions</dt>
         <dd className="flex flex-wrap gap-1">
-          {published.locales.map((l) => (
+          {bundleLocales(published).map((l) => (
             <Badge key={l} variant="neutral">
               {l} v{localeVersion(server.releases, project.id, l, serving)}
             </Badge>
@@ -436,12 +465,207 @@ function Delivery({ project }: { project: Project }) {
   );
 }
 
+/** Every project locale, or a chosen subset. `value` undefined means all, including locales added later. */
+function SourceLocales({
+  label,
+  projectLocales,
+  value,
+  onChange,
+}: {
+  label: string;
+  projectLocales: string[];
+  value: string[] | undefined;
+  onChange: (value: string[] | undefined) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <Checkbox
+        label="All project locales"
+        aria-label={`${label}: all project locales`}
+        checked={value === undefined}
+        onCheckedChange={(on) => onChange(on ? undefined : [...projectLocales])}
+      />
+      {value !== undefined
+        ? projectLocales.map((l) => (
+            <Checkbox
+              key={l}
+              label={l}
+              aria-label={`${label}: ${l}`}
+              checked={value.includes(l)}
+              disabled={value.length === 1 && value.includes(l)}
+              onCheckedChange={(on) => onChange(projectLocales.filter((p) => (p === l ? on : value.includes(p))))}
+            />
+          ))
+        : null}
+    </div>
+  );
+}
+
+function Sources({ project }: { project: Project }) {
+  const { server, save } = useStore();
+  const [id, setId] = useState("");
+  const [name, setName] = useState("");
+  const [locales, setLocales] = useState<string[] | undefined>(undefined);
+  const [deleting, setDeleting] = useState<ContentSource | null>(null);
+  const retired = server.retiredSources.filter((r) => r.project === project.id).map((r) => r.source);
+  const published = server.workspace.projects[project.id]?.sources ?? [];
+  const idError = sourceIdError(id, project, retired);
+  const saveSources = (sources: ContentSource[]) => save({ kind: "project", value: { ...project, sources } });
+
+  return (
+    <Card>
+      <SectionHeader
+        title="Content sources"
+        sub={`Each source can add rules on top of ${project.name}'s: its own for one locale beat its own for all locales, which beat ${project.name}'s. The bundle URL serves the default source.`}
+      />
+      <ul className="mt-3 flex flex-col divide-y divide-kumo-hairline">
+        {project.sources.map((source) => (
+          <SourceRow
+            key={JSON.stringify(source)}
+            source={source}
+            project={project}
+            unpublished={!published.some((s) => s.id === source.id)}
+            onSave={(next) => saveSources(project.sources.map((s) => (s.id === source.id ? next : s)))}
+            onDelete={() => setDeleting(source)}
+          />
+        ))}
+      </ul>
+      <div className="mt-3 flex flex-col gap-2 border-t border-kumo-hairline pt-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            size="sm"
+            label="New source id"
+            description="Permanent, e.g. mobile. Can't change later."
+            placeholder="mobile"
+            value={id}
+            onChange={(e) => setId(e.target.value.trim())}
+            {...(idError ? { error: idError } : {})}
+          />
+          <Input size="sm" label="Name" placeholder="Mobile app" value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <SourceLocales label="New source" projectLocales={project.locales} value={locales} onChange={setLocales} />
+        <div className="flex items-center gap-2">
+          {retired.length > 0 ? (
+            <span className="text-xs text-kumo-subtle">Deleted ids, which can't be used again: {retired.join(", ")}</span>
+          ) : null}
+          <span className="flex-1" />
+          <Button
+            size="xs"
+            variant="primary"
+            icon={<PlusIcon />}
+            disabled={id === "" || Boolean(idError) || name.trim() === ""}
+            onClick={async () => {
+              if (await saveSources([...project.sources, { id, name: name.trim(), locales }])) {
+                setId("");
+                setName("");
+                setLocales(undefined);
+              }
+            }}
+          >
+            Add source
+          </Button>
+        </div>
+      </div>
+
+      <Dialog.Root open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
+        <Dialog className="p-6" size="lg">
+          <Dialog.Title className="text-lg font-semibold">Delete {deleting?.name}?</Dialog.Title>
+          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
+            {deleting
+              ? deleteSummary(entriesIn(server.workspace, project.id, deleting.id), draftsIn(server.drafts, project.id, deleting.id))
+              : ""}
+            {deleting && published.some((s) => s.id === deleting.id) ? `The id ${deleting.id} can't be used again in ${project.name}.` : ""}
+          </Dialog.Description>
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const doomed = deleting;
+                setDeleting(null);
+                if (doomed) void saveSources(project.sources.filter((s) => s.id !== doomed.id));
+              }}
+            >
+              Delete source
+            </Button>
+          </div>
+        </Dialog>
+      </Dialog.Root>
+    </Card>
+  );
+}
+
+function deleteSummary(published: number, drafts: number): string {
+  const entries =
+    published === 0
+      ? "It has no published entries. "
+      : `${published === 1 ? "Its published entry" : `Its ${published} published entries`} (rules, terms and notes) ${published === 1 ? "is" : "are"} deleted when this is published. `;
+  const pending =
+    drafts === 0
+      ? ""
+      : `${plural(drafts, "unpublished change")} in it can't be published after that; discard ${drafts === 1 ? "it" : "them"}. `;
+  return entries + pending;
+}
+
+function SourceRow({
+  source,
+  project,
+  unpublished,
+  onSave,
+  onDelete,
+}: {
+  source: ContentSource;
+  project: Project;
+  unpublished: boolean;
+  onSave: (source: ContentSource) => void;
+  onDelete: () => void;
+}) {
+  const [name, setName] = useState(source.name);
+  const [locales, setLocales] = useState(source.locales);
+  const [editing, setEditing] = useState(false);
+  const dirty = name.trim() !== source.name || JSON.stringify(locales) !== JSON.stringify(source.locales);
+
+  return (
+    <li className="flex flex-col gap-2 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          size="sm"
+          className="w-48"
+          aria-label={`Name of source ${source.id}`}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <code className="text-xs text-kumo-subtle">{source.id}</code>
+        {source.id === DEFAULT_SOURCE ? <Badge variant="neutral">Default</Badge> : null}
+        {unpublished ? <Badge variant="warning">Not published yet</Badge> : null}
+        <span className="flex-1" />
+        <Button size="xs" variant="ghost" onClick={() => setEditing(!editing)}>
+          {sourceLocalesText(source)}
+        </Button>
+        {source.id === DEFAULT_SOURCE ? null : (
+          <Button size="xs" variant="ghost" shape="square" icon={<TrashIcon />} aria-label={`Delete ${source.name}`} onClick={onDelete} />
+        )}
+        <Button
+          size="xs"
+          variant="primary"
+          disabled={!dirty || name.trim() === ""}
+          onClick={() => onSave({ id: source.id, name: name.trim(), locales })}
+        >
+          Save to draft
+        </Button>
+      </div>
+      {editing ? <SourceLocales label={source.name} projectLocales={project.locales} value={locales} onChange={setLocales} /> : null}
+    </li>
+  );
+}
+
 function Releases({ project }: { project: Project }) {
   const { server, act } = useStore();
   const releases = server.releases.filter((r) => r.project === project.id).reverse();
   const pin = server.delivery.find((d) => d.project === project.id)?.pin ?? null;
   const serving = pin ?? latestRelease(server.releases, project.id);
-  const locales = server.workspace.projects[project.id]?.locales ?? [];
+  const publishedProject = server.workspace.projects[project.id];
+  const locales = publishedProject ? bundleLocales(publishedProject) : [];
   const [exportLocale, setExportLocale] = useState(locales[0] ?? "");
   const canDeliver = canPublish(server.me.grants, { project: project.id, locale: ALL_LOCALES });
 

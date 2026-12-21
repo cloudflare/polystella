@@ -123,7 +123,10 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   and the row is skipped.
 - **Constellation:** everyone shares one draft. A publish that includes any
   change outside the publisher's grants writes nothing; a lost release race
-  writes nothing.
+  writes nothing. Grants name a project and locale, so a project grant covers
+  every content source in it. Deleting a source deletes its entries in the
+  same publish, and the server keeps its id retired so a later source can't
+  reuse it.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),

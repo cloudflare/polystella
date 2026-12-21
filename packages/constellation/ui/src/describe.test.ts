@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Scope, type Workspace, entityRef, entityScope } from "../../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term, workspace } from "../../tests/fixtures.js";
-import { describeChange, describeRule, formatTime, grantLabel, languageName, readmeFile, scopeLabel, projectName } from "./describe";
+import {
+  describeChange,
+  describeRule,
+  formatTime,
+  grantLabel,
+  languageName,
+  readmeFile,
+  scopeLabel,
+  projectName,
+  sourceLocalesText,
+} from "./describe";
+import { bundleLocales, draftsIn, entriesIn, sourceIdError, trimSources } from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -75,6 +86,81 @@ describe("labels", () => {
     ]);
     expect(grantLabel({ project: "*", locale: "*" }, projects)).toBe("Everything");
     expect(grantLabel({ project: "blog", locale: "*" }, projects)).toBe("Blog, every locale");
+  });
+
+  it("names source layers, their README files and their locales", () => {
+    const sources = [
+      { id: "default", name: "Help center" },
+      { id: "mobile", name: "Mobile app", locales: ["de-DE"] },
+    ];
+    const projects = { blog: project("blog", ["de-DE", "ja-JP"], { name: "Blog", sources }) };
+    const MOBILE_DE = { project: "blog", source: "mobile", locale: "de-DE" };
+    const MOBILE = { ...MOBILE_DE, locale: "global" };
+    expect([MOBILE_DE, MOBILE, { ...MOBILE, source: "gone" }].map((s) => scopeLabel(s, projects))).toEqual([
+      "Blog · Mobile app · de-DE",
+      "Blog · Mobile app · all locales",
+      "Blog · gone · all locales",
+    ]);
+    expect([MOBILE_DE, MOBILE, BLOG_DE, GLOBAL].map(readmeFile)).toEqual([
+      "projects/blog/sources/mobile/README.de-DE.md",
+      "projects/blog/sources/mobile/README.md",
+      "projects/blog/README.de-DE.md",
+      "README.md",
+    ]);
+    expect([...sources, { id: "none", name: "None", locales: [] }].map(sourceLocalesText)).toEqual([
+      "all project locales",
+      "de-DE",
+      "no locales",
+    ]);
+  });
+});
+
+describe("content source helpers", () => {
+  const sources = [
+    { id: "default", name: "Default" },
+    { id: "mobile", name: "Mobile", locales: ["de-DE", "ja-JP"] },
+  ];
+  const blog = project("blog", ["de-DE", "ja-JP"], { sources });
+
+  it("refuses ids that are malformed, reserved, taken or retired", () => {
+    expect(sourceIdError("", blog, [])).toBeUndefined();
+    expect(sourceIdError("help-center_2", blog, [])).toBeUndefined();
+    expect(sourceIdError("a b", blog, [])).toMatch(/letters, digits/);
+    expect(sourceIdError("all", blog, [])).toMatch(/reserved/);
+    expect(sourceIdError("mobile", blog, [])).toMatch(/already exists/);
+    expect(sourceIdError("old", blog, ["old"])).toMatch(/can't be used again/);
+  });
+
+  it("keeps chosen source locales within the project's, leaving sources that use all of them alone", () => {
+    expect(trimSources(sources, ["ja-JP"])).toEqual([
+      { id: "default", name: "Default" },
+      { id: "mobile", name: "Mobile", locales: ["ja-JP"] },
+    ]);
+  });
+
+  it("counts every kind of entry in one source of one project", () => {
+    const MOBILE = { project: "blog", source: "mobile", locale: "global" };
+    const ws = workspace({
+      rules: [rule("r", "r", MOBILE, "x"), rule("b", "b", BLOG, "x")],
+      dnt: [dnt("d", { ...MOBILE, locale: "de-DE" }, "Basket")],
+      terms: [
+        term("t", { ...MOBILE, locale: "de-DE" }, "basket", "Korb"),
+        term("w", { ...MOBILE, project: "www", locale: "de-DE" }, "a", "b"),
+      ],
+      readmes: [{ scope: MOBILE, body: "Notes" }],
+    });
+    expect(entriesIn(ws, "blog", "mobile")).toBe(4);
+    expect(entriesIn(ws, "blog", "default")).toBe(0);
+    const pending = [
+      change(null, { kind: "rule", value: rule("r", "r", MOBILE, "x") }),
+      change(null, { kind: "rule", value: rule("b", "b", BLOG, "x") }),
+    ];
+    expect(draftsIn(pending, "blog", "mobile")).toBe(1);
+  });
+
+  it("gives the bundle the default source's locales", () => {
+    expect(bundleLocales(blog)).toEqual(["de-DE", "ja-JP"]);
+    expect(bundleLocales({ ...blog, sources: [{ id: "default", name: "Default", locales: ["ja-JP"] }] })).toEqual(["ja-JP"]);
   });
 });
 
@@ -191,7 +277,7 @@ describe("describeChange for every entity kind", () => {
 });
 
 describe("New override versus New rule", () => {
-  const SHARED_JA = { project: "shared", locale: "ja-JP" };
+  const SHARED_JA = { project: "shared", source: "all", locale: "ja-JP" };
   const kindOf = (e: Entity, workspaceView: Workspace = ws) => describeChange(change(null, e), workspaceView).kind;
 
   it("is an override only when a lower layer that feeds the view already has the rule", () => {
@@ -201,7 +287,7 @@ describe("New override versus New rule", () => {
     expect(kindOf(at(SHARED_DE))).toBe("New override");
     expect(kindOf(at(GLOBAL))).toBe("New rule");
     expect(kindOf(at(BLOG, "other"))).toBe("New rule");
-    expect(kindOf(at({ project: "www", locale: "global" }))).toBe("New override");
+    expect(kindOf(at({ project: "www", source: "all", locale: "global" }))).toBe("New override");
   });
 
   it("ignores a rule that only exists on a higher layer or in an unrelated one", () => {

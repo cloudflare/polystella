@@ -1,6 +1,8 @@
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
   type Change,
+  type ContentSource,
   type DntEntry,
   type Entity,
   type PublishGrant,
@@ -20,16 +22,20 @@ type Projects = Record<string, Project>;
 
 export const projectName = (projects: Projects, id: string): string => projects[id]?.name ?? id;
 
+export const sourceName = (projects: Projects, project: string, id: string): string =>
+  projects[project]?.sources.find((s) => s.id === id)?.name ?? id;
+
 export function scopeLabel(s: Scope, projects: Projects): string {
   if (s.project === SHARED) return s.locale === ALL_LOCALES ? "Global" : `Shared · ${s.locale}`;
-  return `${projectName(projects, s.project)} · ${s.locale === ALL_LOCALES ? "all locales" : s.locale}`;
+  const source = s.source === ALL_SOURCES ? "" : ` · ${sourceName(projects, s.project, s.source)}`;
+  return `${projectName(projects, s.project)}${source} · ${s.locale === ALL_LOCALES ? "all locales" : s.locale}`;
 }
 
 export function grantLabel(g: PublishGrant, projects: Projects): string {
   if (g.project === "*" && g.locale === "*") return "Everything";
   if (g.project === "*") return `All projects · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
   if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${projectName(projects, g.project)}, every locale`;
-  return scopeLabel(g, projects);
+  return scopeLabel({ ...g, source: ALL_SOURCES }, projects);
 }
 
 const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
@@ -67,7 +73,8 @@ export function describeRule(r: Rule): string {
 
 export function readmeFile(s: Scope): string {
   const base = s.locale === ALL_LOCALES ? "README.md" : `README.${s.locale}.md`;
-  return s.project === SHARED ? base : `projects/${s.project}/${base}`;
+  if (s.project === SHARED) return base;
+  return s.source === ALL_SOURCES ? `projects/${s.project}/${base}` : `projects/${s.project}/sources/${s.source}/${base}`;
 }
 
 // Plurals are mentioned only when they differ from the default: on for terminology, off for Do not translate.
@@ -77,6 +84,9 @@ const termText = (t: Term): string => {
   return `${t.source} → ${t.translation}${flags.length > 0 ? ` (${flags.join(", ")})` : ""}`;
 };
 const onOff = (on: boolean): string => (on ? "on" : "off");
+
+export const sourceLocalesText = (source: ContentSource): string =>
+  source.locales === undefined ? "all project locales" : source.locales.join(", ") || "no locales";
 
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
@@ -90,6 +100,7 @@ function linesOf(e: Entity): string[] {
     `Shared rules: ${onOff(s.useShared.rules)}`,
     `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
     `Shared Terminology: ${onOff(s.useShared.terms)}`,
+    ...s.sources.map((source) => `Source ${source.id}: ${source.name} · ${sourceLocalesText(source)}`),
   ];
 }
 

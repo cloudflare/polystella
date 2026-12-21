@@ -50,6 +50,12 @@ const MIGRATIONS: string[][] = [
     `ALTER TABLE releases RENAME COLUMN site TO project`,
     `ALTER TABLE delivery RENAME COLUMN site TO project`,
   ],
+  [
+    // Deleted content source ids, which bundle URLs may have named. Kept by the server, never by editable entries.
+    `CREATE TABLE IF NOT EXISTS retired_sources (project TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (project, source))`,
+    // One row per publish. Two publishes checked against the same state take the same number, so the later one writes nothing.
+    `CREATE TABLE IF NOT EXISTS publishes (number INTEGER PRIMARY KEY)`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

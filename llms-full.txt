@@ -591,6 +591,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 
 - Root, `/server` and `/cloudflare` use Web APIs only; Node imports belong under `src/node/` ([boundary test](../../tests/boundaries/reusable-packages.test.ts), [workerd test](../../tests/workerd/portability.test.ts)).
 - A publish cuts one numbered release per affected project, and a release's snapshot key is never reused: `publish` writes a fresh key.
+- Layers are `{project, source, locale}`, six per source view (`layersFor`); the project's bundle is its `default` source's view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
 - The bundle maps the editor's `matchCase` and `plurals` (`pluralsOn`) to PolyStella's `ignoreCase` and `inflections`, using the object form only when a flag differs from PolyStella's defaults; keep drafts, merge and bundle in agreement.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
@@ -710,7 +711,7 @@ For example, the bookshop can keep the original article in its repository and se
 
 ## Contributor references
 
-The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. Constellation's glossary model is organised by project today; content sources are proposed and extend it. See the [Constellation README](./packages/constellation/README.md).
+The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. Constellation's glossary model is organised by project and content source: each source adds its own layers on top of its project's. See the [Constellation README](./packages/constellation/README.md).
 
 <!-- END UBIQUITOUS_LANGUAGE.md -->
 

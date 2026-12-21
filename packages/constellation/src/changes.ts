@@ -1,5 +1,6 @@
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
   type DntEntry,
   type Readme,
   type Rule,
@@ -37,7 +38,8 @@ const entityId = (e: Entity): string => (e.kind === "readme" ? scopeKey(e.value.
 
 export const entityRef = (e: Entity): string => `${e.kind}:${entityId(e)}`;
 
-export const entityScope = (e: Entity): Scope => (e.kind === "project" ? { project: e.value.id, locale: ALL_LOCALES } : e.value.scope);
+export const entityScope = (e: Entity): Scope =>
+  e.kind === "project" ? { project: e.value.id, source: ALL_SOURCES, locale: ALL_LOCALES } : e.value.scope;
 
 // Key order is stable for values built the same way, which is all drafts need to spot an undo.
 const sameEntity = (a: Entity | null, b: Entity | null): boolean => JSON.stringify(a) === JSON.stringify(b);

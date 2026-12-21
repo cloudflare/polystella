@@ -414,13 +414,25 @@ describe("constellation in workerd", () => {
       {
         after: {
           kind: "project",
-          value: { id: "blog", name: "Blog", locales: ["de-DE"], useShared: { rules: true, dnt: true, terms: true } },
+          value: {
+            id: "blog",
+            name: "Blog",
+            locales: ["de-DE"],
+            useShared: { rules: true, dnt: true, terms: true },
+            sources: [{ id: "default", name: "Default" }],
+          },
         },
       },
       {
         after: {
           kind: "dnt",
-          value: { id: "d1", scope: { project: "shared", locale: "global" }, term: "Workers", matchCase: false, action: "add" },
+          value: {
+            id: "d1",
+            scope: { project: "shared", source: "all", locale: "global" },
+            term: "Workers",
+            matchCase: false,
+            action: "add",
+          },
         },
       },
     ];

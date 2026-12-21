@@ -2,23 +2,31 @@
 export const SHARED = "shared";
 /** The pseudo-locale for layers that apply to every locale. */
 export const ALL_LOCALES = "global";
+/** The pseudo-source for project and shared layers, which apply to every content source. Never a source id. */
+export const ALL_SOURCES = "all";
+/** The content source every project has and can't delete. */
+export const DEFAULT_SOURCE = "default";
 
-/** One layer: a project id (or SHARED) and a locale (or ALL_LOCALES). */
+/** One layer: a project id (or SHARED), a content source (or ALL_SOURCES) and a locale (or ALL_LOCALES). */
 export interface Scope {
   project: string;
+  source: string;
   locale: string;
 }
 
-export const scopeKey = (s: Scope): string => `${s.project}:${s.locale}`;
-export const sameScope = (a: Scope, b: Scope): boolean => a.project === b.project && a.locale === b.locale;
+export const scopeKey = (s: Scope): string => `${s.project}:${s.source}:${s.locale}`;
+export const sameScope = (a: Scope, b: Scope): boolean => a.project === b.project && a.source === b.source && a.locale === b.locale;
 
-/** Layers that feed a view, highest priority first: project beats shared, then locale beats all locales. */
+/** Layers that feed a view, highest priority first: source beats project beats shared, then locale beats all locales within each. */
 export function layersFor(view: Scope): Scope[] {
+  const { project, source, locale } = view;
   const candidates: Scope[] = [
     view,
-    { project: view.project, locale: ALL_LOCALES },
-    { project: SHARED, locale: view.locale },
-    { project: SHARED, locale: ALL_LOCALES },
+    { project, source, locale: ALL_LOCALES },
+    { project, source: ALL_SOURCES, locale },
+    { project, source: ALL_SOURCES, locale: ALL_LOCALES },
+    { project: SHARED, source: ALL_SOURCES, locale },
+    { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES },
   ];
   return candidates.filter((c, i) => candidates.findIndex((o) => sameScope(o, c)) === i);
 }
@@ -84,14 +92,31 @@ export interface Readme {
   body: string;
 }
 
+/** A named collection of a project's content, with its own layers on top of the project's. */
+export interface ContentSource {
+  /** Permanent, because bundle URLs name it; a deleted source's id is never used again in its project. */
+  id: string;
+  name: string;
+  /** A subset of the project's locales. Unset uses all of them, including ones added later. */
+  locales?: string[] | undefined;
+}
+
 /** A project's content settings. They change through releases, like rules do. */
 export interface Project {
   id: string;
   name: string;
-  /** Locales the project's bundle carries. */
+  /** Every locale the project's sources may use. */
   locales: string[];
   /** Off means the project starts empty for that list instead of inheriting shared layers. */
   useShared: Record<ListKind, boolean>;
+  /** Always includes DEFAULT_SOURCE, whose view the project's bundle serves. */
+  sources: ContentSource[];
+}
+
+/** The locales a source uses; none for a source the project doesn't have. */
+export function sourceLocales(project: Project, source: string): string[] {
+  const found = project.sources.find((s) => s.id === source);
+  return found ? (found.locales ?? project.locales) : [];
 }
 
 /** Everything that goes into bundles and READMEs: the published state, or a draft view of it. */
@@ -116,6 +141,12 @@ export interface ProjectDelivery {
   fetchedRelease: number | null;
 }
 
+/** A deleted content source. Its id stays taken in its project, because bundle URLs may have named it. */
+export interface RetiredSource {
+  project: string;
+  source: string;
+}
+
 /** "*" matches any project or locale. */
 export interface PublishGrant {
   project: string;
@@ -130,7 +161,8 @@ export interface Person {
   grants: PublishGrant[];
 }
 
-export const canPublish = (grants: PublishGrant[], scope: Scope): boolean =>
+/** Grants don't name sources yet: a project grant covers all of its sources. */
+export const canPublish = (grants: PublishGrant[], scope: Pick<Scope, "project" | "locale">): boolean =>
   grants.some((g) => (g.project === "*" || g.project === scope.project) && (g.locale === "*" || g.locale === scope.locale));
 
 export type ActivityType = "publish" | "request" | "delivery" | "people";

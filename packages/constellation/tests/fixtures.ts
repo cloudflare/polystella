@@ -1,9 +1,22 @@
-import { ALL_LOCALES, type DntEntry, type Rule, SHARED, type Scope, type Project, type Term, type Workspace } from "../src/index.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  DEFAULT_SOURCE,
+  type DntEntry,
+  type Rule,
+  SHARED,
+  type Scope,
+  type Project,
+  type Term,
+  type Workspace,
+} from "../src/index.js";
 
-export const GLOBAL: Scope = { project: SHARED, locale: ALL_LOCALES };
-export const SHARED_DE: Scope = { project: SHARED, locale: "de-DE" };
-export const BLOG: Scope = { project: "blog", locale: ALL_LOCALES };
-export const BLOG_DE: Scope = { project: "blog", locale: "de-DE" };
+export const GLOBAL: Scope = { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES };
+export const SHARED_DE: Scope = { project: SHARED, source: ALL_SOURCES, locale: "de-DE" };
+export const BLOG: Scope = { project: "blog", source: ALL_SOURCES, locale: ALL_LOCALES };
+export const BLOG_DE: Scope = { project: "blog", source: ALL_SOURCES, locale: "de-DE" };
+/** Any other layer, e.g. `at("blog", "de-DE", "mobile")` or `at("shared", "ja-JP")`. */
+export const at = (project: string, locale: string, source: string = ALL_SOURCES): Scope => ({ project, source, locale });
 
 export const rule = (id: string, ruleId: string, scope: Scope, instruction: string, extra: Partial<Rule> = {}): Rule => ({
   id,
@@ -40,6 +53,7 @@ export const project = (id: string, locales: string[], extra: Partial<Project> =
   name: id,
   locales,
   useShared: { rules: true, dnt: true, terms: true },
+  sources: [{ id: DEFAULT_SOURCE, name: "Default" }],
   ...extra,
 });
 

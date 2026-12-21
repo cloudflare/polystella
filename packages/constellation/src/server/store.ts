@@ -1,5 +1,5 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, ProjectDelivery, Workspace } from "../model.js";
+import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, Workspace } from "../model.js";
 import type { Release } from "../releases.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
 
@@ -104,6 +104,24 @@ export async function loadDelivery(db: SqlDatabase, project?: string): Promise<D
     fetchedRelease: numberOrNull(r.fetched_release),
   }));
 }
+
+export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
+  (await db.all("SELECT * FROM retired_sources ORDER BY project, source")).map((r) => ({
+    project: text(r.project),
+    source: text(r.source),
+  }));
+
+export const retireSource = (r: RetiredSource): SqlStatement => ({
+  sql: "INSERT INTO retired_sources (project, source) VALUES (?, ?) ON CONFLICT(project, source) DO NOTHING",
+  params: [r.project, r.source],
+});
+
+export async function lastPublish(db: SqlDatabase): Promise<number> {
+  const [row] = await db.all("SELECT COALESCE(MAX(number), 0) AS number FROM publishes");
+  return Number(row?.number ?? 0);
+}
+
+export const insertPublish = (number: number): SqlStatement => ({ sql: "INSERT INTO publishes (number) VALUES (?)", params: [number] });
 
 const toRequest = (r: SqlRow): ApprovalRequest => ({
   id: text(r.id),

@@ -1,5 +1,6 @@
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
   type DntEntry,
   type Entity,
   type Person,
@@ -11,14 +12,16 @@ import {
   type Term,
 } from "../../src/index.js";
 
-const G: Scope = { project: SHARED, locale: ALL_LOCALES };
-const DE: Scope = { project: SHARED, locale: "de-DE" };
-const FR: Scope = { project: SHARED, locale: "fr-FR" };
-const JA: Scope = { project: SHARED, locale: "ja-JP" };
-const ES: Scope = { project: SHARED, locale: "es-ES" };
-const BLOG: Scope = { project: "blog", locale: ALL_LOCALES };
-const BLOG_JA: Scope = { project: "blog", locale: "ja-JP" };
-const WWW: Scope = { project: "www", locale: ALL_LOCALES };
+const at = (project: string, locale: string, source = ALL_SOURCES): Scope => ({ project, source, locale });
+const G = at(SHARED, ALL_LOCALES);
+const DE = at(SHARED, "de-DE");
+const FR = at(SHARED, "fr-FR");
+const JA = at(SHARED, "ja-JP");
+const ES = at(SHARED, "es-ES");
+const BLOG = at("blog", ALL_LOCALES);
+const BLOG_JA = at("blog", "ja-JP");
+const WWW = at("www", ALL_LOCALES);
+const WWW_APP = at("www", ALL_LOCALES, "app");
 
 const rule = (id: string, ruleId: string, scope: Scope, category: string, instruction: string, extra: Partial<Rule> = {}): Rule => ({
   id,
@@ -584,6 +587,13 @@ export const RULES: Rule[] = [
     "Calls to action",
     "A call to action fits on one button: 25 characters at most, spaces included. Start with a verb.",
   ),
+  rule(
+    "app-cta",
+    "cta",
+    WWW_APP,
+    "Calls to action",
+    "Dashboard buttons fit 16 characters at most. Use the shortest verb that keeps the meaning.",
+  ),
 
   // Last in the array so it shows last in every view.
   rule(
@@ -729,7 +739,7 @@ const term = (
   { project = SHARED, matchCase = false, warning }: { project?: string; matchCase?: boolean; warning?: string } = {},
 ): Term => ({
   id: `term-${project}-${locale}-${slug(source)}`,
-  scope: { project, locale },
+  scope: at(project, locale),
   source,
   translation,
   matchCase,
@@ -782,8 +792,23 @@ const TERMS: Term[] = [
 ];
 
 const PROJECTS: Project[] = [
-  { id: "blog", name: "Blog", locales: ["de-DE", "fr-FR", "ja-JP"], useShared: { rules: true, dnt: true, terms: true } },
-  { id: "www", name: "www", locales: ["de-DE", "es-ES", "fr-FR", "ja-JP"], useShared: { rules: true, dnt: true, terms: true } },
+  {
+    id: "blog",
+    name: "Blog",
+    locales: ["de-DE", "fr-FR", "ja-JP"],
+    useShared: { rules: true, dnt: true, terms: true },
+    sources: [{ id: "default", name: "Default" }],
+  },
+  {
+    id: "www",
+    name: "www",
+    locales: ["de-DE", "es-ES", "fr-FR", "ja-JP"],
+    useShared: { rules: true, dnt: true, terms: true },
+    sources: [
+      { id: "default", name: "Website" },
+      { id: "app", name: "Dashboard app", locales: ["de-DE", "ja-JP"] },
+    ],
+  },
 ];
 
 export const PEOPLE: Person[] = [

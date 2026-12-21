@@ -3,6 +3,7 @@ import { hashGlossary, loadGlossaries } from "@cloudflare/polystella-core/cli/gl
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ALL_SOURCES,
   type Change,
   type Entity,
   type Release,
@@ -10,11 +11,12 @@ import {
   buildBundle,
   entityRef,
   entityScope,
+  localeGlossary,
   localeVersion,
   nextReleases,
   planReleases,
 } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, rule, project, term, workspace } from "./fixtures.js";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -112,8 +114,88 @@ describe("versions and bundles", () => {
   });
 });
 
+describe("content sources in the project bundle", () => {
+  const sources = [
+    { id: "default", name: "Help center" },
+    { id: "mobile", name: "Mobile app", locales: ["de-DE"] },
+  ];
+  const twoSources = (extra: Partial<ReturnType<typeof workspace>> = {}) =>
+    workspace({
+      projects: { blog: project("blog", ["de-DE", "ja-JP"], { sources }), www: project("www", ["de-DE"], { sources }) },
+      rules: [rule("g", "voice", GLOBAL, "Be friendly.")],
+      ...extra,
+    });
+
+  it("serves the default source's view: its own layers count, other sources' don't", () => {
+    const ws = twoSources({
+      terms: [
+        term("project", BLOG_DE, "basket", "Warenkorb"),
+        term("mobile", at("blog", "de-DE", "mobile"), "basket", "Korb"),
+        term("help", at("blog", "de-DE", "default"), "checkout", "Kasse"),
+      ],
+    });
+    const bundle = buildBundle(ws, [], "blog", 1);
+    expect(Object.keys(bundle.locales)).toEqual(["de-DE", "ja-JP"]);
+    expect(bundle.locales["de-DE"]?.preferredTranslations).toEqual({
+      basket: { translation: "Warenkorb", ignoreCase: true, inflections: true },
+      checkout: { translation: "Kasse", ignoreCase: true, inflections: true },
+    });
+    expect(bundle).not.toHaveProperty("source");
+  });
+
+  it("carries the default source's locales when it narrows them", () => {
+    const narrowed = [{ id: "default", name: "Default", locales: ["ja-JP"] }];
+    const ws = workspace({ projects: { blog: project("blog", ["de-DE", "ja-JP"], { sources: narrowed }) } });
+    expect(Object.keys(buildBundle(ws, [], "blog", 1).locales)).toEqual(["ja-JP"]);
+  });
+
+  it("applies a source's DNT removals and preferred translations to that source only", () => {
+    const ws = twoSources({
+      dnt: [dnt("d", BLOG, "Workers"), dnt("rm", at("blog", "de-DE", "mobile"), "Workers", { action: "remove" }), dnt("k", BLOG, "Pages")],
+      terms: [term("t", at("blog", "de-DE", "default"), "Pages", "Seiten")],
+    });
+    const view = (source: string) => {
+      const g = localeGlossary(ws, "blog", "de-DE", source);
+      return [g.doNotTranslate.map((e) => (typeof e === "string" ? e : e.term)).sort(), Object.keys(g.preferredTranslations)];
+    };
+    expect(view("mobile")).toEqual([["Pages"], []]);
+    // A preferred translation beats the same word's DNT entry, but only in the source that has it.
+    expect(view("default")).toEqual([["Workers"], ["Pages"]]);
+    expect(Object.keys(buildBundle(ws, [], "blog", 1).locales["de-DE"]?.preferredTranslations ?? {})).toEqual(["Pages"]);
+  });
+
+  it("gives a one-source project the same bundle as its project-wide view", () => {
+    const ws = workspace({
+      rules: [rule("g", "voice", GLOBAL, "Be friendly."), rule("b", "voice", BLOG, "Be casual.")],
+      dnt: [dnt("d", GLOBAL, "Workers"), dnt("rm", BLOG_DE, "Workers", { action: "remove" })],
+      terms: [term("t", BLOG_DE, "edge", "Rand")],
+    });
+    for (const locale of ["de-DE", "ja-JP"]) {
+      expect(buildBundle(ws, [], "blog", 1).locales[locale]).toEqual({ version: "0", ...localeGlossary(ws, "blog", locale, ALL_SOURCES) });
+    }
+  });
+
+  it("releases nothing for edits that only a non-default source sees", () => {
+    const base = twoSources();
+    const mobileRule: Entity = { kind: "rule", value: rule("m", "voice", at("blog", "de-DE", "mobile"), "Be brief.") };
+    expect(publish(base, [change(null, mobileRule)])).toEqual([]);
+    const helpRule: Entity = { kind: "rule", value: rule("h", "voice", at("blog", "global", "default"), "Explain.") };
+    expect(publish(base, [change(null, helpRule)])).toEqual([{ project: "blog", locales: ["de-DE", "ja-JP"] }]);
+    const mobileReadme: Entity = { kind: "readme", value: { scope: at("blog", "global", "mobile"), body: "Notes" } };
+    expect(publish(base, [change(null, mobileReadme)])).toEqual([]);
+  });
+
+  it("keeps two projects with the same source ids and names apart", () => {
+    const base = twoSources();
+    const wwwDefault: Entity = { kind: "rule", value: rule("w", "voice", at("www", "de-DE", "default"), "Be brief.") };
+    expect(publish(base, [change(null, wwwDefault)])).toEqual([{ project: "www", locales: ["de-DE"] }]);
+    const after = applyChanges(base, [change(null, wwwDefault)]);
+    expect(buildBundle(after, [], "blog", 1)).toEqual(buildBundle(base, [], "blog", 1));
+  });
+});
+
 describe("bundle loaded by PolyStella's glossary loader", () => {
-  const BLOG_JA = { project: "blog", locale: "ja-JP" };
+  const BLOG_JA = { project: "blog", source: "all", locale: "ja-JP" };
   const url = "https://constellation.example.com/glossaries/blog.json";
   const meta = { note: "", by: "inger", at: "" };
 
@@ -168,7 +250,7 @@ describe("bundle loaded by PolyStella's glossary loader", () => {
 });
 
 describe("planReleases edge cases", () => {
-  const SHARED_JA = { project: "shared", locale: "ja-JP" };
+  const SHARED_JA = { project: "shared", source: "all", locale: "ja-JP" };
   const meta = { note: "", by: "inger", at: "" };
   const ruleEntity = (r: ReturnType<typeof rule>): Entity => ({ kind: "rule", value: r });
 
@@ -193,7 +275,7 @@ describe("planReleases edge cases", () => {
       { project: "www", locales: ["de-DE"] },
     ]);
     expect(added(SHARED_JA)).toEqual([{ project: "blog", locales: ["ja-JP"] }]);
-    expect(added({ project: "shared", locale: "fr-FR" })).toEqual([]);
+    expect(added({ project: "shared", source: "all", locale: "fr-FR" })).toEqual([]);
     expect(added(BLOG_DE)).toEqual([{ project: "blog", locales: ["de-DE"] }]);
   });
 
@@ -244,10 +326,10 @@ describe("planReleases edge cases", () => {
 
   it("only releases READMEs to projects that use the README's locale or project", () => {
     const readme = (scope: typeof BLOG_DE): Entity => ({ kind: "readme", value: { scope, body: "Hi" } });
-    expect(publish(workspace(), [change(null, readme({ project: "shared", locale: "ja-JP" }))])).toEqual([
+    expect(publish(workspace(), [change(null, readme({ project: "shared", source: "all", locale: "ja-JP" }))])).toEqual([
       { project: "blog", locales: [] },
     ]);
-    expect(publish(workspace(), [change(null, readme({ project: "www", locale: "ja-JP" }))])).toEqual([]);
+    expect(publish(workspace(), [change(null, readme({ project: "www", source: "all", locale: "ja-JP" }))])).toEqual([]);
     expect(publish(workspace(), [change(null, readme(BLOG))])).toEqual([{ project: "blog", locales: [] }]);
     const existing = workspace({ readmes: [{ scope: BLOG_DE, body: "Hi" }] });
     expect(publish(existing, [change(readme(BLOG_DE), null)])).toEqual([{ project: "blog", locales: [] }]);

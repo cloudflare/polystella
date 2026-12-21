@@ -1,9 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { ALL_LOCALES, type Entity, type GlossaryFormat, builtInFormats, sameScope } from "../src/index.js";
+import {
+  ALL_LOCALES,
+  type ContentSource,
+  type Entity,
+  type GlossaryFormat,
+  type Project,
+  builtInFormats,
+  sameScope,
+} from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import { type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term } from "./fixtures.js";
+import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, rule, project, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -407,16 +415,12 @@ describe("server", () => {
 
   it("refuses requests too big for one database row", async () => {
     const huge = "語".repeat(100_000);
-    const scopes = [
-      GLOBAL,
-      BLOG,
-      SHARED_DE,
-      BLOG_DE,
-      { project: "shared", locale: "ja-JP" },
-      { project: "blog", locale: "ja-JP" },
-      { project: "www", locale: "global" },
-    ];
-    await call("POST", "/api/drafts", { items: scopes.map((scope) => ({ after: { kind: "readme", value: { scope, body: huge } } })) });
+    const scopes = [GLOBAL, BLOG, SHARED_DE, BLOG_DE, at("shared", "ja-JP"), at("blog", "ja-JP"), at("www", "global")];
+    const projects = [project("blog", ["de-DE", "ja-JP"]), project("www", ["de-DE"])].map((value) => ({
+      after: { kind: "project", value },
+    }));
+    const readmes = scopes.map((scope) => ({ after: { kind: "readme", value: { scope, body: huge } } }));
+    await call("POST", "/api/drafts", { items: [...projects, ...readmes] });
     user = EDITOR;
     const { body } = await call("GET", "/api/state");
     const refs = (body.drafts as { ref: string }[]).map((d) => d.ref);
@@ -442,6 +446,291 @@ describe("server", () => {
     const bundle = await call("GET", "/glossaries/blog.json", undefined, { authorization: `bearer ${String(body.token)}` });
     expect(Object.keys(bundle.body.locales as object)).toEqual(["de-DE"]);
     expect((await call("POST", "/api/projects/blog/pin", { release: true })).status).toBe(400);
+  });
+});
+
+describe("content sources", () => {
+  const DEFAULT = { id: "default", name: "Default" };
+  const MOBILE = { id: "mobile", name: "Mobile app" };
+  const blog = (sources: ContentSource[], locales = ["de-DE", "ja-JP"]): Entity => ({
+    kind: "project",
+    value: project("blog", locales, { sources }),
+  });
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+
+  it("needs every project to have a default source, and keeps it", async () => {
+    const noSources = await draft({ kind: "project", value: { ...project("blog", ["de-DE"]), sources: undefined } as unknown as Project });
+    expect(noSources.status).toBe(400);
+    expect(noSources.body.error).toMatch(/project.sources/);
+    const noDefault = await draft(blog([MOBILE]));
+    expect(noDefault.status).toBe(400);
+    expect(noDefault.body.error).toMatch(/"default" source, which can't be deleted/);
+    await seedBlog();
+    expect((await draft(blog([MOBILE]))).status).toBe(400);
+    expect((await stateOf()).drafts).toEqual([]);
+  });
+
+  it("checks source ids, names and locales", async () => {
+    const refused = async (sources: unknown[], pattern: RegExp) => {
+      const answer = await draft(blog(sources as ContentSource[], ["de-DE"]));
+      expect(answer.status).toBe(400);
+      expect(answer.body.error).toMatch(pattern);
+    };
+    await refused([DEFAULT, { ...MOBILE, locales: ["fr-FR"] }], /mobile can't use fr-FR: add it to the project first/);
+    await refused([DEFAULT, { id: "all", name: "All" }], /"all" is reserved/);
+    await refused([DEFAULT, { id: "a b", name: "Spaces" }], /may only contain letters/);
+    await refused([DEFAULT, MOBILE, { ...MOBILE, name: "Again" }], /Two sources use the id mobile/);
+    await refused([DEFAULT, { ...MOBILE, name: " " }], /can't be empty/);
+    await refused([{ ...DEFAULT, locales: [] }], /default needs at least one locale/);
+    const ok = await draft(blog([DEFAULT, { ...MOBILE, locales: ["de-de"] }], ["de-DE"]));
+    expect((ok.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+      value: { sources: [DEFAULT, { ...MOBILE, locales: ["de-DE"] }] },
+    });
+  });
+
+  it("renames a source, but never reuses a deleted source's id in its project", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await publishAll();
+    await draft(blog([DEFAULT, { ...MOBILE, name: "Phone app" }]));
+    await publishAll();
+    expect((await stateOf()).workspace.projects.blog?.sources).toEqual([DEFAULT, { ...MOBILE, name: "Phone app" }]);
+
+    // Undoing a deletion before it's published is fine.
+    await draft(blog([DEFAULT]));
+    expect((await draft(blog([DEFAULT, { ...MOBILE, name: "Phone app" }]))).body.drafts).toEqual([]);
+
+    await draft(blog([DEFAULT]));
+    await publishAll();
+    expect((await stateOf()).retiredSources).toEqual([{ project: "blog", source: "mobile" }]);
+    const reused = await draft(blog([DEFAULT, MOBILE]));
+    expect(reused.status).toBe(400);
+    expect(reused.body.error).toMatch(/The source id mobile was deleted from blog and can't be used again/);
+
+    // Later publishes don't free it, and another project can have a source with the same id and name.
+    await draft({ kind: "project", value: project("www", ["de-DE"], { sources: [DEFAULT, MOBILE] }) });
+    expect((await publishAll()).status).toBe(200);
+    expect((await draft(blog([DEFAULT, MOBILE]))).status).toBe(400);
+    expect((await stateOf()).workspace.projects.www?.sources).toEqual([DEFAULT, MOBILE]);
+  });
+
+  it("refuses entries in a project or source that doesn't exist", async () => {
+    await seedBlog();
+    const noSource = await draft({ kind: "rule", value: rule("r", "r", MOBILE_DE, "x") });
+    expect(noSource.status).toBe(400);
+    expect(noSource.body.error).toMatch(/blog has no source mobile/);
+    const noProject = await draft({ kind: "rule", value: rule("r", "r", at("docs", "global"), "x") });
+    expect(noProject.body.error).toMatch(/There's no project docs/);
+    expect((await draft({ kind: "rule", value: rule("r", "r", at("shared", "global", "mobile"), "x") })).body.error).toMatch(
+      /must be "all"/,
+    );
+    // A source in the draft is enough to draft its entries, but not to publish them without it.
+    await draft(blog([DEFAULT, MOBILE]));
+    expect((await draft({ kind: "rule", value: rule("r", "r", MOBILE_DE, "x") })).status).toBe(200);
+    const alone = await call("POST", "/api/publish", { refs: ["rule:r"] });
+    expect(alone.status).toBe(409);
+    expect(alone.body.error).toMatch(/blog has no source mobile/);
+    expect((await publishAll()).status).toBe(200);
+  });
+
+  it("deletes a source's entries in the same publish, and only that source's", async () => {
+    const token = await seedBlog();
+    await draft(blog([DEFAULT, MOBILE]));
+    const mobileEntries: Entity[] = [
+      { kind: "rule", value: rule("m-rule", "voice", MOBILE_DE, "Be brief.") },
+      { kind: "dnt", value: dnt("m-dnt", at("blog", "global", "mobile"), "Basket") },
+      { kind: "term", value: term("m-term", MOBILE_DE, "basket", "Korb") },
+      { kind: "readme", value: { scope: MOBILE_DE, body: "Mobile notes" } },
+    ];
+    const kept: Entity[] = [
+      { kind: "rule", value: rule("b-rule", "voice", BLOG, "Be casual.") },
+      { kind: "term", value: term("d-term", at("blog", "de-DE", "default"), "basket", "Warenkorb") },
+    ];
+    await call("POST", "/api/drafts", { items: [...mobileEntries, ...kept].map((after) => ({ after })) });
+    await publishAll();
+    const bundleBefore = (await fetchBundle("/glossaries/blog.json", token)).body;
+    expect(bundleBefore.locales).toMatchObject({ "de-DE": { preferredTranslations: { basket: { translation: "Warenkorb" } } } });
+
+    // A draft made before the deletion stays, but can't be published into the deleted source.
+    await draft({ kind: "rule", value: rule("m-late", "late", MOBILE_DE, "Late.") });
+    await draft(blog([DEFAULT]));
+    const releasesBefore = (await stateOf()).releases;
+    expect((await call("POST", "/api/publish", { refs: ["project:blog"], note: "Drop mobile" })).status).toBe(200);
+
+    const after = await stateOf();
+    const ws = after.workspace;
+    expect([...ws.rules, ...ws.dnt, ...ws.terms].map((e) => e.id).sort()).toEqual(["b-rule", "d-term", "g-voice"]);
+    expect(ws.readmes).toEqual([]);
+    expect(after.retiredSources).toEqual([{ project: "blog", source: "mobile" }]);
+    // Only the deleted source's entries go, so the bundle is unchanged and needs no release.
+    expect(after.releases).toEqual(releasesBefore);
+    expect((await fetchBundle("/glossaries/blog.json", token)).body).toEqual(bundleBefore);
+    expect(after.events[0]?.title).toMatch(/published 1 change/);
+
+    expect(after.drafts.map((d) => d.ref)).toEqual(["rule:m-late"]);
+    const stale = await call("POST", "/api/publish", { refs: ["rule:m-late"] });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toMatch(/blog has no source mobile.*Discard them/);
+  });
+
+  it("refuses a publish that deletes a source and edits one of its entries", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
+    await publishAll();
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be briefer.") });
+    await draft(blog([DEFAULT]));
+    const both = await publishAll();
+    expect(both.status).toBe(409);
+    expect((await stateOf()).workspace.rules.map((r) => r.instruction)).toEqual(["Be brief."]);
+  });
+
+  it("refuses to approve a request whose source was deleted, and writes nothing", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await publishAll();
+    user = EDITOR;
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
+    await draft({ kind: "readme", value: { scope: MOBILE_DE, body: "Notes" } });
+    const refs = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref);
+    const requested = await call("POST", "/api/requests", { refs });
+    const id = (requested.body.requests as { id: string }[])[0]?.id;
+    expect(requested.status).toBe(200);
+    user = ADMIN;
+    await draft(blog([DEFAULT]));
+    await publishAll();
+    const before = await stateOf();
+    const approved = await call("POST", `/api/requests/${id}/approve`, {});
+    expect(approved.status).toBe(409);
+    expect(approved.body.error).toMatch(/blog has no source mobile/);
+    const after = await stateOf();
+    expect(after.workspace).toEqual(before.workspace);
+    expect(after.releases).toEqual(before.releases);
+    expect(after.events).toEqual(before.events);
+    expect(after.requests).toMatchObject([{ status: "pending" }]);
+  });
+
+  it("deletes a source's readme along with the source", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "readme", value: { scope: at("blog", "global", "mobile"), body: "Notes" } });
+    await draft({ kind: "readme", value: { scope: BLOG, body: "Project notes" } });
+    await publishAll();
+    expect((await stateOf()).workspace.readmes).toHaveLength(2);
+    await draft(blog([DEFAULT]));
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).workspace.readmes).toMatchObject([{ scope: BLOG, body: "Project notes" }]);
+  });
+
+  it("refuses to remove a project locale a narrowed source still lists", async () => {
+    await draft(blog([DEFAULT, { ...MOBILE, locales: ["ja-JP"] }]));
+    await publishAll();
+    const refused = await draft(blog([DEFAULT, { ...MOBILE, locales: ["ja-JP"] }], ["de-DE"]));
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatch(/mobile can't use ja-JP/);
+    expect((await draft(blog([DEFAULT, MOBILE], ["de-DE"]))).status).toBe(200);
+  });
+
+  it("imports into a source scope, but only an existing one", async () => {
+    await seedBlog();
+    const content = JSON.stringify({ terms: [{ source: "basket", translation: "Korb" }] });
+    const target = at("blog", "de-DE", "mobile");
+    const missing = await call("POST", "/api/import", { format: "terms", scope: target, content });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/blog has no source mobile/);
+    await draft(blog([DEFAULT, MOBILE], ["de-DE"]));
+    const imported = await call("POST", "/api/import", { format: "terms", scope: target, content });
+    expect(imported.body).toMatchObject({ imported: 1, drafts: expect.arrayContaining([expect.objectContaining({ scope: target })]) });
+    // Re-importing matches against the source's own terms only.
+    await call("POST", "/api/import", { format: "terms", scope: at("blog", "de-DE", "default"), content });
+    expect(((await stateOf()).drafts as { ref: string }[]).filter((d) => d.ref.startsWith("term:"))).toHaveLength(2);
+    expect((await publishAll()).status).toBe(200);
+  });
+
+  it("refuses stale drafts that edit or delete an entry removed with its source", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
+    await draft({ kind: "term", value: term("t", MOBILE_DE, "basket", "Korb") });
+    await publishAll();
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be briefer.") });
+    await remove("term:t");
+    await draft(blog([DEFAULT]));
+    expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(200);
+    const left = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref).sort();
+    expect(left).toEqual(["rule:m", "term:t"]);
+    for (const ref of left) {
+      const refused = await call("POST", "/api/publish", { refs: [ref] });
+      expect(refused.status, ref).toBe(409);
+      expect(refused.body.error, ref).toMatch(/blog has no source mobile/);
+    }
+    const ws = (await stateOf()).workspace;
+    expect([...ws.rules, ...ws.terms]).toEqual([]);
+  });
+
+  it("needs grants for the locale entries a source deletion removes", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
+    await publishAll();
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "blog", locale: "global" }] });
+    user = EDITOR;
+    await draft(blog([DEFAULT]));
+    const refused = await publishAll();
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toMatch(/blog:de-DE/);
+    user = ADMIN;
+    const state = await stateOf();
+    expect(state.workspace.rules).toHaveLength(1);
+    expect(state.retiredSources).toEqual([]);
+  });
+
+  it("lets only one of two publishes read from the same state write", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await publishAll();
+    await draft(blog([DEFAULT]));
+    // Another publish lands after this one read the state; deleting a non-default source cuts no release to race on.
+    const racing: SqlDatabase = {
+      all: async (sql, params) => {
+        const rows = await db.all(sql, params);
+        if (sql.includes("FROM publishes"))
+          await db.batch([{ sql: "INSERT INTO publishes (number) SELECT MAX(number) + 1 FROM publishes" }]);
+        return rows;
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    const raced = await publishAll();
+    expect(raced.status).toBe(409);
+    expect(raced.body.error).toMatch(/same time/);
+    const state = await stateOf();
+    expect(state.workspace.projects.blog?.sources).toEqual([DEFAULT, MOBILE]);
+    expect(state.retiredSources).toEqual([]);
+  });
+
+  it("cuts a release when the default source narrows its locales", async () => {
+    await draft(blog([DEFAULT]));
+    await publishAll();
+    const { body } = await call("POST", "/api/projects/blog/token", {});
+    const token = String(body.token);
+    const wide = (await fetchBundle("/glossaries/blog.json", token)).body;
+    expect(Object.keys(wide.locales as object)).toEqual(["de-DE", "ja-JP"]);
+    const releases = (await stateOf()).releases.length;
+    await draft(blog([{ ...DEFAULT, locales: ["ja-JP"] }]));
+    await publishAll();
+    expect((await stateOf()).releases.length).toBe(releases + 1);
+    expect(Object.keys((await fetchBundle("/glossaries/blog.json", token)).body.locales as object)).toEqual(["ja-JP"]);
+    // Narrowing a non-default source changes nothing in the bundle.
+    await draft(
+      blog([
+        { ...DEFAULT, locales: ["ja-JP"] },
+        { ...MOBILE, locales: ["de-DE"] },
+      ]),
+    );
+    await publishAll();
+    expect((await stateOf()).releases.length).toBe(releases + 1);
+  });
+
+  it("keeps a one-source project's bundle at one path segment", async () => {
+    const token = await seedBlog();
+    expect((await stateOf()).workspace.projects.blog?.sources).toEqual([DEFAULT]);
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog.json", token)).body).toMatchObject({ project: "blog", release: 1 });
   });
 });
 
