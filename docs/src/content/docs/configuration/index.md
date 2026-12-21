@@ -54,6 +54,17 @@ export default {
 };
 ```
 
+## Model settings
+
+`provider` also takes `maxTokens`, `temperature`, `timeoutMs`,
+`firstTokenTimeoutMs` and `idleTimeoutMs`; see the
+[provider pages](/providers/workers-ai/#temperature) for what each
+does and its default. Unset, nothing changes: no temperature is sent and
+replies keep their provider's deadlines. Setting a temperature for a
+model that rejects it fails the build before any translation, naming the
+model. None of these settings is part of the cache key, so changing them
+keeps cached translations valid.
+
 ## Validation and errors
 
 The config is parsed through zod at integration startup

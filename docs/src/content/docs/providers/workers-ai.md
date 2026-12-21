@@ -167,9 +167,12 @@ Every other model's reply comes whole, so only `timeoutMs` applies to
 it, with no limit by default.
 
 The options are on `createWorkersAIHttpTranslator` and
-`createWorkersAIBindingTranslator`, and on EmDash's `provider` option;
-Astro builds and the CLI use the defaults. `stream: false` sends the
-single-reply request instead.
+`createWorkersAIBindingTranslator`, on `provider` in Astro's options and
+in `polystella.config.mjs` (used by the CLI), and on EmDash's `provider`
+option, where administrators and jobs can also change them within limits
+you set ([Configuration](/emdash/configuration/#provider)). Astro and the
+CLI don't take `stream`; they stream DeepSeek and GLM replies.
+`stream: false` sends the single-reply request instead.
 
 ## Temperature
 
@@ -180,8 +183,9 @@ Workers AI chat model's
 accepts it, with a maximum of 2 or 5 depending on the model; a value
 above a model's maximum fails at the first request. A negative or
 non-numeric value throws `PermanentProviderError` when the translator
-is built. Temperature isn't part of the cache key, so changing it
-doesn't retranslate cached pages.
+is built, and Astro and the CLI refuse it when the configuration loads.
+Temperature isn't part of the cache key, so changing it doesn't
+retranslate cached pages.
 
 ## Endpoint override
 
@@ -203,6 +207,10 @@ include it in the `endpoint` value you configure.
 - **`maxTokens`** — max output tokens per call. Workers AI's
   default is ~256, which truncates multi-segment translations.
   PolyStella's default is 8192.
+- **`temperature`**, **`timeoutMs`**, **`firstTokenTimeoutMs`**,
+  **`idleTimeoutMs`** — see [Temperature](#temperature) and
+  [Streamed replies and deadlines](#streamed-replies-and-deadlines).
+  Unset, each keeps its default.
 - **`batchInputTokenBudget`** — soft cap on per-batch input tokens.
   The pipeline groups adapter segments into batches that fit under
   this budget. See [Providers → Batching](/providers/batching/).

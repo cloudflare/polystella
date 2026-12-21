@@ -109,12 +109,14 @@ same route and saves as the content-editor panel. Choose:
 - **Run settings** — closed at first; while closed it shows a badge for
   each change, and **Reset** clears them. Changes translation settings
   for this run only: one **Model** for every target locale (with its
-  **Thinking**), **Max output tokens**, and **Additional instructions**
-  added after the translation instructions. Anything left empty uses
-  the translation settings. **Max output
-  tokens** checks its 256–131,072 range as you type, and the run
-  button stays off until it's fixed. If Translation settings can't be
-  loaded, the fields show the error and a **Retry** button.
+  **Thinking**), **Max output tokens**, **Temperature**, three
+  timeouts (**Reply**, **First token** and **Idle**), and **Additional
+  instructions** added after the translation instructions. Anything
+  left empty uses the translation settings. Each number checks its
+  range as you type, and the run button stays off until it's fixed; the
+  ranges are the deployment's [limits](/emdash/configuration/#limits).
+  If Translation settings can't be loaded, the fields show the error
+  and a **Retry** button.
 
 **Translate … in a new tab** opens a run page in a new browser tab, so
 you can keep using the admin. The run page summarizes the run (entries,
@@ -165,7 +167,10 @@ also offers
 **Cancel** (queued entries finish without translating; the job then
 says how many translations didn't finish), **Retry** on a finished
 or cancelled job, and **Remove**, which takes a finished or cancelled job off the list.
-A retry is a new job, marked as a retry, with its own run settings: it
+A retry is a new job, marked as a retry, with its own run settings (a
+server job's list shows and refills its model, thinking, max output
+tokens and instructions, but not its temperature or timeouts, so set
+those again): it
 reruns the failed rows, on a cancelled job also the selected entries
 that never ran, and, if you choose, redoes the translations the job
 wrote, with the same checks as browser runs.
@@ -176,8 +181,8 @@ seconds while a job runs.
 
 ## Translation settings
 
-A **General** card (default model, debug mode, max output tokens, the
-AI-flag and SEO switches) and an **Additional translation instructions**
+A **General** card (default model, debug mode, max output tokens,
+temperature, timeouts, the AI-flag and SEO switches) and an **Additional translation instructions**
 card sit side by side. Below them, each target locale has a card, closed at first,
 with its own model and glossary behavior. Its header shows **Default**
 when the language changes nothing, or **Custom** when it does; hover
@@ -225,8 +230,22 @@ the page with unsaved text.
 **Max output tokens** caps how much text the model may return per
 request, for every translation. Leave it empty to use `provider.maxTokens`
 from configuration (or `8192`). Raise it if long entries fail with
-truncated responses; accepted values are 256 to 131,072. A value
-outside that range is flagged under the field and turns **Save** off.
+truncated responses; accepted values are 256 up to the deployment's
+limit (131,072 unless [`provider.limits`](/emdash/configuration/#limits)
+sets a lower one). A value outside that range is flagged under the field
+and turns **Save** off.
+
+**Temperature**, **Reply timeout**, **First token timeout** and **Idle
+timeout** work the same way. Empty, each uses the `provider` value from
+configuration, or the model's own temperature and PolyStella's built-in
+deadlines (200 s reply, 60 s first token, 30 s idle) when the
+deployment sets none; the placeholder shows which. Temperature runs
+from 0 to the deployment's limit (2 at most), and each timeout from 1,000
+ms to its limit (600,000 ms at most). A value above a limit is refused
+when you save, and a saved value that a later, lower limit excludes is
+ignored. The first token and idle timeouts apply to streamed replies
+(DeepSeek and GLM). None of these settings changes what is cached, so
+translations already made stay valid.
 
 **Remove AI flag on edit** is
 off by default, so edited AI text keeps its flag until an editor

@@ -4,7 +4,6 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
   CUSTOMIZATION_MODES,
   isCustomizationMode,
-  MAX_MAX_TOKENS,
   MIN_MAX_TOKENS,
   USE_CODE_DEFAULT_MODEL,
   type CustomizationMode,
@@ -17,6 +16,7 @@ import { ErrorMessage } from "../../../components/ErrorMessage/ErrorMessage.js";
 import { NewWindowLink } from "../../../components/NewWindowLink/NewWindowLink.js";
 import { InfoLabel, InfoTooltip, SectionHeader } from "../../../components/PageHeader/PageHeader.js";
 import { cardGridStyle, CollapsibleCard } from "../../../components/CollapsibleCard/CollapsibleCard.js";
+import { modelSettingInputsError, ModelSettingInputs } from "../../../components/ModelSettingInputs/ModelSettingInputs.js";
 import { rememberTranslationSettings } from "../../../components/JobSettings/JobSettings.js";
 import { effortLabel, ThinkingSelect } from "../../../components/ThinkingSelect/ThinkingSelect.js";
 
@@ -69,7 +69,8 @@ export function TranslationSettingsTab(): ReactNode {
   }
 
   if (settings === null && loadError === null) return <p style={sectionStyle}>Loading translation settings...</p>;
-  const tokensError = settings === null ? undefined : maxTokensError(settings.maxTokens);
+  const tokensError = settings === null ? undefined : maxTokensError(settings.maxTokens, settings.limits.maxTokens);
+  const settingsError = settings === null ? undefined : (tokensError ?? modelSettingInputsError(settings, settings.limits));
 
   return (
     <section style={sectionStyle}>
@@ -144,11 +145,11 @@ export function TranslationSettingsTab(): ReactNode {
               />
               <Input
                 label="Max output tokens"
-                description={`Raise this if long entries fail with truncated responses. ${MIN_MAX_TOKENS.toLocaleString()}–${MAX_MAX_TOKENS.toLocaleString()}; leave empty to use the code default (${settings.defaultMaxTokens.toLocaleString()}).`}
+                description={`Raise this if long entries fail with truncated responses. ${MIN_MAX_TOKENS.toLocaleString()}–${settings.limits.maxTokens.toLocaleString()}; leave empty to use the code default (${settings.defaultMaxTokens.toLocaleString()}).`}
                 {...(tokensError === undefined ? {} : { error: tokensError })}
                 type="number"
                 min={MIN_MAX_TOKENS}
-                max={MAX_MAX_TOKENS}
+                max={settings.limits.maxTokens}
                 step={1}
                 placeholder={`Default (${settings.defaultMaxTokens.toLocaleString()})`}
                 value={settings.maxTokens?.toString() ?? ""}
@@ -158,6 +159,18 @@ export function TranslationSettingsTab(): ReactNode {
                   const maxTokens = text.length === 0 ? null : Number(text);
                   setSettings((current) => (current === null ? null : { ...current, maxTokens }));
                 }}
+              />
+              <ModelSettingInputs
+                value={settings}
+                defaults={{
+                  temperature: settings.defaultTemperature,
+                  timeoutMs: settings.defaultTimeoutMs,
+                  firstTokenTimeoutMs: settings.defaultFirstTokenTimeoutMs,
+                  idleTimeoutMs: settings.defaultIdleTimeoutMs,
+                }}
+                limits={settings.limits}
+                disabled={working}
+                onChange={(update) => setSettings((current) => (current === null ? null : { ...current, ...update }))}
               />
               <Switch
                 aria-label="Remove AI flag on edit"
@@ -359,7 +372,7 @@ export function TranslationSettingsTab(): ReactNode {
       </div>
       {saveError === null ? null : <ErrorMessage>{saveError}</ErrorMessage>}
       <div style={rowStyle}>
-        <Button variant="primary" loading={working} disabled={settings === null || tokensError !== undefined} onClick={() => void save()}>
+        <Button variant="primary" loading={working} disabled={settings === null || settingsError !== undefined} onClick={() => void save()}>
           Save translation settings
         </Button>
         <small role="status" style={mutedStyle}>
@@ -444,6 +457,10 @@ export async function saveTranslationSettings(settings: TranslationSettingsRespo
       revision: settings.revision,
       debugEnabled: settings.debugEnabled,
       maxTokens: settings.maxTokens,
+      temperature: settings.temperature,
+      timeoutMs: settings.timeoutMs,
+      firstTokenTimeoutMs: settings.firstTokenTimeoutMs,
+      idleTimeoutMs: settings.idleTimeoutMs,
       clearAiFlagOnEdit: settings.clearAiFlagOnEdit,
       translateSeoWhenPublished: settings.translateSeoWhenPublished,
       agentsMayPublish: settings.agentsMayPublish,

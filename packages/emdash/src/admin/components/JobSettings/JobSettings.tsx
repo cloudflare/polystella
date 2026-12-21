@@ -5,25 +5,47 @@ import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "
 import {
   MAX_JOB_INSTRUCTION_CHARACTERS,
   MAX_MAX_TOKENS,
+  MAX_TEMPERATURE,
+  MAX_TIMEOUT_MS,
   MIN_MAX_TOKENS,
   type BatchJobSettings,
+  type ModelSettingLimits,
   type TranslationSettingsResponse,
 } from "../../../contracts.js";
 import { errorMessage, maxTokensError, pluginRequest, shortModelName } from "../../utils.js";
 import { mutedStyle, stackStyle } from "../../styles.js";
 import { ErrorMessage } from "../ErrorMessage/ErrorMessage.js";
+import { ModelSettingInputs, modelSettingInputsError } from "../ModelSettingInputs/ModelSettingInputs.js";
 import { InfoLabel } from "../PageHeader/PageHeader.js";
 import { effortLabel, ThinkingSelect } from "../ThinkingSelect/ThinkingSelect.js";
 
-export const EMPTY_JOB_SETTINGS: BatchJobSettings = { model: null, reasoning: null, maxTokens: null, instructions: "" };
+export const EMPTY_JOB_SETTINGS: BatchJobSettings = {
+  model: null,
+  reasoning: null,
+  maxTokens: null,
+  temperature: null,
+  timeoutMs: null,
+  firstTokenTimeoutMs: null,
+  idleTimeoutMs: null,
+  instructions: "",
+};
 
 const TRANSLATION_SETTINGS_MODEL = "__polystella_translation_settings__";
 const SAME_AS_SETTINGS = "Same as translation settings";
 let translationSettingsRequest: Promise<TranslationSettingsResponse> | null = null;
+// The deployment's limits once loaded, so a form can flag a value the server would refuse before it is sent.
+let knownLimits: ModelSettingLimits = {
+  maxTokens: MAX_MAX_TOKENS,
+  temperature: MAX_TEMPERATURE,
+  timeoutMs: MAX_TIMEOUT_MS,
+  firstTokenTimeoutMs: MAX_TIMEOUT_MS,
+  idleTimeoutMs: MAX_TIMEOUT_MS,
+};
 
 /** Run settings show the saved models and token limit, so a save replaces the copy they share. */
 export function rememberTranslationSettings(settings: TranslationSettingsResponse): void {
   translationSettingsRequest = Promise.resolve(settings);
+  knownLimits = settings.limits;
 }
 
 /** Run settings folded into a bordered row that names what this run changes; opens to `JobSettingsFields`. */
@@ -82,6 +104,8 @@ export function jobSettingsChanges(settings: BatchJobSettings): string[] {
     settings.model === null ? null : `Model: ${shortModelName(settings.model)}`,
     settings.reasoning === null ? null : `Thinking: ${effortLabel(settings.reasoning)}`,
     settings.maxTokens === null ? null : `Max tokens: ${settings.maxTokens.toLocaleString()}`,
+    settings.temperature == null ? null : `Temperature: ${settings.temperature}`,
+    settings.timeoutMs == null && settings.firstTokenTimeoutMs == null && settings.idleTimeoutMs == null ? null : "Timeouts",
     settings.instructions.trim().length === 0 ? null : "Instructions",
   ].filter((change) => change !== null);
 }
@@ -105,6 +129,7 @@ export function JobSettingsFields({
     translationSettingsRequest ??= pluginRequest<TranslationSettingsResponse>("settings/translation");
     translationSettingsRequest
       .then((response) => {
+        knownLimits = response.limits;
         if (active) setDefaults(response);
       })
       .catch((cause: unknown) => {
@@ -136,7 +161,7 @@ export function JobSettingsFields({
     );
   }
   if (defaults === null) return <span style={mutedStyle}>Loading translation settings...</span>;
-  const tokensError = jobSettingsError(value);
+  const tokensError = maxTokensError(value.maxTokens, defaults.limits.maxTokens);
   return (
     <div style={stackStyle}>
       <Select
@@ -171,7 +196,7 @@ export function JobSettingsFields({
         aria-label="Max output tokens"
         type="number"
         min={MIN_MAX_TOKENS}
-        max={MAX_MAX_TOKENS}
+        max={defaults.limits.maxTokens}
         step={1}
         placeholder={`${SAME_AS_SETTINGS} (${(defaults.maxTokens ?? defaults.defaultMaxTokens).toLocaleString()})`}
         value={value.maxTokens?.toString() ?? ""}
@@ -181,6 +206,23 @@ export function JobSettingsFields({
           const text = event.target.value.trim();
           onChange({ ...value, maxTokens: text.length === 0 ? null : Number(text) });
         }}
+      />
+      <ModelSettingInputs
+        value={{
+          temperature: value.temperature ?? null,
+          timeoutMs: value.timeoutMs ?? null,
+          firstTokenTimeoutMs: value.firstTokenTimeoutMs ?? null,
+          idleTimeoutMs: value.idleTimeoutMs ?? null,
+        }}
+        defaults={{
+          temperature: defaults.temperature ?? defaults.defaultTemperature,
+          timeoutMs: defaults.timeoutMs ?? defaults.defaultTimeoutMs,
+          firstTokenTimeoutMs: defaults.firstTokenTimeoutMs ?? defaults.defaultFirstTokenTimeoutMs,
+          idleTimeoutMs: defaults.idleTimeoutMs ?? defaults.defaultIdleTimeoutMs,
+        }}
+        limits={defaults.limits}
+        disabled={disabled}
+        onChange={(update) => onChange({ ...value, ...update })}
       />
       <Textarea
         label="Additional instructions"
@@ -197,13 +239,14 @@ export function JobSettingsFields({
 
 /** Why the run can't start with these settings, or `undefined`. */
 export function jobSettingsError(settings: BatchJobSettings): string | undefined {
-  return maxTokensError(settings.maxTokens);
+  return maxTokensError(settings.maxTokens, knownLimits.maxTokens) ?? modelSettingInputsError(settings, knownLimits);
 }
 
 /** What to send: `null` when nothing differs from Translation settings. */
 export function jobSettingsPayload(settings: BatchJobSettings): BatchJobSettings | null {
   const instructions = settings.instructions.trim();
-  if (settings.model === null && settings.maxTokens === null && instructions.length === 0) return null;
+  const unchanged = [settings.maxTokens, settings.temperature, settings.timeoutMs, settings.firstTokenTimeoutMs, settings.idleTimeoutMs];
+  if (settings.model === null && unchanged.every((value) => value == null) && instructions.length === 0) return null;
   return { ...settings, instructions };
 }
 

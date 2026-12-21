@@ -87,6 +87,55 @@ describe("createTranslator", () => {
     expect(t.modelId).toBe("claude-3-5-haiku-latest");
   });
 
+  it("passes temperature and timeouts to the provider, and sends none when unset", async () => {
+    const base = {
+      accountId: "acct",
+      apiToken: "tok",
+      model: "@cf/meta/llama-3.1-8b-instruct",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+    const unset = makeFetchStub({ result: { response: "OK" }, success: true });
+    await createTranslator({ kind: "workers-ai", ...base }, "pt-BR", { fetchImpl: unset }).translate("system", "user");
+    expect(JSON.parse(String(unset.mock.calls[0]![1]!.body))).not.toHaveProperty("temperature");
+
+    const stub = makeFetchStub({ result: { response: "OK" }, success: true });
+    await createTranslator({ kind: "workers-ai", ...base, temperature: 0.3, timeoutMs: 5000 }, "pt-BR", { fetchImpl: stub }).translate(
+      "system",
+      "user",
+    );
+    expect(JSON.parse(String(stub.mock.calls[0]![1]!.body))).toMatchObject({ temperature: 0.3 });
+
+    const anthropic = makeFetchStub({ content: [{ type: "text", text: "OK" }] });
+    await createTranslator(
+      { kind: "anthropic", apiKey: "k", model: "claude-sonnet-4-6", maxTokens: 8192, batchInputTokenBudget: 4000, temperature: 0.4 },
+      "pt-BR",
+      { fetchImpl: anthropic },
+    ).translate("system", "user");
+    expect(JSON.parse(String(anthropic.mock.calls[0]![1]!.body))).toMatchObject({ temperature: 0.4 });
+  });
+
+  it("applies timeoutMs, so a request that never answers fails with a timeout", async () => {
+    const hanging = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
+    );
+    const translator = createTranslator(
+      {
+        kind: "workers-ai",
+        accountId: "acct",
+        apiToken: "tok",
+        model: "@cf/meta/llama-3.1-8b-instruct",
+        maxTokens: 8192,
+        batchInputTokenBudget: 4000,
+        timeoutMs: 20,
+      },
+      "pt-BR",
+      { fetchImpl: hanging as unknown as typeof fetch },
+    );
+    await expect(translator.translate("system", "user")).rejects.toThrow(/did not answer within 0\.02 s/);
+  });
+
   it("throws on an unknown provider kind", () => {
     expect(() => createTranslator({ kind: "unknown" } as unknown as Parameters<typeof createTranslator>[0], "pt-BR")).toThrow(
       /unknown provider kind/,

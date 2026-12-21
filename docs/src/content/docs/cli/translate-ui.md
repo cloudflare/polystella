@@ -144,6 +144,16 @@ Astro's `provider.model` takes only model ids, so don't share this
 `provider` object with `astro.config.mjs`. Astro ignores
 `provider.params`.
 
+## Temperature and timeouts
+
+`provider` also takes `temperature`, `timeoutMs`, `firstTokenTimeoutMs`
+and `idleTimeoutMs`, the same options Astro's `provider` takes
+([reference](/configuration/reference/)). Unset, no temperature is sent
+and replies keep their provider's default deadlines. A temperature for a
+model that rejects it, such as Claude 4.7 and later, fails when the
+config loads, naming the model. Workers AI `provider.params` can't set
+`temperature`; use this option. None of them changes cached results.
+
 ## Why no R2 caching
 
 The markdown pipeline caches translations in R2 because they're

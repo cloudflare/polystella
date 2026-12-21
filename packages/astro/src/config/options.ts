@@ -1,5 +1,6 @@
 import type { GLOSSARY_ENTRY_FLAGS } from "@cloudflare/polystella-core";
 import { checkLocaleTags, formatLocaleTagIssues } from "@cloudflare/polystella-core/catalog";
+import { modelAcceptsTemperature } from "@cloudflare/polystella-core/providers";
 import { z } from "astro/zod";
 
 import { DEFAULT_R2_KEY_PREFIX } from "../storage/paths.js";
@@ -98,6 +99,37 @@ const pricesSchema = z
     "USD list prices per million tokens, keyed by model id, for estimated costs (tokens × list price) in the build log and report. Workers AI models default to the Workers AI catalog's prices.",
   );
 
+const temperatureDescription =
+  "Sampling temperature. Default: not sent, so the model uses its own. Refused for a model that rejects it. Not part of the cache key.";
+
+const timeoutSchema = (description: string) => z.number().int().positive().optional().describe(`${description} Not part of the cache key.`);
+
+const workersAiModelSettingsShape = {
+  temperature: z.number().min(0).optional().describe(temperatureDescription),
+  timeoutMs: timeoutSchema(
+    "Stop waiting for one model reply after this many milliseconds and retry. Default: no limit, or 600,000 for a streamed reply (DeepSeek and GLM stream by default).",
+  ),
+  firstTokenTimeoutMs: timeoutSchema(
+    "Fail a streamed reply when no token arrives this many milliseconds after the request. Default: 60,000. Only DeepSeek and GLM replies stream.",
+  ),
+  idleTimeoutMs: timeoutSchema(
+    "Fail a streamed reply when this many milliseconds pass between tokens. Default: 30,000. Only DeepSeek and GLM replies stream.",
+  ),
+};
+
+const anthropicModelSettingsShape = {
+  temperature: z.number().min(0).max(1).optional().describe(temperatureDescription),
+  timeoutMs: timeoutSchema(
+    "Stop waiting for one model reply after this many milliseconds and retry. Default: no limit, or 600,000 once the reply streams.",
+  ),
+  firstTokenTimeoutMs: timeoutSchema(
+    "Stream the reply and fail it when no token arrives this many milliseconds after the request. Default: 60,000 once the reply streams.",
+  ),
+  idleTimeoutMs: timeoutSchema(
+    "Stream the reply and fail it when this many milliseconds pass between tokens. Default: 30,000 once the reply streams.",
+  ),
+};
+
 const workersAiProviderSchema = z.object({
   kind: z.literal("workers-ai").describe("Discriminator selecting the Workers AI provider."),
   accountId: z.string().min(1, "provider.accountId is required").describe("Cloudflare account ID that owns the Workers AI usage."),
@@ -123,6 +155,7 @@ const workersAiProviderSchema = z.object({
     .positive()
     .default(8192)
     .describe("Max output tokens per call. The Workers AI default (~256) truncates multi-segment translations."),
+  ...workersAiModelSettingsShape,
   /**
    * Soft cap on per-batch input tokens. The translation pipeline
    * packs adapter-grouped segments (see `markdownAdapter.groupSegments`)
@@ -151,6 +184,7 @@ const anthropicProviderSchema = z.object({
     ),
   /** Max output tokens per call. */
   maxTokens: z.number().int().positive().default(8192).describe("Max output tokens per call."),
+  ...anthropicModelSettingsShape,
   /**
    * Soft cap on per-batch input tokens. See `workersAiProviderSchema`
    * for the rationale; the field is provider-agnostic and lives on
@@ -719,7 +753,7 @@ const RENAMED_GLOSSARY_KEYS = new Map([
 export function resolveOptions(raw: unknown, astroI18n: AstroI18nLike | undefined): PolyStellaResolvedOptions {
   const parsed = polystellaOptionsSchema.safeParse(raw);
   const optionIssues = parsed.success
-    ? []
+    ? findTemperatureIssues(parsed.data.provider)
     : parsed.error.issues.map((issue) => {
         const path = issue.path.length > 0 ? issue.path.join(".") : "<root>";
         const hints =
@@ -838,6 +872,18 @@ function validateAstroI18n(i18n: AstroI18nLike | undefined): string[] {
   }
 
   return issues;
+}
+
+/** A temperature the configured models reject, caught before any translation. */
+function findTemperatureIssues(provider: z.output<typeof polystellaOptionsSchema>["provider"]): string[] {
+  if (provider?.temperature === undefined) return [];
+  const models = typeof provider.model === "string" ? { default: provider.model } : provider.model;
+  return Object.entries(models)
+    .filter(([, modelId]) => !modelAcceptsTemperature(modelId))
+    .map(
+      ([locale, modelId]) =>
+        `  • provider.temperature: model "${modelId}" (${locale === "default" ? "default" : `locale ${locale}`}) does not accept a temperature; remove temperature or choose another model`,
+    );
 }
 
 /**

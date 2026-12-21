@@ -29,6 +29,42 @@ literal credentials):
 | `firstTokenTimeoutMs` | number                                        | Optional. Defaults to `60000`. A streamed reply that sends no token this long after the request fails with "The translation model timed out" and is retried.                                                                                                                                         |
 | `idleTimeoutMs`       | number                                        | Optional. Defaults to `30000`. A streamed reply that sends no new token for this long fails the same way.                                                                                                                                                                                            |
 | `maxTokens`           | number                                        | Optional. Defaults to `8192`. Do not lower it — the default is already the floor for multi-segment translations; truncation produces invalid JSON. Administrators can override it in the Translation settings tab.                                                                                   |
+| `temperature`         | number                                        | Optional. Sampling temperature, 0 to 2. Not sent by default, so each model uses its own. Administrators and jobs can override it within `limits`. Refused while an allowed model rejects a temperature. Not part of the cache key.                                                                   |
+| `limits`              | object                                        | Optional. The highest values administrators and jobs may set; see [`limits`](#limits).                                                                                                                                                                                                               |
+
+### `limits`
+
+Upper bounds for what an administrator can save in Translation settings
+or set for one run. Each field is optional and defaults to PolyStella's
+own ceiling:
+
+| Field                 | Default ceiling | Lowest value |
+| --------------------- | --------------- | ------------ |
+| `maxTokens`           | `131072`        | `256`        |
+| `temperature`         | `2`             | `0`          |
+| `timeoutMs`           | `600000`        | `1000`       |
+| `firstTokenTimeoutMs` | `600000`        | `1000`       |
+| `idleTimeoutMs`       | `600000`        | `1000`       |
+
+```js
+provider: {
+  kind: "workers-ai-binding",
+  binding: "AI",
+  temperature: 0.3,
+  limits: { maxTokens: 32768, temperature: 0.7, timeoutMs: 300000 },
+},
+```
+
+A `limits` value can only lower a ceiling. The server refuses a setting
+or a run above its limit, with the limit in the message, and ignores a
+saved setting, or a queued job's setting, that a later, lower limit
+excludes. A limit can't be below the default it bounds: set the matching
+`provider` field within it when you lower a limit beneath PolyStella's
+built-in default (`maxTokens` 8192, `timeoutMs` 200000,
+`firstTokenTimeoutMs` 60000, `idleTimeoutMs` 30000), and a `provider`
+value can't be above its own limit. A run's settings win over Translation
+settings, which win over `provider`. None of these settings is part of
+the cache key.
 
 ## `catalogs`
 
@@ -137,7 +173,8 @@ params: {
 
 Keys must be allowed models. `messages`, `prompt`, `max_tokens`,
 `max_completion_tokens`, `temperature`, `stream`, `response_format` and
-`guided_json` are set by PolyStella and are rejected. Params apply to both the
+`guided_json` are set by PolyStella and are rejected (set
+`provider.temperature` instead). Params apply to both the
 binding and HTTP providers. DeepSeek gets `reasoning_effort: "none"`
 unless its params or the admin's thinking choice set an effort or turn
 thinking on ([Workers AI model formats](/providers/workers-ai/#model-formats)),
@@ -488,6 +525,12 @@ replace. Configure collection and field policy in the
   environment binding names; `endpoint` must be a valid URL;
   `maxTokens`, `timeoutMs`, `firstTokenTimeoutMs` and `idleTimeoutMs`
   must be positive integers, and `stream` must be `true` or `false`.
+- `provider.temperature` must be a number from 0 to 2, and every model
+  in `models.allowed` must accept a temperature (Claude 4.7 and later
+  don't), so a temperature is never sent to a model that rejects it.
+- `provider.limits` takes only `maxTokens` (256–131,072), `temperature`
+  (0–2) and the three timeouts (1,000–600,000 ms), and no default, set or built in,
+  can be above its limit.
 
 ## Astro integration options
 
