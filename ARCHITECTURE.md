@@ -944,15 +944,17 @@ and URLs blanked out of both sides (`.mdx` segments aren't masked); the catalog 
 `{user}` is never the word "user". A preferred translation needs one of its renderings,
 or with `inflections` a form from the target language's rules
 (`glossary-match.ts` shares the matcher with selection); a
-do-not-translate term needs every spelling the source used, so
-`ignoreCase` never lets the case change. Script policy lives only in
+do-not-translate term needs every spelling the source used, verbatim, so
+`ignoreCase` never lets the case change and `inflections` never accepts a
+target-language form. Script policy lives only in
 `outputBoundary`: plain substring for `ja zh th km lo my ar he` (Arabic
 and Hebrew attach clitics, `والكتاب`), start boundary for `ko`
 (particles, `설정을`), whole word elsewhere. No `Intl.Segmenter`, so Node
 and workerd agree (the workerd suite runs the same case table). A miss
 rejects unless `warnOnly`, or the source match was loose
-(`matchInflections` only), or the entry inflects and the target has no
-rules; those warn. In `translateSegments`, rejections join the same
+(`matchInflections` only, so the source may not use the entry), or the
+entry inflects and the target has no rules (the check can't read word
+forms, of a rendering or of an inflected do-not-translate term); those warn for both lists, even with `warnOnly: false`. In `translateSegments`, rejections join the same
 corrective resends (problems merged per segment); a miss still there
 when the budget is spent throws `GlossaryMismatchError`, unless a
 markup failure throws `InlineMarkupError` first. Either one lists every
