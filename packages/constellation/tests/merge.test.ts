@@ -5,6 +5,7 @@ import {
   effectiveDnt,
   effectiveRules,
   effectiveTerms,
+  findOwnTerm,
   layersFor,
   scopeKey,
   termsOverlap,
@@ -279,6 +280,33 @@ describe("effectiveTerms and ignoreCase", () => {
     expect(termsOverlap("API", true, "api", false)).toBe(true);
     expect(termsOverlap("API", true, "api", true)).toBe(true);
     expect(termsOverlap("API", true, "APIs", true)).toBe(false);
+  });
+});
+
+describe("findOwnTerm", () => {
+  const terms = [
+    term("exact-upper", BLOG_DE, "API", "A"),
+    term("exact-lower", BLOG_DE, "api", "B"),
+    term("shared", SHARED_DE, "Cache", "C"),
+    term("loose", BLOG_DE, "Zone", "Z", { ignoreCase: true }),
+  ];
+  const find = (source: string, ignoreCase: boolean, scope = BLOG_DE) => findOwnTerm(terms, scope, source, ignoreCase)?.id;
+
+  it("tells two exact-case entries that differ only in case apart", () => {
+    expect(find("API", false)).toBe("exact-upper");
+    expect(find("api", false)).toBe("exact-lower");
+    expect(find("Api", false)).toBeUndefined();
+  });
+
+  it("links an ignore-case term to the first entry it can match the same text as", () => {
+    expect(find("Api", true)).toBe("exact-upper");
+    expect(find("ZONE", false)).toBe("loose");
+    expect(find("zone", true)).toBe("loose");
+  });
+
+  it("only looks in the given layer", () => {
+    expect(find("Cache", false)).toBeUndefined();
+    expect(find("Cache", false, SHARED_DE)).toBe("shared");
   });
 });
 

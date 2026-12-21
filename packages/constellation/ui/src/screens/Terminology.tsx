@@ -1,6 +1,6 @@
 import { Badge, Button, Dialog, DropdownMenu, Input, Meter, Table, Tabs } from "@cloudflare/kumo";
 import { MagnifyingGlassIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UploadSimpleIcon, XIcon } from "@phosphor-icons/react";
-import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
+import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
 import { Fragment, useMemo, useRef, useState } from "react";
 import {
   ALL_LOCALES,
@@ -13,6 +13,7 @@ import {
   effectiveDnt,
   effectiveTerms,
   entityRef,
+  findOwnTerm,
   ignoresCase,
   sameScope,
   sourceLocales,
@@ -69,13 +70,17 @@ function LocaleTerms() {
     if (filter === "same") return same(t);
     return true;
   });
-  const ownMatch = (source: string) => draft.terms.find((t) => own(t) && t.source.toLowerCase() === source.trim().toLowerCase());
+  const ownMatch = (source: string, ignoreCase: boolean) => findOwnTerm(draft.terms, view, source.trim(), ignoreCase);
 
   /** Updates this layer's entry for `source`, or adds one (an override when a lower layer has the term). */
-  const termEntity = (source: string, [translation, ...others]: [string, ...string[]], flags: GlossaryEntryFlags): Entity => {
+  const termEntity = (
+    source: string,
+    [translation, ...others]: [string, ...string[]],
+    flags: GlossaryEntryFlags,
+    existing: Term | undefined = ownMatch(source, entryFlag(flags, "ignoreCase")),
+  ): Entity => {
     const { ignoreCase, inflections, warnOnly } = flags;
     const fields = { translation, otherTranslations: others.length > 0 ? others : undefined, ignoreCase, inflections, warnOnly };
-    const existing = ownMatch(source);
     if (!existing) return { kind: "term", value: { id: newId(), scope: view, source, ...fields } };
     const { warning: _warning, ...rest } = existing;
     return { kind: "term", value: { ...rest, ...fields } };
@@ -129,7 +134,7 @@ function LocaleTerms() {
             <AddTermsDialog
               label={label}
               locale={view.locale}
-              exists={(source) => ownMatch(source) !== undefined}
+              exists={(source, ignoreCase) => ownMatch(source, ignoreCase) !== undefined}
               onAdd={(terms, flags) => save(...terms.map((t) => termEntity(t.source, t.translations, flags)))}
             />
             <input ref={fileInput} type="file" hidden onChange={(e) => void importFile(e.currentTarget)} />
@@ -248,7 +253,7 @@ function LocaleTerms() {
                     term={t}
                     label={own(t) ? "Edit" : `Override for ${label}`}
                     locale={view.locale}
-                    onSave={(translations, flags) => save(termEntity(t.source, translations, flags))}
+                    onSave={(translations, flags) => save(termEntity(t.source, translations, flags, own(t) ? t : undefined))}
                   />
                   {own(t) ? (
                     <Button
@@ -407,19 +412,20 @@ function AddTermsDialog({
 }: {
   label: string;
   locale: string;
-  exists: (source: string) => boolean;
+  exists: (source: string, ignoreCase: boolean) => boolean;
   onAdd: (terms: { source: string; translations: [string, ...string[]] }[], flags: GlossaryEntryFlags) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState([blankTerm()]);
   const [flags, setFlags] = useState<GlossaryEntryFlags>({});
+  const ignoreCase = entryFlag(flags, "ignoreCase");
   const trimmed = rows.map((r) => ({ ...r, source: r.source.trim(), translations: clean(r.translations) }));
   const problem = (r: (typeof trimmed)[number], i: number): string | undefined => {
     if (!r.source && r.translations.length === 0) return undefined;
     if (!r.source || r.translations.length === 0) return r.source ? "Needs a translation." : "Needs the source term.";
-    if (exists(r.source)) return "Already in this layer. Edit it in the table instead.";
-    if (trimmed.findIndex((o) => o.source.toLowerCase() === r.source.toLowerCase()) !== i)
+    if (exists(r.source, ignoreCase)) return "Already in this layer. Edit it in the table instead.";
+    if (trimmed.findIndex((o) => termsOverlap(o.source, ignoreCase, r.source, ignoreCase)) !== i)
       return "Listed twice. Only the first one is added.";
     return undefined;
   };

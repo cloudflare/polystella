@@ -9,6 +9,7 @@ import {
   type Project,
   type Term,
   layersFor,
+  sameScope,
   scopeKey,
 } from "./model.js";
 
@@ -59,6 +60,10 @@ export const termsOverlap = (a: string, aIgnoreCase: boolean, b: string, bIgnore
   aIgnoreCase || bIgnoreCase ? lower(a) === lower(b) : a === b;
 
 export const ignoresCase = (entry: DntEntry | Term): boolean => entryFlag(entry, "ignoreCase");
+
+/** The entry in `scope` that a term `source` with this `ignoreCase` would be linked to: the one it can match the same text as. */
+export const findOwnTerm = (terms: Term[], scope: Scope, source: string, ignoreCase: boolean): Term | undefined =>
+  terms.find((t) => sameScope(t.scope, scope) && termsOverlap(t.source, ignoresCase(t), source, ignoreCase));
 
 export interface EffectiveTerm {
   term: Term;

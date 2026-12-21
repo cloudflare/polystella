@@ -200,7 +200,7 @@ export function DoNotTranslate() {
                 </Table.Cell>
                 <Table.Cell className="text-right whitespace-nowrap">
                   {isOwn(r) ? (
-                    <>
+                    <div className="flex justify-end gap-1">
                       <MatchingDialog
                         term={r.entry.term}
                         kind="dnt"
@@ -212,7 +212,7 @@ export function DoNotTranslate() {
                       <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => remove(dntRef(r.entry))}>
                         Delete
                       </Button>
-                    </>
+                    </div>
                   ) : r.removedBy ? (
                     <Button
                       size="xs"
