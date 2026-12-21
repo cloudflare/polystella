@@ -126,6 +126,63 @@ try {
 }
 ```
 
+## Fallback models
+
+Core's translate calls (`translateBatch`, `translateSegments`,
+`translateCatalogEntries`, `translateUiStringsForLocale`) take an
+optional `fallbackTranslators` list: the models to try after
+`translator`, in order. Together they form the fallback chain. Without
+it, nothing on this page changes. With it, the chain shares the batch's
+`maxRetries + 1` calls: each model with another after it gets its first
+call and one retry, and only the work still unresolved moves on. With
+`maxRetries: 4` and models A, B and C, a batch that keeps failing calls
+A, A, B, B, then C. The Astro integration and EmDash don't pass a
+chain yet.
+
+```ts
+import { translateSegments } from "@cloudflare/polystella-core";
+
+const result = await translateSegments({
+  translator: mainModel,
+  fallbackTranslators: [secondModel, thirdModel],
+  segments,
+  glossary,
+  sourceLocale: "en",
+  targetLocale: "pt-PT",
+  maxRetries: 4,
+});
+// Each outcome names the model whose reply was kept; usage is summed per model.
+for (const [id, outcome] of result.outcomes ?? []) console.log(id, outcome.modelId, outcome.attempts);
+```
+
+A model moves on at once, skipping its retry, when the provider
+confirms the model itself can't serve the request. `ModelUnavailableError`
+says so. The built-in providers set it as the `cause` of the error they
+throw, so a `PermanentProviderError` stays one and a call without a
+chain still stops on it:
+
+| Provider   | Confirmed by                                                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workers AI | Error code 5007 (no such model), 3042 (invalid model id), 5018 or 3041 (not allowed for the account), 5016 (terms not accepted), 5035 (needs a paid plan), 5028 (deprecated), 3040 (out of capacity) |
+| Anthropic  | `not_found_error` (unknown model) or `overloaded_error`                                                                                                                                              |
+
+Workers AI binding errors aren't classified, because their code is only
+in the message text. A rate limit is retried with backoff while the
+batch has calls left, as before; with a chain, it moves on after that
+model's two calls. Any other
+`PermanentProviderError`, such as bad credentials, and cancellation
+stop the whole call even with a chain. A single segment that runs out
+of output tokens on its own also moves to the next model.
+
+A custom provider can confirm it the same way:
+
+```ts
+import { ModelUnavailableError, PermanentProviderError } from "@cloudflare/polystella-core";
+
+if (response.status === 404) throw new PermanentProviderError("model not found", { cause: new ModelUnavailableError(modelId) });
+if (response.status === 529) throw new ModelUnavailableError(modelId);
+```
+
 ## AbortSignal
 
 Independently of the permanent/retriable distinction, every

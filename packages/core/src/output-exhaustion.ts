@@ -1,15 +1,62 @@
+import { confirmsModelUnavailable } from "./model-unavailable.js";
 import type { Segment } from "./segment.js";
-import { isOutputExhaustedError, OutputExhaustedError } from "./translator.js";
+import { isOutputExhaustedError, OutputExhaustedError, type Translator } from "./translator.js";
 
-/** Provider calls one batch may make: its first call, retries and the smaller requests sent after output exhaustion. */
+/**
+ * Provider calls one batch may make: its first call, retries, the smaller requests sent after output exhaustion and
+ * corrective resends. The calls go to the models of its fallback chain in turn.
+ */
 export interface AttemptBudget {
   readonly total: number;
   used: number;
+  /** The fallback chain: the main translator, then each fallback translator, in order. */
+  readonly chain: readonly [Translator, ...Translator[]];
+  /** Position in `chain` of the model the next call goes to, and the calls that model has made. */
+  model: number;
+  modelCalls: number;
 }
 
+/** Calls a model with another after it in the chain makes before the next one takes over: its first and one retry. */
+const CALLS_PER_FALLBACK_MODEL = 2;
+
 /** `maxRetries + 1` calls, at least one. Splitting a batch shares this budget and never resets it. */
-export function createAttemptBudget(maxRetries: number | undefined): AttemptBudget {
-  return { total: Math.max(1, (maxRetries ?? 0) + 1), used: 0 };
+export function createAttemptBudget(
+  maxRetries: number | undefined,
+  translator: Translator,
+  fallbackTranslators: readonly Translator[] = [],
+): AttemptBudget {
+  return { total: Math.max(1, (maxRetries ?? 0) + 1), used: 0, chain: [translator, ...fallbackTranslators], model: 0, modelCalls: 0 };
+}
+
+/** One call counted on a budget: the model it goes to and that model's position in the chain. */
+export interface ChainCall {
+  translator: Translator;
+  position: number;
+}
+
+/** Counts one call and returns the model it goes to; the last model in the chain takes every call left. */
+export function takeCall(budget: AttemptBudget): ChainCall {
+  if (budget.modelCalls >= CALLS_PER_FALLBACK_MODEL && budget.model < budget.chain.length - 1) {
+    budget.model += 1;
+    budget.modelCalls = 0;
+  }
+  budget.used += 1;
+  budget.modelCalls += 1;
+  return { translator: budget.chain[budget.model] ?? budget.chain[0], position: budget.model };
+}
+
+/**
+ * Moves the batch past the model `call` went to when `error` is about that model alone: the provider confirmed the
+ * model is unavailable, or one segment ran out of output tokens on its own. True when a later model takes the next
+ * call, also when a request sharing the budget already moved it.
+ */
+export function switchModelAfter(budget: AttemptBudget, call: ChainCall, error: unknown, segmentCount: number): boolean {
+  if (!confirmsModelUnavailable(error) && !(isOutputExhaustedError(error) && segmentCount === 1)) return false;
+  if (budget.model === call.position && call.position < budget.chain.length - 1) {
+    budget.model += 1;
+    budget.modelCalls = 0;
+  }
+  return call.position < budget.model;
 }
 
 /**

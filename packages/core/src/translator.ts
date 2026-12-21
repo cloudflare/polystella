@@ -29,8 +29,8 @@ export interface ProviderResponseInfo {
 export class PermanentProviderError extends Error {
   readonly _tag = "PermanentProviderError" as const;
 
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "PermanentProviderError";
   }
 }

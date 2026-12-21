@@ -99,7 +99,9 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
           ...(requestSignal !== undefined ? { signal: requestSignal } : {}),
         });
         requestSignal?.throwIfAborted();
-        if (!response.ok) throw await createProviderHttpError("Workers AI", response, requestSignal);
+        if (!response.ok) {
+          throw await createProviderHttpError("Workers AI", response, requestSignal, { modelId, isUnavailable: workersAIModelUnavailable });
+        }
         if (deadlines !== undefined && response.headers.get("content-type")?.includes("text/event-stream") === true) return response.body;
         // A streamed request answered with JSON is read like any other reply.
         jsonReplyStarted?.();
@@ -416,6 +418,18 @@ function isJsonValue(value: object): boolean {
 
 function property(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/**
+ * Workers AI error codes about the requested model alone: no such model (5007), invalid model id (3042), not allowed
+ * for this account (5018, 3041), terms not accepted (5016), needs a paid plan (5035), deprecated (5028), out of
+ * capacity (3040).
+ */
+const MODEL_UNAVAILABLE_CODES = new Set([5007, 3042, 5018, 3041, 5016, 5035, 5028, 3040]);
+
+function workersAIModelUnavailable(body: unknown): boolean {
+  const errors = property(body, "errors");
+  return Array.isArray(errors) && errors.some((error) => MODEL_UNAVAILABLE_CODES.has(Number(property(error, "code"))));
 }
 
 function normalizeValue(value: unknown): string | undefined {

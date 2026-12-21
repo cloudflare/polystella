@@ -60,7 +60,7 @@ Hard contracts — link back to `ARCHITECTURE.md` whenever code touches one.
 5. **Bridge timing** — translation runs in `astro:config:setup`, not `build:start`. [→ #hook-timing](./ARCHITECTURE.md#hook-timing)
 6. **URL-rewrite idempotence** — both layers are safe to apply twice. [→ #url-rewriting](./ARCHITECTURE.md#url-rewriting)
 7. **Path separators** — R2 keys use `/`; local filesystem paths use `path.sep`.
-8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. Output exhaustion (`OutputExhaustedError`) is its own class: never resent as is, but split into smaller requests within the batch's one attempt budget. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
+8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. Output exhaustion (`OutputExhaustedError`) is its own class: never resent as is, but split into smaller requests within the batch's one attempt budget. Sole exception: with a caller-supplied fallback chain and a later model left, an error about the current model alone (`ModelUnavailableError`, or one segment out of output tokens) moves the batch to the next model within the same budget. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
 9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`.
 
 ## Boundaries & operational rules
@@ -431,7 +431,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 ## Common changes
 
 - **Prompt or response format:** edit [`prompt.ts`](./src/prompt.ts); test in [`prompt.test.ts`](./tests/prompt.test.ts). The prompt is not in the cache key, so cached pages keep their old output until [a cache-key input changes](../../ARCHITECTURE.md#cache-key).
-- **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`, splits on `OutputExhaustedError` within one `maxRetries + 1` call budget), grouping, prompt-ceiling splits and corrective resends (on the same budget) in `translateSegments`. Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts), [`output-exhaustion.test.ts`](./tests/output-exhaustion.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
+- **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`, splits on `OutputExhaustedError` within one `maxRetries + 1` call budget), grouping, prompt-ceiling splits and corrective resends (on the same budget) in `translateSegments`. The opt-in fallback chain (`fallbackTranslators`) lives on that budget in [`output-exhaustion.ts`](./src/output-exhaustion.ts): `takeCall` picks each call's model and `switchModelAfter` moves past one confirmed unavailable ([`model-unavailable.ts`](./src/model-unavailable.ts)); test in [`fallback-models.test.ts`](./tests/fallback-models.test.ts). Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts), [`output-exhaustion.test.ts`](./tests/output-exhaustion.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
 - **Portable adapter:** follow the [`FileAdapter`](./src/adapters/adapter.ts) contract; [`json.ts`](./src/adapters/json.ts) is the simplest structured reference, tested in [`structured-adapters.test.ts`](./tests/adapters/structured-adapters.test.ts). Markdown and MDX live in [`adapters/markdown/`](./src/adapters/markdown/) with [`markdown.test.ts`](./tests/adapters/markdown.test.ts) and [`mdx.test.ts`](./tests/adapters/mdx.test.ts). `groupSegments` must flatten back to the same segment objects, and markers go inside `applyTranslations` ([root invariants](../../AGENTS.md#invariants) 2 and 3). A new extension also needs an Astro wrapper registered in [`registry.ts`](../astro/src/parsing/registry.ts), so run `pnpm verify astro` too. Recipe: [#add-adapter](../../skills/polystella-contributor/SKILL.md#add-adapter).
 - **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports and picks each model family's request format by model id (replies are read by shape; test in [`workers-ai-formats.test.ts`](./tests/providers/workers-ai-formats.test.ts)), and collects DeepSeek and GLM streams under deadlines in [`workers-ai-stream.ts`](./src/providers/workers-ai-stream.ts) (test in [`workers-ai-stream.test.ts`](./tests/providers/workers-ai-stream.test.ts)); [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses; a reply stopped at the output token limit throws `OutputExhaustedError` from the provider's stop field, never from error text. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
 - **Catalog messages and ICU:** syntax and formatting in [`catalog/message.ts`](./src/catalog/message.ts), plural categories in [`catalog/locale-tags.ts`](./src/catalog/locale-tags.ts), AI fill and validation in [`catalog/translate.ts`](./src/catalog/translate.ts). Catalog fill keeps its own retry with corrections and calls `translateBatch` with `maxRetries: 0`; its corrective retries and output-exhaustion splits share one budget. Test in [`catalog-message.test.ts`](./tests/catalog-message.test.ts), [`catalog-icu-syntax.test.ts`](./tests/catalog-icu-syntax.test.ts) and [`catalog-translate.test.ts`](./tests/catalog-translate.test.ts). See [#ui-strings](../../ARCHITECTURE.md#ui-strings) and [#catalog-messages](../../ARCHITECTURE.md#catalog-messages).
@@ -681,7 +681,7 @@ A **translation catalog** maps message keys to text. A **JSON document** can als
 ## Translating, managing and publishing
 
 - **Translation request** — asks for work to be done. A **one-off request** does not register an item for ongoing management.
-- **Retry** — ask the same model to try again. **Fallback** — ask a different approved model to translate what is still unresolved. A **fallback chain** lists the models in the order to try.
+- <a id="fallback-chain"></a>**Retry** — ask the same model to try again. **Fallback** — ask a different approved model to translate what is still unresolved. A **fallback chain** lists the models in the order to try. The caller supplies it; a list of allowed models is not a chain. The models share one limit on attempts: with five attempts and models A, B and C, a message that keeps failing goes to A, A, B, B, then C, while messages already translated stay with the model that translated them.
 - <a id="translation-outcome"></a>**Translation outcome** — what happened to one segment or message in a request: _translated_, with the text and the model that produced it, or _failed_, with the problems still unresolved. Either way it counts the attempts and carries any warnings. If “Hello {{name}}” comes back without its placeholder after every attempt, its outcome is _failed_ with “missing {{name}}”, while “Save” is _translated_ as “Guardar”.
 - <a id="partial-result"></a>**Partial result** — a result that keeps what was translated and reports what failed, instead of failing the whole request. The caller asks for it. By default one failed segment still fails a document’s translation; a catalog fill leaves failed messages out either way, and the option only stops a failed provider call from failing the rest. With a partial result, the bookshop’s product page keeps its translated title while the one broken description stays in the source locale.
 - **Job** — work that can continue after the request returns. A job may need temporary storage without creating managed content.
@@ -901,7 +901,7 @@ adding new code that touches one.
 5. **Bridge timing.** `setRuntimeBridge` is called inside `astro:config:setup`; custom-loader siblings read it at content-sync time, which happens between `config:setup` and `build:start`. Translation MUST run in `config:setup` so staged files exist before regular sibling loaders execute. See [#hook-timing](#hook-timing).
 6. **URL-rewrite idempotence.** Both layers (`adapter.rewriteUrls` + `rewriteInternalLinks`) must be safe to apply twice. Overrides re-rewrite without doubling prefixes. See [#url-rewriting](#url-rewriting).
 7. **Path separator convention.** R2 keys use forward slashes (POSIX); local filesystem paths use `path.sep`. Sources are walked relative to project root, then joined per target.
-8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. See [#translator-contract](#translator-contract).
+8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. One exception, only when the caller passes a fallback chain and a later model is left: an error about the current model alone (`ModelUnavailableError`, thrown or as the `cause`, or one segment that ran out of output tokens on its own) moves the batch to the next model at once, within the same budget, even when the error is permanent. See [#translator-contract](#translator-contract).
 9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`.
 
 ---
@@ -1016,7 +1016,12 @@ Inputs:
 - **`glossaryHash`** — `hashGlossary(...)`. Changing a glossary entry
   re-translates the whole corpus for that locale.
 - **`modelId`** — the per-locale resolved model. Switching models is
-  an explicit invalidation.
+  an explicit invalidation. With Core's `fallbackTranslators`, a result
+  can hold another model's translations; no host passes a fallback chain
+  yet. A host that does owns the cache side: it must read the model that
+  produced each translation (`TranslationOutcome.modelId`) before
+  caching, so a fallback model's output is never stored under the main
+  model's key. The formula itself does not change.
 - **`optionalExtractionPolicyHash`** — included by adapters whose
   extraction boundaries are configurable. Markdown/MDX includes the
   `markdown.parser` choice; MDX also includes normalized JSX/static-data
@@ -1317,11 +1322,65 @@ Permanent vs retriable (**Invariant 8**):
   can't help, so `translateBatch` splits it instead
   ([#translation-batching](#translation-batching)). It stops at once,
   with `segmentId` set, when one segment runs out on its own.
-- Everything else (5xx, network, parse failures, model hallucinations)
-  retries via `p-retry` with exponential backoff. Production callers
-  pass `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
+- Everything else (5xx, network, rate limits, parse failures, model
+  hallucinations) retries via `p-retry` with exponential backoff while
+  the batch's budget has a call left. Production callers pass
+  `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
 - Don't widen the permanent set without thinking about what flaky
   responses might wrongly skip retry.
+- **Fallback chain exception.** It applies only when the caller passes
+  `fallbackTranslators` and a later model is left. Then an error about
+  the current model alone moves the batch to the next model at once,
+  without that model's retry or its backoff wait: a
+  `ModelUnavailableError`, thrown or as the `cause` of the error the
+  provider would throw anyway, or an `OutputExhaustedError` on one
+  segment alone. That holds even when the
+  error is a `PermanentProviderError`. Any other `PermanentProviderError`
+  (credentials, a bad request) still stops the whole call, and so does
+  cancellation. On the last model, or with no chain, every error is
+  handled as above, so a call without a chain behaves as before.
+
+**Model unavailability.** The built-in HTTP providers set a
+`ModelUnavailableError` as the `cause` only when the provider confirms
+it in a structured field, never from message text. The status still
+picks the error class, so a permanent one stays permanent:
+
+- Workers AI REST `errors[].code`: no such model (5007), invalid model
+  id (3042), not allowed for this account (5018, 3041), model terms not
+  accepted (5016), needs a paid plan (5035), deprecated (5028), out of
+  capacity (3040). Account limits (3036) are rate limits and are
+  retried like any other.
+- Anthropic `error.type`: `not_found_error` (the messages endpoint is
+  fixed, so it means the model) and `overloaded_error` (529 or 503).
+- Workers AI binding errors carry their code only in the message, so
+  they are not classified; with a chain they move on after the model's
+  retry like any other failure.
+
+A host translator can throw `ModelUnavailableError(modelId)` itself, or
+pass it as the `cause` of a `PermanentProviderError`.
+
+**Fallback chain.** A [fallback chain](./UBIQUITOUS_LANGUAGE.md#fallback-chain)
+is opt-in: `translator` followed by the caller's `fallbackTranslators`,
+in order, on `translateBatch`, `translateSegments`,
+`translateCatalogEntries` and `translateUiStringsForLocale`. Entries
+are `Translator` instances, because hosts own providers, credentials
+and model allowlists; Core never picks a model itself, and an allowlist
+is not a chain. The chain lives on each batch's attempt budget, which
+it never grows: each model with another after it gets two calls, its
+first and one retry, then the next call goes to the next model; the
+last model gets every call left. With `maxRetries: 4` and models A, B,
+C, a batch that keeps failing calls A, A, B, B, C; with `maxRetries: 0`
+only A. Retries, output-exhaustion halves and corrective resends all
+take their model from the budget, so only work still unresolved
+reaches the next model, and a half split from a batch can go to a
+different model than its sibling. Requests that share a budget at once
+(resends split to fit the prompt ceiling) claim each call and its model
+in the same step, so no turn in the chain is taken twice or skipped.
+Each call's attempt event names the
+model it went to, so outcomes, `attempts` and `usage` follow the
+models that were called. With `partialResults`, a segment still failing
+when the chain and budget are spent is a failed outcome naming the
+last model tried.
 
 **Recovery and outcomes.** A reply that can't be parsed (a missing
 marker, a body that isn't JSON, a stream that ended early) is discarded
@@ -1459,6 +1518,8 @@ batch 3. Its retries, output-exhaustion splits and corrective resends
 all draw on that budget, and it never resets, so there is no second
 retry loop inside a `translateSegments` call: with `maxRetries: 0` a
 failed check gets no resend, and `maxRetries: 2` means at most 3 calls.
+A fallback chain shares that budget and never multiplies it: its
+models take the batch's calls in turn ([#translator-contract](#translator-contract)).
 Astro's `.mdx` apply retry is separate: when MDX placeholders don't
 come back, it reruns the whole call with a fresh budget, as before. A `PermanentProviderError` on
 any batch short-circuits the entire `translateSegments` call, with or
@@ -2796,7 +2857,7 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch.
+4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch. When the provider's error body confirms the model itself is unavailable (unknown, removed, not allowed for the account, out of capacity), pass `createProviderHttpError` a check that reads that structured code, never the message, so the error's `cause` is a `ModelUnavailableError` and a fallback chain moves on ([#translator-contract](../../ARCHITECTURE.md#translator-contract)).
 
 5. Add transport tests under `packages/core/tests/providers/` and retain Astro facade parity coverage in `packages/astro/tests/translation/provider.test.ts`:
    - Happy path (mock fetch returns expected shape).

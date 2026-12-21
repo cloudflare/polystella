@@ -181,7 +181,7 @@ adding new code that touches one.
 5. **Bridge timing.** `setRuntimeBridge` is called inside `astro:config:setup`; custom-loader siblings read it at content-sync time, which happens between `config:setup` and `build:start`. Translation MUST run in `config:setup` so staged files exist before regular sibling loaders execute. See [#hook-timing](#hook-timing).
 6. **URL-rewrite idempotence.** Both layers (`adapter.rewriteUrls` + `rewriteInternalLinks`) must be safe to apply twice. Overrides re-rewrite without doubling prefixes. See [#url-rewriting](#url-rewriting).
 7. **Path separator convention.** R2 keys use forward slashes (POSIX); local filesystem paths use `path.sep`. Sources are walked relative to project root, then joined per target.
-8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. See [#translator-contract](#translator-contract).
+8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. One exception, only when the caller passes a fallback chain and a later model is left: an error about the current model alone (`ModelUnavailableError`, thrown or as the `cause`, or one segment that ran out of output tokens on its own) moves the batch to the next model at once, within the same budget, even when the error is permanent. See [#translator-contract](#translator-contract).
 9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`.
 
 ---
@@ -296,7 +296,12 @@ Inputs:
 - **`glossaryHash`** — `hashGlossary(...)`. Changing a glossary entry
   re-translates the whole corpus for that locale.
 - **`modelId`** — the per-locale resolved model. Switching models is
-  an explicit invalidation.
+  an explicit invalidation. With Core's `fallbackTranslators`, a result
+  can hold another model's translations; no host passes a fallback chain
+  yet. A host that does owns the cache side: it must read the model that
+  produced each translation (`TranslationOutcome.modelId`) before
+  caching, so a fallback model's output is never stored under the main
+  model's key. The formula itself does not change.
 - **`optionalExtractionPolicyHash`** — included by adapters whose
   extraction boundaries are configurable. Markdown/MDX includes the
   `markdown.parser` choice; MDX also includes normalized JSX/static-data
@@ -597,11 +602,65 @@ Permanent vs retriable (**Invariant 8**):
   can't help, so `translateBatch` splits it instead
   ([#translation-batching](#translation-batching)). It stops at once,
   with `segmentId` set, when one segment runs out on its own.
-- Everything else (5xx, network, parse failures, model hallucinations)
-  retries via `p-retry` with exponential backoff. Production callers
-  pass `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
+- Everything else (5xx, network, rate limits, parse failures, model
+  hallucinations) retries via `p-retry` with exponential backoff while
+  the batch's budget has a call left. Production callers pass
+  `retryMinTimeoutMs: 100`, `factor: 2`, `randomize: true`.
 - Don't widen the permanent set without thinking about what flaky
   responses might wrongly skip retry.
+- **Fallback chain exception.** It applies only when the caller passes
+  `fallbackTranslators` and a later model is left. Then an error about
+  the current model alone moves the batch to the next model at once,
+  without that model's retry or its backoff wait: a
+  `ModelUnavailableError`, thrown or as the `cause` of the error the
+  provider would throw anyway, or an `OutputExhaustedError` on one
+  segment alone. That holds even when the
+  error is a `PermanentProviderError`. Any other `PermanentProviderError`
+  (credentials, a bad request) still stops the whole call, and so does
+  cancellation. On the last model, or with no chain, every error is
+  handled as above, so a call without a chain behaves as before.
+
+**Model unavailability.** The built-in HTTP providers set a
+`ModelUnavailableError` as the `cause` only when the provider confirms
+it in a structured field, never from message text. The status still
+picks the error class, so a permanent one stays permanent:
+
+- Workers AI REST `errors[].code`: no such model (5007), invalid model
+  id (3042), not allowed for this account (5018, 3041), model terms not
+  accepted (5016), needs a paid plan (5035), deprecated (5028), out of
+  capacity (3040). Account limits (3036) are rate limits and are
+  retried like any other.
+- Anthropic `error.type`: `not_found_error` (the messages endpoint is
+  fixed, so it means the model) and `overloaded_error` (529 or 503).
+- Workers AI binding errors carry their code only in the message, so
+  they are not classified; with a chain they move on after the model's
+  retry like any other failure.
+
+A host translator can throw `ModelUnavailableError(modelId)` itself, or
+pass it as the `cause` of a `PermanentProviderError`.
+
+**Fallback chain.** A [fallback chain](./UBIQUITOUS_LANGUAGE.md#fallback-chain)
+is opt-in: `translator` followed by the caller's `fallbackTranslators`,
+in order, on `translateBatch`, `translateSegments`,
+`translateCatalogEntries` and `translateUiStringsForLocale`. Entries
+are `Translator` instances, because hosts own providers, credentials
+and model allowlists; Core never picks a model itself, and an allowlist
+is not a chain. The chain lives on each batch's attempt budget, which
+it never grows: each model with another after it gets two calls, its
+first and one retry, then the next call goes to the next model; the
+last model gets every call left. With `maxRetries: 4` and models A, B,
+C, a batch that keeps failing calls A, A, B, B, C; with `maxRetries: 0`
+only A. Retries, output-exhaustion halves and corrective resends all
+take their model from the budget, so only work still unresolved
+reaches the next model, and a half split from a batch can go to a
+different model than its sibling. Requests that share a budget at once
+(resends split to fit the prompt ceiling) claim each call and its model
+in the same step, so no turn in the chain is taken twice or skipped.
+Each call's attempt event names the
+model it went to, so outcomes, `attempts` and `usage` follow the
+models that were called. With `partialResults`, a segment still failing
+when the chain and budget are spent is a failed outcome naming the
+last model tried.
 
 **Recovery and outcomes.** A reply that can't be parsed (a missing
 marker, a body that isn't JSON, a stream that ended early) is discarded
@@ -739,6 +798,8 @@ batch 3. Its retries, output-exhaustion splits and corrective resends
 all draw on that budget, and it never resets, so there is no second
 retry loop inside a `translateSegments` call: with `maxRetries: 0` a
 failed check gets no resend, and `maxRetries: 2` means at most 3 calls.
+A fallback chain shares that budget and never multiplies it: its
+models take the batch's calls in turn ([#translator-contract](#translator-contract)).
 Astro's `.mdx` apply retry is separate: when MDX placeholders don't
 come back, it reruns the whole call with a fresh budget, as before. A `PermanentProviderError` on
 any batch short-circuits the entire `translateSegments` call, with or

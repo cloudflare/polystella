@@ -235,7 +235,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   const findingsById = new Map<string, TranslationFinding[]>();
   let requests = batches
     .flatMap((batch) => fitPromptCeiling(batch, []))
-    .map((batch): PlannedRequest => ({ batch, budget: createAttemptBudget(rest.maxRetries) }));
+    .map((batch): PlannedRequest => ({ batch, budget: createAttemptBudget(rest.maxRetries, rest.translator, rest.fallbackTranslators) }));
   const budgetOf = new Map(requests.flatMap(({ batch, budget }) => batch.map(({ id }): [string, AttemptBudget] => [id, budget])));
   let corrections: TranslationCorrection[] = [];
   let resent = false;
