@@ -99,6 +99,8 @@ const MESSAGE_STREAM: StreamFormat = {
     stop_reason: finishReason,
     ...(usage === undefined ? {} : { usage }),
   }),
+  // An overload often arrives as an error event after a 200, so a fallback chain still moves on.
+  isUnavailable: (error) => anthropicModelUnavailable({ error }),
 };
 
 /** Anthropic counts cache reads and writes apart from `input_tokens`; they are folded in so `inputTokens` is the whole prompt. */

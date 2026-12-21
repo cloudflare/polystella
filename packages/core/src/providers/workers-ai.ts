@@ -73,7 +73,8 @@ export interface WorkersAIBindingTranslatorOptions extends WorkersAITranslatorOp
 }
 
 export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOptions): Translator {
-  const { accountId, apiToken, modelId, maxTokens, endpoint, fetchImpl = fetch } = options;
+  const { accountId, apiToken, modelId, maxTokens, temperature, endpoint, fetchImpl = fetch } = options;
+  checkTemperature("Workers AI", modelId, temperature);
   const url = endpoint ?? `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${modelId}`;
   const params = workersAIRequestParams(options.params, modelId);
   const deadlines = workersAIDeadlines(options);
@@ -89,7 +90,7 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
             Authorization: `Bearer ${apiToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(createInput(options, systemPrompt, userPrompt, params, deadlines !== undefined)),
+          body: JSON.stringify(createInput(modelId, systemPrompt, userPrompt, maxTokens, temperature, params, deadlines !== undefined)),
           ...(requestSignal !== undefined ? { signal: requestSignal } : {}),
         });
         requestSignal?.throwIfAborted();
@@ -118,14 +119,15 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
 }
 
 export function createWorkersAIBindingTranslator(options: WorkersAIBindingTranslatorOptions): Translator {
-  const { modelId, maxTokens, run } = options;
+  const { modelId, maxTokens, temperature, run } = options;
+  checkTemperature("Workers AI", modelId, temperature);
   const params = workersAIRequestParams(options.params, modelId);
   const deadlines = workersAIDeadlines(options);
   return {
     modelId,
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
-      const input = createInput(options, systemPrompt, userPrompt, params, deadlines !== undefined);
+      const input = createInput(modelId, systemPrompt, userPrompt, maxTokens, temperature, params, deadlines !== undefined);
       const data =
         deadlines === undefined
           ? await withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input))
@@ -138,11 +140,10 @@ export function createWorkersAIBindingTranslator(options: WorkersAIBindingTransl
 }
 
 /**
- * Checks the settings, then the deadlines for a streamed reply, or `undefined` when `options` get one complete reply.
- * Other models' streams are another format, so first-token and idle deadlines don't apply to them.
+ * The deadlines for a streamed reply, or `undefined` when `options` get one complete reply. Other models' streams are
+ * another format, so first-token and idle deadlines don't apply to them.
  */
 function workersAIDeadlines(options: WorkersAITranslatorOptions): StreamDeadlines | undefined {
-  checkTemperature("Workers AI", options.modelId, options.temperature);
   checkDeadlines("Workers AI", options);
   if (options.stream === false || !streamsByDefault(options.modelId)) return undefined;
   return streamDeadlines(options);
@@ -173,13 +174,14 @@ const CHAT_STREAM: StreamFormat = {
 };
 
 function createInput(
-  options: WorkersAITranslatorOptions,
+  modelId: string,
   systemPrompt: string,
   userPrompt: string,
+  maxTokens: number,
+  temperature: number | undefined,
   params: Readonly<Record<string, unknown>> | undefined,
   streamed: boolean,
 ): WorkersAIInput {
-  const { modelId, maxTokens, temperature } = options;
   const messages: WorkersAIInput["messages"] = [
     { role: "system", content: systemPrompt },
     { role: "user", content: userPrompt },

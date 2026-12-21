@@ -577,7 +577,8 @@ replies get deadlines (60 s first token, 30 s idle, 10 minutes total).
 A model that refuses a temperature (Claude 4.7 and later) or a value
 out of range throws `PermanentProviderError` when the translator is
 built, before any call; `modelAcceptsTemperature` lets hosts refuse
-earlier. None of these settings is in the cache key. Requests follow each model's documented schema, chosen
+earlier. None of these settings is in the cache key. Requests follow
+each model's documented schema, chosen
 by model id: DeepSeek gets `max_completion_tokens` and
 `reasoning_effort: "none"` unless `params` set an effort or turn
 thinking on; every other model, GPT OSS included, gets `messages` and
@@ -592,7 +593,9 @@ is collected ([`stream.ts`](./packages/core/src/providers/stream.ts))
 into the provider's single-reply shape, so the rest of the reply path
 is shared. First-token, idle and total deadlines throw
 `ProviderTimeoutError`, and a stream that ends before its finish reason
-is never accepted. A binding result that isn't JSON, such as a stream
+is never accepted. An Anthropic overload reported mid-stream confirms
+the model unavailable, as the same HTTP error does, so a fallback chain
+moves on. A binding result that isn't JSON, such as a stream
 the request didn't ask for, fails instead of becoming text. A timeout
 aborts the HTTP request; the binding takes no signal, so PolyStella
 stops waiting (cancelling a streamed reply) while the upstream call may

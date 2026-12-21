@@ -1,3 +1,5 @@
+import { ModelUnavailableError } from "../model-unavailable.js";
+
 import { ProviderTimeoutError } from "./timeout.js";
 
 export interface StreamDeadlines {
@@ -33,6 +35,8 @@ export interface StreamFormat {
   provider: string;
   read(frame: unknown): StreamFrame;
   reply(collected: CollectedStream): unknown;
+  /** Whether a reported error confirms the model is unavailable, as the provider's HTTP errors do. */
+  isUnavailable?(error: unknown): boolean;
 }
 
 // Usage frames and [DONE] usually follow the finish reason at once; a reply without usage is still complete.
@@ -98,7 +102,7 @@ export async function collectStream(
         return;
       }
       const frame = format.read(parseChunk(data, modelId, provider));
-      throwIfErrorFrame(frame.error, modelId, provider);
+      throwIfErrorFrame(frame.error, modelId, format);
       if (isRecord(frame.usage)) usage = largestUsage(usage, frame.usage);
       if (frame.end === true) {
         doneSeen = true;
@@ -222,11 +226,12 @@ function parseChunk(data: string, modelId: string, provider: string): unknown {
 }
 
 /** A frame that reports an error instead of a reply, so the reply fails with that error, not as cut short. */
-function throwIfErrorFrame(failure: unknown, modelId: string, provider: string): void {
+function throwIfErrorFrame(failure: unknown, modelId: string, format: StreamFormat): void {
   if (failure === undefined || failure === null) return;
   const detail = JSON.stringify(failure);
   const preview = detail.length > 300 ? `${detail.slice(0, 300)}...` : detail;
-  throw new Error(`[polystella] ${provider} stream reported an error (model="${modelId}"): ${preview}`);
+  const options = format.isUnavailable?.(failure) === true ? { cause: new ModelUnavailableError(modelId) } : undefined;
+  throw new Error(`[polystella] ${format.provider} stream reported an error (model="${modelId}"): ${preview}`, options);
 }
 
 function decodeChunk(value: unknown, decoder: TextDecoder, modelId: string, provider: string): string {

@@ -136,8 +136,8 @@ params: {
 ```
 
 Keys must be allowed models. `messages`, `prompt`, `max_tokens`,
-`max_completion_tokens`, `stream`, `response_format` and `guided_json`
-are set by PolyStella and are rejected. Params apply to both the
+`max_completion_tokens`, `temperature`, `stream`, `response_format` and
+`guided_json` are set by PolyStella and are rejected. Params apply to both the
 binding and HTTP providers. DeepSeek gets `reasoning_effort: "none"`
 unless its params or the admin's thinking choice set an effort or turn
 thinking on ([Workers AI model formats](/providers/workers-ai/#model-formats)),
@@ -480,8 +480,8 @@ replace. Configure collection and field policy in the
   `block` or `span` types.
 - Every `models.params` key must be in `models.allowed`, and its object
   must not set a field PolyStella sets (`messages`, `prompt`,
-  `max_tokens`, `max_completion_tokens`, `stream`, `response_format` or
-  `guided_json`). `enable_thinking` must be `true`
+  `max_tokens`, `max_completion_tokens`, `temperature`, `stream`,
+  `response_format` or `guided_json`). `enable_thinking` must be `true`
   or `false`, here and in `models.defaults` entries, and can't also be
   set in that model's `chat_template_kwargs`.
 - Provider env/binding names and `batchQueueBinding` must be valid

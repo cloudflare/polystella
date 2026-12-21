@@ -1,6 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { OutputExhaustedError, PermanentProviderError, type ProviderResponseInfo, type Translator } from "../../src/index.js";
+import {
+  EMPTY_GLOSSARY,
+  isModelUnavailableError,
+  OutputExhaustedError,
+  PermanentProviderError,
+  translateBatch,
+  type ProviderResponseInfo,
+  type Translator,
+} from "../../src/index.js";
 import { createAnthropicTranslator, type AnthropicTranslatorOptions } from "../../src/providers/anthropic.js";
 import { modelAcceptsTemperature } from "../../src/providers/index.js";
 import {
@@ -57,7 +65,12 @@ function liveStream() {
       state.cancelled = true;
     },
   });
-  return { stream, state, send: (data: string) => controller?.enqueue(encoder.encode(data)) };
+  return {
+    stream,
+    state,
+    send: (data: string) => controller?.enqueue(encoder.encode(data)),
+    error: (reason: unknown) => controller?.error(reason),
+  };
 }
 
 async function settle(translator: Translator, signal?: AbortSignal) {
@@ -172,8 +185,46 @@ describe("temperature", () => {
   });
 });
 
+describe("Workers AI temperature on a streamed reply", () => {
+  const chunks = [
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "@@a@@\nOlá" }, finish_reason: "stop" }] })}\n\n`,
+    "data: [DONE]\n\n",
+  ].join("");
+
+  it.each(["http", "binding"] as const)("sends temperature only when set, next to stream: true, over %s", async (transport) => {
+    const inputs: WorkersAIInput[] = [];
+    const run = async (_model: string, input: WorkersAIInput) => {
+      inputs.push(input);
+      return new Response(chunks).body;
+    };
+    const fetchImpl = fakeFetch(({ init }) => {
+      inputs.push(JSON.parse(String(init?.body)) as WorkersAIInput);
+      return sseResponse([chunks]);
+    });
+    for (const temperature of [0.4, undefined]) {
+      const options = { modelId: DEEPSEEK, maxTokens: MAX_TOKENS, temperature };
+      const translator =
+        transport === "http"
+          ? createWorkersAIHttpTranslator({ ...options, accountId: "acct", apiToken: "token", fetchImpl })
+          : createWorkersAIBindingTranslator({ ...options, run });
+      expect(await translator.translate("system", "user")).toBe("@@a@@\nOlá");
+    }
+    expect(inputs.map((input) => [input.stream, input.temperature])).toEqual([
+      [true, 0.4],
+      [true, undefined],
+    ]);
+    expect(inputs[1]).not.toHaveProperty("temperature");
+  });
+
+  it("refuses a bad temperature over HTTP too", () => {
+    expect(() => createWorkersAIHttpTranslator({ accountId: "a", apiToken: "t", modelId: LLAMA, maxTokens: 10, temperature: -1 })).toThrow(
+      PermanentProviderError,
+    );
+  });
+});
+
 describe("cache keys", () => {
-  it("keep the configured model id, the only provider input to a cache key, whatever the temperature and deadlines", () => {
+  it("never see temperature or deadlines: the model id, the only provider value a cache key reads, stays as configured", () => {
     const settings = { temperature: 0.3, timeoutMs: 1_000, firstTokenTimeoutMs: 500, idleTimeoutMs: 200 };
     const run = async () => CHAT_COMPLETION;
     const translators = [
@@ -186,6 +237,15 @@ describe("cache keys", () => {
 });
 
 describe("Anthropic deadlines", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+
+  afterEach(() => {
+    // Every deadline is cleared once a request settles.
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("refuses a deadline that is not a positive number of milliseconds", () => {
     for (const name of ["timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"]) {
       expect(() => createAnthropicTranslator({ apiKey: "KEY", modelId: OLDER_CLAUDE, maxTokens: 10, [name]: 0 })).toThrow(
@@ -250,6 +310,17 @@ describe("Anthropic deadlines", () => {
     );
     expect(failedError.message).toContain(`Anthropic stream reported an error (model="${OLDER_CLAUDE}"): {"type":"overloaded_error"`);
     expect(failedError).not.toBeInstanceOf(PermanentProviderError);
+    expect(isModelUnavailableError(failedError.cause)).toBe(true);
+  });
+
+  it("does not call another stream error a model outage", async () => {
+    const { translator } = anthropic(
+      () => sseResponse([MESSAGE_START, event({ type: "error", error: { type: "api_error", message: "Internal" } })]),
+      { idleTimeoutMs: 5_000 },
+    );
+    const error = ((await (await settle(translator)).result) as { error: Error }).error;
+    expect(error.message).toContain("Anthropic stream reported an error");
+    expect(error.cause).toBeUndefined();
   });
 
   it("reads a JSON reply to a streamed request like a single reply", async () => {
@@ -313,7 +384,7 @@ describe("Anthropic deadlines", () => {
     const controller = new AbortController();
     const { result } = await settle(translator, controller.signal);
     live.send(MESSAGE_START + textDelta("@@a@@\n"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.advanceTimersByTimeAsync(0);
     controller.abort(new Error("cancelled"));
     expect(((await result) as { error: Error }).error.message).toBe("cancelled");
     expect(live.state.cancelled).toBe(true);
@@ -327,5 +398,66 @@ describe("Anthropic deadlines", () => {
       idleTimeoutMs: 5_000,
     });
     expect(await (await settle(translator)).result).toEqual({ text: "@@a@@\nOlá, mundo" });
+  });
+
+  it("stops while still waiting for the first token, cancelling the stream and the request", async () => {
+    const live = liveStream();
+    const { translator, fetchImpl } = anthropic(() => new Response(live.stream, { headers: { "Content-Type": "text/event-stream" } }), {
+      firstTokenTimeoutMs: 60_000,
+    });
+    const controller = new AbortController();
+    const { result } = await settle(translator, controller.signal);
+    live.send(MESSAGE_START + PING);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort(new Error("cancelled early"));
+    expect(((await result) as { error: Error }).error.message).toBe("cancelled early");
+    expect(live.state.cancelled).toBe(true);
+    expect(fetchImpl.requests[0]?.init?.signal?.aborted).toBe(true);
+  });
+
+  it("never calls the API when the signal is already aborted", async () => {
+    const { translator, fetchImpl } = anthropic(() => sseResponse([]), { idleTimeoutMs: 5_000 });
+    const controller = new AbortController();
+    controller.abort(new Error("stop"));
+    expect(((await (await settle(translator, controller.signal)).result) as { error: Error }).error.message).toBe("stop");
+    expect(fetchImpl.requests).toHaveLength(0);
+  });
+
+  it("fails as retriable when the connection closes or drops mid-reply with no stop reason", async () => {
+    const closed = anthropic(() => sseResponse([MESSAGE_START, textDelta("@@a@@\nOl")]), { idleTimeoutMs: 5_000 });
+    const live = liveStream();
+    const dropped = anthropic(() => new Response(live.stream, { headers: { "Content-Type": "text/event-stream" } }), {
+      idleTimeoutMs: 5_000,
+    });
+    const droppedRun = await settle(dropped.translator);
+    live.send(MESSAGE_START + textDelta("@@a@@\nOl"));
+    live.error(new TypeError("network connection lost"));
+    for (const run of [await settle(closed.translator), droppedRun]) {
+      const { error } = (await run.result) as { error: Error };
+      expect(error.message).toContain("Anthropic stream ended before the model finished its reply");
+      expect(error).not.toBeInstanceOf(PermanentProviderError);
+    }
+  });
+});
+
+describe("Anthropic stream overload with a fallback chain", () => {
+  it("moves to the next model at once, as an overloaded HTTP reply does", async () => {
+    const overloaded = anthropic(
+      () => sseResponse([MESSAGE_START, event({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })]),
+      { idleTimeoutMs: 5_000 },
+    );
+    const next: Translator = { modelId: "next-model", translate: async () => "@@a@@\nOlá" };
+    const translations = await translateBatch({
+      segments: [{ id: "a", text: "Hello" }],
+      glossary: EMPTY_GLOSSARY,
+      sourceLocale: "en",
+      targetLocale: "pt-PT",
+      translator: overloaded.translator,
+      fallbackTranslators: [next],
+      maxRetries: 2,
+      retryMinTimeoutMs: 0,
+    });
+    expect([...translations]).toEqual([["a", "Olá"]]);
+    expect(overloaded.fetchImpl.requests).toHaveLength(1);
   });
 });
