@@ -7,7 +7,7 @@ import {
   type Rule,
   SHARED,
   type Scope,
-  type Site,
+  type Project,
   type Term,
   type Workspace,
   layersFor,
@@ -16,20 +16,20 @@ import {
   termsOverlap,
 } from "../../src/index.js";
 
-type Sites = Record<string, Site>;
+type Projects = Record<string, Project>;
 
-export const siteName = (sites: Sites, id: string): string => sites[id]?.name ?? id;
+export const projectName = (projects: Projects, id: string): string => projects[id]?.name ?? id;
 
-export function scopeLabel(s: Scope, sites: Sites): string {
-  if (s.site === SHARED) return s.locale === ALL_LOCALES ? "Global" : `Shared · ${s.locale}`;
-  return `${siteName(sites, s.site)} · ${s.locale === ALL_LOCALES ? "all locales" : s.locale}`;
+export function scopeLabel(s: Scope, projects: Projects): string {
+  if (s.project === SHARED) return s.locale === ALL_LOCALES ? "Global" : `Shared · ${s.locale}`;
+  return `${projectName(projects, s.project)} · ${s.locale === ALL_LOCALES ? "all locales" : s.locale}`;
 }
 
-export function grantLabel(g: PublishGrant, sites: Sites): string {
-  if (g.site === "*" && g.locale === "*") return "Everything";
-  if (g.site === "*") return `All sites · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
-  if (g.locale === "*") return g.site === SHARED ? "Shared, every locale" : `${siteName(sites, g.site)}, every locale`;
-  return scopeLabel(g, sites);
+export function grantLabel(g: PublishGrant, projects: Projects): string {
+  if (g.project === "*" && g.locale === "*") return "Everything";
+  if (g.project === "*") return `All projects · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
+  if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${projectName(projects, g.project)}, every locale`;
+  return scopeLabel(g, projects);
 }
 
 const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
@@ -67,7 +67,7 @@ export function describeRule(r: Rule): string {
 
 export function readmeFile(s: Scope): string {
   const base = s.locale === ALL_LOCALES ? "README.md" : `README.${s.locale}.md`;
-  return s.site === SHARED ? base : `sites/${s.site}/${base}`;
+  return s.project === SHARED ? base : `projects/${s.project}/${base}`;
 }
 
 // Plurals are mentioned only when they differ from the default: on for terminology, off for Do not translate.
@@ -104,7 +104,7 @@ const titleOf = (e: Entity): string =>
           ? readmeFile(e.value.scope)
           : e.value.name;
 
-const NOUN: Record<Entity["kind"], string> = { rule: "rule", dnt: "term", term: "term", readme: "README", site: "site" };
+const NOUN: Record<Entity["kind"], string> = { rule: "rule", dnt: "term", term: "term", readme: "README", project: "project" };
 
 /** True when a lower layer has the same rule or term, so the new entity overrides it. */
 function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
@@ -140,7 +140,7 @@ export function describeChange(change: Change, ws: Workspace): ChangeSummary {
       ? { kind: change.before ? "Edited removal" : "New removal", title: `Translate “${subject.value.term}” here`, diff }
       : { kind: "Removed removal", title: `Keep “${subject.value.term}” untranslated again`, diff };
   }
-  if (subject.kind === "site" && change.before && change.after) return { kind: "Site setting", title: subject.value.name, diff };
+  if (subject.kind === "project" && change.before && change.after) return { kind: "Project setting", title: subject.value.name, diff };
   const noun = NOUN[subject.kind];
   const kind = !change.before
     ? overridesLowerLayer(subject, ws)

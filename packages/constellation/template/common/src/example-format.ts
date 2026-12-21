@@ -7,10 +7,12 @@ import { type Entity, type GlossaryFormat, localeGlossary, sameScope } from "@cl
 export const plainTextDoNotTranslate: GlossaryFormat = {
   id: "dnt-text",
   label: "Do not translate (plain text, one term per line)",
-  export({ workspace, site, locale }) {
-    const terms = localeGlossary(workspace, site, locale).doNotTranslate.map((entry) => (typeof entry === "string" ? entry : entry.term));
+  export({ workspace, project, locale }) {
+    const terms = localeGlossary(workspace, project, locale).doNotTranslate.map((entry) =>
+      typeof entry === "string" ? entry : entry.term,
+    );
     return {
-      name: `${site}-${locale}-do-not-translate.txt`,
+      name: `${project}-${locale}-do-not-translate.txt`,
       contentType: "text/plain",
       content: terms.map((term) => `${term}\n`).join(""),
     };

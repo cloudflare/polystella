@@ -28,7 +28,7 @@ favor of `@cloudflare/polystella-astro`.
 | [`packages/core/`](./packages/core/)                   | `@cloudflare/polystella-core`                    | Translation contracts, catalogs, prompts, batching, retries, response parsing, portable format adapters, AI provider transports, and shared Node.js catalog commands. |
 | [`packages/emdash/`](./packages/emdash/)               | `@cloudflare/polystella-emdash`                  | Native EmDash translation, administrator policy, admin UI, overrides, and Astro runtime.                                                                              |
 | [`packages/astro/`](./packages/astro/)                 | `@cloudflare/polystella-astro`                   | Canonical Astro integration, host policy, storage, routing, runtime APIs, and CLI.                                                                                    |
-| [`packages/constellation/`](./packages/constellation/) | `@cloudflare/polystella-constellation` (private) | Central glossary manager: layered rules, drafts, approvals, releases, and one glossary bundle per site, with a prebuilt web UI.                                       |
+| [`packages/constellation/`](./packages/constellation/) | `@cloudflare/polystella-constellation` (private) | Central glossary manager: layered rules, drafts, approvals, releases, and one glossary bundle per project, with a prebuilt web UI.                                    |
 
 ## Core Subpaths
 
@@ -206,7 +206,7 @@ types-only and comes from [`packages/astro/client.d.ts`](./packages/astro/client
 ### Constellation
 
 [`@cloudflare/polystella-constellation`](./packages/constellation/) is a
-standalone app that produces the glossaries PolyStella sites consume. It does
+standalone app that produces the glossaries PolyStella projects consume. It does
 not depend on the other packages. Its root holds the model and pure logic
 ([`model.ts`](./packages/constellation/src/model.ts),
 [`merge.ts`](./packages/constellation/src/merge.ts),

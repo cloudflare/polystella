@@ -10,8 +10,11 @@ import {
   type StyleRuleCondition,
 } from "./glossary.js";
 
-/** Every locale's glossary for one site release, fetched in a single request. */
+/** Every locale's glossary for one project release, fetched in a single request. */
 export interface GlossaryBundle {
+  project?: string | undefined;
+  source?: string | undefined;
+  /** Older bundles name the project `site`. */
   site?: string | undefined;
   release?: number | undefined;
   locales: Record<string, Glossary>;
@@ -23,6 +26,8 @@ export function parseGlossaryBundle(raw: unknown, context: string): GlossaryBund
   const issues: string[] = [];
   if (data === undefined) issues.push("  • <root>: Expected object");
   const value = data ?? {};
+  const project = optionalNonEmptyString(value.project, "project", issues);
+  const source = optionalNonEmptyString(value.source, "source", issues);
   const site = optionalNonEmptyString(value.site, "site", issues);
   const release = value.release;
   if (release !== undefined && (typeof release !== "number" || !Number.isSafeInteger(release) || release < 0)) {
@@ -37,6 +42,8 @@ export function parseGlossaryBundle(raw: unknown, context: string): GlossaryBund
     Object.entries(locales ?? {}).map(([locale, entry]) => [locale, validateGlossary(entry, `${context} locale "${locale}"`)]),
   );
   return {
+    ...(project === undefined ? {} : { project }),
+    ...(source === undefined ? {} : { source }),
     ...(site === undefined ? {} : { site }),
     ...(typeof release === "number" ? { release } : {}),
     locales: glossaries,

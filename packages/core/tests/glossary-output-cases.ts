@@ -11,8 +11,11 @@ export interface OutputCheckCase {
   output: string;
   glossary: Pick<Glossary, "doNotTranslate" | "preferredTranslations">;
   inflectionRules?: GlossaryInflectionRules;
+  matchInflections?: boolean;
   expected: OutputCheckOutcome;
 }
+
+const inflectingWorkers = { doNotTranslate: [{ term: "Workers", inflections: true, warnOnly: false }], preferredTranslations: {} };
 
 const preferred = (preferredTranslations: Glossary["preferredTranslations"]) => ({ doNotTranslate: [], preferredTranslations });
 
@@ -227,6 +230,68 @@ export const OUTPUT_CHECK_CASES: readonly OutputCheckCase[] = [
     glossary: { doNotTranslate: [{ term: "Workers", ignoreCase: true }], preferredTranslations: {} },
     expected: "pass",
   },
+  {
+    name: "do not translate, inflections on: the exact spelling kept",
+    targetLocale: "de",
+    source: "Two Workers",
+    output: "Zwei Workers",
+    glossary: inflectingWorkers,
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
+    expected: "pass",
+  },
+  {
+    name: "do not translate, inflections on: only a target-language form rejects",
+    targetLocale: "de",
+    source: "Two Workers",
+    output: "Zwei Workern",
+    glossary: inflectingWorkers,
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
+    expected: "reject",
+  },
+  {
+    name: "do not translate, inflections off: only a target-language form rejects",
+    targetLocale: "de",
+    source: "Two Workers",
+    output: "Zwei Workern",
+    glossary: { doNotTranslate: ["Workers"], preferredTranslations: {} },
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
+    expected: "reject",
+  },
+  {
+    name: "preferred translation, inflections on: a target-language form passes",
+    targetLocale: "de",
+    source: "Two Workers",
+    output: "Zwei Arbeitern",
+    glossary: preferred({ Workers: { translation: "Arbeiter", inflections: true, warnOnly: false } }),
+    inflectionRules: { de: { suffixes: [["", "n"]] } },
+    expected: "pass",
+  },
+  {
+    name: "do not translate, ignoreCase and inflections on: only a target-language form rejects",
+    targetLocale: "de",
+    source: "Two WORKERS",
+    output: "Zwei WORKERN",
+    glossary: { doNotTranslate: [{ term: "Workers", ignoreCase: true, inflections: true, warnOnly: false }], preferredTranslations: {} },
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
+    expected: "reject",
+  },
+  {
+    name: "do not translate, inflections on: no target rules warns",
+    targetLocale: "de",
+    source: "Two Workers",
+    output: "Zwei Workern",
+    glossary: inflectingWorkers,
+    expected: "warn",
+  },
+  {
+    name: "do not translate: a loose source match warns",
+    targetLocale: "fr",
+    source: "Accessibility matters",
+    output: "L'accessibilité compte",
+    glossary: { doNotTranslate: [{ term: "Access", warnOnly: false }], preferredTranslations: {} },
+    matchInflections: true,
+    expected: "warn",
+  },
 ];
 
 /** Translates `source` with a fake model that always answers `output`, and reports what the output check did. */
@@ -243,6 +308,7 @@ export async function outputCheckOutcome(
       sourceLocale: "en",
       targetLocale: check.targetLocale,
       ...(check.inflectionRules === undefined ? {} : { inflectionRules: check.inflectionRules }),
+      ...(check.matchInflections === undefined ? {} : { matchInflections: check.matchInflections }),
     });
     return [...(result.outcomes?.values() ?? [])].some(({ warnings }) => warnings !== undefined) ? "warn" : "pass";
   } catch (error) {

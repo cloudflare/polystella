@@ -30,9 +30,9 @@ export function Terminology() {
 function LocaleTerms() {
   const { server, draft, view, label: labelOf, save, remove, edit, act } = useStore();
   const label = labelOf(view);
-  const rows = useMemo(() => effectiveTerms(draft.terms, view, draft.sites), [draft, view]);
+  const rows = useMemo(() => effectiveTerms(draft.terms, view, draft.projects), [draft, view]);
   const beatingDnt = useMemo(() => {
-    const dnt = effectiveDnt(draft.dnt, draft.terms, view, draft.sites).filter((d) => !d.removedBy);
+    const dnt = effectiveDnt(draft.dnt, draft.terms, view, draft.projects).filter((d) => !d.removedBy);
     return new Set(
       rows
         .filter(({ term: t }) => dnt.some((d) => termsOverlap(d.entry.term, d.entry.matchCase, t.source, t.matchCase)))
@@ -159,7 +159,7 @@ function LocaleTerms() {
                 </DropdownMenu.Content>
               </DropdownMenu>
             ) : null}
-            <ExportMenu site={view.site} locale={view.locale} />
+            <ExportMenu project={view.project} locale={view.locale} />
           </>
         }
       />
@@ -452,25 +452,25 @@ function AddTermsDialog({
 
 function Coverage() {
   const { draft, view, setView, label } = useStore();
-  const site = view.site;
-  const locales = site === SHARED ? allLocales(draft) : (draft.sites[site]?.locales ?? []);
-  const usesShared = site === SHARED || draft.sites[site]?.useShared.terms !== false;
+  const project = view.project;
+  const locales = project === SHARED ? allLocales(draft) : (draft.projects[project]?.locales ?? []);
+  const usesShared = project === SHARED || draft.projects[project]?.useShared.terms !== false;
   const terms = useMemo(
-    () => draft.terms.filter((t) => (t.scope.site === SHARED && usesShared) || t.scope.site === site),
-    [draft.terms, site, usesShared],
+    () => draft.terms.filter((t) => (t.scope.project === SHARED && usesShared) || t.scope.project === project),
+    [draft.terms, project, usesShared],
   );
   const sources = useMemo(() => [...new Set(terms.map((t) => t.source))].sort((a, b) => a.localeCompare(b)), [terms]);
   const [missingOnly, setMissingOnly] = useState("all");
   const [query, setQuery] = useState("");
   const bySourceLocale = useMemo(() => {
     const found = new Map<string, Term>();
-    // Site entries first, so they win over shared ones.
-    for (const t of [...terms.filter((t) => t.scope.site === site), ...terms]) {
+    // Project entries first, so they win over shared ones.
+    for (const t of [...terms.filter((t) => t.scope.project === project), ...terms]) {
       const key = `${t.source}|${t.scope.locale}`;
       if (!found.has(key)) found.set(key, t);
     }
     return found;
-  }, [terms, site]);
+  }, [terms, project]);
   const lookup = (source: string, locale: string) => bySourceLocale.get(`${source}|${locale}`);
   const missing = sources.filter((source) => locales.some((l) => !lookup(source, l)));
   const rows = (missingOnly === "missing" ? missing : sources).filter((source) => source.toLowerCase().includes(query.toLowerCase()));

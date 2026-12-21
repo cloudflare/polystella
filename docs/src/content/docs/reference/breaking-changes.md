@@ -44,8 +44,9 @@ translation still misses after its resends fails that page's translation
 translation, or leaves the catalog key empty (`translate-ui` exits with
 code 2). There are two fixes per entry:
 
-- `inflections: true`: a miss only warns by default, and word forms
-  count when the target language has inflection rules.
+- `inflections: true`: a miss only warns by default, and word forms of
+  a preferred translation count when the target language has inflection
+  rules.
 - `warnOnly: true`: a miss only warns, and the entry still matches only
   as written.
 

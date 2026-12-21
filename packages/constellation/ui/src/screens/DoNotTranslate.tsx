@@ -42,7 +42,7 @@ async function readPickedJson(input: HTMLInputElement, fail: (message: string) =
 
 export function DoNotTranslate() {
   const { draft, view, label: labelOf, save, remove, setError } = useStore();
-  const rows = effectiveDnt(draft.dnt, draft.terms, view, draft.sites);
+  const rows = effectiveDnt(draft.dnt, draft.terms, view, draft.projects);
   const removing = new Set(rows.flatMap((r) => (r.removedBy ? [r.removedBy.id] : [])));
   // Removals here that match nothing inherited don't show as rows, so they get their own list.
   const unmatchedRemovals = draft.dnt.filter((d) => sameScope(d.scope, view) && d.action === "remove" && !removing.has(d.id));
@@ -94,7 +94,7 @@ export function DoNotTranslate() {
         title={`Do not translate · ${label}`}
         sub={
           view.locale === ALL_LOCALES
-            ? "Terms the model keeps in English. Locale and site layers can add or remove terms."
+            ? "Terms the model keeps in English. Locale and project layers can add or remove terms."
             : "Everything that applies here. A preferred translation in Terminology wins over this list."
         }
         actions={

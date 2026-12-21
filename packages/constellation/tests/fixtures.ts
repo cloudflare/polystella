@@ -1,9 +1,9 @@
-import { ALL_LOCALES, type DntEntry, type Rule, SHARED, type Scope, type Site, type Term, type Workspace } from "../src/index.js";
+import { ALL_LOCALES, type DntEntry, type Rule, SHARED, type Scope, type Project, type Term, type Workspace } from "../src/index.js";
 
-export const GLOBAL: Scope = { site: SHARED, locale: ALL_LOCALES };
-export const SHARED_DE: Scope = { site: SHARED, locale: "de-DE" };
-export const BLOG: Scope = { site: "blog", locale: ALL_LOCALES };
-export const BLOG_DE: Scope = { site: "blog", locale: "de-DE" };
+export const GLOBAL: Scope = { project: SHARED, locale: ALL_LOCALES };
+export const SHARED_DE: Scope = { project: SHARED, locale: "de-DE" };
+export const BLOG: Scope = { project: "blog", locale: ALL_LOCALES };
+export const BLOG_DE: Scope = { project: "blog", locale: "de-DE" };
 
 export const rule = (id: string, ruleId: string, scope: Scope, instruction: string, extra: Partial<Rule> = {}): Rule => ({
   id,
@@ -35,7 +35,7 @@ export const term = (id: string, scope: Scope, source: string, translation: stri
   ...extra,
 });
 
-export const site = (id: string, locales: string[], extra: Partial<Site> = {}): Site => ({
+export const project = (id: string, locales: string[], extra: Partial<Project> = {}): Project => ({
   id,
   name: id,
   locales,
@@ -44,7 +44,7 @@ export const site = (id: string, locales: string[], extra: Partial<Site> = {}): 
 });
 
 export const workspace = (extra: Partial<Workspace> = {}): Workspace => ({
-  sites: { blog: site("blog", ["de-DE", "ja-JP"]), www: site("www", ["de-DE"]) },
+  projects: { blog: project("blog", ["de-DE", "ja-JP"]), www: project("www", ["de-DE"]) },
   rules: [],
   dnt: [],
   terms: [],

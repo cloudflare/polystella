@@ -16,7 +16,7 @@ import {
   type Person,
   type PublishGrant,
   SHARED,
-  type SiteDelivery,
+  type ProjectDelivery,
   type Workspace,
   canPublish,
   scopeKey,
@@ -66,7 +66,7 @@ export interface ConstellationState {
   releases: Release[];
   /** `admin` people publish everywhere; their stored grants are ignored. */
   people: (Person & { admin: boolean })[];
-  delivery: SiteDelivery[];
+  delivery: ProjectDelivery[];
   requests: ApprovalRequest[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
@@ -77,7 +77,7 @@ export interface Constellation {
   fetch(request: Request): Promise<Response>;
 }
 
-const EVERYWHERE: PublishGrant = { site: "*", locale: "*" };
+const EVERYWHERE: PublishGrant = { project: "*", locale: "*" };
 
 const now = (): string => new Date().toISOString();
 
@@ -90,7 +90,7 @@ const noteOf = (body: Record<string, unknown>, field = "note"): string =>
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]+)(?:@(\d+))?\.json$/;
-const SITE_PATH = /^\/api\/sites\/([A-Za-z0-9_-]+)\/(token|pin)$/;
+const PROJECT_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/(token|pin)$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)\/(approve|return|withdraw)$/;
 
 export function createConstellation(options: ConstellationOptions): Constellation {
@@ -163,7 +163,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}. Request approval instead.`);
   }
 
-  /** Writes `changes`, cuts one release per affected site and stores their bundles, all or nothing. */
+  /** Writes `changes`, cuts one release per affected project and stores their bundles, all or nothing. */
   async function publish(me: Person, changes: Change[], note: string, movePins: Set<string>, extra: (titles: string) => SqlStatement[]) {
     const [published, releases] = await Promise.all([loadWorkspace(db), loadReleases(db)]);
     if (findConflicts(published, changes).length > 0)
@@ -173,21 +173,23 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const allReleases = [...releases, ...created];
     // A fresh key per publish: a publish that loses the race below can't overwrite the winner's snapshot.
     const publishId = crypto.randomUUID();
-    const stored: StoredRelease[] = created.map((r) => ({ ...r, snapshot: `bundles/${r.site}/${r.number}-${publishId}.json` }));
-    await Promise.all(stored.map((r) => snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.site, r.number)))));
+    const stored: StoredRelease[] = created.map((r) => ({ ...r, snapshot: `bundles/${r.project}/${r.number}-${publishId}.json` }));
+    await Promise.all(stored.map((r) => snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.project, r.number)))));
     const names =
       stored.length > 0
-        ? stored.map((r) => `${after.sites[r.site]?.name ?? r.site} ${r.number}`).join(", ")
+        ? stored.map((r) => `${after.projects[r.project]?.name ?? r.project} ${r.number}`).join(", ")
         : plural(changes.length, "change");
-    // A deleted site's token must stop working: the site can't be managed anymore.
-    const deletedSites = changes.filter((c) => c.after === null && c.before?.kind === "site").map((c) => c.ref.slice("site:".length));
+    // A deleted project's token must stop working: the project can't be managed anymore.
+    const deletedProjects = changes
+      .filter((c) => c.after === null && c.before?.kind === "project")
+      .map((c) => c.ref.slice("project:".length));
     await commit([
       ...changes.map(publishEntity),
       ...stored.map(insertRelease),
       ...stored
-        .filter((r) => movePins.has(r.site))
-        .map((r) => ({ sql: "UPDATE delivery SET pin = ? WHERE site = ? AND pin IS NOT NULL", params: [r.number, r.site] })),
-      ...deletedSites.map((site) => ({ sql: "DELETE FROM delivery WHERE site = ?", params: [site] })),
+        .filter((r) => movePins.has(r.project))
+        .map((r) => ({ sql: "UPDATE delivery SET pin = ? WHERE project = ? AND pin IS NOT NULL", params: [r.number, r.project] })),
+      ...deletedProjects.map((project) => ({ sql: "DELETE FROM delivery WHERE project = ?", params: [project] })),
       ...extra(names),
     ]);
   }
@@ -261,12 +263,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   async function exportRoute(url: URL): Promise<Response> {
     const format = formatOf(url.searchParams.get("format"), "export");
-    const site = url.searchParams.get("site") === SHARED ? SHARED : id(url.searchParams.get("site"), "site");
+    const project = url.searchParams.get("project") === SHARED ? SHARED : id(url.searchParams.get("project"), "project");
     const loc = locale(url.searchParams.get("locale"), "locale");
     const [workspace, releases] = await Promise.all([loadWorkspace(db), loadReleases(db)]);
     let file;
     try {
-      file = format.export?.({ workspace, releases, site, locale: loc });
+      file = format.export?.({ workspace, releases, project, locale: loc });
     } catch (error) {
       throw new HttpError(400, error instanceof Error ? error.message : String(error));
     }
@@ -293,10 +295,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     changes.map((c) => ({ sql: "DELETE FROM drafts WHERE ref = ? AND at = ?", params: [c.ref, c.at] }));
 
   function movePinsOf(me: Person, body: Record<string, unknown>): Set<string> {
-    const sites = new Set(Array.isArray(body.movePins) ? body.movePins.map((s, i) => id(s, `movePins[${i}]`)) : []);
-    const denied = [...sites].filter((site) => !canPublish(me.grants, { site, locale: ALL_LOCALES }));
+    const projects = new Set(Array.isArray(body.movePins) ? body.movePins.map((s, i) => id(s, `movePins[${i}]`)) : []);
+    const denied = [...projects].filter((project) => !canPublish(me.grants, { project, locale: ALL_LOCALES }));
     if (denied.length > 0) throw new HttpError(403, `You can't move the pin of ${denied.join(", ")}`);
-    return sites;
+    return projects;
   }
 
   async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
@@ -396,27 +398,30 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
-  async function siteRoute(me: Person, site: string, action: string, body: Record<string, unknown>): Promise<Response> {
-    if (!canPublish(me.grants, { site, locale: ALL_LOCALES })) throw new HttpError(403, `You can't change how ${site} is delivered`);
-    const config = (await loadWorkspace(db)).sites[site];
-    if (!config) throw new HttpError(404, `No site called ${site}`);
+  async function projectRoute(me: Person, project: string, action: string, body: Record<string, unknown>): Promise<Response> {
+    if (!canPublish(me.grants, { project, locale: ALL_LOCALES })) throw new HttpError(403, `You can't change how ${project} is delivered`);
+    const config = (await loadWorkspace(db)).projects[project];
+    if (!config) throw new HttpError(404, `No project called ${project}`);
     if (action === "token") {
       const token = newToken();
       await commit([
         {
-          sql: "INSERT INTO delivery (site, token_hash) VALUES (?, ?) ON CONFLICT(site) DO UPDATE SET token_hash = excluded.token_hash",
-          params: [site, await sha256(token)],
+          sql: "INSERT INTO delivery (project, token_hash) VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET token_hash = excluded.token_hash",
+          params: [project, await sha256(token)],
         },
         event(me, "delivery", `${me.name} rotated the ${config.name} access token`, "Builds need the new token from now on."),
       ]);
       return json({ token });
     }
     const pin = body.release === null ? null : body.release;
-    if (pin !== null && (typeof pin !== "number" || !(await loadReleases(db, site)).some((r) => r.number === pin))) {
-      throw new HttpError(400, `${site} has no release ${String(pin)}`);
+    if (pin !== null && (typeof pin !== "number" || !(await loadReleases(db, project)).some((r) => r.number === pin))) {
+      throw new HttpError(400, `${project} has no release ${String(pin)}`);
     }
     await commit([
-      { sql: "INSERT INTO delivery (site, pin) VALUES (?, ?) ON CONFLICT(site) DO UPDATE SET pin = excluded.pin", params: [site, pin] },
+      {
+        sql: "INSERT INTO delivery (project, pin) VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET pin = excluded.pin",
+        params: [project, pin],
+      },
       event(
         me,
         "delivery",
@@ -436,7 +441,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       grants: grants.map((g, i) => {
         const grant = object(g, `grants[${i}]`);
         return {
-          site: grant.site === "*" || grant.site === SHARED ? grant.site : id(grant.site, `grants[${i}].site`),
+          project: grant.project === "*" || grant.project === SHARED ? grant.project : id(grant.project, `grants[${i}].project`),
           locale: grant.locale === "*" || grant.locale === ALL_LOCALES ? grant.locale : locale(grant.locale, `grants[${i}].locale`),
         };
       }),
@@ -446,21 +451,23 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
-  async function bundleRoute(request: Request, site: string, pinned: string | undefined): Promise<Response> {
-    const [delivery] = await loadDelivery(db, site);
+  async function bundleRoute(request: Request, project: string, pinned: string | undefined): Promise<Response> {
+    const [delivery] = await loadDelivery(db, project);
     const token = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
     if (!delivery?.tokenHash || !token || (await sha256(token)) !== delivery.tokenHash) {
-      return json({ error: `Send the ${site} access token as a Bearer token` }, 401);
+      return json({ error: `Send the ${project} access token as a Bearer token` }, 401);
     }
     const number = pinned === undefined ? delivery.pin : Number(pinned);
-    const releases = await loadReleases(db, site);
+    const releases = await loadReleases(db, project);
     const release = number === null ? releases.at(-1) : releases.find((r) => r.number === number);
     const body = release && (await snapshots.get(release.snapshot));
-    if (!release || !body) return json({ error: `${site} has no release ${number ?? "yet"}` }, 404);
-    const build: Person = { email: `${site} build`, name: `${site} build`, grants: [] };
+    if (!release || !body) return json({ error: `${project} has no release ${number ?? "yet"}` }, 404);
+    const build: Person = { email: `${project} build`, name: `${project} build`, grants: [] };
     await commit([
-      { sql: "UPDATE delivery SET fetched_at = ?, fetched_release = ? WHERE site = ?", params: [now(), release.number, site] },
-      ...(delivery.fetchedRelease === release.number ? [] : [event(build, "delivery", `${site} build fetched release ${release.number}`)]),
+      { sql: "UPDATE delivery SET fetched_at = ?, fetched_release = ? WHERE project = ?", params: [now(), release.number, project] },
+      ...(delivery.fetchedRelease === release.number
+        ? []
+        : [event(build, "delivery", `${project} build fetched release ${release.number}`)]),
     ]);
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
@@ -501,8 +508,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/people") return peopleRoute(me, body);
     const settle = REQUEST_PATH.exec(pathname);
     if (settle?.[1] && settle[2]) return settleRoute(me, settle[1], settle[2], body);
-    const site = SITE_PATH.exec(pathname);
-    if (site?.[1] && site[2]) return siteRoute(me, site[1], site[2], body);
+    const project = PROJECT_PATH.exec(pathname);
+    if (project?.[1] && project[2]) return projectRoute(me, project[1], project[2], body);
     return json({ error: "Not found" }, 404);
   }
 

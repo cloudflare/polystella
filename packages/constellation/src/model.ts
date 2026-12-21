@@ -1,24 +1,24 @@
-/** The pseudo-site holding layers that every site can inherit. */
+/** The pseudo-project holding layers that every project can inherit. */
 export const SHARED = "shared";
 /** The pseudo-locale for layers that apply to every locale. */
 export const ALL_LOCALES = "global";
 
-/** One layer: a site id (or SHARED) and a locale (or ALL_LOCALES). */
+/** One layer: a project id (or SHARED) and a locale (or ALL_LOCALES). */
 export interface Scope {
-  site: string;
+  project: string;
   locale: string;
 }
 
-export const scopeKey = (s: Scope): string => `${s.site}:${s.locale}`;
-export const sameScope = (a: Scope, b: Scope): boolean => a.site === b.site && a.locale === b.locale;
+export const scopeKey = (s: Scope): string => `${s.project}:${s.locale}`;
+export const sameScope = (a: Scope, b: Scope): boolean => a.project === b.project && a.locale === b.locale;
 
-/** Layers that feed a view, highest priority first: site beats shared, then locale beats all locales. */
+/** Layers that feed a view, highest priority first: project beats shared, then locale beats all locales. */
 export function layersFor(view: Scope): Scope[] {
   const candidates: Scope[] = [
     view,
-    { site: view.site, locale: ALL_LOCALES },
-    { site: SHARED, locale: view.locale },
-    { site: SHARED, locale: ALL_LOCALES },
+    { project: view.project, locale: ALL_LOCALES },
+    { project: SHARED, locale: view.locale },
+    { project: SHARED, locale: ALL_LOCALES },
   ];
   return candidates.filter((c, i) => candidates.findIndex((o) => sameScope(o, c)) === i);
 }
@@ -84,41 +84,41 @@ export interface Readme {
   body: string;
 }
 
-/** A site's content settings. They change through releases, like rules do. */
-export interface Site {
+/** A project's content settings. They change through releases, like rules do. */
+export interface Project {
   id: string;
   name: string;
-  /** Locales the site's bundle carries. */
+  /** Locales the project's bundle carries. */
   locales: string[];
-  /** Off means the site starts empty for that list instead of inheriting shared layers. */
+  /** Off means the project starts empty for that list instead of inheriting shared layers. */
   useShared: Record<ListKind, boolean>;
 }
 
 /** Everything that goes into bundles and READMEs: the published state, or a draft view of it. */
 export interface Workspace {
-  sites: Record<string, Site>;
+  projects: Record<string, Project>;
   rules: Rule[];
   dnt: DntEntry[];
   terms: Term[];
   readmes: Readme[];
 }
 
-/** Every locale some site uses: the locales that get shared layers. */
-export const allLocales = (ws: Workspace): string[] => [...new Set(Object.values(ws.sites).flatMap((s) => s.locales))].sort();
+/** Every locale some project uses: the locales that get shared layers. */
+export const allLocales = (ws: Workspace): string[] => [...new Set(Object.values(ws.projects).flatMap((s) => s.locales))].sort();
 
-/** How a site fetches its bundle. Changes apply right away, without a release. */
-export interface SiteDelivery {
-  site: string;
-  /** The release `{site}.json` serves; null serves the latest. */
+/** How a project fetches its bundle. Changes apply right away, without a release. */
+export interface ProjectDelivery {
+  project: string;
+  /** The release `{project}.json` serves; null serves the latest. */
   pin: number | null;
   hasToken: boolean;
   fetchedAt: string | null;
   fetchedRelease: number | null;
 }
 
-/** "*" matches any site or locale. */
+/** "*" matches any project or locale. */
 export interface PublishGrant {
-  site: string;
+  project: string;
   locale: string;
 }
 
@@ -131,7 +131,7 @@ export interface Person {
 }
 
 export const canPublish = (grants: PublishGrant[], scope: Scope): boolean =>
-  grants.some((g) => (g.site === "*" || g.site === scope.site) && (g.locale === "*" || g.locale === scope.locale));
+  grants.some((g) => (g.project === "*" || g.project === scope.project) && (g.locale === "*" || g.locale === scope.locale));
 
 export type ActivityType = "publish" | "request" | "delivery" | "people";
 

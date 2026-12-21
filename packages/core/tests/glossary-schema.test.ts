@@ -19,6 +19,17 @@ describe("parseGlossaryBundle", () => {
     expect(Object.keys(result).sort()).toEqual(["locales", "release", "site"]);
   });
 
+  it("keeps project and source, and still returns the legacy site of an older bundle", () => {
+    expect(parse({ project: "bookshop", source: "web", release: 2, locales: {} })).toEqual({
+      project: "bookshop",
+      source: "web",
+      release: 2,
+      locales: {},
+    });
+    expect(parse({ site: "blog", locales: {} })).toEqual({ site: "blog", locales: {} });
+    expect(parse({ project: "bookshop", site: "blog", locales: {} })).toEqual({ project: "bookshop", site: "blog", locales: {} });
+  });
+
   it("passes style-rule conditions, entry flags and translation arrays through the per-locale parser", () => {
     const de = parse({
       site: "blog",
@@ -51,6 +62,11 @@ describe("parseGlossaryBundle", () => {
   it("rejects an empty or non-string site", () => {
     expect(() => parse({ site: "", locales: {} })).toThrow(/site: Expected non-empty string/);
     expect(() => parse({ site: 1, locales: {} })).toThrow(/site: Expected non-empty string/);
+  });
+
+  it.each(["project", "source"])("rejects an empty or non-string %s", (key) => {
+    expect(() => parse({ [key]: "", locales: {} })).toThrow(new RegExp(`${key}: Expected non-empty string`));
+    expect(() => parse({ [key]: 1, locales: {} })).toThrow(new RegExp(`${key}: Expected non-empty string`));
   });
 
   it.each([undefined, null, [], "x"])("rejects locales %j", (locales) => {

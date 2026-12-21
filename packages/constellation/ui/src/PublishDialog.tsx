@@ -26,7 +26,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const published = server.workspace;
   const [selected, setSelected] = useState(() => new Set(server.drafts.map((c) => c.ref)));
   const [openDiff, setOpenDiff] = useState<string | null>(null);
-  const [moveSites, setMoveSites] = useState<string[]>([]);
+  const [moveProjects, setMoveProjects] = useState<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -48,10 +48,10 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const defaultNote = titles.length > 5 ? `${titles.slice(0, 5).join(", ")} and ${titles.length - 5} more` : titles.join(", ");
   const releaseNote = note ?? defaultNote.slice(0, NOTE_LIMIT);
   const authors = [...new Set(server.drafts.map((c) => personName(server, c.by)))].join(" and ");
-  const pinOf = (site: string) => server.delivery.find((d) => d.site === site)?.pin ?? null;
-  const canMove = (site: string) => canPublish(me.grants, { site, locale: ALL_LOCALES });
-  const siteName = (id: string) => draft.sites[id]?.name ?? published.sites[id]?.name ?? id;
-  const pinned = plans.filter((p) => pinOf(p.site) !== null);
+  const pinOf = (project: string) => server.delivery.find((d) => d.project === project)?.pin ?? null;
+  const canMove = (project: string) => canPublish(me.grants, { project, locale: ALL_LOCALES });
+  const projectName = (id: string) => draft.projects[id]?.name ?? published.projects[id]?.name ?? id;
+  const pinned = plans.filter((p) => pinOf(p.project) !== null);
 
   if (done) {
     return (
@@ -84,8 +84,8 @@ function PublishBody({ onClose }: { onClose: () => void }) {
     setError(null);
     const outcomes: string[] = [];
     if (direct.length > 0) {
-      const names = plans.map((p) => `${siteName(p.site)} ${latestRelease(server.releases, p.site) + 1}`).join(" and ");
-      const movePins = moveSites.filter((s) => plans.some((p) => p.site === s));
+      const names = plans.map((p) => `${projectName(p.project)} ${latestRelease(server.releases, p.project) + 1}`).join(" and ");
+      const movePins = moveProjects.filter((s) => plans.some((p) => p.project === s));
       if (!(await act("/api/publish", { refs: direct.map((c) => c.ref), note: releaseNote, movePins }))) return setBusy(false);
       outcomes.push(names ? `Published ${names}` : "Published");
     }
@@ -169,40 +169,40 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           <Table>
             <Table.Header>
               <Table.Row>
-                <Table.Head>Site</Table.Head>
+                <Table.Head>Project</Table.Head>
                 <Table.Head>New release</Table.Head>
                 <Table.Head>Locales that change</Table.Head>
                 <Table.Head>On its next build</Table.Head>
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {Object.values(draft.sites).map((site) => {
-                const plan = plans.find((p) => p.site === site.id);
+              {Object.values(draft.projects).map((project) => {
+                const plan = plans.find((p) => p.project === project.id);
                 if (!plan)
                   return (
-                    <Table.Row key={site.id}>
-                      <Table.Cell>{site.name}</Table.Cell>
+                    <Table.Row key={project.id}>
+                      <Table.Cell>{project.name}</Table.Cell>
                       <Table.Cell className="text-kumo-subtle">No new release</Table.Cell>
                       <Table.Cell className="text-kumo-subtle">—</Table.Cell>
                       <Table.Cell className="text-kumo-subtle">Nothing changes</Table.Cell>
                     </Table.Row>
                   );
-                const latest = latestRelease(server.releases, site.id);
-                const all = plan.locales.length > 1 && plan.locales.length === site.locales.length;
-                const pin = pinOf(site.id);
+                const latest = latestRelease(server.releases, project.id);
+                const all = plan.locales.length > 1 && plan.locales.length === project.locales.length;
+                const pin = pinOf(project.id);
                 return (
-                  <Table.Row key={site.id}>
-                    <Table.Cell>{site.name}</Table.Cell>
+                  <Table.Row key={project.id}>
+                    <Table.Cell>{project.name}</Table.Cell>
                     <Table.Cell className="tabular-nums">
                       {latest} → <b className="font-semibold">{latest + 1}</b>
                     </Table.Cell>
                     <Table.Cell className="tabular-nums">
                       {all
-                        ? `All ${site.locales.length} · each +1`
+                        ? `All ${project.locales.length} · each +1`
                         : plan.locales.length === 0
                           ? "None (README only)"
                           : plan.locales.map((l) => {
-                              const v = localeVersion(server.releases, site.id, l);
+                              const v = localeVersion(server.releases, project.id, l);
                               return (
                                 <span key={l} className="block whitespace-nowrap">
                                   {l} v{v} → <b className="font-semibold">v{v + 1}</b>
@@ -211,12 +211,12 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                             })}
                     </Table.Cell>
                     <Table.Cell>
-                      {pin !== null && !moveSites.includes(site.id) ? (
+                      {pin !== null && !moveProjects.includes(project.id) ? (
                         <span className="text-sm text-kumo-subtle">Pinned to {pin}: nothing until the pin moves</span>
                       ) : plan.locales.length === 0 ? (
                         <span className="text-sm text-kumo-subtle">Nothing re-translates</span>
                       ) : all ? (
-                        <Badge variant="warning">Re-translates every page in {site.locales.length} locales</Badge>
+                        <Badge variant="warning">Re-translates every page in {project.locales.length} locales</Badge>
                       ) : (
                         `Re-translates ${plan.locales.join(", ")} pages`
                       )}
@@ -229,26 +229,28 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         </div>
         <p className="mt-2 flex gap-2 rounded-lg bg-kumo-info-tint px-3 py-2 text-xs text-kumo-info">
           <InfoIcon size={14} className="mt-px shrink-0" />
-          Only content translated during site builds re-translates by itself. UI strings and content translated outside a build keep their
-          current translations until someone re-runs them.
+          Only content translated during project builds re-translates by itself. UI strings and content translated outside a build keep
+          their current translations until someone re-runs them.
         </p>
       </Section>
 
       {pinned.length > 0 ? (
-        <Section title="Pinned sites">
+        <Section title="Pinned projects">
           {pinned.map((p) => {
-            const next = latestRelease(server.releases, p.site) + 1;
+            const next = latestRelease(server.releases, p.project) + 1;
             return (
-              <div key={p.site} className="flex items-start gap-2 py-1 text-sm">
+              <div key={p.project} className="flex items-start gap-2 py-1 text-sm">
                 <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
                 <div>
-                  {siteName(p.site)} is pinned to {pinOf(p.site)}, so it won't get release {next} on its own.
-                  {canMove(p.site) && direct.length > 0 ? (
+                  {projectName(p.project)} is pinned to {pinOf(p.project)}, so it won't get release {next} on its own.
+                  {canMove(p.project) && direct.length > 0 ? (
                     <div className="mt-1">
                       <Checkbox
-                        label={`Move ${siteName(p.site)} to ${next} after publishing`}
-                        checked={moveSites.includes(p.site)}
-                        onCheckedChange={(on) => setMoveSites((prev) => (on ? [...prev, p.site] : prev.filter((s) => s !== p.site)))}
+                        label={`Move ${projectName(p.project)} to ${next} after publishing`}
+                        checked={moveProjects.includes(p.project)}
+                        onCheckedChange={(on) =>
+                          setMoveProjects((prev) => (on ? [...prev, p.project] : prev.filter((s) => s !== p.project)))
+                        }
                       />
                     </div>
                   ) : null}
@@ -267,7 +269,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           value={releaseNote}
           onChange={(e) => setNote(e.target.value)}
         />
-        <p className="mt-1.5 text-xs text-kumo-subtle">Shown in each site's release history and in the README revision history.</p>
+        <p className="mt-1.5 text-xs text-kumo-subtle">Shown in each project's release history and in the README revision history.</p>
       </Section>
 
       {needsApproval.length > 0 ? (

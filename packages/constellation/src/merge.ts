@@ -5,19 +5,19 @@ import {
   type Rule,
   SHARED,
   type Scope,
-  type Site,
+  type Project,
   type Term,
   layersFor,
   scopeKey,
 } from "./model.js";
 
-type Sites = Record<string, Site>;
+type Projects = Record<string, Project>;
 
-/** Layers for a view, dropping shared layers when the site switched that list off. */
-export function activeLayers(view: Scope, sites: Sites, list: ListKind): Scope[] {
+/** Layers for a view, dropping shared layers when the project switched that list off. */
+export function activeLayers(view: Scope, projects: Projects, list: ListKind): Scope[] {
   const layers = layersFor(view);
-  if (view.site === SHARED || (sites[view.site]?.useShared[list] ?? true)) return layers;
-  return layers.filter((l) => l.site !== SHARED);
+  if (view.project === SHARED || (projects[view.project]?.useShared[list] ?? true)) return layers;
+  return layers.filter((l) => l.project !== SHARED);
 }
 
 export interface EffectiveRule {
@@ -40,9 +40,9 @@ const groupBy = <T>(items: Iterable<T>, key: (item: T) => string): Map<string, T
 const lower = (s: string): string => s.toLowerCase();
 
 /** One rule per ruleId, from the highest layer that has it, in the order rules were first defined. */
-export function effectiveRules(rules: Rule[], view: Scope, sites: Sites): EffectiveRule[] {
+export function effectiveRules(rules: Rule[], view: Scope, projects: Projects): EffectiveRule[] {
   const byLayer = groupBy(rules, (r) => scopeKey(r.scope));
-  const inPriority = activeLayers(view, sites, "rules").flatMap((l) => byLayer.get(scopeKey(l)) ?? []);
+  const inPriority = activeLayers(view, projects, "rules").flatMap((l) => byLayer.get(scopeKey(l)) ?? []);
   const byRuleId = groupBy(inPriority, (r) => r.ruleId);
   const result: EffectiveRule[] = [];
   for (const ruleId of new Set(rules.map((r) => r.ruleId))) {
@@ -62,10 +62,10 @@ export interface EffectiveTerm {
   replaces: Term[];
 }
 
-export function effectiveTerms(terms: Term[], view: Scope, sites: Sites): EffectiveTerm[] {
+export function effectiveTerms(terms: Term[], view: Scope, projects: Projects): EffectiveTerm[] {
   if (view.locale === ALL_LOCALES) return [];
   const byLayer = groupBy(terms, (t) => scopeKey(t.scope));
-  const layers = activeLayers(view, sites, "terms").filter((l) => l.locale === view.locale);
+  const layers = activeLayers(view, projects, "terms").filter((l) => l.locale === view.locale);
   const result = new Map<string, EffectiveTerm[]>();
   for (const t of layers.flatMap((l) => byLayer.get(scopeKey(l)) ?? [])) {
     const sameKey = result.get(lower(t.source)) ?? [];
@@ -80,17 +80,17 @@ export interface EffectiveDnt {
   entry: DntEntry;
   /** Set when a preferred translation for this locale wins over the entry. */
   beatenBy?: Term | undefined;
-  /** Set when a site or locale layer removed the entry. */
+  /** Set when a project or locale layer removed the entry. */
   removedBy?: DntEntry | undefined;
   duplicateOf?: string | undefined;
 }
 
 /** Lists add up from Global upwards; "remove" entries drop inherited ones; terminology beats them. */
-export function effectiveDnt(dnt: DntEntry[], terms: Term[], view: Scope, sites: Sites): EffectiveDnt[] {
+export function effectiveDnt(dnt: DntEntry[], terms: Term[], view: Scope, projects: Projects): EffectiveDnt[] {
   const byLayer = groupBy(dnt, (d) => scopeKey(d.scope));
   const result: EffectiveDnt[] = [];
   const byTerm = new Map<string, EffectiveDnt[]>();
-  for (const layer of activeLayers(view, sites, "dnt").reverse()) {
+  for (const layer of activeLayers(view, projects, "dnt").reverse()) {
     for (const entry of byLayer.get(scopeKey(layer)) ?? []) {
       const sameKey = byTerm.get(lower(entry.term)) ?? [];
       if (entry.action === "add") {
@@ -103,7 +103,7 @@ export function effectiveDnt(dnt: DntEntry[], terms: Term[], view: Scope, sites:
     }
   }
   const localTerms = groupBy(
-    effectiveTerms(terms, view, sites).map((e) => e.term),
+    effectiveTerms(terms, view, projects).map((e) => e.term),
     (t) => lower(t.source),
   );
   for (const r of result) {

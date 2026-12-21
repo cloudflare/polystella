@@ -13,7 +13,7 @@ import {
   toEntities,
   toWorkspace,
 } from "../src/index.js";
-import { BLOG_DE, GLOBAL, dnt, rule, site, term, workspace } from "./fixtures.js";
+import { BLOG_DE, GLOBAL, dnt, rule, project, term, workspace } from "./fixtures.js";
 
 const voice = rule("g-voice", "voice", GLOBAL, "Be friendly.");
 const dates = rule("g-dates", "dates", GLOBAL, "ISO dates.");
@@ -59,7 +59,7 @@ describe("applyChanges", () => {
       ["new", "New."],
     ]);
     expect(ws.rules).toHaveLength(2);
-    expect(result.sites).toEqual(ws.sites);
+    expect(result.projects).toEqual(ws.projects);
   });
 });
 
@@ -118,14 +118,14 @@ describe("applyChanges sequences", () => {
     expect(result).not.toBe(ws);
   });
 
-  it("applies every entity kind, keyed by id (sites) and layer (READMEs)", () => {
-    const scope = { site: "blog", locale: "global" };
+  it("applies every entity kind, keyed by id (projects) and layer (READMEs)", () => {
+    const scope = { project: "blog", locale: "global" };
     const base = workspace({ readmes: [{ scope, body: "old" }] });
     const result = applyChanges(base, [
       change({ kind: "readme", value: { scope, body: "old" } }, { kind: "readme", value: { scope, body: "new" } }),
-      change(null, { kind: "readme", value: { scope: { site: "blog", locale: "de-DE" }, body: "de" } }, "c2"),
-      change(null, { kind: "site", value: site("docs", ["fr-FR"]) }, "c3"),
-      change({ kind: "site", value: base.sites.www as NonNullable<typeof base.sites.www> }, null, "c4"),
+      change(null, { kind: "readme", value: { scope: { project: "blog", locale: "de-DE" }, body: "de" } }, "c2"),
+      change(null, { kind: "project", value: project("docs", ["fr-FR"]) }, "c3"),
+      change({ kind: "project", value: base.projects.www as NonNullable<typeof base.projects.www> }, null, "c4"),
       change(null, { kind: "dnt", value: dnt("d", GLOBAL, "Workers") }, "c5"),
       change(null, { kind: "term", value: term("t", BLOG_DE, "edge", "Rand") }, "c6"),
     ]);
@@ -133,7 +133,7 @@ describe("applyChanges sequences", () => {
       ["blog:global", "new"],
       ["blog:de-DE", "de"],
     ]);
-    expect(Object.keys(result.sites)).toEqual(["blog", "docs"]);
+    expect(Object.keys(result.projects)).toEqual(["blog", "docs"]);
     expect(result.dnt).toHaveLength(1);
     expect(result.terms).toHaveLength(1);
   });
@@ -146,10 +146,17 @@ describe("applyChanges sequences", () => {
       readmes: [{ scope: GLOBAL, body: "Hi" }],
     });
     expect(toWorkspace(toEntities(full))).toEqual(full);
-    expect(toEntities(full).map(entityRef)).toEqual(["site:blog", "site:www", "rule:g-voice", "dnt:d", "term:t", "readme:shared:global"]);
+    expect(toEntities(full).map(entityRef)).toEqual([
+      "project:blog",
+      "project:www",
+      "rule:g-voice",
+      "dnt:d",
+      "term:t",
+      "readme:shared:global",
+    ]);
     expect(currentEntity(full, "term:t")).toMatchObject({ kind: "term" });
     expect(currentEntity(full, "term:missing")).toBeNull();
-    expect(entityScope({ kind: "site", value: site("blog", []) })).toEqual({ site: "blog", locale: "global" });
+    expect(entityScope({ kind: "project", value: project("blog", []) })).toEqual({ project: "blog", locale: "global" });
   });
 });
 

@@ -33,7 +33,7 @@ type Selection = { id: string } | { draft: Rule };
 
 export function Rules() {
   const { server, draft, view, label } = useStore();
-  const list = effectiveRules(draft.rules, view, draft.sites);
+  const list = effectiveRules(draft.rules, view, draft.projects);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [sample, setSample] = useState("Upgrade to the Business plan before 14:30 on the settings page.");
 
@@ -42,7 +42,7 @@ export function Rules() {
   const draftRule = selection && "draft" in selection && sameScope(selection.draft.scope, view) ? selection.draft : undefined;
   const current = draftRule ? undefined : (list.find((e) => e.rule.id === selectedId) ?? list[0]);
   const unpublished = new Set(server.drafts.map((c) => c.ref));
-  const siteOff = view.site !== SHARED && draft.sites[view.site]?.useShared.rules === false;
+  const projectOff = view.project !== SHARED && draft.projects[view.project]?.useShared.rules === false;
 
   const startNew = () =>
     setSelection({
@@ -62,8 +62,8 @@ export function Rules() {
               </Button>
             }
           />
-          {siteOff ? (
-            <p className="mt-2 text-xs text-kumo-warning">This site switched off shared rules, so only its own rules show.</p>
+          {projectOff ? (
+            <p className="mt-2 text-xs text-kumo-warning">This project switched off shared rules, so only its own rules show.</p>
           ) : null}
           <ul className="mt-3 flex flex-col gap-1">
             {list.map(({ rule, replaces }) => {
@@ -131,7 +131,7 @@ export function Rules() {
         )
       ) : (
         <Card>
-          <Empty title="No rules here yet" description="Add a rule, or pick another site or locale." />
+          <Empty title="No rules here yet" description="Add a rule, or pick another project or locale." />
         </Card>
       )}
     </div>

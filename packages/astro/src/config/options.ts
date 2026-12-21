@@ -339,7 +339,7 @@ const glossaryBundleSchema = z
           .string()
           .min(1)
           .describe(
-            'HTTPS URL returning one JSON bundle with every locale: `{ "site", "release", "locales": { "<locale>": <glossary> } }`.',
+            'HTTPS URL returning one JSON bundle with every locale: `{ "project", "release", "locales": { "<locale>": <glossary> } }`.',
           ),
         headers: z
           .record(z.string(), z.string().min(1))

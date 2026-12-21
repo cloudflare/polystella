@@ -60,9 +60,9 @@ export const locale = (value: unknown, at: string): string =>
 
 export function scope(value: unknown, at: string): Scope {
   const v = object(value, at);
-  const site = v.site === SHARED ? SHARED : id(v.site, `${at}.site`);
+  const project = v.project === SHARED ? SHARED : id(v.project, `${at}.project`);
   const loc = v.locale === ALL_LOCALES ? ALL_LOCALES : locale(v.locale, `${at}.locale`);
-  return { site, locale: loc };
+  return { project, locale: loc };
 }
 
 const SEND_MODES: SendMode[] = ["always", "contains", "matches"];
@@ -120,17 +120,17 @@ export function parseEntity(value: unknown): Entity {
     }
     case "readme":
       return { kind: "readme", value: { scope: scope(v.scope, "readme.scope"), body: string(v.body, "readme.body", 100_000) } };
-    case "site": {
-      const useShared = object(v.useShared, "site.useShared");
-      const siteId = id(v.id, "site.id");
-      if (siteId === SHARED) fail(`"${SHARED}" is reserved for the shared layers`);
+    case "project": {
+      const useShared = object(v.useShared, "project.useShared");
+      const projectId = id(v.id, "project.id");
+      if (projectId === SHARED) fail(`"${SHARED}" is reserved for the shared layers`);
       return {
-        kind: "site",
+        kind: "project",
         value: {
-          id: siteId,
-          name: string(v.name, "site.name", 200),
-          locales: [...new Set(strings(v.locales, "site.locales").map((l, i) => locale(l, `site.locales[${i}]`)))],
-          useShared: Object.fromEntries(LISTS.map((list) => [list, boolean(useShared[list], `site.useShared.${list}`)])) as Record<
+          id: projectId,
+          name: string(v.name, "project.name", 200),
+          locales: [...new Set(strings(v.locales, "project.locales").map((l, i) => locale(l, `project.locales[${i}]`)))],
+          useShared: Object.fromEntries(LISTS.map((list) => [list, boolean(useShared[list], `project.useShared.${list}`)])) as Record<
             ListKind,
             boolean
           >,
@@ -138,6 +138,6 @@ export function parseEntity(value: unknown): Entity {
       };
     }
     default:
-      return fail("entity.kind must be rule, dnt, term, readme or site");
+      return fail("entity.kind must be rule, dnt, term, readme or project");
   }
 }
