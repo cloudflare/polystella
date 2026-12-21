@@ -4,7 +4,7 @@ Constellation is a central place where teams manage the glossaries of many PolyS
 
 > **Status:** private and in development. Not published to npm yet.
 
-> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). Project access tokens are gone too: builds need a service account's read token.
+> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). Project access tokens and service accounts' single tokens are gone too: builds need a service account key.
 
 ## How it works
 
@@ -153,7 +153,7 @@ Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outsi
 | `identity`                           | Use it when                                                                                                                                  |
 | :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
 | `passkeys({ origin })`               | Nothing signs people in for you, such as on your own server. Constellation does it with passkeys.                                            |
-| `access({ teamDomain, audience })`   | The app is behind Cloudflare Access, on Workers or behind Cloudflare Tunnel. Checks Access's signed token.                                   |
+| `access({ teamDomain, audience })`   | The app is behind Cloudflare Access, on Workers or behind Cloudflare Tunnel. Checks Access's signed token, for people and service tokens.    |
 | `trustedHeader("x-forwarded-email")` | A sign-in proxy sets the header. Only safe when nothing can reach the app around the proxy, and the proxy replaces the header on every path. |
 
 ### Passkeys
@@ -170,6 +170,19 @@ Passkeys use the device's fingerprint, face or PIN, or a password manager. There
 
 Passkeys need HTTPS, except on `localhost`. Set `origin` to the exact address people open: a passkey made at one address doesn't work at another.
 
+### Access service tokens
+
+Behind Cloudflare Access, the generated apps let `/glossaries/*` and `/api/v1/*` past Access, so machines use a service account key there. To let a machine prove itself with an Access service token instead, Access has to check those paths without blocking keys:
+
+1. Put the app on a custom domain. A second Access application on a `workers.dev` hostname hasn't been tried; a custom domain works.
+2. Create a service token in **Zero Trust** → **Access controls** → **Service credentials**, and copy its Client ID and Client Secret.
+3. Add a second self-hosted Access application for the same domain with the paths `/glossaries/*` and `/api/v1/*`, and two policies: **Service Auth** including that service token, listed above **Bypass** including **Everyone**. Access checks Bypass and Service Auth policies in the order they're listed, so a valid service token gets a signed token from Access and everything else, keys included, goes through to the app.
+4. Remove `/glossaries/*` and `/api/v1/*` from the first application's public path overrides; the second application now covers them.
+5. Pass both applications' AUD tags to `access()` as `audience: [people, machines]` (in the generated apps, comma-separated in `ACCESS_AUD`).
+6. In the app, use **Link machine identity** on the service account with the service token's Client ID.
+
+The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, so for key callers the app's activity and each key's last use are the record. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
+
 ## Service accounts
 
 Builds, CI and other machines call Constellation as **service accounts**, which admins manage in **Projects** → **Service accounts**. An account isn't tied to a project: each grant names a project, a source and a locale (each can be `*`, with the same rules as people's grants) and lists what the account may do there:
@@ -181,12 +194,18 @@ Builds, CI and other machines call Constellation as **service accounts**, which 
 | `translate`      | Reserved for the translation API. It never lets an account download or draft glossaries.   |
 | `usage:read`     | Reserved for usage reports. Needs locale `*`.                                              |
 
-So one account can download Bookshop's glossary and ask for changes to Museum's German entries, and several accounts can share one project. **Create read token** on a project's **How it connects** card makes an account that can only download that project's bundle.
+So one account can download Bookshop's glossary and ask for changes to Museum's German entries, and several accounts can share one project. **Create read token** on a project's **How it connects** card makes an account that can only download that project's bundle, with its first key.
 
-- Each account has one token, shown once when the account is made or its token is replaced, and stored only as a hash. Replacing it stops the old one right away.
-- A token works only on `/glossaries/*` and `/api/v1/*`, and the workspace endpoints never accept one. A missing, unknown or disabled token gets the same 401.
+An account proves itself with a **credential**: an API key or a linked machine identity.
+
+**API keys** are sent as `Authorization: Bearer <key>`. An admin adds one with a name and an optional expiry; it starts with `cst_`, is shown once and is stored only as a hash. An account can have several keys, so replacing one needs no downtime: add a new key, move callers to it, wait until the old key's last use stops changing, then revoke it.
+
+**Machine identities** are ones the deployment verified, such as an Access service token (see [Access service tokens](#access-service-tokens)), which an admin links to the account by its Client ID. A Client ID links to one account at a time; revoke the link to move it. A custom `identity` can return `{ machine }` the same way, only for machines it verified.
+
+- Credentials work only on `/glossaries/*` and `/api/v1/*`. The workspace endpoints never accept a key or a machine identity, and the machine endpoints never accept a person. A missing, unknown, expired or revoked credential, an unlinked identity and a disabled account all get the same 401.
+- Credentials are revoked, never deleted, and stay listed under the account. Last use updates at most once a minute, and activity shows which key or identity each action came through.
 - Publishing and approving stay with people. An account withdraws only its own pending requests, and nothing goes back to the shared draft. When a publisher asks for changes, the request closes with the comment. The account can't read a request's status or comments, so tell whoever runs it, and it submits a new request.
-- Accounts are disabled, never deleted, so activity keeps showing what they did, as “by Mobile CI (service account)”. A disabled account can be enabled again; replace its token first if it leaked.
+- Accounts are disabled, never deleted, so activity keeps showing what they did, as “by Mobile CI (service account)”. A disabled account can be enabled again; revoke a leaked key first.
 - Grants naming a deleted project stay stored, like people's grants. A new project with the same id is covered by them again.
 
 Machine endpoints answer small JSON bodies, never the workspace state:
@@ -200,12 +219,12 @@ Machine endpoints answer small JSON bodies, never the workspace state:
 
 ## Bundles
 
-Builds fetch with a service account token that has `glossary:read` on the project's `default` source:
+Builds fetch with a service account key that has `glossary:read` on the project's `default` source:
 
 - `GET /glossaries/{project}.json`: the release the project is pinned to, or the latest.
 - `GET /glossaries/{project}@{release}.json`: an exact release.
 
-Send the token as `Authorization: Bearer <token>`. A project the account can't read and one that doesn't exist get the same 404. Each newly fetched release appears in activity under the account's name. The response:
+Send the key as `Authorization: Bearer <key>`, or use a linked machine identity. A project the account can't read and one that doesn't exist get the same 404. Each newly fetched release appears in activity under the account's name. The response:
 
 ```json
 {
@@ -248,22 +267,24 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account token instead of a sign-in.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in.
 
-The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with three exceptions: creating a service account answers `{ "id": "…", "token": "…" }` and replacing its token answers `{ "token": "…" }`, the only times a token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
+The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with these exceptions: creating a service account answers `{ "id" }`, plus `"key": { "id", "secret" }` when the body has a `key`, and adding a key answers `{ "id", "secret" }`, the only times a key is shown; import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
-| Endpoint                                                              | Does                                                                                                                                                                     |
-| :-------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/state`                                                      | Everything the app shows: published entries, drafts, releases, people, service accounts (never their tokens), delivery, deleted source ids, requests, activity, formats. |
-| `POST /api/drafts`                                                    | Save or delete entries in the shared draft.                                                                                                                              |
-| `POST /api/drafts/discard`                                            | Drop drafts.                                                                                                                                                             |
-| `POST /api/publish`                                                   | Publish drafts in layers you have grants for.                                                                                                                            |
-| `POST /api/requests`, `/api/requests/{id}/{action}`                   | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                       |
-| `POST /api/projects/{project}/pin`                                    | Pin a project to a release or follow latest.                                                                                                                             |
-| `POST /api/service-accounts`                                          | Create a service account from `{ name, grants }`, each grant `{ project, source, locale, permissions }` (admins).                                                        |
-| `POST /api/service-accounts/{id}`, `/api/service-accounts/{id}/token` | Set its name, grants and `disabled` flag; replace its token (admins).                                                                                                    |
-| `POST /api/people`                                                    | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                     |
-| `GET /api/export`, `POST /api/import`                                 | Run a format.                                                                                                                                                            |
+| Endpoint                                                          | Does                                                                                                                                                                                                |
+| :---------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/state`                                                  | Everything the app shows: published entries, drafts, releases, people, service accounts and their credentials (never a key or its hash), delivery, deleted source ids, requests, activity, formats. |
+| `POST /api/drafts`                                                | Save or delete entries in the shared draft.                                                                                                                                                         |
+| `POST /api/drafts/discard`                                        | Drop drafts.                                                                                                                                                                                        |
+| `POST /api/publish`                                               | Publish drafts in layers you have grants for.                                                                                                                                                       |
+| `POST /api/requests`, `/api/requests/{id}/{action}`               | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                                                  |
+| `POST /api/projects/{project}/pin`                                | Pin a project to a release or follow latest.                                                                                                                                                        |
+| `POST /api/service-accounts`                                      | Create a service account from `{ name, grants, key? }`, each grant `{ project, source, locale, permissions }`, and `key` `{ name, expiresAt? }` (admins).                                           |
+| `POST /api/service-accounts/{id}`                                 | Set its name, grants and `disabled` flag (admins).                                                                                                                                                  |
+| `POST /api/service-accounts/{id}/keys`, `/identities`             | Add a key from `{ name, expiresAt? }`, or link a machine identity from `{ name, subject, expiresAt? }`, where `subject` is the Client ID (admins).                                                  |
+| `POST /api/service-accounts/{id}/credentials/{credential}/revoke` | Revoke a key or a linked identity (admins).                                                                                                                                                         |
+| `POST /api/people`                                                | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                                                |
+| `GET /api/export`, `POST /api/import`                             | Run a format.                                                                                                                                                                                       |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 

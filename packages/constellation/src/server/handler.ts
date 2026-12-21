@@ -16,6 +16,7 @@ import {
   ALL_SOURCES,
   type AccountGrant,
   type ActivityEvent,
+  type Credential,
   DEFAULT_SOURCE,
   type Person,
   type Project,
@@ -29,6 +30,7 @@ import {
   type Workspace,
   accountCan,
   canPublish,
+  credentialActive,
   scopeKey,
   serviceAccountLabel,
   serviceAccountRef,
@@ -36,17 +38,32 @@ import {
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, accountGrant, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
+import {
+  HttpError,
+  accountGrant,
+  credentialFields,
+  id,
+  locale,
+  machineSubject,
+  object,
+  parseEntity,
+  publishGrant,
+  scope,
+  string,
+} from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
   type StoredRelease,
+  insertCredential,
   insertEvent,
   insertPublish,
   insertRelease,
   insertServiceAccount,
   lastPublish,
+  loadCaller,
+  loadCredentials,
   loadDelivery,
   loadDrafts,
   loadEvents,
@@ -60,11 +77,12 @@ import {
   loadServiceAccounts,
   loadWorkspace,
   publishEntity,
-  replaceServiceAccountToken,
   retireSource,
+  revokeCredential,
   saveDraft,
   savePerson,
   saveRequest,
+  touchCredential,
   updateServiceAccount,
 } from "./store.js";
 
@@ -89,8 +107,10 @@ export interface ConstellationState {
   releases: Release[];
   /** `admin` people publish everywhere; their stored grants are ignored. */
   people: (Person & { admin: boolean })[];
-  /** Machine callers and their grants; never their tokens. */
+  /** Machine callers and their grants. */
   serviceAccounts: ServiceAccount[];
+  /** Every service account's keys and linked identities, revoked ones too; never a key or its hash. */
+  credentials: Credential[];
   delivery: ProjectDelivery[];
   /** Deleted source ids, which their projects can't use again. */
   retiredSources: RetiredSource[];
@@ -147,19 +167,35 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]+)(?:@(\d+))?\.json$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)\/(approve|return|withdraw)$/;
-const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(\/token)?$/;
+const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
+const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A-Za-z0-9-]+)\/revoke$/;
 const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/;
 
-// One answer for a missing, unknown or disabled token, so a token can't tell which one it is.
-const NO_SERVICE_ACCOUNT = "Send a service account token as a Bearer token";
+// One answer for every refused credential (missing, unknown, expired, revoked, unlinked or disabled), so none can tell which.
+const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
+const KEY = /^cst_[A-Za-z0-9_-]{43}$/;
+const LAST_USED_EVERY_MS = 60_000;
+
+/** "cst_" makes a leaked key easy to spot; the rest is 32 random bytes. */
+const newKey = (): string => `cst_${newToken()}`;
 
 const isServiceAccount = (by: string): boolean => by.startsWith(SERVICE_ACCOUNT_PREFIX);
 
+/** A service account and the key or linked identity it proved itself with. */
+interface MachineCaller {
+  account: ServiceAccount;
+  credential: Credential;
+}
+
+/** Whoever acts: a person, or a service account with the credential it used, which activity records next to it. */
+type Actor = Person & { credential?: string | undefined };
+
 /** A service account in the shape activity, requests and changes record callers in. */
-const actorOf = (account: ServiceAccount): Person => ({
+const actorOf = ({ account, credential }: MachineCaller): Actor => ({
   email: serviceAccountRef(account.id),
   name: serviceAccountLabel(account),
   grants: [],
+  credential: credential.id,
 });
 
 /** An entity to save, or a ref with `after: null` to delete. */
@@ -193,8 +229,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   async function signedIn(request: Request): Promise<Person> {
     const user = await identity(request);
-    // A person named like a service account could withdraw its requests and sign its activity.
-    if (!user || isServiceAccount(user.email.toLowerCase())) throw new HttpError(401, "Sign in to use Constellation");
+    // A machine acts only as its service account, on the machine paths. A person named like a service account could
+    // withdraw its requests and sign its activity.
+    if (!user || !("email" in user) || isServiceAccount(user.email.toLowerCase())) throw new HttpError(401, "Sign in to use Constellation");
     const email = user.email.toLowerCase();
     let person = await loadPerson(db, email);
     if (!person) {
@@ -214,21 +251,23 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return account ? serviceAccountLabel(account) : by;
   }
 
-  const event = (me: Person, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
-    insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId });
+  const event = (me: Actor, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
+    insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId, credential: me.credential ?? null });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, serviceAccounts, delivery, retiredSources, requests, events] = await Promise.all([
-      loadWorkspace(db),
-      loadDrafts(db),
-      loadReleases(db),
-      loadPeople(db),
-      loadServiceAccounts(db),
-      loadDelivery(db),
-      loadRetiredSources(db),
-      loadRequests(db),
-      loadEvents(db),
-    ]);
+    const [workspace, drafts, releases, people, serviceAccounts, credentials, delivery, retiredSources, requests, events] =
+      await Promise.all([
+        loadWorkspace(db),
+        loadDrafts(db),
+        loadReleases(db),
+        loadPeople(db),
+        loadServiceAccounts(db),
+        loadCredentials(db),
+        loadDelivery(db),
+        loadRetiredSources(db),
+        loadRequests(db),
+        loadEvents(db),
+      ]);
     return {
       me: { ...me, admin: admins.has(me.email) },
       signIn: passkeys ? "passkeys" : "external",
@@ -237,6 +276,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       releases: releases.map(({ snapshot: _snapshot, ...release }) => release),
       people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
       serviceAccounts,
+      credentials,
       delivery,
       retiredSources,
       requests,
@@ -486,7 +526,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Stores a pending request for `changes` with what it would publish now. Returns its id. */
-  async function submitRequest(by: Person, published: Workspace, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
+  async function submitRequest(by: Actor, published: Workspace, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
     if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
       throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
@@ -518,11 +558,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** glossary:draft: the items become an approval request straight away, never drafts in the shared pool. */
-  async function machineRequestRoute(account: ServiceAccount, body: Record<string, unknown>): Promise<Response> {
+  async function machineRequestRoute(caller: MachineCaller, body: Record<string, unknown>): Promise<Response> {
+    const { account } = caller;
     const items = itemsOf(body);
     const note = noteOf(body);
     const [published, retired] = await Promise.all([loadWorkspace(db), loadRetiredSources(db)]);
-    const actor = actorOf(account);
+    const actor = actorOf(caller);
     const changes = recordItems(published, retired, [], actor.email, items, (ref, change) => {
       // Missing entries and layers outside the grants get the same answer.
       if (!change || !changeScopes(change).every((s) => accountCan(account, "glossary:draft", s, retired))) {
@@ -535,8 +576,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** A service account withdraws only its own pending requests; nothing returns to the shared draft. */
-  async function machineWithdrawRoute(account: ServiceAccount, requestId: string): Promise<Response> {
-    const actor = actorOf(account);
+  async function machineWithdrawRoute(caller: MachineCaller, requestId: string): Promise<Response> {
+    // Requests belong to the account, so any of its keys or identities can withdraw them.
+    const actor = actorOf(caller);
     const [request] = await loadRequests(db, requestId);
     // Someone else's request and a missing one look the same.
     if (request?.by !== actor.email) throw new HttpError(404, "This service account has no such request");
@@ -658,15 +700,42 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage service accounts");
   }
 
+  /** A new key for `account`, with the statements that store its hash and record it. The key itself is shown once. */
+  async function addKey(
+    me: Person,
+    account: ServiceAccount,
+    value: unknown,
+    prefix: string,
+  ): Promise<{ id: string; secret: string; writes: SqlStatement[] }> {
+    const key: Credential = {
+      id: crypto.randomUUID(),
+      account: account.id,
+      kind: "key",
+      ...credentialFields(value, prefix, Date.now()),
+      subject: null,
+      createdAt: now(),
+      createdBy: me.email,
+      lastUsedAt: null,
+      revokedAt: null,
+    };
+    const secret = newKey();
+    const writes = [
+      insertCredential(key, await sha256(secret)),
+      event(me, "people", `${me.name} added the key “${key.name}” to ${serviceAccountLabel(account)}`),
+    ];
+    return { id: key.id, secret, writes };
+  }
+
   async function createAccountRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     assertAdmin(me);
     const account: ServiceAccount = { id: crypto.randomUUID(), ...accountFields(body), disabled: false };
-    const token = newToken();
+    const key = body.key === undefined ? null : await addKey(me, account, body.key, "key.");
     await commit([
-      insertServiceAccount(account, await sha256(token)),
+      insertServiceAccount(account),
       event(me, "people", `${me.name} created ${serviceAccountLabel(account)}`),
+      ...(key?.writes ?? []),
     ]);
-    return json({ id: account.id, token });
+    return json({ id: account.id, ...(key ? { key: { id: key.id, secret: key.secret } } : {}) });
   }
 
   async function updateAccountRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Response> {
@@ -680,33 +749,92 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
-  async function accountTokenRoute(me: Person, accountId: string): Promise<Response> {
+  async function adminAccount(me: Person, accountId: string): Promise<ServiceAccount> {
     assertAdmin(me);
     const account = await loadServiceAccount(db, { id: accountId });
     if (!account) throw new HttpError(404, "No such service account");
-    const token = newToken();
-    await commit([
-      replaceServiceAccountToken(account.id, await sha256(token)),
-      event(
-        me,
-        "people",
-        `${me.name} replaced the token of ${serviceAccountLabel(account)}`,
-        "Its callers need the new token from now on.",
-      ),
-    ]);
-    return json({ token });
-  }
-
-  /** The account a machine request's Bearer token belongs to, if it's enabled. */
-  async function serviceAccountFor(request: Request): Promise<ServiceAccount> {
-    const token = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-    const account = token ? await loadServiceAccount(db, { tokenHash: await sha256(token) }) : null;
-    if (!account || account.disabled) throw new HttpError(401, NO_SERVICE_ACCOUNT);
     return account;
   }
 
+  /** Rotation without downtime: add a key, move callers to it, then revoke the old one. */
+  async function addKeyRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Response> {
+    const key = await addKey(me, await adminAccount(me, accountId), body, "");
+    await commit(key.writes);
+    return json({ id: key.id, secret: key.secret });
+  }
+
+  /** Lets a machine identity the deployment verifies, such as an Access service token, act as the account. */
+  async function linkIdentityRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Response> {
+    const account = await adminAccount(me, accountId);
+    const identity: Credential = {
+      id: crypto.randomUUID(),
+      account: account.id,
+      kind: "identity",
+      ...credentialFields(body, "", Date.now()),
+      subject: machineSubject(body.subject, "subject"),
+      createdAt: now(),
+      createdBy: me.email,
+      lastUsedAt: null,
+      revokedAt: null,
+    };
+    try {
+      await db.batch([
+        insertCredential(identity, null),
+        event(
+          me,
+          "people",
+          `${me.name} linked “${identity.name}” to ${serviceAccountLabel(account)}`,
+          `Machine identity ${identity.subject}`,
+        ),
+      ]);
+    } catch (error) {
+      // Only the subject can collide: ids are random and identities store no secret.
+      if (String(error).includes("UNIQUE")) throw new HttpError(409, "That machine identity is already linked. Revoke that link first.");
+      throw error;
+    }
+    return json(await state(me));
+  }
+
+  async function revokeRoute(me: Person, accountId: string, credentialId: string): Promise<Response> {
+    const account = await adminAccount(me, accountId);
+    const [credential] = await loadCredentials(db, { id: credentialId });
+    if (credential?.account !== account.id) throw new HttpError(404, "This service account has no such key or identity");
+    if (credential.revokedAt !== null) throw new HttpError(409, "This is already revoked");
+    const what = credential.kind === "key" ? "key" : "linked identity";
+    await commit([
+      revokeCredential(credential.id, now(), me.email),
+      event(me, "people", `${me.name} revoked the ${what} “${credential.name}” of ${serviceAccountLabel(account)}`),
+    ]);
+    return json(await state(me));
+  }
+
+  /**
+   * The account and credential a machine request proves: a `cst_` key sent as a Bearer token, or else a machine identity
+   * the deployment verified and an admin linked. Checked before anything else on the machine paths.
+   */
+  async function machineCaller(request: Request): Promise<MachineCaller> {
+    const authorization = request.headers.get("authorization");
+    let caller: MachineCaller | null = null;
+    if (authorization !== null) {
+      // A sent key is all that counts, so a wrong one never falls back to a machine identity.
+      const key = /^Bearer (.+)$/i.exec(authorization)?.[1];
+      caller = key && KEY.test(key) ? await loadCaller(db, { secretHash: await sha256(key) }) : null;
+    } else {
+      const who = await identity(request);
+      caller = who && "machine" in who ? await loadCaller(db, { subject: who.machine }) : null;
+    }
+    const at = now();
+    if (!caller || caller.account.disabled || !credentialActive(caller.credential, at)) throw new HttpError(401, NO_SERVICE_ACCOUNT);
+    const { lastUsedAt } = caller.credential;
+    if (lastUsedAt === null || Date.parse(at) - Date.parse(lastUsedAt) >= LAST_USED_EVERY_MS) {
+      await db.batch([touchCredential(caller.credential.id, at)]);
+    }
+    return caller;
+  }
+
   async function bundleRoute(request: Request, project: string, pinned: string | undefined): Promise<Response> {
-    const account = await serviceAccountFor(request);
+    const caller = await machineCaller(request);
+    const { account } = caller;
     const [config, retired] = await Promise.all([loadProject(db, project), loadRetiredSources(db)]);
     // The one-segment bundle serves the project's default source. A missing project and one the account can't read look the same.
     if (!config || !accountCan(account, "glossary:read", { project, source: DEFAULT_SOURCE, locale: ALL_LOCALES }, retired)) {
@@ -718,7 +846,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const release = number === null ? releases.at(-1) : releases.find((r) => r.number === number);
     const body = release && (await snapshots.get(release.snapshot));
     if (!release || !body) return json({ error: `${project} has no release ${number ?? "yet"}` }, 404);
-    const actor = actorOf(account);
+    const actor = actorOf(caller);
     await commit([
       {
         // Only while the project exists, so a publish deleting it at the same moment doesn't leave a fetch record behind.
@@ -735,11 +863,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /** /api/v1/*: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
   async function machineRoute(request: Request, pathname: string): Promise<Response> {
-    const account = await serviceAccountFor(request);
+    const caller = await machineCaller(request);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
-    if (pathname === "/api/v1/requests") return machineRequestRoute(account, await readJson(request));
+    if (pathname === "/api/v1/requests") return machineRequestRoute(caller, await readJson(request));
     const withdraw = MACHINE_WITHDRAW_PATH.exec(pathname);
-    if (withdraw?.[1]) return machineWithdrawRoute(account, withdraw[1]);
+    if (withdraw?.[1]) return machineWithdrawRoute(caller, withdraw[1]);
     return json({ error: "Not found" }, 404);
   }
 
@@ -780,7 +908,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/people") return peopleRoute(me, body);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
     const account = ACCOUNT_PATH.exec(pathname);
-    if (account?.[1]) return account[2] ? accountTokenRoute(me, account[1]) : updateAccountRoute(me, account[1], body);
+    if (account?.[1] && account[2] === "keys") return addKeyRoute(me, account[1], body);
+    if (account?.[1] && account[2] === "identities") return linkIdentityRoute(me, account[1], body);
+    if (account?.[1]) return updateAccountRoute(me, account[1], body);
+    const revoke = REVOKE_PATH.exec(pathname);
+    if (revoke?.[1] && revoke[2]) return revokeRoute(me, revoke[1], revoke[2]);
     const settle = REQUEST_PATH.exec(pathname);
     if (settle?.[1] && settle[2]) return settleRoute(me, settle[1], settle[2], body);
     const pin = PIN_PATH.exec(pathname);

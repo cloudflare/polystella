@@ -34,18 +34,18 @@ Assets: AI, R2 and site credentials; published translations, the production
 cache and Constellation releases; unpublished drafts and source text; host
 policy; and AI spend.
 
-| Actor                                       | Intended scope                                                                                                                                                                                                                                                                         |
-| :------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                                                            |
-| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                                                        |
-| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                                                        |
-| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                                                            |
-| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                     |
-| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                            |
-| Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                       |
-| Constellation operator                      | Trusted. Picks the identity and `admins`, and holds the database, snapshots and server or Workers account.                                                                                                                                                                             |
-| Constellation service accounts              | Builds, CI and other machines. One bearer token each; download bundles and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve or read the workspace.                                                                  |
-| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account token. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
+| Actor                                       | Intended scope                                                                                                                                                                                                                                                                                                    |
+| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                                                                                       |
+| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                                                                                   |
+| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                                                                                   |
+| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                                                                                       |
+| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                                                |
+| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                                                       |
+| Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                                                  |
+| Constellation operator                      | Trusted. Picks the identity and `admins`, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                                        |
+| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve or read the workspace.                                                     |
+| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account key or a linked machine identity. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
 ## Tested guarantees
 
@@ -149,7 +149,7 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   for changes closes the request without drafting anything. It can have at
   most 20 requests that are pending or less than an hour old, checked inside
   the insert, because every workspace read loads pending and recent requests
-  in full. This slows how fast one token fills those reads, but doesn't cap
+  in full. This slows how fast one account fills those reads, but doesn't cap
   their total size, the same as for signed-in people.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
@@ -163,19 +163,32 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 (`trustedHeader()`, see assumption 3).
 
 - `/api/` requests without an identity get 401. The Access adapter checks the
-  JWT signature, issuer, audience and expiry.
+  JWT signature, issuer, audience (one of the configured AUD tags) and expiry.
+  A JWT with an email is a person; one with an empty `sub` and a Client ID in
+  `common_name`, as Access signs for a service token, is a machine identity.
+  Raw service-token headers without a verified JWT count for nothing.
 - `POST` bodies must be JSON.
-- **Service accounts** call `/glossaries/*` and `/api/v1/*` with
-  `Authorization: Bearer`; those paths take no sign-in, and the workspace
-  endpoints never read a bearer token. A missing, unknown or disabled token
-  gets the same 401 before any other check. Admins create, edit, disable and
-  replace tokens; accounts are never deleted. Tokens are random, stored as
-  SHA-256 hashes, shown once, and never in state. A person whose identity
-  starts with `service-account:` is refused, so nobody can act as an account.
+- **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
+  credential: an API key sent as `Authorization: Bearer`, or a machine
+  identity the deployment's `identity` verified and an admin linked to the
+  account. Those paths take no person's sign-in, and the workspace endpoints
+  never read a bearer token and refuse machine identities. When an
+  `Authorization` header is present, only its key counts, never a fallback to
+  the machine identity. A missing, unknown, expired or revoked credential, an
+  unlinked identity and a disabled account get the same 401 before any other
+  check. Keys are `cst_` plus 32 random bytes, checked for that shape before
+  any lookup, stored as SHA-256 hashes, shown once, and never in state.
+  Admins add, link and revoke credentials; credentials and accounts are never
+  deleted, and an account can hold several keys so rotation needs no downtime.
+  A machine identity links to one account at a time. Activity records which
+  credential each machine action used; last use is recorded at most once a
+  minute. A person whose identity starts with `service-account:` is refused,
+  so nobody can act as an account.
   Names are free text, so a person can pick one that reads like an account's;
   activity rows and request cards mark service accounts by who acted, never by
-  name, and that mark is the one to trust. A call already past the token check when its account is disabled
-  or its token replaced may still finish (code only).
+  name, and that mark is the one to trust. A call already past the credential
+  check when its account is disabled or its credential revoked may still finish
+  (code only).
 - **Permissions:** each account grant names a scope like a person's grant and
   lists `translate`, `glossary:read`, `glossary:draft` or `usage:read`; a
   check counts only grants listing that permission, so `translate` never
@@ -234,7 +247,7 @@ Tests: [server](../packages/constellation/tests/server.test.ts),
   credentials ([`index.ts`](../packages/astro/src/index.ts)).
 - Astro overrides replace AI output and are not written to R2.
 - Constellation releases and snapshots are only inserted; no code path updates
-  or deletes them. Service account tokens are stored as a SHA-256 hash and returned once.
+  or deletes them. Service account keys are stored as a SHA-256 hash and returned once.
 
 ## Data handling
 
@@ -266,8 +279,13 @@ Observed behaviour, not retention guarantees:
    - **Workers** ([template](../packages/constellation/template/workers/)):
      Cloudflare Access policy, the `/glossaries/*` and `/api/v1/*` bypasses
      and the `DEV_EMAIL` localhost rule. Only those two paths bypass Access,
-     and the service account token is their only guard; every other `/api/*`
-     path stays behind Access.
+     and the service account key is their only guard; every other `/api/*`
+     path stays behind Access. Access doesn't log bypassed requests, so the
+     app's activity and each key's last use are the record for key callers.
+     To accept Access service tokens on those paths too, a second Access
+     application covers them with a Service Auth policy listed above a Bypass
+     policy, since Access checks those in order; `ACCESS_AUD` then lists both
+     applications' AUD tags.
    - **Node** ([template](../packages/constellation/template/node/)):
      built-in passkeys by default, or Access behind Cloudflare Tunnel with
      the same two bypasses. HTTPS comes from a reverse proxy; the app listens

@@ -43,8 +43,8 @@ export const r2 = (bucket: R2Like): SnapshotStore => ({
 export interface AccessOptions {
   /** Your Zero Trust team domain, e.g. "example.cloudflareaccess.com". */
   teamDomain: string;
-  /** The Access application's AUD tag. */
-  audience: string;
+  /** The Access application's AUD tag, or several when separate applications cover people and machine paths. */
+  audience: string | string[];
 }
 
 function base64UrlBytes(s: string): Uint8Array<ArrayBuffer> | null {
@@ -66,9 +66,13 @@ function decodePart(part: string): Record<string, unknown> | null {
 
 const KEY_REFRESH_MS = 60_000;
 
-/** Verifies the Cloudflare Access JWT on each request with Web Crypto. */
+/**
+ * Verifies the Cloudflare Access JWT on each request with Web Crypto. A person's token gives their email; a service
+ * token's gives a machine identity, its Client ID, which an admin links to a service account.
+ */
 export function access(options: AccessOptions): Identity {
   const issuer = `https://${options.teamDomain}`;
+  const accepted = new Set(typeof options.audience === "string" ? [options.audience] : options.audience);
   let keys: Promise<Map<string, CryptoKey>> | undefined;
   let fetchedAt = 0;
 
@@ -111,14 +115,19 @@ export function access(options: AccessOptions): Identity {
     const data = new TextEncoder().encode(`${header}.${payload}`);
     if (!(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signatureBytes, data))) return null;
     const claims = decodePart(payload);
-    const audiences = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
+    const audiences: unknown[] = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
     const now = Date.now();
     const valid =
       claims?.iss === issuer &&
-      audiences.includes(options.audience) &&
+      audiences.some((aud) => typeof aud === "string" && accepted.has(aud)) &&
       typeof claims.exp === "number" &&
       claims.exp * 1000 > now &&
       (claims.nbf === undefined || (typeof claims.nbf === "number" && claims.nbf * 1000 <= now));
-    return valid && typeof claims.email === "string" ? { email: claims.email } : null;
+    if (!valid) return null;
+    if (typeof claims.email === "string" && claims.email !== "") return { email: claims.email };
+    // Access signs a service token's JWT with an empty sub and the token's Client ID as common_name.
+    return claims.sub === "" && typeof claims.common_name === "string" && claims.common_name !== ""
+      ? { machine: claims.common_name }
+      : null;
   };
 }

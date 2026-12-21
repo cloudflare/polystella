@@ -75,6 +75,19 @@ const MIGRATIONS: string[][] = [
             AND (status = 'pending' OR at > strftime('%Y-%m-%dT%H:%M:%fZ', NEW.at, '-1 hour'))) >= 20
      BEGIN SELECT RAISE(ABORT, '${TOO_MANY_REQUESTS}'); END`,
   ],
+  [
+    // Several named keys and linked machine identities per service account, revoked rather than deleted. Keys are stored as SHA-256.
+    `CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, account TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, secret_hash TEXT UNIQUE, subject TEXT, created_at TEXT NOT NULL, created_by TEXT NOT NULL, last_used_at TEXT, expires_at TEXT, revoked_at TEXT, revoked_by TEXT)`,
+    `CREATE INDEX IF NOT EXISTS credentials_account ON credentials (account)`,
+    // A machine identity acts for one account at a time; once revoked, it can be linked again.
+    `CREATE UNIQUE INDEX IF NOT EXISTS credentials_subject ON credentials (subject) WHERE subject IS NOT NULL AND revoked_at IS NULL`,
+    `ALTER TABLE events ADD COLUMN credential TEXT`,
+    // Keys replace the single token, whose UNIQUE column SQLite can't drop; installations start fresh, so old tokens just stop.
+    `CREATE TABLE service_accounts_next (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0)`,
+    `INSERT INTO service_accounts_next (id, name, grants, disabled) SELECT id, name, grants, disabled FROM service_accounts`,
+    `DROP TABLE service_accounts`,
+    `ALTER TABLE service_accounts_next RENAME TO service_accounts`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {
