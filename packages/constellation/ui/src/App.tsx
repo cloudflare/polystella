@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
-  DEFAULT_SOURCE,
   type ListKind,
   SHARED,
   type Scope,
@@ -14,7 +13,7 @@ import {
   localeVersion,
   sameScope,
   scopeKey,
-  sourceLocales,
+  sourceLabel,
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
@@ -233,10 +232,12 @@ function LanguageVersion() {
       </span>
     );
   }
-  // Shared layers feed every source; show the default source's version per project.
-  const perProject = Object.values(draft.projects)
-    .filter((s) => sourceLocales(s, DEFAULT_SOURCE).includes(locale))
-    .map((s) => `v${localeVersion(server.releases, s.id, DEFAULT_SOURCE, locale)} on ${s.name}`);
+  // Shared layers feed every source, so list each source that publishes the locale.
+  const perProject = Object.values(draft.projects).flatMap((p) =>
+    p.sources
+      .filter((s) => usesLocale(p, s.id, locale))
+      .map((s) => `v${localeVersion(server.releases, p.id, s.id, locale)} on ${sourceLabel(p, s.id)}`),
+  );
   if (perProject.length === 0) return null;
   return (
     <span className="text-sm text-kumo-subtle tabular-nums">
