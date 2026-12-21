@@ -90,8 +90,8 @@ interface EntryCheck {
 
 /**
  * For each answered segment, the preferred translations whose source term it uses but whose rendering (or, with
- * `inflections`, a target-language form of one) its translation lacks, and the do-not-translate terms whose source
- * spelling the translation lacks. Segments without problems are left out.
+ * `inflections`, a target-language form of one) its translation lacks, and the do-not-translate terms whose exact source
+ * spelling the translation lacks (a target-language form of it doesn't count). Segments without problems are left out.
  */
 export function checkGlossaryOutput(
   glossary: Glossary,
@@ -123,28 +123,27 @@ export function checkGlossaryOutput(
       const match = sourceMatch(source, term, entry, sourceRules, options.matchInflections === true);
       if (match === undefined) continue;
       const inflections = entryFlag(entry, "inflections");
-      const formsOf = (text: string): string[] => (inflections ? [text, ...inflectedForms(text, targetRules)] : [text]);
       // A loose source match ("Access" in "Accessibility") may sit inside a longer word in the translation too.
       const boundary = match.loose && scriptBoundary === "word" ? "start" : scriptBoundary;
-      const anyForm = inflections ? " (or an inflected form)" : "";
       let missing: string[];
       if (renderings === undefined) {
-        // Kept exactly as the source wrote it, whatever `ignoreCase` let the source match.
+        // Kept exactly as the source wrote it, whatever `ignoreCase` or `inflections` let the source match.
         missing = match.spellings
-          .filter((spelling) => !formsOf(spelling).some((form) => termAppears(output, form, boundary)))
-          .map((spelling) => `"${spelling}" must stay exactly as written${anyForm}`);
+          .filter((spelling) => !termAppears(output, spelling, boundary))
+          .map((spelling) => `"${spelling}" must stay exactly as written`);
       } else {
         const ignoreCase = entryFlag(entry, "ignoreCase");
         const present = renderings
           .map(collapseWhitespace)
-          .flatMap(formsOf)
+          .flatMap((rendering) => (inflections ? [rendering, ...inflectedForms(rendering, targetRules)] : [rendering]))
           .some((form) => (ignoreCase ? termAppears(loweredOutput, form.toLowerCase(), boundary) : termAppears(output, form, boundary)));
         const wanted =
           renderings.length === 1 ? `"${renderings[0]}"` : `one of ${renderings.map((rendering) => `"${rendering}"`).join(", ")}`;
-        missing = present ? [] : [`"${term}" must be translated as ${wanted}${anyForm}`];
+        missing = present ? [] : [`"${term}" must be translated as ${wanted}${inflections ? " (or an inflected form)" : ""}`];
       }
       if (missing.length === 0) continue;
-      // A loose source match, or an inflected form the target language has no rules to recognise, can't be judged for sure.
+      // Warn even with `warnOnly: false` when the check can't be sure: a loose match may not be the entry at all, and
+      // with no target rules the check can't read the word forms an inflecting entry invites.
       const warn = entryFlag(entry, "warnOnly") || match.loose || (inflections && !targetHasRules);
       (warn ? found.warn : found.reject).push(...missing);
     }
