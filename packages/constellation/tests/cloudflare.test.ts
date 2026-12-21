@@ -153,7 +153,7 @@ describe("access", () => {
     for (const aud of ["", [""], undefined]) {
       expect(await withEmpty(request(await jwt({ ...valid(), aud }))), JSON.stringify(aud)).toBeNull();
     }
-    expect(await access({ teamDomain: TEAM, audience: "" })(request(await jwt({ ...valid(), aud: undefined })))).toBeNull();
+    expect(await access({ teamDomain: TEAM, audience: "" })(request(await jwt({ ...valid(), aud: "" })))).toBeNull();
   });
 
   it("refetches keys for an unknown kid at most once a minute", async () => {

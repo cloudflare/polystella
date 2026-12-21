@@ -13,7 +13,8 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { sha256 } from "../src/sha256.js";
-import { touchCredential } from "../src/server/store.js";
+import { REVOKED } from "../src/server/sql.js";
+import { revokeCredential, touchCredential } from "../src/server/store.js";
 import {
   type ConstellationState,
   type MachineIdentity,
@@ -257,6 +258,10 @@ describe("service account keys and machine identities", () => {
     expect((await stateOf()).events.filter((e) => e.title.includes("revoked")).map((e) => e.title)).toEqual([
       "Inger revoked the key “First key” of CI (service account)",
     ]);
+    // The database refuses a second revoke even past the route's check, but still takes a last use.
+    await expect(db.batch([revokeCredential(ci.keyId, new Date().toISOString(), "other@example.com")])).rejects.toThrow(REVOKED);
+    await db.batch([touchCredential(ci.keyId, new Date().toISOString(), new Date().toISOString())]);
+    expect(await db.all("SELECT revoked_by FROM credentials WHERE id = ?", [ci.keyId])).toEqual([{ revoked_by: ADMIN.email }]);
   });
 
   it("writes last use once for calls that arrive together", async () => {
