@@ -10,6 +10,7 @@ import {
   type Workspace,
   allLocales,
   layersFor,
+  pluralsOn,
   sameScope,
   sourceLocales,
 } from "./model.js";
@@ -71,7 +72,8 @@ function inherited(
   const below = chain.slice(chain.findIndex((l) => sameScope(l, entry.scope)) + 1).filter((l) => list !== "terms" || l.locale === locale);
   const heads = resolve(list, below, group?.versions ?? [], group?.markers ?? [], sharedListOff(view, settings.projects, list));
   const linked = heads.filter((h) => sameEntry(entry, h.entry));
-  const applied = linked.filter((h) => !h.offBy).map((h) => h.entry);
+  // An absent plurals flag and its default mean the same, so compare what it does.
+  const applied = linked.filter((h) => !h.offBy).map((h) => ("ruleId" in h.entry ? h.entry : { ...h.entry, plurals: pluralsOn(h.entry) }));
   return { applied: JSON.stringify(applied, sentToModel), linked: linked.length > 0 };
 }
 

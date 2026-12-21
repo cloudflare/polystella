@@ -115,22 +115,30 @@ export function buildBundle(ws: Workspace, releases: Release[], project: string,
 export interface SourceChange {
   project: string;
   source: string;
-  /** Locales whose glossary changes, including ones the source starts using. */
+  /** Locales whose glossary changes, including ones the source starts or stops using. */
   locales: string[];
 }
 
-/** Content sources whose glossary output changes when `before` becomes `after`, with the locales that change. `only` limits it to one source id. */
+/**
+ * Content sources whose glossary output changes when `before` becomes `after`, with the locales that change,
+ * including sources and projects that are deleted. `only` limits it to one source id.
+ */
 export function changedSources(before: Workspace, after: Workspace, only?: string | undefined): SourceChange[] {
-  return Object.values(after.projects).flatMap((project) => {
-    const old = before.projects[project.id];
-    return project.sources.flatMap((source) => {
-      if (only !== undefined && source.id !== only) return [];
-      const previous = old ? sourceLocales(old, source.id) : [];
-      const glossary = (ws: Workspace, locale: string) => JSON.stringify(localeGlossary(ws, project.id, locale, source.id));
-      const locales = sourceLocales(project, source.id).filter(
-        (locale) => !previous.includes(locale) || glossary(before, locale) !== glossary(after, locale),
+  const projects = [...new Set([...Object.keys(before.projects), ...Object.keys(after.projects)])];
+  return projects.flatMap((project) => {
+    const used = (ws: Workspace, source: string): string[] => {
+      const config = ws.projects[project];
+      return config?.sources.some((s) => s.id === source) ? sourceLocales(config, source) : [];
+    };
+    const ids = [before, after].flatMap((ws) => ws.projects[project]?.sources.map((s) => s.id) ?? []);
+    return [...new Set(ids)].flatMap((source) => {
+      if (only !== undefined && source !== only) return [];
+      const [previous, current] = [used(before, source), used(after, source)];
+      const glossary = (ws: Workspace, locale: string) => JSON.stringify(localeGlossary(ws, project, locale, source));
+      const locales = [...new Set([...current, ...previous])].filter(
+        (locale) => !previous.includes(locale) || !current.includes(locale) || glossary(before, locale) !== glossary(after, locale),
       );
-      return locales.length > 0 ? [{ project: project.id, source: source.id, locales }] : [];
+      return locales.length > 0 ? [{ project, source, locales }] : [];
     });
   });
 }
@@ -150,7 +158,10 @@ export function planReleases(before: Workspace, after: Workspace, changes: Chang
   for (const project of Object.values(after.projects)) {
     const current = bundleLocales(after, project.id);
     const previous = bundleLocales(before, project.id);
-    const locales = changed.find((c) => c.project === project.id && c.source === DEFAULT_SOURCE)?.locales ?? [];
+    // A locale the bundle drops moves no version; `localeRemoved` releases it.
+    const locales = (changed.find((c) => c.project === project.id && c.source === DEFAULT_SOURCE)?.locales ?? []).filter((l) =>
+      current.includes(l),
+    );
     const readmeChanged = changes.some(
       (c) =>
         (c.before ?? c.after)?.kind === "readme" &&

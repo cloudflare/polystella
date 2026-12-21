@@ -463,45 +463,38 @@ function AddTermsDialog({
   );
 }
 
-// Source, then project, then shared: the first term found for a source text and locale wins, as in a locale view.
-const layerRank = (t: Term): number => (t.scope.project === SHARED ? 2 : t.scope.source === ALL_SOURCES ? 1 : 0);
-
 function Coverage() {
   const { draft, view, setView, label } = useStore();
   const { project, source: contentSource } = view;
-  const config = draft.projects[project];
-  const locales =
-    project === SHARED
-      ? allLocales(draft)
-      : !config
-        ? []
-        : contentSource === ALL_SOURCES
-          ? config.locales
-          : sourceLocales(config, contentSource);
-  const usesShared = project === SHARED || config?.useShared.terms !== false;
-  const terms = useMemo(
+  const locales = useMemo(() => {
+    const config = draft.projects[project];
+    if (project === SHARED) return allLocales(draft);
+    if (!config) return [];
+    return contentSource === ALL_SOURCES ? config.locales : sourceLocales(config, contentSource);
+  }, [draft, project, contentSource]);
+  // Each locale's own view, so overrides, offs and switched-off shared terms show as they do there.
+  const byLocale = useMemo(
     () =>
-      draft.terms
-        .filter(
-          (t) =>
-            (t.scope.project === SHARED && usesShared) ||
-            (t.scope.project === project && (t.scope.source === ALL_SOURCES || t.scope.source === contentSource)),
-        )
-        .sort((a, b) => layerRank(a) - layerRank(b)),
-    [draft.terms, project, contentSource, usesShared],
+      new Map(
+        locales.map((l) => [
+          l,
+          new Map(
+            effectiveTerms(draft.terms, { ...view, locale: l }, draft.projects, draft.markers, { includeOff: true }).map((e) => [
+              e.term.source,
+              e,
+            ]),
+          ),
+        ]),
+      ),
+    [draft, view, locales],
   );
-  const sources = useMemo(() => [...new Set(terms.map((t) => t.source))].sort((a, b) => a.localeCompare(b)), [terms]);
+  const sources = useMemo(
+    () => [...new Set([...byLocale.values()].flatMap((found) => [...found.keys()]))].sort((a, b) => a.localeCompare(b)),
+    [byLocale],
+  );
   const [missingOnly, setMissingOnly] = useState("all");
   const [query, setQuery] = useState("");
-  const bySourceLocale = useMemo(() => {
-    const found = new Map<string, Term>();
-    for (const t of terms) {
-      const key = `${t.source}|${t.scope.locale}`;
-      if (!found.has(key)) found.set(key, t);
-    }
-    return found;
-  }, [terms]);
-  const lookup = (source: string, locale: string) => bySourceLocale.get(`${source}|${locale}`);
+  const lookup = (source: string, locale: string) => byLocale.get(locale)?.get(source);
   const missing = sources.filter((source) => locales.some((l) => !lookup(source, l)));
   const rows = (missingOnly === "missing" ? missing : sources).filter((source) => source.toLowerCase().includes(query.toLowerCase()));
 
@@ -518,7 +511,7 @@ function Coverage() {
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {locales.map((l) => {
-            const n = sources.filter((source) => lookup(source, l)).length;
+            const n = sources.filter((source) => lookup(source, l) && !lookup(source, l)?.offBy).length;
             return <Meter key={l} label={l} value={n} max={Math.max(1, sources.length)} customValue={`${n} / ${sources.length}`} />;
           })}
         </div>
@@ -565,7 +558,7 @@ function Coverage() {
                   return (
                     <Table.Cell key={l}>
                       {t ? (
-                        t.translation
+                        <span className={t.offBy ? "text-kumo-subtle line-through" : ""}>{t.term.translation}</span>
                       ) : (
                         <button
                           type="button"

@@ -200,6 +200,15 @@ describe("content sources in the project bundle", () => {
     expect(changed({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: wider }) })).toEqual([
       { project: "blog", source: "mobile", locales: ["ja-JP"] },
     ]);
+    // So do a locale it stops using and a deleted source; the default source's release is unaffected.
+    const wide = workspace({ ...base, projects: { ...base.projects, blog: project("blog", ["de-DE", "ja-JP"], { sources: wider }) } });
+    const narrowed = applyChanges(wide, [change(null, { kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources }) })]);
+    expect(changedSources(wide, narrowed)).toEqual([{ project: "blog", source: "mobile", locales: ["ja-JP"] }]);
+    const deleted = applyChanges(wide, [
+      change(null, { kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [{ id: "default", name: "Help center" }] }) }),
+    ]);
+    expect(changedSources(wide, deleted)).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE", "ja-JP"] }]);
+    expect(planReleases(wide, deleted, [])).toEqual([]);
   });
 
   it("keeps two projects with the same source ids and names apart", () => {

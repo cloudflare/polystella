@@ -222,6 +222,24 @@ describe("review flags", () => {
     ).toEqual([]);
   });
 
+  it("doesn't flag a child when its parent's Plurals only switches between unset and its default", () => {
+    const parent = dnt("d", GLOBAL, "Acme");
+    const before = base({ dnt: [parent], markers: [marker("off", BOOKSHOP, "dnt", "Acme", "off")] });
+    const toggled = publish(before, [
+      { kind: "dnt", value: parent },
+      { kind: "dnt", value: { ...parent, plurals: false } },
+    ]);
+    expect(toggled.reviews).toEqual([]);
+    const shared = term("t", SHARED_FR, "Basket", "Panier");
+    const termBefore = base({ terms: [shared, term("p", BOOKSHOP_FR, "Basket", "Cabas")] });
+    expect(
+      publish(termBefore, [
+        { kind: "term", value: shared },
+        { kind: "term", value: { ...shared, plurals: true } },
+      ]).reviews,
+    ).toEqual([]);
+  });
+
   it("flags an entry whose parent appears or goes away below it", () => {
     const own = term("p", BOOKSHOP_FR, "Basket", "Panier");
     const shared = term("s", SHARED_FR, "basket", "Corbeille");

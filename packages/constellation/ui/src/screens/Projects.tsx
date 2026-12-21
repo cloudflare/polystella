@@ -599,7 +599,7 @@ function deleteSummary(published: number, drafts: number): string {
   const entries =
     published === 0
       ? "It has no published entries. "
-      : `${published === 1 ? "Its published entry" : `Its ${published} published entries`} (rules, terms and notes) ${published === 1 ? "is" : "are"} deleted when this is published. `;
+      : `${published === 1 ? "Its published entry" : `Its ${published} published entries`} (rules, terms, notes and entries turned on or off) ${published === 1 ? "is" : "are"} deleted when this is published. `;
   const pending =
     drafts === 0
       ? ""

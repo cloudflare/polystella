@@ -34,6 +34,8 @@ export const draftsIn = (drafts: Change[], project: string, source: string): num
 export const showsSources = (ws: Workspace, project: Project): boolean =>
   project.sources.length > 1 || project.sources.some((s) => entriesIn(ws, project.id, s.id) > 0);
 
-/** How many rules, Do not translate entries, terms and READMEs live in one source's layers. */
+/** How many rules, Do not translate entries, terms, READMEs and on or off markers live in one source's layers. */
 export const entriesIn = (ws: Workspace, project: string, source: string): number =>
-  [...ws.rules, ...ws.dnt, ...ws.terms, ...ws.readmes].filter((e) => e.scope.project === project && e.scope.source === source).length;
+  [...ws.rules, ...ws.dnt, ...ws.terms, ...ws.readmes, ...ws.markers].filter(
+    (e) => e.scope.project === project && e.scope.source === source,
+  ).length;

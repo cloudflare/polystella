@@ -157,8 +157,9 @@ describe("content source helpers", () => {
         term("w", { ...MOBILE, project: "www", locale: "de-DE" }, "a", "b"),
       ],
       readmes: [{ scope: MOBILE, body: "Notes" }],
+      markers: [marker("m", MOBILE, "rules", "voice", "off")],
     });
-    expect(entriesIn(ws, "blog", "mobile")).toBe(4);
+    expect(entriesIn(ws, "blog", "mobile")).toBe(5);
     expect(entriesIn(ws, "blog", "default")).toBe(0);
     const pending = [
       change(null, { kind: "rule", value: rule("r", "r", MOBILE, "x") }),
@@ -174,6 +175,8 @@ describe("content source helpers", () => {
     const DEFAULT_DE = { project: "blog", source: "default", locale: "de-DE" };
     expect(showsSources(workspace({ rules: [rule("r", "r", DEFAULT_DE, "x")] }), alone)).toBe(true);
     expect(showsSources(workspace({ rules: [rule("r", "r", BLOG_DE, "x")] }), alone)).toBe(false);
+    // A marker left in a lone source's layer must stay reachable, so it can be reset.
+    expect(showsSources(workspace({ markers: [marker("m", DEFAULT_DE, "dnt", "Acme", "off")] }), alone)).toBe(true);
   });
 
   it("gives the bundle the default source's locales", () => {
