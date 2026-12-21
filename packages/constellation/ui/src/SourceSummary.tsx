@@ -15,7 +15,7 @@ function outcome(row: SourceRow): string {
 }
 
 /** Leads publish and approval screens: one line per content source, with its entry changes behind an expander. */
-export function SourceSummary({ summary }: { summary: PublishSummary }) {
+export function SourceSummary({ summary, open = false }: { summary: PublishSummary; open?: boolean }) {
   return (
     <div className="flex flex-col gap-1">
       {summary.rows.map((row) => {
@@ -28,7 +28,7 @@ export function SourceSummary({ summary }: { summary: PublishSummary }) {
               <span className="text-kumo-subtle">{outcome(row)}</span>
             </div>
             {entries > 0 ? (
-              <Expander label={`Show ${plural(entries, "entry change")}`}>
+              <Expander label={`Show ${plural(entries, "entry change")}`} defaultOpen={open}>
                 {row.diffs.map((d) => (
                   <div key={d.locale} className="mt-2">
                     <p className="text-xs font-semibold text-kumo-subtle">{d.locale}</p>

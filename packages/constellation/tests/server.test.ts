@@ -1096,6 +1096,118 @@ describe("source grants", () => {
     expect((await stateOf()).requests[0]?.status).toBe("pending");
   });
 
+  it("keeps a source grant for all locales apart from its locale entries", async () => {
+    await seed();
+    await setGrants([{ project: "blog", source: "mobile", locale: "global" }]);
+    user = EDITOR;
+    expect((await tryPublish(MOBILE_ALL)).status).toBe(200);
+    expect((await tryPublish(MOBILE_DE)).status).toBe(403);
+  });
+
+  it("lets a grant for every project, source and locale publish everything, shared layers included", async () => {
+    await seed();
+    await setGrants([{ project: "*", source: "*", locale: "*" }]);
+    user = EDITOR;
+    for (const scope of [MOBILE_DE, DOCS_DE, BLOG_DE, BLOG, SHARED_DE, GLOBAL, at("www", "de-DE", "default")]) {
+      expect((await tryPublish(scope)).status, JSON.stringify(scope)).toBe(200);
+    }
+  });
+
+  it("names every scope a publish isn't covered for", async () => {
+    await seed();
+    await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
+    user = EDITOR;
+    await draft({ kind: "rule", value: rule("a", "a", BLOG_DE, "x") });
+    await draft({ kind: "rule", value: rule("b", "b", DOCS_DE, "x") });
+    await draft({ kind: "rule", value: rule("c", "c", MOBILE_DE, "x") });
+    const refused = await call("POST", "/api/publish", { refs: ["rule:a", "rule:b", "rule:c"] });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toContain("blog:all:de-DE");
+    expect(refused.body.error).toContain("blog:docs:de-DE");
+    expect(refused.body.error).not.toContain("blog:mobile:de-DE");
+  });
+
+  it("refuses to move a pin with only a source grant, and lets a project grant do it", async () => {
+    await seed();
+    await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
+    user = EDITOR;
+    await draft({ kind: "rule", value: rule("m", "m", MOBILE_DE, "x") });
+    const before = await stateOf();
+    const refused = await call("POST", "/api/publish", { refs: ["rule:m"], movePins: ["blog"] });
+    expect(refused.status).toBe(403);
+    expect((await stateOf()).workspace).toEqual(before.workspace);
+    expect((await call("POST", "/api/publish", { refs: ["rule:m"] })).status).toBe(200);
+
+    await draft({ kind: "rule", value: rule("m2", "m2", MOBILE_DE, "y") });
+    user = ADMIN;
+    await setGrants([{ project: "blog", source: "*", locale: "*" }]);
+    user = EDITOR;
+    expect((await call("POST", "/api/publish", { refs: ["rule:m2"], movePins: ["blog"] })).status).toBe(200);
+  });
+
+  it("needs both source grants to approve a request in two sources, and lets the requester withdraw without grants", async () => {
+    await seed();
+    user = EDITOR;
+    await draft({ kind: "rule", value: rule("m", "m", MOBILE_DE, "x") });
+    await draft({ kind: "rule", value: rule("d", "d", DOCS_DE, "x") });
+    const requested = await call("POST", "/api/requests", { refs: ["rule:m", "rule:d"] });
+    const [request] = (requested.body as unknown as ConstellationState).requests;
+
+    user = ADMIN;
+    await setGrants([{ project: "blog", source: "mobile", locale: "*" }], APPROVER.email);
+    user = APPROVER;
+    expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(403);
+
+    user = ADMIN;
+    await setGrants(
+      [
+        { project: "blog", source: "mobile", locale: "*" },
+        { project: "blog", source: "docs", locale: "de-DE" },
+      ],
+      APPROVER.email,
+    );
+    user = APPROVER;
+    expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(200);
+
+    user = EDITOR;
+    await draft({ kind: "rule", value: rule("w", "w", DOCS_DE, "x") });
+    const second = await call("POST", "/api/requests", { refs: ["rule:w"] });
+    const [pending] = (second.body as unknown as ConstellationState).requests.filter((r) => r.status === "pending");
+    expect((await call("POST", `/api/requests/${pending?.id}/withdraw`, {})).status).toBe(200);
+    expect((await stateOf()).requests.find((r) => r.id === pending?.id)?.status).toBe("withdrawn");
+  });
+
+  it("doesn't let a source grant move a newly approved project entry into its source", async () => {
+    await seed();
+    await setGrants([{ project: "blog", source: "*", locale: "*" }], APPROVER.email);
+    await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
+    user = { email: "bob@example.com", name: "Bob" };
+    await draft({ kind: "rule", value: rule("x", "x", BLOG_DE, "Formal.") });
+    const [request] = ((await call("POST", "/api/requests", { refs: ["rule:x"] })).body as unknown as ConstellationState).requests;
+    // Same id in the mobile layer, drafted while the request waits.
+    user = EDITOR;
+    expect((await draft({ kind: "rule", value: rule("x", "x", MOBILE_DE, "Casual.") })).status).toBe(200);
+    user = APPROVER;
+    expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(200);
+    const before = await stateOf();
+    expect(before.drafts).toMatchObject([{ ref: "rule:x", before: null, scope: MOBILE_DE }]);
+
+    user = EDITOR;
+    const moved = await call("POST", "/api/publish", { refs: ["rule:x"] });
+    expect(moved.status).toBe(409);
+    const after = await stateOf();
+    expect(after.workspace.rules.find((r) => r.id === "x")?.scope).toEqual(BLOG_DE);
+    expect(after.releases).toEqual(before.releases);
+
+    // Even a draft that already carries the project entry as its before can't be published with a source grant.
+    const forged = { ...before.drafts[0], before: { kind: "rule", value: rule("x", "x", BLOG_DE, "Formal.") } };
+    await db.batch([{ sql: "UPDATE drafts SET before = ? WHERE ref = 'rule:x'", params: [JSON.stringify(forged.before)] }]);
+    const refused = await call("POST", "/api/publish", { refs: ["rule:x"] });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toContain("blog:all:de-DE");
+    expect((await stateOf()).workspace.rules.find((r) => r.id === "x")?.scope).toEqual(BLOG_DE);
+  });
+
   it("refuses grant shapes that would blur sources", async () => {
     const bad: [string, unknown][] = [
       ["missing source", { project: "blog", locale: "*" }],
@@ -1192,6 +1304,26 @@ describe("approval previews", () => {
     expect(ws.terms.find((t) => t.id === "mobile-cart")?.translation).toBe("Korb");
   });
 
+  it("approves with a confirmation even when nothing changed", async () => {
+    const { request } = await requestOverride();
+    expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: request.preview })).status).toBe(200);
+  });
+
+  it("needs a confirmation for a request stored without a preview", async () => {
+    const { request, workspace } = await requestOverride();
+    await db.batch([{ sql: "UPDATE requests SET preview = '' WHERE id = ?", params: [request.id] }]);
+    const refused = await call("POST", `/api/requests/${request.id}/approve`, {});
+    expect(refused.status).toBe(409);
+    expect((await stateOf()).requests[0]?.status).toBe("pending");
+    const confirm = await previewDigest(workspace, request.changes);
+    expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm })).status).toBe(200);
+  });
+
+  it("refuses a confirmation that isn't text", async () => {
+    const { request } = await requestOverride();
+    expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: 5 })).status).toBe(400);
+  });
+
   it("refuses a confirmation that went stale when inherited entries moved again", async () => {
     const { request } = await requestOverride();
     await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Einkaufswagen") });
@@ -1200,5 +1332,16 @@ describe("approval previews", () => {
     await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Wagen") });
     await publishAll();
     expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: seen })).status).toBe(409);
+  });
+
+  it("refuses a confirmation of a moved preview once inherited entries moved back", async () => {
+    const { request } = await requestOverride();
+    await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Einkaufswagen") });
+    const { body } = await publishAll();
+    const seen = await previewDigest((body as unknown as ConstellationState).workspace, request.changes);
+    await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Warenkorb") });
+    await publishAll();
+    expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: seen })).status).toBe(409);
+    expect((await call("POST", `/api/requests/${request.id}/approve`, {})).status).toBe(200);
   });
 });

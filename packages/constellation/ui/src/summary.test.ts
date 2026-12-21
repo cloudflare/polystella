@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Release, entityRef, entityScope } from "../../src/index.js";
 import { BLOG_DE, GLOBAL, at, project, term, workspace } from "../../tests/fixtures.js";
 import { glossaryDiff, glossaryLineText } from "./describe";
-import { grantNamesDeletedSource, grantSources } from "./sources";
+import { deadGrant, grantSources } from "./sources";
 import { summarizeSources } from "./summary";
 
 const SOURCES = [
@@ -62,6 +62,20 @@ describe("summarizeSources", () => {
   });
 });
 
+describe("summarizeSources with a deleted project", () => {
+  it("marks every source of the project deleted", () => {
+    const blog = published.projects.blog;
+    if (!blog) throw new Error("no blog");
+    const gone: Entity = { kind: "project", value: blog };
+    const summary = summarizeSources(published, [{ ...add(gone), before: gone, after: null }], releases);
+    expect(summary.rows.map((r) => [r.project, r.source, r.deleted])).toEqual([
+      ["blog", "default", true],
+      ["blog", "mobile", true],
+    ]);
+    expect(summary.unchanged).toEqual(["Website"]);
+  });
+});
+
 describe("glossary lines", () => {
   it("reads like the entries people edit", () => {
     expect(glossaryLineText({ list: "doNotTranslate", entry: "Workers" })).toBe("Don't translate “Workers”");
@@ -94,8 +108,10 @@ describe("grant helpers", () => {
     expect(grantSources(published.projects, "shared")).toEqual([]);
     expect(grantSources(published.projects, "ghost")).toEqual([]);
     const retired = [{ project: "blog", source: "old" }];
-    expect(grantNamesDeletedSource({ project: "blog", source: "old", locale: "*" }, retired)).toBe(true);
-    expect(grantNamesDeletedSource({ project: "www", source: "old", locale: "*" }, retired)).toBe(false);
-    expect(grantNamesDeletedSource({ project: "blog", source: "*", locale: "*" }, retired)).toBe(false);
+    expect(deadGrant({ project: "blog", source: "old", locale: "*" }, retired)).toBe("Deleted source: covers nothing");
+    expect(deadGrant({ project: "www", source: "old", locale: "*" }, retired)).toBeNull();
+    expect(deadGrant({ project: "blog", source: "*", locale: "*" }, retired)).toBeNull();
+    const legacy = { project: "blog", locale: "*" } as unknown as Parameters<typeof deadGrant>[0];
+    expect(deadGrant(legacy, [])).toBe("No source: covers nothing");
   });
 });

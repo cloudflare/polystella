@@ -123,7 +123,9 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   and the row is skipped.
 - **Constellation:** everyone shares one draft. A publish that includes any
   change outside the publisher's grants writes nothing; a lost release race
-  writes nothing. Approving and asking for changes need the same coverage.
+  writes nothing. Approving needs the same coverage; asking for changes needs
+  coverage of the requested changes. Coverage counts every layer a change
+  writes, including its earlier entry's.
   Grants name a project, a content source and a locale, each allowing `*`.
   Only source `*` covers a project's own layers and the shared layers, so a
   grant for one source can't publish a sibling source, its project's layers,
@@ -135,7 +137,10 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   stored but cover nothing. A request stores a fingerprint of what it would
   publish. Approval recomputes it against the current published state, and if
   inherited entries changed the outcome, it writes nothing until the approver
-  confirms the new fingerprint. The requested edits are never rewritten.
+  confirms the new fingerprint; a confirmation must match the current one.
+  The requested edits are never rewritten, and a draft of the same entry in
+  another layer is left as it was, so it conflicts instead of moving the
+  approved entry.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),

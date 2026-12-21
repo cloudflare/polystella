@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type Change, type Entity, entityRef, entityScope, previewChanges, previewDigest } from "../src/index.js";
 import { BLOG_DE, GLOBAL, SHARED_DE, at, dnt, project, rule, term, workspace } from "./fixtures.js";
@@ -65,6 +65,25 @@ describe("previewChanges", () => {
     expect(previewChanges(published, [drop({ kind: "readme", value: { scope: GLOBAL, body: "x" } })])).toEqual([]);
   });
 
+  it("shows a new source, a new locale and a deleted project gaining or losing lines", () => {
+    const added = project("blog", ["de-DE", "ja-JP"], { sources: [...SOURCES, { id: "docs", name: "Docs" }] });
+    const ws = {
+      ...published,
+      terms: [...published.terms, term("p-box", BLOG_DE, "box", "Karton"), term("w-box", at("www", "de-DE"), "box", "Kiste")],
+    };
+    expect(previewChanges(ws, [add({ kind: "project", value: added })]).map((d) => `${d.source}:${d.locale}`)).toEqual(["docs:de-DE"]);
+    const moreLocales = project("blog", ["de-DE", "ja-JP", "fr-FR"], { sources: SOURCES });
+    const withRule = { ...ws, rules: [rule("r", "voice", at("blog", "fr-FR"), "Be brief.")] };
+    expect(previewChanges(withRule, [add({ kind: "project", value: moreLocales })]).map((d) => `${d.source}:${d.locale}`)).toEqual([
+      "default:fr-FR",
+    ]);
+    const www = published.projects.www;
+    if (!www) throw new Error("no www");
+    expect(previewChanges(ws, [drop({ kind: "project", value: www })])).toMatchObject([
+      { project: "www", source: "default", locale: "de-DE", added: [], removed: [{ entry: { translation: "Kiste" } }] },
+    ]);
+  });
+
   it("fingerprints the preview, so the same outcome matches and a moved inherited value doesn't", async () => {
     const base = { ...published, terms: [...published.terms, term("p-box", BLOG_DE, "box", "Karton")] };
     const edit = [add({ kind: "term", value: term("m-box", MOBILE_DE, "box", "Kiste") })];
@@ -74,5 +93,23 @@ describe("previewChanges", () => {
     expect(await previewDigest(unrelated, edit)).toBe(digest);
     const moved = { ...base, terms: base.terms.map((t) => (t.id === "p-box" ? { ...t, translation: "Schachtel" } : t)) };
     expect(await previewDigest(moved, edit)).not.toBe(digest);
+  });
+
+  it("fingerprints the same in every language's sort order", async () => {
+    const edit = [
+      add({ kind: "term", value: term("a", BLOG_DE, "checkout", "Kasse") }),
+      add({ kind: "term", value: term("b", BLOG_DE, "dashboard", "Übersicht") }),
+      add({ kind: "dnt", value: dnt("c", SHARED_DE, "Hub") }),
+    ];
+    const digest = await previewDigest(published, edit);
+    const reversed = vi.spyOn(String.prototype, "localeCompare").mockImplementation(function (this: string, other: string) {
+      return this < other ? 1 : this > other ? -1 : 0;
+    });
+    try {
+      expect(previewChanges(published, edit).map((d) => d.project)).toEqual(["www", "blog", "blog"]);
+      expect(await previewDigest(published, edit)).toBe(digest);
+    } finally {
+      reversed.mockRestore();
+    }
   });
 });

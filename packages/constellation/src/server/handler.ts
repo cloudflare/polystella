@@ -3,6 +3,7 @@ import {
   type Change,
   type Entity,
   applyChanges,
+  changeScopes,
   entityRef,
   entityScope,
   findConflicts,
@@ -200,14 +201,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   function assertCanPublish(me: Person, changes: Change[], retired: RetiredSource[]): void {
-    const denied = [...new Set(changes.filter((c) => !canPublish(me.grants, c.scope, retired)).map((c) => scopeKey(c.scope)))];
+    const uncovered = changes.flatMap(changeScopes).filter((s) => !canPublish(me.grants, s, retired));
+    const denied = [...new Set(uncovered.map(scopeKey))];
     if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}. Request approval instead.`);
   }
 
   /**
    * Writes `changes`, cuts one release per affected project and stores their bundles, all or nothing.
    * Deleting a source deletes its published entries in the same write and retires its id.
-   * `approval` holds a request's preview digest and the one its approver confirmed, if any.
+   * `approval` holds a request's preview digest and the one its approver confirmed, if any; the confirmed one wins.
    */
   async function publish(
     me: Person,
@@ -239,7 +241,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (approval) {
       // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
       const current = await previewDigest(published, changes);
-      if (current !== approval.requested && current !== approval.confirmed)
+      if (current !== (approval.confirmed ?? approval.requested))
         throw new HttpError(
           409,
           "Inherited entries changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
@@ -414,6 +416,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     const changes = await pickDrafts(body);
     const note = noteOf(body);
+    // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
+    if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
+      throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
+    }
     const request: ApprovalRequest = {
       id: crypto.randomUUID(),
       by: me.email,
@@ -426,10 +432,6 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       comment: "",
       preview: await previewDigest(await loadWorkspace(db), changes),
     };
-    // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
-    if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
-      throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
-    }
     await commit([
       saveRequest(request),
       ...removeDrafts(changes),
@@ -481,7 +483,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const drafts = await loadDrafts(db);
     const rebased = request.changes.flatMap((change) => {
       const newer = drafts.find((d) => d.ref === change.ref);
-      if (!newer) return [];
+      // A draft of the same id in another layer stays unrebased, so publishing it conflicts instead of moving the entry.
+      if (!newer || scopeKey(newer.scope) !== scopeKey(change.scope)) return [];
       const [kept] = recordChange([], { ...newer, before: change.after });
       return [kept ? saveDraft(kept) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [change.ref] }];
     });

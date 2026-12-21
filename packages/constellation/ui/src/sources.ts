@@ -41,6 +41,10 @@ export const entriesIn = (ws: Workspace, project: string, source: string): numbe
 export const grantSources = (projects: Record<string, Project>, project: string): ContentSource[] =>
   project === "*" || project === SHARED ? [] : (projects[project]?.sources ?? []);
 
-/** A grant left over from a deleted source. It stays stored but covers nothing. */
-export const grantNamesDeletedSource = (g: PublishGrant, retired: RetiredSource[]): boolean =>
-  g.source !== "*" && retired.some((r) => r.project === g.project && r.source === g.source);
+/** Why a stored grant covers nothing: it names a deleted source, or was saved before grants named sources. */
+export function deadGrant(g: PublishGrant, retired: RetiredSource[]): string | null {
+  if (typeof g.source !== "string") return "No source: covers nothing";
+  return g.source !== "*" && retired.some((r) => r.project === g.project && r.source === g.source)
+    ? "Deleted source: covers nothing"
+    : null;
+}

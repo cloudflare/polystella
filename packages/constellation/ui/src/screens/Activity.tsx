@@ -5,14 +5,11 @@ import {
   type ActivityType,
   type ApprovalRequest,
   type RequestStatus,
-  applyChanges,
-  canPublish,
+  canPublishChange,
   findConflicts,
-  latestRelease,
-  planReleases,
   previewDigest,
 } from "../../../src/index.js";
-import { describeChange, formatTime, glossaryDiff } from "../describe";
+import { describeChange, formatTime } from "../describe";
 import { Expander, SourceSummary } from "../SourceSummary";
 import { personName, useStore } from "../state";
 import { summarizeSources } from "../summary";
@@ -113,24 +110,23 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
   const authorName = personName(server, request.by);
   const mine = request.by === me.email;
   const retired = server.retiredSources;
-  const canApprove = !mine && request.changes.every((c) => canPublish(me.grants, c.scope, retired));
+  const canApprove = !mine && request.changes.every((c) => canPublishChange(me.grants, c, retired));
   const blocked = [
-    ...new Set(request.changes.filter((c) => !canPublish(author?.grants ?? [], c.scope, retired)).map((c) => label(c.scope))),
+    ...new Set(request.changes.filter((c) => !canPublishChange(author?.grants ?? [], c, retired)).map((c) => label(c.scope))),
   ];
   const conflicts = findConflicts(server.workspace, request.changes);
   // Recomputed against what's published now: inherited entries may have moved since the request was made.
   const summary = useMemo(() => summarizeSources(server.workspace, request.changes, server.releases), [server, request.changes]);
-  const pinned = useMemo(
-    () =>
-      planReleases(server.workspace, applyChanges(server.workspace, request.changes), request.changes).filter(
-        (p) => (server.delivery.find((d) => d.project === p.project)?.pin ?? null) !== null,
-      ),
-    [server, request.changes],
-  );
+  const pinOf = (project: string) => server.delivery.find((d) => d.project === project)?.pin ?? null;
+  const pinned = summary.rows.filter((row) => row.release && pinOf(row.project) !== null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
-    void previewDigest(server.workspace, request.changes).then((digest) => current && setPreview(digest));
+    previewDigest(server.workspace, request.changes).then(
+      (digest) => current && setPreview(digest),
+      (error: unknown) => current && setPreviewError(error instanceof Error ? error.message : String(error)),
+    );
     return () => {
       current = false;
     };
@@ -171,34 +167,19 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         />
       ) : null}
       <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">
-        {moved ? (
-          // The new diff is shown open, so confirming means having seen it.
-          summary.rows
-            .filter((row) => row.diffs.length > 0)
-            .map((row) => (
-              <div key={`${row.project}:${row.source}`} className="py-1 text-sm">
-                <span className="font-medium">{row.name}</span>
-                {row.diffs.map((d) => (
-                  <div key={d.locale} className="mt-1">
-                    <p className="text-xs font-semibold text-kumo-subtle">{d.locale}</p>
-                    <Diff lines={glossaryDiff(d)} />
-                  </div>
-                ))}
-              </div>
-            ))
-        ) : (
-          <SourceSummary summary={summary} />
-        )}
+        {/* Remounted when the preview moves, so the new diff shows open and confirming means having seen it. */}
+        <SourceSummary key={String(moved)} summary={summary} open={moved} />
       </div>
+      {previewError ? <p className="mt-2 text-xs text-kumo-danger">Couldn't check this request's preview: {previewError}</p> : null}
       {pinned.length > 0 ? (
         <Expander
           label={`${plural(pinned.length, "pinned project")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
         >
-          {pinned.map((p) => (
-            <p key={p.project} className="flex items-start gap-2 py-1 text-sm">
+          {pinned.map((row) => (
+            <p key={row.project} className="flex items-start gap-2 py-1 text-sm">
               <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
-              {draft.projects[p.project]?.name ?? p.project} is pinned to {server.delivery.find((d) => d.project === p.project)?.pin}, so it
-              won't get release {latestRelease(server.releases, p.project) + 1} on its own.
+              {draft.projects[row.project]?.name ?? row.project} is pinned to {pinOf(row.project)}, so it won't get release{" "}
+              {row.release?.number} on its own.
             </p>
           ))}
         </Expander>

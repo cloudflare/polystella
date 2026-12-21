@@ -1,7 +1,16 @@
 import { Badge, Banner, Button, Checkbox, Dialog, Input } from "@cloudflare/kumo";
 import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useMemo, useState } from "react";
-import { ALL_LOCALES, ALL_SOURCES, applyChanges, canPublish, findConflicts, latestRelease, planReleases } from "../../src/index.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  applyChanges,
+  canPublish,
+  canPublishChange,
+  findConflicts,
+  latestRelease,
+  planReleases,
+} from "../../src/index.js";
 import { describeChange } from "./describe";
 import { Expander, SourceSummary } from "./SourceSummary";
 import { personName, useStore } from "./state";
@@ -36,14 +45,14 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const summaries = useMemo(() => new Map(server.drafts.map((c) => [c.ref, describeChange(c, draft)])), [server.drafts, draft]);
   const chosen = useMemo(() => server.drafts.filter((c) => selected.has(c.ref)), [server.drafts, selected]);
   const retired = server.retiredSources;
-  const mayPublish = (c: (typeof chosen)[number]) => canPublish(me.grants, c.scope, retired);
+  const mayPublish = (c: (typeof chosen)[number]) => canPublishChange(me.grants, c, retired);
   const { direct, needsApproval, plans, summary, conflicts } = useMemo(() => {
-    const mine = chosen.filter((c) => canPublish(me.grants, c.scope, retired));
+    const mine = chosen.filter((c) => canPublishChange(me.grants, c, retired));
     // What publishing now releases; when everything needs approval, what the approval would release.
     const previewed = mine.length > 0 ? mine : chosen;
     return {
       direct: mine,
-      needsApproval: chosen.filter((c) => !canPublish(me.grants, c.scope, retired)),
+      needsApproval: chosen.filter((c) => !canPublishChange(me.grants, c, retired)),
       plans: planReleases(published, applyChanges(published, previewed), previewed),
       summary: summarizeSources(published, previewed, server.releases),
       conflicts: findConflicts(published, chosen),

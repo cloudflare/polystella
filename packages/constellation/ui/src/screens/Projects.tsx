@@ -18,7 +18,7 @@ import {
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { formatTime, grantLabel, sourceLocalesText } from "../describe";
-import { bundleLocales, draftsIn, entriesIn, grantNamesDeletedSource, grantSources, sourceIdError, trimSources } from "../sources";
+import { bundleLocales, draftsIn, entriesIn, deadGrant, grantSources, sourceIdError, trimSources } from "../sources";
 import { personName, useStore } from "../state";
 import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink, plural } from "../ui";
 
@@ -892,7 +892,7 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
               className="inline-flex items-center gap-1 rounded-md bg-kumo-tint px-1.5 py-0.5 ring ring-kumo-hairline"
             >
               {grantLabel(g, draft.projects)}
-              {grantNamesDeletedSource(g, server.retiredSources) ? <Badge variant="warning">Deleted source: covers nothing</Badge> : null}
+              {deadGrant(g, server.retiredSources) ? <Badge variant="warning">{deadGrant(g, server.retiredSources)}</Badge> : null}
               <button
                 type="button"
                 aria-label={`Remove ${grantLabel(g, draft.projects)}`}
