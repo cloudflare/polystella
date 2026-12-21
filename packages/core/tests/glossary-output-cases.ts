@@ -236,7 +236,7 @@ export const OUTPUT_CHECK_CASES: readonly OutputCheckCase[] = [
     source: "Two Workers",
     output: "Zwei Workers",
     glossary: inflectingWorkers,
-    inflectionRules: { de: { suffixes: [["", "n"]] } },
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
     expected: "pass",
   },
   {
@@ -245,7 +245,7 @@ export const OUTPUT_CHECK_CASES: readonly OutputCheckCase[] = [
     source: "Two Workers",
     output: "Zwei Workern",
     glossary: inflectingWorkers,
-    inflectionRules: { de: { suffixes: [["", "n"]] } },
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
     expected: "reject",
   },
   {
@@ -254,7 +254,25 @@ export const OUTPUT_CHECK_CASES: readonly OutputCheckCase[] = [
     source: "Two Workers",
     output: "Zwei Workern",
     glossary: { doNotTranslate: ["Workers"], preferredTranslations: {} },
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
+    expected: "reject",
+  },
+  {
+    name: "preferred translation, inflections on: a target-language form passes",
+    targetLocale: "de",
+    source: "Two Workers",
+    output: "Zwei Arbeitern",
+    glossary: preferred({ Workers: { translation: "Arbeiter", inflections: true, warnOnly: false } }),
     inflectionRules: { de: { suffixes: [["", "n"]] } },
+    expected: "pass",
+  },
+  {
+    name: "do not translate, ignoreCase and inflections on: only a target-language form rejects",
+    targetLocale: "de",
+    source: "Two WORKERS",
+    output: "Zwei WORKERN",
+    glossary: { doNotTranslate: [{ term: "Workers", ignoreCase: true, inflections: true, warnOnly: false }], preferredTranslations: {} },
+    inflectionRules: { de: { suffixes: [["s", "n"]] } },
     expected: "reject",
   },
   {

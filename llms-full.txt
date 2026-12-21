@@ -1673,8 +1673,8 @@ and Hebrew attach clitics, `والكتاب`), start boundary for `ko`
 and workerd agree (the workerd suite runs the same case table). A miss
 rejects unless `warnOnly`, or the source match was loose
 (`matchInflections` only, so the source may not use the entry), or the
-entry inflects and the target has no rules (word forms the check can't
-read); those warn for both lists, even with `warnOnly: false`. In `translateSegments`, rejections join the same
+entry inflects and the target has no rules (the check can't read word
+forms, of a rendering or of an inflected do-not-translate term); those warn for both lists, even with `warnOnly: false`. In `translateSegments`, rejections join the same
 corrective resends (problems merged per segment); a miss still there
 when the budget is spent throws `GlossaryMismatchError`, unless a
 markup failure throws `InlineMarkupError` first. Either one lists every

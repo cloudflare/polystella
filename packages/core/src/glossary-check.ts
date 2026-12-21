@@ -143,7 +143,8 @@ export function checkGlossaryOutput(
       }
       if (missing.length === 0) continue;
       // Warn even with `warnOnly: false` when the check can't be sure: a loose match may not be the entry at all, and
-      // with no target rules the check can't read the word forms an inflecting entry invites.
+      // with no target rules it can't read word forms, so it can't tell an expected form from a do-not-translate term
+      // the model inflected anyway.
       const warn = entryFlag(entry, "warnOnly") || match.loose || (inflections && !targetHasRules);
       (warn ? found.warn : found.reject).push(...missing);
     }

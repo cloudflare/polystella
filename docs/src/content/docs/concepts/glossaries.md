@@ -473,14 +473,16 @@ export default {
 ```
 :::
 
-Even with `warnOnly: false`, a miss only warns when the check can't be
-sure:
+Even with `warnOnly: false`, a miss still warns instead of being sent
+back when the check can't be sure:
 
 - The term was found only because `matchInflections` let letters follow
   it, so the source may not use the entry at all ("Access" in
   "Accessibility").
 - The entry inflects and the target language has no inflection rules,
-  so the check can't read the word forms the entry invites.
+  so the check can't read word forms. It can't tell a preferred
+  translation's correct form from a wrong word, or tell whether the
+  model inflected a do-not-translate term.
 
 Both apply to preferred translations and do-not-translate terms alike.
 

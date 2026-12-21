@@ -129,7 +129,7 @@ describe("translateSegments glossary output check", () => {
     const result = await translateSegments({
       ...base,
       targetLocale: "de",
-      inflectionRules: { de: { suffixes: [["", "n"]] } },
+      inflectionRules: { de: { suffixes: [["s", "n"]] } },
       glossary: withEntries({ doNotTranslate: [{ term: "Workers", inflections: true, warnOnly: false }] }),
       translator,
       segments: [{ id: "a", text: "Two Workers" }],
