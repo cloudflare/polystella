@@ -1125,7 +1125,16 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
           size="xs"
           variant="ghost"
           icon={<PlusIcon />}
-          disabled={permissions.length === 0 || problem !== null}
+          disabled={
+            permissions.length === 0 ||
+            problem !== null ||
+            grants.some(
+              (g) =>
+                sameGrantScope(g, scope) &&
+                g.permissions.length === permissions.length &&
+                permissions.every((p) => g.permissions.includes(p)),
+            )
+          }
           onClick={() => setGrants([...grants, candidate])}
         >
           Add
