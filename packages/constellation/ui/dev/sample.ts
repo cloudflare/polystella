@@ -9,6 +9,7 @@ import {
   type Person,
   type Readme,
   type Rule,
+  INFLECTION_SCOPE,
   SHARED,
   type Scope,
   type Project,
@@ -819,6 +820,7 @@ const PROJECTS: Project[] = [
     id: "blog",
     name: "Blog",
     locales: ["de-DE", "fr-FR", "ja-JP"],
+    sourceLocale: "en-US",
     useShared: { rules: true, dnt: true, terms: true },
     sources: [{ id: "default", name: "Default" }],
   },
@@ -826,6 +828,7 @@ const PROJECTS: Project[] = [
     id: "www",
     name: "www",
     locales: ["de-DE", "es-ES", "fr-FR", "ja-JP"],
+    sourceLocale: "en-US",
     useShared: { rules: true, dnt: true, terms: true },
     sources: [
       { id: "default", name: "Website" },
@@ -836,6 +839,7 @@ const PROJECTS: Project[] = [
     id: "bookshop",
     name: "Bookshop",
     locales: ["pt-PT", "de-DE"],
+    sourceLocale: "en-US",
     useShared: { rules: true, dnt: true, terms: true },
     sources: [
       { id: "default", name: "Help center" },
@@ -987,5 +991,17 @@ export const PUBLISHED: Entity[] = [
   ...TERMS.map((value): Entity => ({ kind: "term", value })),
   ...READMES.map((value): Entity => ({ kind: "readme", value })),
   ...MARKERS.map((value): Entity => ({ kind: "marker", value })),
+  {
+    kind: "inflection",
+    value: {
+      language: "es",
+      scope: INFLECTION_SCOPE,
+      suffixes: [
+        ["", "s"],
+        ["", "es"],
+        ["z", "ces"],
+      ],
+    },
+  },
   ...BOOKSHOP,
 ];

@@ -67,6 +67,8 @@ export interface PolystellaRuntimeBridge {
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. */
   inflectionRules?: GlossaryInflectionRules | undefined;
+  /** A bundle's inflection rules, with `inflectionRules` over them, for locales whose glossary came from one; they win. */
+  inflectionRulesByLocale: Map<string, GlossaryInflectionRules>;
   /** Resolved R2 prefix; undefined when no R2 configured. */
   r2Prefix?: string;
   /** When `true`, skips R2 PUT (preview-branch behaviour). */
@@ -237,6 +239,7 @@ async function translateEntry(input: TranslateEntryInput): Promise<TranslateEntr
 
   const glossaryHash = bridge.glossaryHashByLocale.get(locale) ?? "";
   const glossary = bridge.glossariesByLocale.get(locale) ?? EMPTY_GLOSSARY;
+  const inflectionRules = bridge.inflectionRulesByLocale.get(locale) ?? bridge.inflectionRules;
 
   // Body = "" — custom-loader entries have no body bytes.
   const hash = computeSourceHash({
@@ -294,7 +297,7 @@ async function translateEntry(input: TranslateEntryInput): Promise<TranslateEntr
     targetLanguageTag: resolveLocaleTag(locale, bridge.localeTags),
     ...(bridge.context !== undefined ? { context: bridge.context } : {}),
     ...(bridge.matchInflections !== undefined ? { matchInflections: bridge.matchInflections } : {}),
-    ...(bridge.inflectionRules !== undefined ? { inflectionRules: bridge.inflectionRules } : {}),
+    ...(inflectionRules !== undefined ? { inflectionRules } : {}),
     metadata,
     readOnly: bridge.r2ReadOnly,
     fallbackKeys,

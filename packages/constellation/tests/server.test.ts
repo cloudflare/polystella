@@ -14,7 +14,7 @@ import {
 import { sqlite } from "../src/node/index.js";
 import { sha256 } from "../src/sha256.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, rule, project, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, inflection, marker, rule, project, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -82,7 +82,8 @@ const fetchBundle = (path: string, token?: string) => call("GET", path, undefine
 const readGrant = (projectId: string) => [{ project: projectId, source: "default", locale: "*", permissions: ["glossary:read"] }];
 
 async function createAccount(name: string, grants: unknown[]) {
-  const { body } = await call("POST", "/api/service-accounts", { name, grants });
+  const { status, body } = await call("POST", "/api/service-accounts", { name, grants });
+  expect(status).toBe(200);
   return { id: String(body.id), token: String(body.token) };
 }
 
@@ -1710,7 +1711,7 @@ describe("approval previews", () => {
 
     const unconfirmed = await call("POST", `/api/requests/${request.id}/approve`, {});
     expect(unconfirmed.status).toBe(409);
-    expect(unconfirmed.body.error).toMatch(/Inherited entries changed since this request was made/);
+    expect(unconfirmed.body.error).toMatch(/Inherited entries or inflection rules changed since this request was made/);
     const stale = await call("POST", `/api/requests/${request.id}/approve`, { confirm: request.preview });
     expect(stale.status).toBe(409);
     expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: "made-up" })).status).toBe(409);
@@ -1729,6 +1730,29 @@ describe("approval previews", () => {
     expect(approved.status).toBe(200);
     const ws = (approved.body as unknown as ConstellationState).workspace;
     expect(ws.terms.find((t) => t.id === "mobile-cart")?.translation).toBe("Korb");
+  });
+
+  it("asks again when inflection rules moved under a request that uses them", async () => {
+    await draft({ kind: "project", value: project("blog", ["de-DE"]) });
+    await draft({ kind: "inflection", value: inflection("en", { words: [["child", "children"]] }) });
+    await publishAll();
+    user = EDITOR;
+    await draft({ kind: "term", value: term("child", BLOG_DE, "child", "Kind", { inflections: true }) });
+    const requested = await call("POST", "/api/requests", { refs: ["term:child"] });
+    const [request] = (requested.body as unknown as ConstellationState).requests;
+    if (!request) throw new Error("no request");
+    user = ADMIN;
+    expect(previewChanges((requested.body as unknown as ConstellationState).workspace, request.changes)[0]?.added).toContainEqual({
+      list: "inflectionRules",
+      rule: { language: "en", words: ["child", "children"] },
+    });
+    await draft({ kind: "inflection", value: inflection("en", { words: [["child", "kids"]] }) });
+    await publishAll();
+    const refused = await call("POST", `/api/requests/${request.id}/approve`, {});
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toMatch(/inflection rules changed/);
+    const confirm = await previewDigest((await stateOf()).workspace, request.changes);
+    expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm })).status).toBe(200);
   });
 
   it("approves with a confirmation even when nothing changed", async () => {
@@ -2107,6 +2131,34 @@ describe("service accounts", () => {
       title: "Inger approved and published www 2",
       detail: "Requested by Everything (service account) · Please",
     });
+  });
+
+  it("lets a service account ask for inflection rules only with a grant on Shared for every locale, and never publish them", async () => {
+    await seed();
+    const rules = add({ kind: "inflection", value: inflection("en", { words: [["child", "children"]] }) });
+    for (const grants of [
+      [grant("shared", "*", "de-DE", ["glossary:draft"])],
+      [grant("www", "*", "*", ["glossary:draft"])],
+      [grant("shared", "*", "*", ["glossary:read"])],
+    ]) {
+      const narrow = await createAccount("Narrow", grants);
+      expect((await submit(narrow.token, [rules])).body).toEqual({ error: "This service account can't draft inflection:en" });
+    }
+    const ci = await createAccount("Rules CI", [grant("shared", "*", "*", ["glossary:draft"])]);
+    const asked = await submit(ci.token, [rules]);
+    expect(asked.body.status).toBe("pending");
+    const id = String(asked.body.id);
+    user = null;
+    expect((await asBot(ci.token, "POST", `/api/requests/${id}/approve`, {})).status).toBe(401);
+    // A person approves it only with the same grant on Shared for every locale.
+    user = ADMIN;
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "*", source: "*", locale: "de-DE" }] });
+    user = EDITOR;
+    expect((await call("POST", `/api/requests/${id}/approve`, {})).status).toBe(403);
+    user = ADMIN;
+    expect((await stateOf()).workspace.inflections).toEqual([]);
+    expect((await call("POST", `/api/requests/${id}/approve`, {})).status).toBe(200);
+    expect((await stateOf()).workspace.inflections).toMatchObject([{ language: "en", words: [["child", "children"]] }]);
   });
 
   it("closes a service account's request when a publisher asks for changes, drafting nothing", async () => {
@@ -2831,5 +2883,168 @@ describe("one bundle per content source", () => {
     const before = await stateOf();
     expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(404);
     expect(await stateOf()).toEqual(before);
+  });
+});
+
+describe("inflection rules", () => {
+  const saveRules = (value: object) => draft({ kind: "inflection", value } as Entity);
+  const refused = async (value: object, message: RegExp) => {
+    const { status, body } = await saveRules(value);
+    expect(status).toBe(400);
+    expect(body.error).toMatch(message);
+  };
+
+  it("drafts and publishes one language's rules in the shared layer, keyed by language", async () => {
+    await seedBlog();
+    const pt = inflection("pt", {
+      suffixes: [
+        ["", "s"],
+        ["ão", "ões"],
+      ],
+      words: [["ir", "vá"]],
+    });
+    expect((await saveRules(pt)).status).toBe(200);
+    expect((await publishAll()).status).toBe(200);
+    const { body } = await call("GET", "/api/state");
+    expect((body.workspace as { inflections: unknown[] }).inflections).toEqual([pt]);
+    expect((await remove("inflection:pt")).status).toBe(200);
+    expect((await publishAll()).status).toBe(200);
+    expect(((await call("GET", "/api/state")).body.workspace as { inflections: unknown[] }).inflections).toEqual([]);
+  });
+
+  it("checks rules with PolyStella's own validator", async () => {
+    await refused(inflection("en", { suffixes: [["Y", "ies"]] }), /Inflection rules: en\.suffixes\[0\] must be \[ending, replacement\]/);
+    await refused(inflection("en", { words: [["child"]] }), /en\.words\[0\] must list at least two/);
+    await refused(inflection("en", { words: [["New York", "New Yorks"]] }), /single words/);
+    await refused(inflection("en"), /need suffix rules, whole-word rules or both/);
+  });
+
+  it("takes a language code, never a locale or a code PolyStella would read as another language", async () => {
+    for (const language of ["pt-BR", "PT", "iw", "und", "", "portuguese"]) {
+      await refused(inflection(language, { suffixes: [["", "s"]] }), /inflection.language must be/);
+    }
+  });
+
+  it("keeps rules in the shared layer for all locales", async () => {
+    await refused({ ...inflection("pt", { suffixes: [["", "s"]] }), scope: SHARED_DE }, /shared layer for all locales/);
+    await refused({ ...inflection("pt", { suffixes: [["", "s"]] }), scope: BLOG }, /shared layer for all locales/);
+  });
+
+  it("limits how many rules a language has and how long they are", async () => {
+    const pairs = (n: number) =>
+      Array.from({ length: n }, (_, i): [string, string] => ["", String.fromCharCode(97 + (i % 26)) + "s".repeat(1 + Math.floor(i / 26))]);
+    expect((await saveRules(inflection("es", { suffixes: pairs(60) }))).status).toBe(200);
+    await refused(inflection("es", { suffixes: pairs(61) }), /inflection.suffixes must be a list of at most 60 items/);
+    await refused(inflection("es", { suffixes: [["", "s".repeat(31)]] }), /at most 30 characters/);
+    await refused(inflection("es", { words: [Array.from({ length: 9 }, (_, i) => "a".repeat(i + 1))] }), /at most 8 items/);
+    await refused(inflection("es", { words: Array.from({ length: 1001 }, () => ["a", "b"]) }), /at most 1000 items/);
+    await refused(
+      inflection("es", {
+        words: [
+          ["casa", "casas"],
+          ["casa", "casinha"],
+        ],
+      }),
+      /"casa" is in more than one whole-word rule/,
+    );
+  });
+
+  it("refuses rules over the size limit", async () => {
+    const letters = (i: number) => [...i.toString(26).padStart(4, "0")].map((c) => String.fromCharCode(97 + parseInt(c, 26))).join("");
+    const words = Array.from({ length: 1000 }, (_, i) => Array.from({ length: 8 }, (__, j) => `${letters(i * 8 + j)}${"x".repeat(10)}`));
+    await refused(inflection("es", { words }), /can't exceed 100000 characters/);
+  });
+
+  it("ships rules in the bundles they change, moves only inflected locales, and keeps a pinned release's rules", async () => {
+    const token = await seedBlog();
+    await draft({ kind: "term", value: term("child", BLOG_DE, "child", "Kind", { inflections: true }) });
+    await saveRules(inflection("en", { words: [["child", "children"]] }));
+    const first = await publishAll();
+    expect(first.body.releases).toMatchObject([{ number: 1 }, { number: 2, locales: ["de-DE"] }]);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 2 })).status).toBe(200);
+
+    await saveRules(inflection("en", { words: [["child", "children", "childs"]] }));
+    // No locale writes Japanese, and blog's only locale is German, so these rules reach no bundle.
+    await saveRules(inflection("ja", { suffixes: [["", "たち"]] }));
+    const second = await publishAll();
+    expect((second.body.releases as unknown[]).slice(2)).toMatchObject([{ number: 3, locales: ["de-DE"] }]);
+    await saveRules(inflection("ja", { suffixes: [] }));
+    expect(((await publishAll()).body.releases as unknown[]).length).toBe(3);
+
+    const pinned = await fetchBundle("/glossaries/blog/default.json", token);
+    expect(pinned.body).toMatchObject({ release: 2, inflectionRules: { en: { words: [["child", "children"]] } } });
+    const latest = await fetchBundle("/glossaries/blog/default@3.json", token);
+    expect(latest.body).toMatchObject({ locales: { "de-DE": { version: "3" } } });
+    expect(latest.body.inflectionRules).toEqual({ en: { words: [["child", "children", "childs"]] } });
+  });
+
+  it("needs a grant on the shared layer for all locales to publish or approve rules", async () => {
+    await draft({
+      kind: "project",
+      value: project("blog", ["de-DE"], {
+        sources: [
+          { id: "default", name: "Help" },
+          { id: "mobile", name: "Mobile" },
+        ],
+      }),
+    });
+    await publishAll();
+    const grants = [
+      { project: "blog", source: "*", locale: "*" },
+      { project: "blog", source: "mobile", locale: "*" },
+      { project: "shared", source: "*", locale: "de-DE" },
+      { project: "*", source: "*", locale: "de-DE" },
+    ];
+    for (const grant of grants) {
+      user = ADMIN;
+      await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [grant] });
+      await call("POST", "/api/people", { email: "ada@example.com", name: "Ada", grants: [grant] });
+      user = EDITOR;
+      expect((await saveRules(inflection("pt", { suffixes: [["", "s"]] }))).status).toBe(200);
+      expect((await call("POST", "/api/publish", { refs: ["inflection:pt"] })).status, JSON.stringify(grant)).toBe(403);
+      const requested = await call("POST", "/api/requests", { refs: ["inflection:pt"] });
+      const request = (requested.body as unknown as ConstellationState).requests.find((r) => r.status === "pending");
+      user = { email: "ada@example.com", name: "Ada" };
+      expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status, JSON.stringify(grant)).toBe(403);
+      user = EDITOR;
+      expect((await call("POST", `/api/requests/${request?.id}/withdraw`, {})).status).toBe(200);
+      await call("POST", "/api/drafts/discard", { refs: ["inflection:pt"] });
+    }
+    user = ADMIN;
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "shared", source: "*", locale: "*" }] });
+    user = EDITOR;
+    await saveRules(inflection("pt", { suffixes: [["", "s"]] }));
+    expect((await call("POST", "/api/publish", { refs: ["inflection:pt"] })).status).toBe(200);
+  });
+
+  it("keeps releasing a stored project without a source locale, but refuses edits to it until one is set", async () => {
+    const token = await seedBlog();
+    await db.batch([
+      { sql: "UPDATE entities SET entity = json_remove(entity, '$.value.sourceLocale') WHERE ref = ?", params: ["project:blog"] },
+    ]);
+    const { body: state } = await call("GET", "/api/state");
+    const stored = (state as unknown as ConstellationState).workspace.projects.blog;
+    expect(stored).not.toHaveProperty("sourceLocale");
+
+    await saveRules(inflection("de", { suffixes: [["", "e"]] }));
+    await draft({ kind: "term", value: term("t", BLOG_DE, "child", "Kind", { inflections: true }) });
+    expect((await publishAll()).body.releases).toMatchObject([{ number: 1 }, { number: 2, locales: ["de-DE"] }]);
+    const bundle = await fetchBundle("/glossaries/blog/default.json", token);
+    expect(bundle.body).toMatchObject({ release: 2, inflectionRules: { de: { suffixes: [["", "e"]] } } });
+
+    const edited = await draft({ kind: "project", value: { ...stored, useShared: { rules: false, dnt: true, terms: true } } as Project });
+    expect(edited.status).toBe(400);
+    expect(edited.body.error).toMatch(/source locale/);
+  });
+
+  it("needs a project's source locale when it is saved", async () => {
+    const { sourceLocale: _sourceLocale, ...withoutSource } = project("blog", ["de-DE"]);
+    const missing = await draft({ kind: "project", value: withoutSource });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/source locale/);
+    expect((await draft({ kind: "project", value: project("blog", ["de-DE"], { sourceLocale: "english" }) })).status).toBe(400);
+    expect((await draft({ kind: "project", value: project("blog", ["de-DE"], { sourceLocale: "en-us" }) })).status).toBe(200);
+    const { body } = await call("GET", "/api/state");
+    expect((body.drafts as { after: { value: Project } }[])[0]?.after.value.sourceLocale).toBe("en-US");
   });
 });

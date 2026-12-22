@@ -1,4 +1,4 @@
-import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
+import type { GlossaryEntryFlags, GlossaryInflectionRules } from "@cloudflare/polystella-core";
 
 /** The pseudo-project holding layers that every project can inherit. */
 export const SHARED = "shared";
@@ -97,6 +97,37 @@ export interface Marker {
   state: "on" | "off";
 }
 
+/** The language part of a locale, as PolyStella picks inflection rules: "pt" for pt-BR. "" for a missing or malformed tag. */
+export function languageOf(locale: string | undefined): string {
+  if (locale === undefined) return "";
+  try {
+    return new Intl.Locale(locale).language;
+  } catch {
+    return "";
+  }
+}
+
+/** Inflection rules always live in this layer: they describe a language, not a project's choices. */
+export const INFLECTION_SCOPE: Scope = { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES };
+
+/** One language's inflection rules, in PolyStella's shape. A list left unset keeps PolyStella's built-in one; a set list replaces it. */
+export interface InflectionRules {
+  /** A language code, never a locale: "pt" rules apply to pt-BR and pt-PT alike. */
+  language: string;
+  /** Always INFLECTION_SCOPE. */
+  scope: Scope;
+  /** Suffix rules: `[ending, replacement]` pairs. */
+  suffixes?: [string, string][] | undefined;
+  /** Whole-word rules: groups of forms of one word. */
+  words?: string[][] | undefined;
+}
+
+/** Every language's rules in the shape PolyStella's matcher takes. */
+export const glossaryInflectionRules = (rules: InflectionRules[]): GlossaryInflectionRules =>
+  Object.fromEntries(
+    rules.map((r) => [r.language, { ...(r.suffixes ? { suffixes: r.suffixes } : {}), ...(r.words ? { words: r.words } : {}) }]),
+  );
+
 /** Notes for people. Never sent to the model. */
 export interface Readme {
   scope: Scope;
@@ -118,6 +149,8 @@ export interface Project {
   name: string;
   /** Every locale the project's sources may use. */
   locales: string[];
+  /** The locale the project's content is written in; picks the source language's inflection rules. Required when saving, but older projects lack it. */
+  sourceLocale?: string | undefined;
   /** Off turns every shared entry of that list off for the project; an on marker in its layers brings one back. */
   useShared: Record<ListKind, boolean>;
   /** Always includes DEFAULT_SOURCE. Each source publishes its own bundle. */
@@ -138,6 +171,7 @@ export interface Workspace {
   terms: Term[];
   readmes: Readme[];
   markers: Marker[];
+  inflections: InflectionRules[];
 }
 
 /** Every locale some project uses: the locales that get shared layers. */

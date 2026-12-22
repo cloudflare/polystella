@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { EMPTY_GLOSSARY, type PreferredTranslation } from "../../src/glossary.js";
+import { EMPTY_GLOSSARY, type GlossaryInflectionRules, type PreferredTranslation } from "../../src/glossary.js";
 
 import type { CatalogGlossaryConfig } from "../../src/cli/config.js";
 import {
@@ -457,20 +457,21 @@ describe("external glossaries", () => {
       expect(log.warn).not.toHaveBeenCalled();
     });
 
-    it("logs the project name of a bundle that has project and source", async () => {
+    it("logs the project and content source names of a bundle that has both", async () => {
       const log = logger();
       await loadGlossaries({
         config: { locales: ["de-DE"], glossary: { bundle: { url } } },
         fetch: async () => Response.json({ ...bundle, site: undefined, project: "bookshop", source: "web" }),
         logger: log,
       });
-      expect(log.info).toHaveBeenCalledWith(expect.stringContaining("glossary bundle bookshop@12 from"));
+      expect(log.info).toHaveBeenCalledWith(expect.stringContaining("glossary bundle bookshop/web@12 from"));
     });
 
     it.each([
       ["falls back to site", { site: "blog" }, "blog@12"],
       ["prefers project over site", { site: "blog", project: "bookshop" }, "bookshop@12"],
       ["strips control characters", { project: "boo\u001b[31mk\nshop" }, "boo[31mkshop@12"],
+      ["strips control characters from the source", { project: "bookshop", source: "we\u0007b" }, "bookshop/web@12"],
       ["uses <unnamed> with neither", {}, "<unnamed>@12"],
     ])("logs the bundle name: %s", async (_label, names, expected) => {
       const log = logger();
@@ -480,6 +481,93 @@ describe("external glossaries", () => {
         logger: log,
       });
       expect(log.info).toHaveBeenCalledWith(expect.stringContaining(`glossary bundle ${expected} from`));
+    });
+
+    describe("inflection rules", () => {
+      const inflectionRules = {
+        en: { suffixes: [["", "s"]], words: [["child", "children"]] },
+        pt: { suffixes: [["", "s"]] },
+      };
+      const load = (hostRules: GlossaryInflectionRules | undefined, log = logger(), withRules = true) =>
+        loadGlossariesWithSources({
+          config: { locales: ["de-DE", "ja-JP"], glossary: { bundle: { url }, ...(hostRules ? { inflectionRules: hostRules } : {}) } },
+          fetch: async () => Response.json(withRules ? { ...bundle, inflectionRules } : bundle),
+          logger: log,
+        });
+
+      it("puts the bundle's rules on every locale it loads, without touching the glossary", async () => {
+        const log = logger();
+        const loaded = await load(undefined, log);
+        expect(loaded.get("de-DE")?.inflectionRules).toEqual(inflectionRules);
+        expect(loaded.get("ja-JP")?.inflectionRules).toEqual(inflectionRules);
+        expect(hashGlossary(loaded.get("de-DE")!.glossary)).toBe(
+          hashGlossary((await load(undefined, logger(), false)).get("de-DE")!.glossary),
+        );
+        expect(log.warn).not.toHaveBeenCalled();
+      });
+
+      it("lets each host list replace the bundle's, warning once with the language and the lists", async () => {
+        const log = logger();
+        const loaded = await load(
+          { en: { words: [["mouse", "mice"]] }, pt: { suffixes: [], words: [["ir", "vá"]] }, es: { suffixes: [["z", "ces"]] } },
+          log,
+        );
+        expect(loaded.get("de-DE")?.inflectionRules).toEqual({
+          en: { suffixes: [["", "s"]], words: [["mouse", "mice"]] },
+          pt: { suffixes: [], words: [["ir", "vá"]] },
+          es: { suffixes: [["z", "ces"]] },
+        });
+        expect(log.warn.mock.calls).toEqual([
+          [`glossary.inflectionRules replaces the glossary bundle's words for "en"`],
+          [`glossary.inflectionRules replaces the glossary bundle's suffixes for "pt"`],
+        ]);
+      });
+
+      it("doesn't warn when the host sets only lists the bundle leaves unset", async () => {
+        const log = logger();
+        const loaded = await load({ pt: { words: [["ir", "vá"]] } }, log);
+        expect(loaded.get("de-DE")?.inflectionRules?.pt).toEqual({ suffixes: [["", "s"]], words: [["ir", "vá"]] });
+        expect(log.warn).not.toHaveBeenCalled();
+      });
+
+      it("names both lists when the host replaces both", async () => {
+        const log = logger();
+        await load({ en: { suffixes: [], words: [] } }, log);
+        expect(log.warn.mock.calls).toEqual([[`glossary.inflectionRules replaces the glossary bundle's suffixes and words for "en"`]]);
+      });
+
+      it("keeps a bundle language the host doesn't mention, and doesn't warn for a host-only language", async () => {
+        const log = logger();
+        const loaded = await load({ es: { words: [["niño", "niños"]] } }, log);
+        expect(loaded.get("de-DE")?.inflectionRules).toEqual({ ...inflectionRules, es: { words: [["niño", "niños"]] } });
+        expect(log.warn).not.toHaveBeenCalled();
+      });
+
+      it("doesn't mutate the bundle's or the host's rules, and gives every locale the same merged set", async () => {
+        const host = { en: { words: [["mouse", "mice"]] } } satisfies GlossaryInflectionRules;
+        const loaded = await load(host);
+        expect(loaded.get("de-DE")?.inflectionRules).toBe(loaded.get("ja-JP")?.inflectionRules);
+        expect(host).toEqual({ en: { words: [["mouse", "mice"]] } });
+        expect(inflectionRules.en.words).toEqual([["child", "children"]]);
+      });
+
+      it("treats a bundle with an empty rule set as having rules, so the host's apply on top", async () => {
+        const loaded = await loadGlossariesWithSources({
+          config: { locales: ["de-DE"], glossary: { bundle: { url }, inflectionRules: { en: { suffixes: [] } } } },
+          fetch: async () => Response.json({ ...bundle, inflectionRules: {} }),
+          logger: logger(),
+        });
+        expect(loaded.get("de-DE")?.inflectionRules).toEqual({ en: { suffixes: [] } });
+      });
+
+      it("leaves the rules unset without bundle rules, so hosts use their own", async () => {
+        const loaded = await load({ en: { words: [["mouse", "mice"]] } }, logger(), false);
+        expect(loaded.get("de-DE")).not.toHaveProperty("inflectionRules");
+        const inline = await loadGlossariesWithSources({
+          config: { locales: ["de-DE"], glossary: { inline: { "de-DE": {} }, inflectionRules: { en: { words: [["mouse", "mice"]] } } } },
+        });
+        expect(inline.get("de-DE")).not.toHaveProperty("inflectionRules");
+      });
     });
 
     it("hashes a bundle locale like the same YAML glossary", async () => {

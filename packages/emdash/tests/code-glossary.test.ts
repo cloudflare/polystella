@@ -127,6 +127,13 @@ describe("code glossary source", () => {
     expect(() => validatePolystellaEmdashOptions(withSource("x".repeat(1_000_001)))).toThrow(/source must be a string of at most 1000000/);
   });
 
+  it("counts a bundle's inflection rules against the 1,000,000-character limit", () => {
+    const word = (i: number) => i.toString(26).replace(/\d/g, (d) => "qrstuvwxyz"[Number(d)] ?? "q");
+    const words = Array.from({ length: 70_000 }, (_, i) => [`${word(i)}a`, `${word(i)}b`]);
+    const withRules = { ...options(), glossaryDefaults: { "fr-FR": { ...glossary, inflectionRules: { fr: { words } } } } };
+    expect(() => validatePolystellaEmdashOptions(withRules)).toThrow(/cannot exceed 1000000 characters/);
+  });
+
   it("strips the source from every glossary mode, and from the hash", () => {
     const withSource = { ...glossary, source: yaml };
     for (const [mode, text] of [

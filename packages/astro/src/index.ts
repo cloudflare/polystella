@@ -1,12 +1,12 @@
 import type { AstroIntegration, AstroIntegrationLogger } from "astro";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import type { Glossary, Translator } from "@cloudflare/polystella-core";
+import { fileURLToPath } from "node:url";
+import type { Glossary, GlossaryInflectionRules, Translator } from "@cloudflare/polystella-core";
 import { loadCatalogOptions, type CatalogOptions } from "@cloudflare/polystella-core/cli/config";
 
 import { resolveOptions, type PolyStellaOptions, type PolyStellaResolvedOptions } from "./config/options.js";
-import { EMPTY_GLOSSARY_HASH, hashGlossary, loadGlossaries } from "./glossary/glossary.js";
+import { EMPTY_GLOSSARY_HASH, hashGlossary } from "./glossary/glossary.js";
 import { formatDriftIssues, formatMessageIssues, loadAndCheckDrift } from "./i18n/drift.js";
 import { DEFAULT_CATALOG_BASE } from "./catalog/constants.js";
 import {
@@ -22,7 +22,7 @@ import { expandRoutes } from "./routing/expand-routes.js";
 import { deriveUrlPattern, generateShimSource } from "./routing/shim.js";
 import { walkPages } from "./routing/walk-pages.js";
 import { createTranslator } from "./translation/provider.js";
-import { runTranslationPass, type RunTranslationResult } from "./translation/run.js";
+import { loadSiteGlossaries, runTranslationPassWithRules, type RunTranslationResult } from "./translation/run.js";
 
 export { POLYSTELLA_VERSION } from "./version.js";
 import { POLYSTELLA_VERSION } from "./version.js";
@@ -98,11 +98,13 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
     startedAt: string;
     startedAtMs: number;
     runResult: RunTranslationResult | undefined;
+    inflectionRulesByLocale: Map<string, GlossaryInflectionRules> | undefined;
     bridgeReportSink: CustomLoaderTranslateRecord[];
   } = {
     startedAt: new Date().toISOString(),
     startedAtMs: Date.now(),
     runResult: undefined,
+    inflectionRulesByLocale: undefined,
     bridgeReportSink: [],
   };
 
@@ -288,13 +290,15 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
         // the `runOn` check.
         const willRun = (command === "build" || command === "dev") && resolved.runOn.includes(command);
         if (willRun) {
-          reportState.runResult = await runTranslationPass({
+          const run = await runTranslationPassWithRules({
             resolved,
             rootDir: rootDirPath,
             stagingDir,
             logger,
             polystellaVersion: POLYSTELLA_VERSION,
           });
+          reportState.runResult = run.result;
+          reportState.inflectionRulesByLocale = run.inflectionRulesByLocale;
         }
 
         // Publish the runtime bridge so custom-loader siblings (which
@@ -310,6 +314,7 @@ export default function polystella(options: PolyStellaOptions): AstroIntegration
           logger,
           preloadedGlossaries: reportState.runResult?.glossariesByLocale,
           preloadedGlossaryHashes: reportState.runResult?.glossaryHashByLocale,
+          preloadedInflectionRules: reportState.inflectionRulesByLocale,
         });
       },
       "astro:build:done": async ({ dir, logger }) => {
@@ -371,16 +376,17 @@ async function publishRuntimeBridge(opts: {
   logger: AstroIntegrationLogger;
   preloadedGlossaries?: Map<string, Glossary> | undefined;
   preloadedGlossaryHashes?: Map<string, string> | undefined;
+  preloadedInflectionRules?: Map<string, GlossaryInflectionRules> | undefined;
 }): Promise<void> {
-  const { resolved, rootDirPath, stagingDir, bridgeReportSink, logger, preloadedGlossaries, preloadedGlossaryHashes } = opts;
+  const { resolved, rootDirPath, stagingDir, bridgeReportSink, logger, preloadedGlossaryHashes } = opts;
 
-  const glossaries: Map<string, Glossary> =
-    preloadedGlossaries ??
-    (await loadGlossaries({
-      config: resolved,
-      projectRoot: pathToFileURL(rootDirPath + path.sep),
-      logger,
-    }));
+  const {
+    glossaries,
+    inflectionRulesByLocale,
+  }: { glossaries: Map<string, Glossary>; inflectionRulesByLocale: Map<string, GlossaryInflectionRules> } =
+    opts.preloadedGlossaries && opts.preloadedInflectionRules
+      ? { glossaries: opts.preloadedGlossaries, inflectionRulesByLocale: opts.preloadedInflectionRules }
+      : await loadSiteGlossaries(resolved, rootDirPath, logger);
   const glossaryHashByLocale = preloadedGlossaryHashes ?? new Map<string, string>();
   if (preloadedGlossaryHashes === undefined) {
     for (const locale of resolved.locales) {
@@ -407,6 +413,7 @@ async function publishRuntimeBridge(opts: {
     ...(resolved.prompt?.context !== undefined ? { context: resolved.prompt.context } : {}),
     ...(resolved.glossary?.matchInflections !== undefined ? { matchInflections: resolved.glossary.matchInflections } : {}),
     ...(resolved.glossary?.inflectionRules !== undefined ? { inflectionRules: resolved.glossary.inflectionRules } : {}),
+    inflectionRulesByLocale,
     r2,
     ...(resolved.r2?.prefix !== undefined ? { r2Prefix: resolved.r2.prefix } : {}),
     r2ReadOnly: resolved.r2?.readOnly ?? false,

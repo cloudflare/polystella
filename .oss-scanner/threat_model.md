@@ -151,6 +151,11 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   flagged entry changes no bundle, so it applies at once, but only for people
   whose grants cover that entry's layer (project, source and locale, with
   retired sources covering nothing), and only for the flag they were shown.
+  Inflection rules change matching for every project, so publishing or
+  approving them needs a grant covering the shared layer for all locales
+  (project `shared` or `*`, source `*`, locale `*` or `global`); the server caps their size
+  so a bundle can't make glossary matching slow. A service account can only
+  ask for them, with a `glossary:draft` grant on that same layer.
   A service account with `glossary:draft` only submits approval requests,
   built from the published state and never from or into the shared draft.
   Its grants must cover every layer each change writes, checked before

@@ -6,6 +6,7 @@ import {
   type ContentSource,
   type Entity,
   type GlossaryLine,
+  type InflectionRules,
   type ListKind,
   type Marker,
   type OffReason,
@@ -25,6 +26,7 @@ import {
   termsOverlap,
   translationsOf,
 } from "../../src/index.js";
+import { builtInRules } from "./inflections";
 
 type Projects = Record<string, Project>;
 
@@ -102,6 +104,15 @@ export function glossaryLineText(line: GlossaryLine): string {
     const translations = typeof e.translation === "string" ? [e.translation] : e.translation;
     return `“${line.source}” → “${translations.join(" / ")}”${flagsText(e)}`;
   }
+  if (line.list === "inflectionRules") {
+    const { language } = line.rule;
+    const name = `${languageName(language)} (${language})`;
+    if ("suffix" in line.rule) {
+      const [ending, replacement] = line.rule.suffix;
+      return `${name} suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`;
+    }
+    return `${name} whole-word rule: ${line.rule.words.join(", ")}`;
+  }
   const { category, instruction, when } = line.entry;
   const condition = !when
     ? ""
@@ -161,16 +172,29 @@ const onOff = (on: boolean): string => (on ? "on" : "off");
 export const sourceLocalesText = (source: ContentSource): string =>
   source.locales === undefined ? "all project locales" : source.locales.join(", ") || "no locales";
 
+/** One line per rule matching uses, built-in ones for unset lists, so a diff shows what changes like the publish preview. */
+export function inflectionLines(r: InflectionRules): string[] {
+  const builtIn = builtInRules(r.language);
+  return [
+    ...(r.suffixes ?? builtIn.suffixes ?? []).map(
+      ([ending, replacement]) => `Suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`,
+    ),
+    ...(r.words ?? builtIn.words ?? []).map((group) => `Whole-word rule: ${group.join(", ")}`),
+  ];
+}
+
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
   if (e.kind === "dnt") return [`${e.value.term}${flagsText(e.value)}`];
   if (e.kind === "term") return [termText(e.value)];
   if (e.kind === "marker") return [`Turned ${e.value.state} here`];
   if (e.kind === "readme") return e.value.body.split("\n");
+  if (e.kind === "inflection") return inflectionLines(e.value);
   const s = e.value;
   return [
     `Name: ${s.name}`,
     `Locales: ${s.locales.join(", ") || "none"}`,
+    `Source locale: ${s.sourceLocale ?? "not set"}`,
     `Shared rules: ${onOff(s.useShared.rules)}`,
     `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
     `Shared preferred translations: ${onOff(s.useShared.terms)}`,
@@ -189,7 +213,9 @@ const titleOf = (e: Entity): string =>
           ? readmeFile(e.value.scope)
           : e.kind === "marker"
             ? e.value.key
-            : e.value.name;
+            : e.kind === "inflection"
+              ? languageName(e.value.language)
+              : e.value.name;
 
 const NOUN: Record<Entity["kind"], string> = {
   rule: "rule",
@@ -198,6 +224,7 @@ const NOUN: Record<Entity["kind"], string> = {
   readme: "README",
   project: "project",
   marker: "marker",
+  inflection: "inflection rules",
 };
 
 const LIST_NAME: Record<ListKind, string> = { rules: "Rule", dnt: "Do not translate", terms: "Preferred translation" };
@@ -262,7 +289,9 @@ export interface ChangeSummary {
 export function describeChange(change: Change, ws: Workspace): ChangeSummary {
   const subject = change.after ?? change.before;
   if (!subject) return { kind: "Change", title: change.ref, diff: [] };
-  const diff = lineDiff(change.before ? linesOf(change.before) : [], change.after ? linesOf(change.after) : []);
+  // Without stored rules a language uses PolyStella's built-in ones, so adding or removing rules diffs against those.
+  const absent = subject.kind === "inflection" ? inflectionLines({ ...subject.value, suffixes: undefined, words: undefined }) : [];
+  const diff = lineDiff(change.before ? linesOf(change.before) : absent, change.after ? linesOf(change.after) : absent);
   if (subject.kind === "marker") {
     const m = subject.value;
     // Rule markers link by id, so they read better under the rule's name.

@@ -370,7 +370,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       if (current !== (approval.confirmed ?? approval.requested))
         throw new HttpError(
           409,
-          "Inherited entries changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
+          "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
         );
     }
     const removed = removedSources(published, edited);

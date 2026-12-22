@@ -178,7 +178,7 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
           variant="alert"
           icon={<WarningCircleIcon />}
           title="This now publishes something else"
-          description={`Inherited entries changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`}
+          description={`Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`}
         />
       ) : null}
       <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">

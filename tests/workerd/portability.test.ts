@@ -412,6 +412,7 @@ describe("constellation in workerd", () => {
           id: "blog",
           name: "Blog",
           locales: ["de-DE"],
+          sourceLocale: "en-US",
           useShared: { rules: true, dnt: true, terms: true },
           sources: [{ id: "default", name: "Default" }],
         },
@@ -421,6 +422,7 @@ describe("constellation in workerd", () => {
       terms: [],
       readmes: [],
       markers: [],
+      inflections: [],
     };
     const settings = [{ scope: { project: "shared", source: "all", locale: "global" }, settings: { temperature: 0.2 }, revision: 1 }];
     const view = { catalog, settings, workspace, project: "blog", source: "default", locale: "de-DE" };
@@ -451,6 +453,7 @@ describe("constellation in workerd", () => {
             id: "blog",
             name: "Blog",
             locales: ["de-DE"],
+            sourceLocale: "en-US",
             useShared: { rules: true, dnt: true, terms: true },
             sources: [{ id: "default", name: "Default" }],
           },
@@ -481,6 +484,12 @@ describe("constellation in workerd", () => {
           },
         },
       },
+      {
+        after: {
+          kind: "inflection",
+          value: { language: "de", scope: { project: "shared", source: "all", locale: "global" }, suffixes: [["", "s"]] },
+        },
+      },
     ];
     const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
     expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
@@ -495,6 +504,7 @@ describe("constellation in workerd", () => {
       project: "blog",
       source: "default",
       release: 1,
+      inflectionRules: { de: { suffixes: [["", "s"]] } },
       locales: {
         "de-DE": {
           version: "1",
@@ -505,6 +515,7 @@ describe("constellation in workerd", () => {
       },
     });
     const parsed = parseGlossaryBundle(sent, "bundle");
+    expect(parsed.inflectionRules).toEqual({ de: { suffixes: [["", "s"]] } });
     expect(parsed.locales["de-DE"]?.preferredTranslations["data center"]).toEqual({
       translation: ["Rechenzentrum", "Datencenter"],
       inflections: true,

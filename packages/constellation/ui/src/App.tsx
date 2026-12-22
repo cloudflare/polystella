@@ -21,6 +21,7 @@ import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
+import { InflectionRules } from "./screens/InflectionRules";
 import { Models } from "./screens/Models";
 import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
@@ -33,6 +34,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
   { value: "terms", label: "Preferred translations" },
+  { value: "inflections", label: "Inflection rules" },
   { value: "models", label: "Models" },
   { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
@@ -46,7 +48,8 @@ export function App() {
     (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublishChange(me.grants, c, server.retiredSources)),
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
-  const scoped = tab !== "projects" && tab !== "activity" && !noProjects;
+  // Inflection rules belong to languages, not to a project or locale.
+  const scoped = tab !== "projects" && tab !== "activity" && tab !== "inflections" && !noProjects;
   const tabs = TABS.filter((t) => t.value !== "models" || server.models !== null).map((t) =>
     t.value === "activity" && pending > 0
       ? {
@@ -161,6 +164,7 @@ export function App() {
             {tab === "humans" && <ForHumans />}
             {tab === "dnt" && <DoNotTranslate />}
             {tab === "terms" && <Terminology />}
+            {tab === "inflections" && <InflectionRules />}
             {tab === "models" && <Models />}
             {tab === "projects" && <Projects />}
             {tab === "activity" && <Activity />}
