@@ -2383,14 +2383,14 @@ describe("runTranslationPass — inflection rules from a glossary bundle", () =>
   };
   const i18n = { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] };
 
-  async function translate(hostRules: object | undefined, served: object = bundle) {
-    const { rootDir, stagingDir } = await makeProjectFixture({ files: { "content/publications/kids.md": CHILDREN_MD } });
+  async function translate(hostRules: object | undefined, served: object = bundle, source = CHILDREN_MD, reply = "traduzido") {
+    const { rootDir, stagingDir } = await makeProjectFixture({ files: { "content/publications/kids.md": source } });
     const systemPrompts: string[] = [];
     const translator = {
       modelId: "stub/rules",
       async translate(systemPrompt: string, userPrompt: string) {
         systemPrompts.push(systemPrompt);
-        return [...userPrompt.matchAll(/^@@([^@\n]+?)@@$/gm)].map((m) => `@@${m[1]}@@\ntraduzido`).join("\n\n");
+        return [...userPrompt.matchAll(/^@@([^@\n]+?)@@$/gm)].map((m) => `@@${m[1]}@@\n${reply}`).join("\n\n");
       },
     } as Translator;
     const warnings: string[] = [];
@@ -2421,7 +2421,11 @@ describe("runTranslationPass — inflection rules from a glossary bundle", () =>
       r2Override: makeInMemoryR2().client,
       translatorOverrides: new Map([["pt-BR", translator]]),
     });
-    return { prompt: systemPrompts.join("\n"), warnings: warnings.filter((w) => w.includes("inflectionRules")) };
+    return {
+      prompt: systemPrompts.join("\n"),
+      warnings: warnings.filter((w) => w.includes("inflectionRules")),
+      glossaryWarnings: warnings.filter((w) => w.includes("criança")),
+    };
   }
 
   it("matches terms with the bundle's rules", async () => {
@@ -2440,6 +2444,14 @@ describe("runTranslationPass — inflection rules from a glossary bundle", () =>
     const both = await translate({ en: { suffixes: [["", "s"]] } });
     expect(both.prompt).toContain("criança");
     expect(both.warnings).toEqual([]);
+  });
+
+  it("recognises an inflected rendering with the bundle's target-language rules", async () => {
+    const source = ["---", "title: Hello", "---", "", "The child plays.", ""].join("\n");
+    const withTarget = { ...bundle, inflectionRules: { pt: { words: [["criança", "crianças"]] } } };
+    expect((await translate(undefined, withTarget, source, "As crianças brincam.")).glossaryWarnings).toEqual([]);
+    expect((await translate(undefined, bundle, source, "As crianças brincam.")).glossaryWarnings).not.toEqual([]);
+    expect((await translate({ pt: { words: [] } }, withTarget, source, "As crianças brincam.")).glossaryWarnings).not.toEqual([]);
   });
 
   it("leaves cache keys and glossary hashes unchanged by the bundle's rules", async () => {

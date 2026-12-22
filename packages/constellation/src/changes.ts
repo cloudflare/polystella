@@ -4,12 +4,15 @@ import {
   type DntEntry,
   type InflectionRules,
   type Marker,
+  type PublishGrant,
   type Readme,
+  type RetiredSource,
   type Rule,
   type Scope,
   type Project,
   type Term,
   type Workspace,
+  canPublish,
   scopeKey,
 } from "./model.js";
 
@@ -45,6 +48,15 @@ export const entityRef = (e: Entity): string => `${e.kind}:${entityId(e)}`;
 
 export const entityScope = (e: Entity): Scope =>
   e.kind === "project" ? { project: e.value.id, source: ALL_SOURCES, locale: ALL_LOCALES } : e.value.scope;
+
+/**
+ * Every layer a change writes: its own scope and those of its before and after. They differ only for a draft
+ * rebased after an approval moved its entry, and publishing it would delete the entry from the other layer.
+ */
+export const changeScopes = (c: Change): Scope[] => [c.scope, ...[c.before, c.after].flatMap((e) => (e ? [entityScope(e)] : []))];
+
+export const canPublishChange = (grants: PublishGrant[], c: Change, retired: RetiredSource[]): boolean =>
+  changeScopes(c).every((s) => canPublish(grants, s, retired));
 
 // Key order is stable for values built the same way, which is all drafts need to spot an undo.
 const sameEntity = (a: Entity | null, b: Entity | null): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -121,4 +133,6 @@ export interface ApprovalRequest {
   settledAt: string | null;
   /** The publisher's reply when asking for changes. */
   comment: string;
+  /** `previewDigest` when the request was made. Approving needs a fresh confirmation once it no longer matches. */
+  preview: string;
 }

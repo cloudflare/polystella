@@ -11,7 +11,7 @@ const coreAgrees = (term: string, flags: object, text: string): boolean => {
     workspace({ dnt: [dnt("d", GLOBAL, term, flags)] }),
     workspace({ terms: [termEntry("t", SHARED_DE, term, "x", flags)] }),
   ].map((ws) => {
-    const sent = JSON.parse(JSON.stringify(buildBundle(ws, [], "blog", 1)));
+    const sent = JSON.parse(JSON.stringify(buildBundle(ws, [], "blog", "default", 1)));
     const glossary = parseGlossaryBundle(sent, "bundle").locales["de-DE"];
     if (!glossary) throw new Error("no glossary");
     const picked = selectGlossaryForText(glossary, text, { sourceLocale: "en" }).glossary;

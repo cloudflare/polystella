@@ -252,8 +252,9 @@ term, so `Access` also matches "Accessibility", whatever an entry's
 a term must end at a word boundary. Set both on the plugin options:
 `loadGlossaryDefaults` ignores the `matchInflections` and `inflectionRules`
 you pass it. It does keep a glossary bundle's `inflectionRules`, which
-`glossaryInflectionRules` then replaces list by list, with one server log
-warning for each bundle list it replaces.
+`glossaryInflectionRules` then replaces list by list. When it replaces a
+list the bundle sets, the build or dev log warns once per language, naming
+the lists.
 
 Each translation is
 [checked](/concepts/glossaries/#checking-the-translation) for the

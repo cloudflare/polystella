@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { type Change, type DntEntry, type Entity, type Scope, type Workspace, entityRef, entityScope } from "../../src/index.js";
+import {
+  ALL_SOURCES,
+  type Change,
+  type DntEntry,
+  type Entity,
+  type Scope,
+  type Workspace,
+  entityRef,
+  entityScope,
+} from "../../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, inflection, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
   describeChange,
@@ -16,7 +25,7 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { bundleLocales, draftsIn, entriesIn, showsSources, sourceIdError, trimSources } from "./sources";
+import { draftsIn, entriesIn, showsSources, sourceIdError, trimSources, usesLocale } from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -124,8 +133,8 @@ describe("labels", () => {
       "Blog · all locales",
       "Blog · de-DE",
     ]);
-    expect(grantLabel({ project: "*", locale: "*" }, projects)).toBe("Everything");
-    expect(grantLabel({ project: "blog", locale: "*" }, projects)).toBe("Blog, every locale");
+    expect(grantLabel({ project: "*", source: "*", locale: "*" }, projects)).toBe("Everything");
+    expect(grantLabel({ project: "blog", source: "*", locale: "*" }, projects)).toBe("Blog, every locale");
   });
 
   it("names source layers, their README files and their locales", () => {
@@ -210,9 +219,19 @@ describe("content source helpers", () => {
     expect(showsSources(workspace({ markers: [marker("m", DEFAULT_DE, "dnt", "Acme", "off")] }), alone)).toBe(true);
   });
 
-  it("gives the bundle the default source's locales", () => {
-    expect(bundleLocales(blog)).toEqual(["de-DE", "ja-JP"]);
-    expect(bundleLocales({ ...blog, sources: [{ id: "default", name: "Default", locales: ["ja-JP"] }] })).toEqual(["ja-JP"]);
+  it("tells whether a source, or any source, publishes a locale", () => {
+    const narrowed = {
+      ...blog,
+      sources: [
+        { id: "default", name: "Default", locales: ["ja-JP"] },
+        { id: "mobile", name: "Mobile" },
+      ],
+    };
+    expect(usesLocale(narrowed, "default", "ja-JP")).toBe(true);
+    expect(usesLocale(narrowed, "default", "de-DE")).toBe(false);
+    expect(usesLocale(narrowed, "mobile", "de-DE")).toBe(true);
+    expect(usesLocale(narrowed, ALL_SOURCES, "de-DE")).toBe(true);
+    expect(usesLocale(narrowed, "ghost", "de-DE")).toBe(false);
   });
 });
 
@@ -390,11 +409,25 @@ describe("New override versus New rule", () => {
 describe("other labels", () => {
   it("names grants for every shape", () => {
     const projects = { blog: project("blog", ["de-DE"], { name: "Blog" }) };
-    expect(grantLabel({ project: "*", locale: "de-DE" }, projects)).toBe("All projects · de-DE");
-    expect(grantLabel({ project: "*", locale: "global" }, projects)).toBe("All projects · all locales");
-    expect(grantLabel({ project: "shared", locale: "*" }, projects)).toBe("Shared, every locale");
-    expect(grantLabel({ project: "blog", locale: "de-DE" }, projects)).toBe("Blog · de-DE");
-    expect(grantLabel({ project: "unknown", locale: "*" }, projects)).toBe("unknown, every locale");
+    expect(grantLabel({ project: "*", source: "*", locale: "de-DE" }, projects)).toBe("All projects · de-DE");
+    expect(grantLabel({ project: "*", source: "*", locale: "global" }, projects)).toBe("All projects · all locales");
+    expect(grantLabel({ project: "shared", source: "*", locale: "*" }, projects)).toBe("Shared, every locale");
+    expect(grantLabel({ project: "blog", source: "*", locale: "de-DE" }, projects)).toBe("Blog · de-DE");
+    expect(grantLabel({ project: "unknown", source: "*", locale: "*" }, projects)).toBe("unknown, every locale");
+    const sources = [
+      { id: "default", name: "Help center" },
+      { id: "mobile", name: "Mobile app" },
+    ];
+    const withSources = { blog: project("blog", ["de-DE"], { name: "Blog", sources }) };
+    expect(grantLabel({ project: "blog", source: "mobile", locale: "*" }, withSources)).toBe("Blog · Mobile app, every locale");
+    expect(grantLabel({ project: "blog", source: "mobile", locale: "de-DE" }, withSources)).toBe("Blog · Mobile app · de-DE");
+    expect(grantLabel({ project: "blog", source: "mobile", locale: "global" }, withSources)).toBe("Blog · Mobile app · all locales");
+    expect(grantLabel({ project: "blog", source: "gone", locale: "*" }, withSources)).toBe("Blog · gone, every locale");
+    // Stored grants without a valid source cover nothing, so they never read like a wildcard.
+    const legacy = (g: object) => g as Parameters<typeof grantLabel>[0];
+    expect(grantLabel(legacy({ project: "*", locale: "*" }), withSources)).toBe("All projects · no valid source");
+    expect(grantLabel(legacy({ project: "blog", locale: "*" }), withSources)).toBe("Blog · no valid source");
+    expect(grantLabel({ project: "shared", source: "all", locale: "*" }, withSources)).toBe("Shared · no valid source");
   });
 
   it("builds README file names", () => {

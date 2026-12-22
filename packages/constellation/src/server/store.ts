@@ -1,5 +1,5 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, Workspace } from "../model.js";
+import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, SourceDelivery, Workspace } from "../model.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
@@ -54,13 +54,14 @@ export const publishEntity = (c: Change): SqlStatement =>
         params: [c.ref, JSON.stringify(c.after)],
       };
 
-export async function loadReleases(db: SqlDatabase, project?: string): Promise<StoredRelease[]> {
+export async function loadReleases(db: SqlDatabase, source?: { project: string; source: string }): Promise<StoredRelease[]> {
   const rows =
-    project === undefined
-      ? await db.all("SELECT * FROM releases ORDER BY project, number")
-      : await db.all("SELECT * FROM releases WHERE project = ? ORDER BY number", [project]);
+    source === undefined
+      ? await db.all("SELECT * FROM releases ORDER BY project, source, number")
+      : await db.all("SELECT * FROM releases WHERE project = ? AND source = ? ORDER BY number", [source.project, source.source]);
   return rows.map((r) => ({
     project: text(r.project),
+    source: text(r.source),
     number: Number(r.number),
     locales: json<string[]>(r.locales),
     note: text(r.note),
@@ -71,8 +72,8 @@ export async function loadReleases(db: SqlDatabase, project?: string): Promise<S
 }
 
 export const insertRelease = (r: StoredRelease): SqlStatement => ({
-  sql: "INSERT INTO releases (project, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  params: [r.project, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
+  sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  params: [r.project, r.source, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
 });
 
 const toPerson = (r: SqlRow): Person => ({ email: text(r.email), name: text(r.name), grants: json(r.grants) });
@@ -96,11 +97,18 @@ export interface DeliveryRow extends ProjectDelivery {
 export async function loadDelivery(db: SqlDatabase, project?: string): Promise<DeliveryRow[]> {
   const rows =
     project === undefined ? await db.all("SELECT * FROM delivery") : await db.all("SELECT * FROM delivery WHERE project = ?", [project]);
+  return rows.map((r) => ({ project: text(r.project), hasToken: r.token_hash !== null, tokenHash: textOrNull(r.token_hash) }));
+}
+
+export async function loadSourceDelivery(db: SqlDatabase, source?: { project: string; source: string }): Promise<SourceDelivery[]> {
+  const rows =
+    source === undefined
+      ? await db.all("SELECT * FROM source_delivery ORDER BY project, source")
+      : await db.all("SELECT * FROM source_delivery WHERE project = ? AND source = ?", [source.project, source.source]);
   return rows.map((r) => ({
     project: text(r.project),
+    source: text(r.source),
     pin: numberOrNull(r.pin),
-    hasToken: r.token_hash !== null,
-    tokenHash: textOrNull(r.token_hash),
     fetchedAt: textOrNull(r.fetched_at),
     fetchedRelease: numberOrNull(r.fetched_release),
   }));
@@ -111,6 +119,10 @@ export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource
     project: text(r.project),
     source: text(r.source),
   }));
+
+export async function isRetired(db: SqlDatabase, project: string, source: string): Promise<boolean> {
+  return (await db.all("SELECT 1 FROM retired_sources WHERE project = ? AND source = ?", [project, source])).length > 0;
+}
 
 export const retireSource = (r: RetiredSource): SqlStatement => ({
   sql: "INSERT INTO retired_sources (project, source) VALUES (?, ?) ON CONFLICT(project, source) DO NOTHING",
@@ -148,6 +160,7 @@ const toRequest = (r: SqlRow): ApprovalRequest => ({
   settledBy: textOrNull(r.settled_by),
   settledAt: textOrNull(r.settled_at),
   comment: text(r.comment),
+  preview: text(r.preview),
 });
 
 export const loadRequests = async (db: SqlDatabase, id?: string): Promise<ApprovalRequest[]> =>
@@ -159,9 +172,9 @@ export const loadRequests = async (db: SqlDatabase, id?: string): Promise<Approv
   ).map(toRequest);
 
 export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
-  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, settled_by = excluded.settled_by, settled_at = excluded.settled_at, comment = excluded.comment`,
-  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment],
+  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment, r.preview],
 });
 
 export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>

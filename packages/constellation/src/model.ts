@@ -153,7 +153,7 @@ export interface Project {
   sourceLocale?: string | undefined;
   /** Off turns every shared entry of that list off for the project; an on marker in its layers brings one back. */
   useShared: Record<ListKind, boolean>;
-  /** Always includes DEFAULT_SOURCE, whose view the project's bundle serves. */
+  /** Always includes DEFAULT_SOURCE. Each source publishes its own bundle. */
   sources: ContentSource[];
 }
 
@@ -177,12 +177,18 @@ export interface Workspace {
 /** Every locale some project uses: the locales that get shared layers. */
 export const allLocales = (ws: Workspace): string[] => [...new Set(Object.values(ws.projects).flatMap((s) => s.locales))].sort();
 
-/** How a project fetches its bundle. Changes apply right away, without a release. */
+/** How a project's builds sign in to fetch bundles. One token covers all of its sources. */
 export interface ProjectDelivery {
   project: string;
-  /** The release `{project}.json` serves; null serves the latest. */
-  pin: number | null;
   hasToken: boolean;
+}
+
+/** How one content source's bundle is fetched. Changes apply right away, without a release. */
+export interface SourceDelivery {
+  project: string;
+  source: string;
+  /** The release `{project}/{source}.json` serves; null serves the latest. */
+  pin: number | null;
   fetchedAt: string | null;
   fetchedRelease: number | null;
 }
@@ -193,9 +199,13 @@ export interface RetiredSource {
   source: string;
 }
 
-/** "*" matches any project or locale. */
+/**
+ * "*" matches any project, source or locale. Source "*" is the only one that covers ALL_SOURCES layers,
+ * so a source grant never reaches its project's or the shared layers. A specific source needs a specific project.
+ */
 export interface PublishGrant {
   project: string;
+  source: string;
   locale: string;
 }
 
@@ -207,9 +217,28 @@ export interface Person {
   grants: PublishGrant[];
 }
 
-/** Grants don't name sources yet: a project grant covers all of its sources. */
-export const canPublish = (grants: PublishGrant[], scope: Pick<Scope, "project" | "locale">): boolean =>
-  grants.some((g) => (g.project === "*" || g.project === scope.project) && (g.locale === "*" || g.locale === scope.locale));
+/** A grant naming a source covers only that source's own layers, and nothing once the source is deleted. */
+const coversSource = (g: PublishGrant, scope: Scope, retired: RetiredSource[]): boolean =>
+  g.source === "*" ||
+  (scope.source !== ALL_SOURCES &&
+    g.source === scope.source &&
+    !retired.some((r) => r.project === scope.project && r.source === scope.source));
+
+/** Whether `project` was deleted: every project keeps its default source, so only deleting the project retires it. */
+export const isDeletedProject = (project: string, retired: RetiredSource[]): boolean =>
+  retired.some((r) => r.project === project && r.source === DEFAULT_SOURCE);
+
+/**
+ * Whether a grant covers `scope`. `retired` are the deleted sources: grants naming one of them, or a deleted
+ * project, stay stored but cover nothing.
+ */
+export const canPublish = (grants: PublishGrant[], scope: Scope, retired: RetiredSource[]): boolean =>
+  grants.some(
+    (g) =>
+      (g.project === "*" || (g.project === scope.project && !isDeletedProject(g.project, retired))) &&
+      coversSource(g, scope, retired) &&
+      (g.locale === "*" || g.locale === scope.locale),
+  );
 
 export type ActivityType = "publish" | "request" | "delivery" | "people";
 

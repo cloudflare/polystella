@@ -427,6 +427,7 @@ describe("constellation in workerd", () => {
             id: "blog",
             name: "Blog",
             locales: ["de-DE"],
+            sourceLocale: "en-US",
             useShared: { rules: true, dnt: true, terms: true },
             sources: [{ id: "default", name: "Default" }],
           },
@@ -457,18 +458,26 @@ describe("constellation in workerd", () => {
           },
         },
       },
+      {
+        after: {
+          kind: "inflection",
+          value: { language: "de", scope: { project: "shared", source: "all", locale: "global" }, suffixes: [["", "s"]] },
+        },
+      },
     ];
     const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
     expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
     const { token } = (await (await post(app, "/api/projects/blog/token", {})).json()) as { token: string };
 
     const bundle = await app.fetch(
-      new Request("https://example.test/glossaries/blog.json", { headers: { authorization: `Bearer ${token}` } }),
+      new Request("https://example.test/glossaries/blog/default.json", { headers: { authorization: `Bearer ${token}` } }),
     );
     const sent = await bundle.json();
     expect(sent).toEqual({
       project: "blog",
+      source: "default",
       release: 1,
+      inflectionRules: { de: { suffixes: [["", "s"]] } },
       locales: {
         "de-DE": {
           version: "1",
@@ -479,13 +488,14 @@ describe("constellation in workerd", () => {
       },
     });
     const parsed = parseGlossaryBundle(sent, "bundle");
+    expect(parsed.inflectionRules).toEqual({ de: { suffixes: [["", "s"]] } });
     expect(parsed.locales["de-DE"]?.preferredTranslations["data center"]).toEqual({
       translation: ["Rechenzentrum", "Datencenter"],
       inflections: true,
     });
     const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([
-      "blog build fetched release 1",
+      "blog/default build fetched release 1",
       "admin@example.com rotated the Blog access token",
       "admin@example.com published Blog 1",
     ]);

@@ -13,6 +13,7 @@ import {
   sameScope,
 } from "../../src/index.js";
 import { type DiffLine, entryStateAction, markerFor } from "./describe";
+import { canKeep } from "./sources";
 import { newId, useStore } from "./state";
 
 /** Lowest priority first, so the override grid reads top-left to bottom-right like layers stacking up. */
@@ -93,7 +94,8 @@ export function Avatar({ email, name }: { email: string; name: string }) {
 }
 
 /** Downloads the published glossary of one project (or the shared layers) and locale in each export format. */
-export function ExportMenu({ project, locale }: { project: string; locale: string }) {
+/** Exports serve a project's default source; `source` names it in the menu when the project has several. */
+export function ExportMenu({ project, locale, source }: { project: string; locale: string; source?: string | undefined }) {
   const { server, download } = useStore();
   const formats = server.formats.filter((f) => f.export);
   if (formats.length === 0) return null;
@@ -108,7 +110,10 @@ export function ExportMenu({ project, locale }: { project: string; locale: strin
       />
       <DropdownMenu.Content>
         <DropdownMenu.Group>
-          <DropdownMenu.Label>What's published · {locale}</DropdownMenu.Label>
+          <DropdownMenu.Label>
+            What's published · {source ? `${source} · ` : ""}
+            {locale}
+          </DropdownMenu.Label>
           {formats.map((f) => (
             <DropdownMenu.Item
               key={f.id}
@@ -191,9 +196,11 @@ export function ReviewNote({ flagRef }: { flagRef: string | undefined }) {
           ? "Needs review: nothing inherited matches this any more."
           : "Needs review: what this layer inherits changed since this was published."}
       </span>
-      <Button size="xs" variant="secondary" onClick={() => void act("/api/reviews/keep", { flags: [flag] })}>
-        Keep mine
-      </Button>
+      {canKeep(server.workspace, flag.ref, server.me.grants, server.retiredSources) ? (
+        <Button size="xs" variant="secondary" onClick={() => void act("/api/reviews/keep", { flags: [flag] })}>
+          Keep mine
+        </Button>
+      ) : null}
       {/* With nothing inherited left, removing your own version would delete the entry, not restore a parent. */}
       {flag.reason === "changed" || flag.ref.startsWith("marker:") ? (
         <Button size="xs" variant="ghost" onClick={() => void remove(flag.ref)}>

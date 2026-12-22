@@ -77,7 +77,7 @@ A **translation catalog** maps message keys to text. A **JSON document** can als
 - **Managed content** — items explicitly registered for ongoing tracking, revision and review. The project may supply whole documents or just the segments it wants managed.
 - **Draft** — a proposed change that is not yet published. Say _glossary draft_ or _translation draft_ when the distinction matters.
 - **Approval** — acceptance by an authorized reviewer. Approval and publication are separate decisions.
-- **Glossary release** — a published version of translation rules. A **glossary bundle** delivers those rules to a consumer.
+- **Glossary release** — a published version of one content source's translation rules. Release numbers count per content source. A **glossary bundle** delivers a release's rules for every locale of that source to a consumer, at a URL naming the project and the source. A **pin** fixes the release a source's latest URL serves.
 - **Translation release** — a published version of translated content. An app can download it without starting a translation job.
 
 ## Storage and ownership
@@ -96,6 +96,7 @@ For example, the bookshop can keep the original article in its repository and se
 - **Service account** — a named identity for an automated consumer, such as the bookshop’s build process. It can have different permissions in different projects.
 - **Credential** — proof of identity, such as an API key. Replacing a credential does not replace the service account.
 - **Permission** — an action an identity may take within a scope. Permission to request a translation does not imply permission to download a glossary or publish a release.
+- **Grant** — the scope where a user may publish and approve: a project, a content source and a locale, each of which can be “every”. A grant for the bookshop’s mobile app covers only that source’s own rules, not the bookshop’s project-wide ones or the help center’s.
 
 ## Contributor references
 

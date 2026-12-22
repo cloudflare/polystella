@@ -1,9 +1,18 @@
 import { Badge, Banner, Button, Input, Tabs } from "@cloudflare/kumo";
 import { WarningCircleIcon } from "@phosphor-icons/react";
-import { useState } from "react";
-import { type ActivityType, type ApprovalRequest, type RequestStatus, canPublish, findConflicts } from "../../../src/index.js";
+import { useEffect, useMemo, useState } from "react";
+import {
+  type ActivityType,
+  type ApprovalRequest,
+  type RequestStatus,
+  canPublishChange,
+  findConflicts,
+  previewDigest,
+} from "../../../src/index.js";
 import { describeChange, formatTime } from "../describe";
+import { Expander, SourceSummary } from "../SourceSummary";
 import { personName, useStore } from "../state";
+import { summarizeSources } from "../summary";
 import { Avatar, Card, Diff, ScopeBadge, SectionHeader, plural } from "../ui";
 
 const TYPE_LABEL: Record<ActivityType, [string, "purple" | "green" | "blue" | "neutral"]> = {
@@ -100,9 +109,34 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
   const author = server.people.find((p) => p.email === request.by);
   const authorName = personName(server, request.by);
   const mine = request.by === me.email;
-  const canApprove = !mine && request.changes.every((c) => canPublish(me.grants, c.scope));
-  const blocked = [...new Set(request.changes.filter((c) => !canPublish(author?.grants ?? [], c.scope)).map((c) => label(c.scope)))];
+  const retired = server.retiredSources;
+  const canApprove = !mine && request.changes.every((c) => canPublishChange(me.grants, c, retired));
+  const blocked = [
+    ...new Set(request.changes.filter((c) => !canPublishChange(author?.grants ?? [], c, retired)).map((c) => label(c.scope))),
+  ];
   const conflicts = findConflicts(server.workspace, request.changes);
+  // Recomputed against what's published now: inherited entries may have moved since the request was made.
+  const summary = useMemo(() => summarizeSources(server.workspace, request.changes, server.releases), [server, request.changes]);
+  const pinOf = (project: string, source: string) =>
+    server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
+  const pinned = summary.rows.filter((row) => row.release && pinOf(row.project, row.source) !== null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    previewDigest(server.workspace, request.changes).then(
+      (digest) => {
+        if (!current) return;
+        setPreview(digest);
+        setPreviewError(null);
+      },
+      (error: unknown) => current && setPreviewError(error instanceof Error ? error.message : String(error)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [server.workspace, request.changes]);
+  const moved = preview !== null && preview !== request.preview;
   const settle = async (action: string, body: object = {}) => {
     setBusy(true);
     await act(`/api/requests/${request.id}/${action}`, body);
@@ -127,6 +161,38 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         </div>
         <Badge variant={canApprove ? "purple" : "warning"}>{canApprove ? "Needs your approval" : "Waiting for a publisher"}</Badge>
       </div>
+      {moved ? (
+        <Banner
+          className="mt-2"
+          size="sm"
+          variant="alert"
+          icon={<WarningCircleIcon />}
+          title="This now publishes something else"
+          description={`Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`}
+        />
+      ) : null}
+      <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">
+        {/* Remounted for every recomputed preview, so a moved diff shows open and confirming means having seen it. */}
+        <SourceSummary key={preview ?? "checking"} summary={summary} open={moved} />
+      </div>
+      {previewError ? (
+        <p className="mt-2 text-xs text-kumo-danger">
+          Couldn't check this request's preview: {previewError}
+          {globalThis.isSecureContext ? "" : " Open Constellation over https or on localhost to approve it."}
+        </p>
+      ) : null}
+      {pinned.length > 0 ? (
+        <Expander
+          label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
+        >
+          {pinned.map((row) => (
+            <p key={`${row.project}/${row.source}`} className="flex items-start gap-2 py-1 text-sm">
+              <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
+              {row.name} is pinned to {pinOf(row.project, row.source)}, so it won't get release {row.release?.number} on its own.
+            </p>
+          ))}
+        </Expander>
+      ) : null}
       <ul className="mt-2 flex flex-col gap-1.5">
         {request.changes.map((c) => {
           const summary = describeChange(c, draft);
@@ -197,11 +263,11 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
               <Button
                 size="sm"
                 variant="primary"
-                disabled={busy || conflicts.length > 0}
+                disabled={busy || conflicts.length > 0 || preview === null}
                 loading={busy}
-                onClick={() => void settle("approve")}
+                onClick={() => void settle("approve", moved ? { confirm: preview } : {})}
               >
-                Approve &amp; publish
+                {moved ? "Approve the new preview" : "Approve & publish"}
               </Button>
             </>
           ) : null}

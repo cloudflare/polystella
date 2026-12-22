@@ -295,6 +295,43 @@ describe("runTranslateUi", () => {
     }
   });
 
+  it("recognises an inflected rendering with a glossary bundle's target-language rules", async () => {
+    const run = async (inflectionRules: object) => {
+      const cwd = await tmpProjectWithAstroConfig({
+        defaultLocale: "en-US",
+        locales: ["en-US", "de-DE"],
+        polystellaConfig: `export default {
+  maxRetries: 0,
+  glossary: { bundle: { url: "https://glossary.example.com/blog.json" } },
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`,
+        files: { "src/content/i18n/en-US.json": `{ "a": "The child" }`, "src/content/i18n/de-DE.json": `{ "a": "" }` },
+      });
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).startsWith("https://glossary.example.com/"))
+          return Response.json({
+            locales: { "de-DE": { preferredTranslations: { child: { translation: "Kind", inflections: true } } } },
+            inflectionRules,
+          });
+        const reply = workersAiResponseFromPrompt(workersAiUserPrompt(init)).replace(/translated \S+/g, "Die Kinder");
+        return Response.json({ result: { response: reply }, success: true });
+      }) as typeof fetch;
+      try {
+        const lines: string[] = [];
+        const record = (message: string) => lines.push(message);
+        await runTranslateUi({ syncOnly: false, help: false }, { cwd, log: vi.fn(), warn: record, err: record });
+        expect(JSON.parse(await readFile(path.join(cwd, "src/content/i18n/de-DE.json"), "utf8"))).toEqual({ a: "Die Kinder" });
+        return lines.filter((line) => line.includes("Kind"));
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    };
+    expect(await run({ de: { words: [["kind", "kinder"]] } })).toEqual([]);
+    expect(await run({})).not.toEqual([]);
+  });
+
   it("matches terms with a glossary bundle's inflection rules, and lets polystella.config.mjs replace a list with a warning", async () => {
     const run = async (hostRules: string) => {
       const cwd = await tmpProjectWithAstroConfig({

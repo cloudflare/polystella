@@ -22,7 +22,7 @@ import {
 } from "../../../src/index.js";
 import { languageName, offText, refHere } from "../describe";
 import { MatchingSection } from "../MatchingControls";
-import { editedTerm } from "../terms";
+import { clashingTerm, editedTerm } from "../terms";
 import { newId, useStore } from "../state";
 import { Card, EntryStateButton, ExportMenu, ReviewNote, ScopeBadge, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
@@ -68,7 +68,10 @@ function LocaleTerms() {
     dnt: applying.filter((r) => beatsDnt(r.term)).length,
     same: applying.filter((r) => same(r.term)).length,
   };
+  // The row being edited stays listed whatever the filter, so a failed save keeps its dialog and what was typed.
+  const [editingSource, setEditingSource] = useState<string | null>(null);
   const shown = rows.filter(({ term: t, offBy }) => {
+    if (t.source === editingSource) return true;
     if (query && !`${t.source} ${translationsOf(t).join(" ")}`.toLowerCase().includes(query.toLowerCase())) return false;
     if (filter === "attention") return !offBy && attention(t);
     if (filter === "dnt") return beatsDnt(t);
@@ -230,7 +233,8 @@ function LocaleTerms() {
               const { term: t, replaces, offBy } = r;
               const row = { entry: t, markers: r.markers, offBy };
               return (
-                <Table.Row key={t.id}>
+                // Keyed by source, so an override's optimistic row keeps its dialog (and typed values) if the save fails.
+                <Table.Row key={t.source}>
                   <Table.Cell className={`font-medium ${offBy ? "text-kumo-subtle line-through" : ""}`}>{t.source}</Table.Cell>
                   <Table.Cell>
                     <span className={offBy ? "text-kumo-subtle line-through" : ""}>{translationsOf(t).join(" · ")}</span>
@@ -261,6 +265,8 @@ function LocaleTerms() {
                       term={t}
                       label={own(t) ? "Edit" : `Override for ${label}`}
                       locale={view.locale}
+                      onOpenChange={(isOpen) => setEditingSource(isOpen ? t.source : null)}
+                      clash={(flags) => clashingTerm(draft.terms, view, t, own(t), entryFlag(flags, "ignoreCase"))}
                       onSave={(translations, flags) =>
                         save(termEntity(own(t) ? t : ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, translations, flags))
                       }
@@ -355,18 +361,27 @@ function EditTermDialog({
   term,
   label,
   locale,
+  clash,
+  onOpenChange,
   onSave,
 }: {
   term: Term;
   label: string;
   locale: string;
+  clash: (flags: GlossaryEntryFlags) => Term | undefined;
+  onOpenChange: (open: boolean) => void;
   onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags) => Promise<boolean>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const setOpen = (isOpen: boolean) => {
+    setOpenState(isOpen);
+    onOpenChange(isOpen);
+  };
   const [busy, setBusy] = useState(false);
   const [translations, setTranslations] = useState<string[]>([]);
   const [flags, setFlags] = useState<GlossaryEntryFlags>({});
   const [first, ...others] = clean(translations);
+  const clashing = clash(flags);
 
   return (
     <Dialog.Root
@@ -396,11 +411,17 @@ function EditTermDialog({
           <TranslationInputs translations={translations} label={`Translation for ${term.source}`} onChange={setTranslations} />
         </div>
         <MatchingSection term={term.source} kind="term" flags={flags} onChange={setFlags} />
+        {clashing ? (
+          <p className="mt-3 text-xs text-kumo-warning">
+            Already in this layer as “{clashing.source}”, which can match the same text. Edit that one instead, or keep exact
+            capitalisation.
+          </p>
+        ) : null}
         <div className="mt-5 flex items-center justify-end gap-2">
           <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
           <Button
             variant="primary"
-            disabled={first === undefined || busy}
+            disabled={first === undefined || busy || clashing !== undefined}
             loading={busy}
             onClick={async () => {
               if (first === undefined) return;

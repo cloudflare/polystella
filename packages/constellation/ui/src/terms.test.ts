@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BLOG_DE, term } from "../../tests/fixtures.js";
-import { editedTerm } from "./terms";
+import { BLOG_DE, SHARED_DE, term } from "../../tests/fixtures.js";
+import { clashingTerm, editedTerm } from "./terms";
 
 const fresh = { id: "new", scope: BLOG_DE, source: "zone" };
 
@@ -12,7 +12,7 @@ describe("editedTerm", () => {
       otherTranslations: ["Gebiet"],
       ignoreCase: true,
     });
-    expect(editedTerm(undefined, fresh, ["Zone"], {})).not.toHaveProperty("otherTranslations", ["Zone"]);
+    expect(editedTerm(undefined, fresh, ["Zone"], {}).otherTranslations).toBeUndefined();
   });
 
   it("keeps a warning when only the flags change, and drops it when the translation does", () => {
@@ -33,5 +33,37 @@ describe("editedTerm", () => {
     expect(saved.ignoreCase).toBeUndefined();
     expect(saved.warnOnly).toBeUndefined();
     expect(saved.inflections).toBe(true);
+  });
+});
+
+describe("clashingTerm", () => {
+  const upper = term("u", BLOG_DE, "API", "API");
+  const lower = term("l", BLOG_DE, "api", "Schnittstelle");
+  const inherited = term("i", SHARED_DE, "api", "Schnittstelle");
+
+  it("lets two exact-case entries differ only in case, until one starts ignoring case", () => {
+    expect(clashingTerm([upper, lower], BLOG_DE, lower, true, false)).toBeUndefined();
+    expect(clashingTerm([upper, lower], BLOG_DE, lower, true, true)).toBe(upper);
+    expect(clashingTerm([upper, lower], BLOG_DE, upper, true, true)).toBe(lower);
+  });
+
+  it("never counts the entry being edited, another layer's, or an overlap that was already there", () => {
+    const loose = term("x", BLOG_DE, "API", "API", { ignoreCase: true });
+    // An entry that ignores case already overlaps, whatever the edited one does, so the edit introduces nothing.
+    expect(clashingTerm([loose, lower], BLOG_DE, lower, true, false)).toBeUndefined();
+    expect(clashingTerm([upper], BLOG_DE, upper, true, true)).toBeUndefined();
+    expect(clashingTerm([inherited], BLOG_DE, upper, true, true)).toBeUndefined();
+  });
+
+  it("doesn't block an edit for a clash that was already there", () => {
+    const hidden = term("h", BLOG_DE, "API", "API", { ignoreCase: true });
+    expect(clashingTerm([hidden, lower], BLOG_DE, lower, true, false)).toBeUndefined();
+    const loose = term("x", BLOG_DE, "api", "Schnittstelle", { ignoreCase: true });
+    expect(clashingTerm([hidden, loose], BLOG_DE, loose, true, true)).toBeUndefined();
+  });
+
+  it("stops an override from landing on this layer's own entry", () => {
+    expect(clashingTerm([upper, inherited], BLOG_DE, inherited, false, false)).toBeUndefined();
+    expect(clashingTerm([upper, inherited], BLOG_DE, inherited, false, true)).toBe(upper);
   });
 });

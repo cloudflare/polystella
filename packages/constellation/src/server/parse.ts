@@ -8,6 +8,7 @@ import {
   INFLECTION_SCOPE,
   type InflectionRules,
   type ListKind,
+  type PublishGrant,
   SHARED,
   type Scope,
   type SendMode,
@@ -82,6 +83,18 @@ export function canonicalLocale(s: string): string | null {
 
 export const locale = (value: unknown, at: string): string =>
   canonicalLocale(string(value, at, 35)) ?? fail(`${at} must be a locale tag like de-DE`);
+
+/** Source ids belong to their project, so a grant naming one also names its project. */
+export function publishGrant(value: unknown, at: string): PublishGrant {
+  const g = object(value, at);
+  const project = g.project === "*" || g.project === SHARED ? g.project : id(g.project, `${at}.project`);
+  // "all" passes as an id and looks like it covers the project's own layers, which only "*" does.
+  if (g.source === ALL_SOURCES) fail(`${at}.source can't be "${ALL_SOURCES}": use "*" for a whole project`);
+  const source = g.source === "*" ? "*" : id(g.source, `${at}.source`);
+  if (source !== "*" && (project === "*" || project === SHARED)) fail(`${at}.source must be "*" unless ${at}.project names one project`);
+  const loc = g.locale === "*" || g.locale === ALL_LOCALES ? g.locale : locale(g.locale, `${at}.locale`);
+  return { project, source, locale: loc };
+}
 
 export function scope(value: unknown, at: string): Scope {
   const v = object(value, at);

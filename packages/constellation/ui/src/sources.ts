@@ -2,9 +2,15 @@ import {
   ALL_SOURCES,
   type Change,
   type ContentSource,
-  DEFAULT_SOURCE,
   type Project,
+  type PublishGrant,
+  type RetiredSource,
+  SHARED,
   type Workspace,
+  canPublish,
+  currentEntity,
+  entityScope,
+  isDeletedProject,
   sourceLocales,
 } from "../../src/index.js";
 import { ID } from "../../src/server/parse.js";
@@ -19,8 +25,9 @@ export function sourceIdError(id: string, project: Project, retired: string[]): 
   return undefined;
 }
 
-/** The locales the project's bundle carries: its default source's. */
-export const bundleLocales = (project: Project): string[] => sourceLocales(project, DEFAULT_SOURCE);
+/** Whether a source, or any source for ALL_SOURCES, publishes a locale. */
+export const usesLocale = (project: Project, source: string, locale: string): boolean =>
+  project.sources.some((s) => (source === ALL_SOURCES || s.id === source) && sourceLocales(project, s.id).includes(locale));
 
 /** Sources with chosen locales keep only the ones the project still has. */
 export const trimSources = (sources: ContentSource[], locales: string[]): ContentSource[] =>
@@ -39,3 +46,22 @@ export const entriesIn = (ws: Workspace, project: string, source: string): numbe
   [...ws.rules, ...ws.dnt, ...ws.terms, ...ws.readmes, ...ws.markers].filter(
     (e) => e.scope.project === project && e.scope.source === source,
   ).length;
+
+/** Sources a grant can name: only a specific project's, because all-project and shared grants take source "*". */
+export const grantSources = (projects: Record<string, Project>, project: string): ContentSource[] =>
+  project === "*" || project === SHARED ? [] : (projects[project]?.sources ?? []);
+
+/** Why a stored grant covers nothing: it names a deleted project or source, or has no valid source. */
+export function deadGrant(g: PublishGrant, retired: RetiredSource[]): string | null {
+  if (typeof g.source !== "string" || g.source === ALL_SOURCES) return "No valid source: covers nothing";
+  if (isDeletedProject(g.project, retired)) return "Deleted project: covers nothing";
+  return g.source !== "*" && retired.some((r) => r.project === g.project && r.source === g.source)
+    ? "Deleted source: covers nothing"
+    : null;
+}
+
+/** Whether "Keep mine" can clear a flag: it needs a grant on the flagged entry's published layer, like the server. */
+export function canKeep(published: Workspace, ref: string, grants: PublishGrant[], retired: RetiredSource[]): boolean {
+  const entity = currentEntity(published, ref);
+  return entity !== null && canPublish(grants, entityScope(entity), retired);
+}

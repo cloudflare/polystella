@@ -2,6 +2,7 @@ import {
   GLOSSARY_ENTRY_FLAGS,
   type DoNotTranslateEntry,
   type GlossaryEntryFlags,
+  type GlossaryInflectionRules,
   type PreferredTranslation,
   entryFlag,
 } from "@cloudflare/polystella-core";
@@ -12,7 +13,10 @@ import {
   ALL_SOURCES,
   DEFAULT_SOURCE,
   type DntEntry,
+  type Project,
   SHARED,
+  glossaryInflectionRules,
+  languageOf,
   sourceLocales,
   type Term,
   translationsOf,
@@ -53,13 +57,57 @@ export interface LocaleGlossary {
 // The bundle shape polystella-core's `parseGlossaryBundle` reads; tests/releases.test.ts parses one with it.
 export interface GlossaryBundle {
   project: string;
+  source: string;
   release: number;
   locales: Record<string, { version: string } & LocaleGlossary>;
+  /** Rules for the project's source language and the source's locales' languages; left out when there are none. */
+  inflectionRules?: GlossaryInflectionRules;
+}
+
+/** One inflection rule a locale's matching uses, or a list set to none. A list left to PolyStella's built-in one has no line. */
+export type InflectionLine = { language: string } & ({ suffix: [string, string] } | { words: string[] } | { none: "suffixes" | "words" });
+
+/** The languages whose rules a source's locale matches with: the project's source language and the locale's own. */
+function matchingLanguages(ws: Workspace, project: string, locale: string, source: string): string[] {
+  const config = ws.projects[project];
+  // Without a source locale the host may write in any language the source's bundle ships rules for.
+  const sourceLanguages = config?.sourceLocale ? [config.sourceLocale] : config ? sourceLocales(config, source) : [];
+  return [...new Set([...sourceLanguages, locale].map(languageOf))].filter((l) => l !== "");
+}
+
+/**
+ * The inflection rules that can change how `glossary` matches, one line each: none unless an entry has inflections on,
+ * since only those entries use the rules. Releases and previews compare these lines.
+ */
+export function matchingRuleLines(
+  ws: Workspace,
+  project: string,
+  locale: string,
+  source: string,
+  glossary: LocaleGlossary,
+): InflectionLine[] {
+  const inflected =
+    glossary.doNotTranslate.some((e) => entryFlag(e, "inflections")) ||
+    Object.values(glossary.preferredTranslations).some((e) => entryFlag(e, "inflections"));
+  if (!inflected) return [];
+  const lines = matchingLanguages(ws, project, locale, source).flatMap((language): InflectionLine[] => {
+    const rules = ws.inflections.find((r) => r.language === language);
+    const { suffixes = [], words = [] } = rules ?? {};
+    return [
+      ...(rules?.suffixes?.length === 0 ? [{ language, none: "suffixes" as const }] : suffixes.map((suffix) => ({ language, suffix }))),
+      ...(rules?.words?.length === 0 ? [{ language, none: "words" as const }] : words.map((group) => ({ language, words: group }))),
+    ];
+  });
+  // Rule order doesn't change what matches, so reordering must move no version.
+  const key = (line: InflectionLine) => JSON.stringify(line);
+  return lines.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }
 
 export interface Release {
   project: string;
-  /** Counts up per project. */
+  /** The content source whose bundle this release published. */
+  source: string;
+  /** Counts up per source within its project. */
   number: number;
   /** Locales whose glossary changed. Empty when only READMEs changed. */
   locales: string[];
@@ -69,12 +117,15 @@ export interface Release {
   at: string;
 }
 
-export const latestRelease = (releases: Release[], project: string): number =>
-  Math.max(0, ...releases.filter((r) => r.project === project).map((r) => r.number));
+const ofSource = (releases: Release[], project: string, source: string): Release[] =>
+  releases.filter((r) => r.project === project && r.source === source);
 
-/** Each language counts its own changes per project, so its bundle version moves only when its glossary does. */
-export const localeVersion = (releases: Release[], project: string, locale: string, upToRelease = Infinity): number =>
-  releases.filter((r) => r.project === project && r.number <= upToRelease && r.locales.includes(locale)).length;
+export const latestRelease = (releases: Release[], project: string, source: string): number =>
+  Math.max(0, ...ofSource(releases, project, source).map((r) => r.number));
+
+/** Each language counts its own changes per source, so its bundle version moves only when its glossary does. */
+export const localeVersion = (releases: Release[], project: string, source: string, locale: string, upToRelease = Infinity): number =>
+  ofSource(releases, project, source).filter((r) => r.number <= upToRelease && r.locales.includes(locale)).length;
 
 export function localeGlossary(ws: Workspace, project: string, locale: string, source = DEFAULT_SOURCE): LocaleGlossary {
   const view = { project, source, locale };
@@ -96,25 +147,24 @@ export function localeGlossary(ws: Workspace, project: string, locale: string, s
   };
 }
 
-/** The project's default-source locales: the ones its bundle carries. */
-const bundleLocales = (ws: Workspace, project: string): string[] => {
-  const config = ws.projects[project];
-  return config ? sourceLocales(config, DEFAULT_SOURCE) : [];
-};
-
 /**
- * The single-request bundle a project fetches, as of `release`: its default source's view.
+ * The single-request bundle one content source fetches, as of `release`.
  * `ws` must be the state published in that release.
  */
-export function buildBundle(ws: Workspace, releases: Release[], project: string, release: number): GlossaryBundle {
-  const locales = bundleLocales(ws, project);
+export function buildBundle(ws: Workspace, releases: Release[], project: string, source: string, release: number): GlossaryBundle {
+  const config = ws.projects[project];
+  const locales = config ? sourceLocales(config, source) : [];
+  const languages = new Set(locales.flatMap((locale) => matchingLanguages(ws, project, locale, source)));
+  const rules = ws.inflections.filter((r) => languages.has(r.language)).sort((a, b) => (a.language < b.language ? -1 : 1));
   return {
     project,
+    source,
     release,
+    ...(rules.length === 0 ? {} : { inflectionRules: glossaryInflectionRules(rules) }),
     locales: Object.fromEntries(
       locales.map((locale) => [
         locale,
-        { version: String(localeVersion(releases, project, locale, release)), ...localeGlossary(ws, project, locale) },
+        { version: String(localeVersion(releases, project, source, locale, release)), ...localeGlossary(ws, project, locale, source) },
       ]),
     ),
   };
@@ -123,7 +173,7 @@ export function buildBundle(ws: Workspace, releases: Release[], project: string,
 export interface SourceChange {
   project: string;
   source: string;
-  /** Locales whose glossary changes, including ones the source starts or stops using. */
+  /** Locales whose glossary or matching rules change, including ones the source starts or stops using. */
   locales: string[];
 }
 
@@ -142,7 +192,10 @@ export function changedSources(before: Workspace, after: Workspace, only?: strin
     return [...new Set(ids)].flatMap((source) => {
       if (only !== undefined && source !== only) return [];
       const [previous, current] = [used(before, source), used(after, source)];
-      const glossary = (ws: Workspace, locale: string) => JSON.stringify(localeGlossary(ws, project, locale, source));
+      const glossary = (ws: Workspace, locale: string) => {
+        const terms = localeGlossary(ws, project, locale, source);
+        return JSON.stringify([terms, matchingRuleLines(ws, project, locale, source, terms)]);
+      };
       const locales = [...new Set([...current, ...previous])].filter(
         (locale) => !previous.includes(locale) || !current.includes(locale) || glossary(before, locale) !== glossary(after, locale),
       );
@@ -151,37 +204,63 @@ export function changedSources(before: Workspace, after: Workspace, only?: strin
   });
 }
 
+/** "Bookshop · Help center", or just "Bookshop" for a project with one source. */
+export function sourceLabel(project: Project, source: string): string {
+  const name = project.sources.find((s) => s.id === source)?.name ?? source;
+  // A deleted source keeps its releases, so it must stay distinguishable from the one left.
+  const named = project.sources.length > 1 || !project.sources.some((s) => s.id === source);
+  return named ? `${project.name} · ${name}` : project.name;
+}
+
+/** `sourceLabel` and the release number, as the activity feed and publish dialog name a release. */
+export const releaseLabel = (ws: Workspace, r: Pick<Release, "project" | "source" | "number">): string => {
+  const project = ws.projects[r.project];
+  return `${project ? sourceLabel(project, r.source) : `${r.project}/${r.source}`} ${r.number}`;
+};
+
 export interface ReleasePlan {
   project: string;
+  source: string;
   locales: string[];
 }
 
+const usedLocales = (ws: Workspace, project: string, source: string): string[] => {
+  const config = ws.projects[project];
+  return config ? sourceLocales(config, source) : [];
+};
+
 /**
- * Which projects get a release when `changes` turn `before` into `after`. A locale counts only when
- * the bundle's glossary (the default source's) really changes, so an edit hidden by a project override moves nothing.
+ * Which content sources get a release when `changes` turn `before` into `after`. A locale counts only when
+ * the source's glossary really changes, so an edit hidden by an override moves nothing.
  */
 export function planReleases(before: Workspace, after: Workspace, changes: Change[]): ReleasePlan[] {
-  const plans: ReleasePlan[] = [];
-  const changed = changedSources(before, after, DEFAULT_SOURCE);
-  for (const project of Object.values(after.projects)) {
-    const current = bundleLocales(after, project.id);
-    const previous = bundleLocales(before, project.id);
-    // A locale the bundle drops moves no version; `localeRemoved` releases it.
-    const locales = (changed.find((c) => c.project === project.id && c.source === DEFAULT_SOURCE)?.locales ?? []).filter((l) =>
-      current.includes(l),
-    );
-    const readmeChanged = changes.some(
-      (c) =>
-        (c.before ?? c.after)?.kind === "readme" &&
-        (c.scope.project === SHARED || c.scope.project === project.id) &&
-        (c.scope.source === ALL_SOURCES || c.scope.source === DEFAULT_SOURCE) &&
-        (c.scope.locale === ALL_LOCALES || current.includes(c.scope.locale)),
-    );
-    const localeRemoved = previous.some((l) => !current.includes(l));
-    if (locales.length > 0 || readmeChanged || localeRemoved) plans.push({ project: project.id, locales });
-  }
-  return plans;
+  const changed = changedSources(before, after);
+  return Object.values(after.projects).flatMap((project) =>
+    project.sources.flatMap(({ id: source }): ReleasePlan[] => {
+      const current = usedLocales(after, project.id, source);
+      const previous = usedLocales(before, project.id, source);
+      // A locale the source drops moves no version; `localeRemoved` releases it.
+      const locales = (changed.find((c) => c.project === project.id && c.source === source)?.locales ?? []).filter((l) =>
+        current.includes(l),
+      );
+      const readmeChanged = changes.some(
+        (c) =>
+          (c.before ?? c.after)?.kind === "readme" &&
+          (c.scope.project === SHARED || c.scope.project === project.id) &&
+          (c.scope.source === ALL_SOURCES || c.scope.source === source) &&
+          (c.scope.locale === ALL_LOCALES || current.includes(c.scope.locale)),
+      );
+      const localeRemoved = previous.some((l) => !current.includes(l));
+      return locales.length > 0 || readmeChanged || localeRemoved ? [{ project: project.id, source, locales }] : [];
+    }),
+  );
 }
 
 export const nextReleases = (releases: Release[], plans: ReleasePlan[], meta: Pick<Release, "note" | "by" | "at">): Release[] =>
-  plans.map((p) => ({ project: p.project, number: latestRelease(releases, p.project) + 1, locales: p.locales, ...meta }));
+  plans.map((p) => ({
+    project: p.project,
+    source: p.source,
+    number: latestRelease(releases, p.project, p.source) + 1,
+    locales: p.locales,
+    ...meta,
+  }));

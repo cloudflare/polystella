@@ -10,7 +10,7 @@ A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/co
    npm install
    ```
 
-   While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from a tarball inside this folder instead, such as `npm install ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build one.
+   While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from tarballs inside this folder instead, such as `npm install ./vendor/cloudflare-polystella-core-*.tgz ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`, with Core's tarball too, because the published Core doesn't have the matching flags yet. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build them.
 
 2. Create the database and the bucket, then paste the database ID into `database_id` in `wrangler.jsonc`:
 
@@ -29,7 +29,7 @@ A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/co
 
 4. Put the Worker behind Cloudflare Access:
    1. In the dashboard, open the Worker, go to **Settings** → **Domains & Routes**, and turn on **Cloudflare Access** for `workers.dev`. This creates an Access application.
-   2. In **Zero Trust** → **Access controls** → **Applications**, edit that application. Under **Destinations** → **Public path overrides**, add `/glossaries/*` and save. Project builds fetch bundles there with their own token, without signing in.
+   2. In **Zero Trust** → **Access controls** → **Applications**, edit that application. Under **Destinations** → **Public path overrides**, add `/glossaries/*` and save. Project builds fetch bundles there with their own token, without signing in. Bundle URLs have two segments (`/glossaries/<project>/<source>.json`), and `/glossaries/*` covers them. If you use a narrower rule that matches one segment, change it to cover two.
    3. Copy your team domain and the application's **Application Audience (AUD) tag** into `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.jsonc`.
 
 5. Put your email in `ADMINS` (comma-separated). Admins can publish everywhere and give other people publish rights in the app. Then deploy again.
@@ -38,10 +38,10 @@ The schema creates itself on the first request, and updates itself after you upg
 
 ## Connect a project
 
-In the app, add the project and its locales, then use **Rotate token** to get its access token. The project's build fetches its glossary with that token:
+In the app, add the project and its locales, then use **Rotate token** to get its access token. Every content source of the project has its own bundle URL (a project with one source uses `default`), and the build fetches it with that token:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" https://{{name}}.<your-subdomain>.workers.dev/glossaries/<project>.json
+curl -H "Authorization: Bearer $TOKEN" https://{{name}}.<your-subdomain>.workers.dev/glossaries/<project>/<source>.json
 ```
 
 ## Develop locally

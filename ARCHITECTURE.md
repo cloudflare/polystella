@@ -318,7 +318,8 @@ Inputs:
 - Inflection rules and `matchInflections`, including a glossary bundle's
   top-level `inflectionRules`. A bundle producer that changes them changes
   the `version` of each locale whose matching they affect; Constellation
-  does this for each locale with an entry that has inflections on.
+  does this for each locale with an entry that has inflections on, when the
+  change is to the project's source language or the locale's own.
 
 This is **Invariant 1**. Any change to the formula is a cache-wide
 invalidation. Treat its stability as part of the public contract.

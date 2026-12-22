@@ -118,7 +118,7 @@ favor of `@cloudflare/polystella-astro`.
 | [`packages/core/`](./packages/core/)                   | `@cloudflare/polystella-core`                    | Translation contracts, catalogs, prompts, batching, retries, response parsing, portable format adapters, AI provider transports, and shared Node.js catalog commands. |
 | [`packages/emdash/`](./packages/emdash/)               | `@cloudflare/polystella-emdash`                  | Native EmDash translation, administrator policy, admin UI, overrides, and Astro runtime.                                                                              |
 | [`packages/astro/`](./packages/astro/)                 | `@cloudflare/polystella-astro`                   | Canonical Astro integration, host policy, storage, routing, runtime APIs, and CLI.                                                                                    |
-| [`packages/constellation/`](./packages/constellation/) | `@cloudflare/polystella-constellation` (private) | Central glossary manager: layered rules, drafts, approvals, releases, and one glossary bundle per project, with a prebuilt web UI.                                    |
+| [`packages/constellation/`](./packages/constellation/) | `@cloudflare/polystella-constellation` (private) | Central glossary manager: layered rules, drafts, approvals, releases, and one glossary bundle per content source, with a prebuilt web UI.                             |
 
 ## Core Subpaths
 
@@ -594,11 +594,11 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 ## Local rules
 
 - Root, `/server` and `/cloudflare` use Web APIs only; Node imports belong under `src/node/` ([boundary test](../../tests/boundaries/reusable-packages.test.ts), [workerd test](../../tests/workerd/portability.test.ts)).
-- A publish cuts one numbered release per affected project, and a release's snapshot key is never reused: `publish` writes a fresh key.
-- Layers are `{project, source, locale}`, six per source view (`layersFor`); the project's bundle is its `default` source's view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
+- A publish cuts one numbered release per affected content source (`planReleases`, from `changedSources`), numbered per `{project, source}`, and a release's snapshot key (`bundles/{project}/{source}/{number}-{id}`) is never reused: `publish` writes a fresh key. Pins, last fetches and bundle URLs (`/glossaries/{project}/{source}[@{N}].json`, exactly two segments) are per source; the read token stays per project. A deleted source's ids are in `retired_sources`, and the bundle route answers 410 for them, after the token check. Deleting a project retires all its sources and removes its delivery rows in the same publish.
+- Layers are `{project, source, locale}`, six per source view (`layersFor`); each source's bundle is its view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; deleting a project records all its sources, so its id can't come back and `isDeletedProject` (a retired `default`) is the one check `canPublish`, the re-add refusal and the UI share; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
 - Entry states: an on or off `marker` stores only its link (the text and `ignoreCase` for preferred translations and Do not translate) and its state, never a copy; effective functions hide off rows unless asked for `includeOff`. Review flags (`reviews` table) are raised inside `publish`, from [`raisedReviews`](./src/reviews.ts), and cleared there when the entry is edited or reset; `POST /api/reviews/keep` is the only other way to clear one: it needs a grant on the entry's layer and deletes only the flag the client saw.
 - Entries store PolyStella's own flags (`ignoreCase`, `inflections`, `warnOnly`; [`GlossaryEntryFlags`](../core/src/glossary.ts)) and take its defaults from Core's `entryFlag`: both off, `warnOnly` following `inflections`. The bundle sends a flag only when it differs from that default and an array only for several different translations (`otherTranslations` after `translation`), so entries without any stay plain strings; keep drafts, merge and bundle in agreement. Live examples in the editor come from Core's `selectGlossaryForText` ([`matching.ts`](./src/matching.ts)), never a copy of its rules; [`matching.test.ts`](./tests/matching.test.ts) checks them against a parsed bundle.
-- Inflection rules are `inflection` entities, one per language (`inflection:<language>`), always in `INFLECTION_SCOPE` (Shared · all locales) so the usual grant checks cover them; [`parse.ts`](./src/server/parse.ts) enforces the size limits that keep matching fast. A project's `sourceLocale` is required when saving, but stored projects may lack it: they ship no source-language rules, and nothing may crash on them.
+- Inflection rules are `inflection` entities, one per language (`inflection:<language>`), always in `INFLECTION_SCOPE` (Shared · all locales) so the usual grant checks cover them; [`parse.ts`](./src/server/parse.ts) enforces the size limits that keep matching fast. A project's `sourceLocale` is required when saving, but stored projects may lack it: they still release, their bundles carry their locales' languages only, any of which the host may write in (so `matchingRuleLines` counts them all), and nothing may crash on them; the UI disables other project edits until one is set. A locale's matching rules (`matchingRuleLines` in [`releases.ts`](./src/releases.ts): its project's source language and its own, sorted, and only when an effective entry has inflections on) feed `changedSources` and `previewChanges` alike, so a release, the publish preview and an approval's digest always agree; `buildBundle` ships the rules of every language a source uses.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
 - Changeset: the package is private, so Constellation-only changes get an empty changeset (`pnpm changeset add --empty`) with a one-line description; a change that also touches a public package needs that package's release entry.
@@ -697,7 +697,7 @@ A **translation catalog** maps message keys to text. A **JSON document** can als
 - **Managed content** — items explicitly registered for ongoing tracking, revision and review. The project may supply whole documents or just the segments it wants managed.
 - **Draft** — a proposed change that is not yet published. Say _glossary draft_ or _translation draft_ when the distinction matters.
 - **Approval** — acceptance by an authorized reviewer. Approval and publication are separate decisions.
-- **Glossary release** — a published version of translation rules. A **glossary bundle** delivers those rules to a consumer.
+- **Glossary release** — a published version of one content source's translation rules. Release numbers count per content source. A **glossary bundle** delivers a release's rules for every locale of that source to a consumer, at a URL naming the project and the source. A **pin** fixes the release a source's latest URL serves.
 - **Translation release** — a published version of translated content. An app can download it without starting a translation job.
 
 ## Storage and ownership
@@ -716,6 +716,7 @@ For example, the bookshop can keep the original article in its repository and se
 - **Service account** — a named identity for an automated consumer, such as the bookshop’s build process. It can have different permissions in different projects.
 - **Credential** — proof of identity, such as an API key. Replacing a credential does not replace the service account.
 - **Permission** — an action an identity may take within a scope. Permission to request a translation does not imply permission to download a glossary or publish a release.
+- **Grant** — the scope where a user may publish and approve: a project, a content source and a locale, each of which can be “every”. A grant for the bookshop’s mobile app covers only that source’s own rules, not the bookshop’s project-wide ones or the help center’s.
 
 ## Contributor references
 
@@ -1047,7 +1048,8 @@ Inputs:
 - Inflection rules and `matchInflections`, including a glossary bundle's
   top-level `inflectionRules`. A bundle producer that changes them changes
   the `version` of each locale whose matching they affect; Constellation
-  does this for each locale with an entry that has inflections on.
+  does this for each locale with an entry that has inflections on, when the
+  change is to the project's source language or the locale's own.
 
 This is **Invariant 1**. Any change to the formula is a cache-wide
 invalidation. Treat its stability as part of the public contract.

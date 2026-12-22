@@ -4,20 +4,20 @@ import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
-  DEFAULT_SOURCE,
   type ListKind,
   SHARED,
   type Scope,
   allLocales,
-  canPublish,
+  canPublishChange,
   layersFor,
   localeVersion,
   sameScope,
   scopeKey,
+  sourceLabel,
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
-import { bundleLocales, showsSources } from "./sources";
+import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
@@ -43,7 +43,7 @@ export function App() {
   const me = server.me;
   const locales = allLocales(draft);
   const pending = server.requests.filter(
-    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublish(me.grants, c.scope)),
+    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublishChange(me.grants, c, server.retiredSources)),
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
   // Inflection rules belong to languages, not to a project or locale.
@@ -147,7 +147,7 @@ export function App() {
           <Card>
             <Empty
               title="Add your first project"
-              description="Constellation publishes one glossary bundle per project. Add a project and its locales to start writing rules and terms for it."
+              description="Constellation publishes one glossary bundle per content source. Add a project and its locales to start writing rules and terms for it."
               contents={
                 <Button variant="primary" icon={<PlusIcon />} onClick={() => setTab("projects")}>
                   Add a project
@@ -222,13 +222,26 @@ function Me() {
 function LanguageVersion() {
   const { server, draft, view } = useStore();
   const { project, source, locale } = view;
-  // Versions count the project bundle's changes, which only the default source's view reaches.
-  if (locale === ALL_LOCALES || (source !== ALL_SOURCES && source !== DEFAULT_SOURCE)) return null;
-  if (project !== SHARED)
-    return <span className="text-sm text-kumo-subtle tabular-nums">· published as v{localeVersion(server.releases, project, locale)}</span>;
-  const perProject = Object.values(draft.projects)
-    .filter((s) => bundleLocales(s).includes(locale))
-    .map((s) => `v${localeVersion(server.releases, s.id, locale)} on ${s.name}`);
+  if (locale === ALL_LOCALES) return null;
+  if (project !== SHARED) {
+    const config = draft.projects[project];
+    if (!config) return null;
+    const using = config.sources.filter((s) => (source === ALL_SOURCES || s.id === source) && usesLocale(config, s.id, locale));
+    if (using.length === 0) return null;
+    const version = (id: string) => localeVersion(server.releases, project, id, locale);
+    const [only] = using;
+    return (
+      <span className="text-sm text-kumo-subtle tabular-nums">
+        · published as {only && using.length === 1 ? `v${version(only.id)}` : using.map((s) => `v${version(s.id)} on ${s.name}`).join(", ")}
+      </span>
+    );
+  }
+  // Shared layers feed every source, so list each source that publishes the locale.
+  const perProject = Object.values(draft.projects).flatMap((p) =>
+    p.sources
+      .filter((s) => usesLocale(p, s.id, locale))
+      .map((s) => `v${localeVersion(server.releases, p.id, s.id, locale)} on ${sourceLabel(p, s.id)}`),
+  );
   if (perProject.length === 0) return null;
   return (
     <span className="text-sm text-kumo-subtle tabular-nums">
