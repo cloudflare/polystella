@@ -13,6 +13,7 @@ import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, rule, project, term, wor
 import {
   describeChange,
   describeRule,
+  differingFlags,
   entryStateAction,
   formatTime,
   grantLabel,
@@ -423,5 +424,26 @@ describe("other labels", () => {
     expect(sameYear).toMatch(/3/);
     expect(sameYear).not.toMatch(/2026/);
     expect(formatTime(new Date(2025, 2, 3, 9, 5).toISOString(), now)).toMatch(/2025/);
+  });
+});
+
+describe("differingFlags", () => {
+  const labels = (flags: Parameters<typeof differingFlags>[0]) => differingFlags(flags).map((f) => f.flag);
+
+  it("lists nothing for the defaults", () => {
+    expect(differingFlags({})).toEqual([]);
+    expect(differingFlags({ ignoreCase: false, inflections: false, warnOnly: false })).toEqual([]);
+  });
+
+  it("lists each switch that is on", () => {
+    expect(labels({ ignoreCase: true })).toEqual(["ignoreCase"]);
+    expect(labels({ ignoreCase: true, inflections: true })).toEqual(["ignoreCase", "inflections"]);
+  });
+
+  it("treats warn only as a difference only when it departs from what other forms implies", () => {
+    expect(labels({ inflections: true })).toEqual(["inflections"]);
+    expect(labels({ inflections: true, warnOnly: true })).toEqual(["inflections"]);
+    expect(differingFlags({ inflections: true, warnOnly: false }).map((f) => f.text)).toEqual(["other forms", "retries"]);
+    expect(differingFlags({ warnOnly: true }).map((f) => f.label)).toEqual(["Warns instead of retrying"]);
   });
 });

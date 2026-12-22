@@ -31,7 +31,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "rules", label: "Rules" },
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
-  { value: "terms", label: "Terminology" },
+  { value: "terms", label: "Preferred translations" },
   { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
 ];
@@ -295,7 +295,7 @@ function WhatWins() {
                   <tr key={kind}>
                     <th className="pr-1 text-left font-medium whitespace-nowrap">{label}</th>
                     {layers.map((l, col) => {
-                      // The list type decides first: Terminology from any layer beats Do not translate from any layer.
+                      // The list type decides first: a preferred translation from any layer beats Do not translate from any layer.
                       const strength = (row * layers.length + col + 1) / cells;
                       return (
                         <td
@@ -314,8 +314,8 @@ function WhatWins() {
               </tbody>
             </table>
             <p className="mt-2 rounded-lg bg-kumo-recessed p-2 text-xs text-kumo-subtle">
-              <b className="font-medium text-kumo-default">Example:</b> API is on Do not translate in Global, but de-DE Terminology says
-              “die API”. Terminology is lower in the grid, so German pages use “die API”.
+              <b className="font-medium text-kumo-default">Example:</b> API is on Do not translate in Global, but de-DE has a preferred
+              translation “die API”. Preferred translations are lower in the grid, so German pages use “die API”.
             </p>
           </Popover.Popup>
         </Popover.Positioner>

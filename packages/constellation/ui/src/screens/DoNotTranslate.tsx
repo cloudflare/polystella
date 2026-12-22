@@ -1,11 +1,10 @@
-import { Badge, Button, Dialog, Input, InputArea, Table, Tabs } from "@cloudflare/kumo";
+import { Badge, Button, Dialog, Input, InputArea, Tabs } from "@cloudflare/kumo";
 import { DownloadSimpleIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon, UploadSimpleIcon } from "@phosphor-icons/react";
 import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ALL_LOCALES,
   type DntEntry,
-  type EffectiveDnt,
   type Entity,
   effectiveDnt,
   entityRef,
@@ -15,12 +14,24 @@ import {
   termsOverlap,
   translationsOf,
 } from "../../../src/index.js";
-import { offText, refHere } from "../describe";
+import {
+  EmptyDetail,
+  EntryDetail,
+  EntryRowButton,
+  ListDetail,
+  RowBadges,
+  ShowDetailsSwitch,
+  usePending,
+  useRowSelection,
+  useShowDetails,
+} from "../EntryParts";
+import { differingFlags } from "../describe";
+import { type EntryRow, dntRows, offCount, rowKey, visibleRows } from "../glossary-view";
 import { MatchingDialog, MatchingSection } from "../MatchingControls";
 import { newId, saveFile, useStore } from "../state";
-import { Card, EntryStateButton, ReviewNote, ScopeBadge, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
+import { Card, EntryStateButton, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
-type Filter = "all" | "added" | "removed" | "exceptions" | "warnings";
+type Filter = "all" | "exceptions" | "warnings";
 
 const dntRef = (entry: DntEntry): string => entityRef({ kind: "dnt", value: entry });
 
@@ -39,29 +50,35 @@ async function readPickedJson(input: HTMLInputElement, fail: (message: string) =
 
 export function DoNotTranslate() {
   const { draft, view, label: labelOf, save, remove, setError } = useStore();
-  const rows = effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers, { includeOff: true });
+  const rows = useMemo(
+    () => dntRows(effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers, { includeOff: true })),
+    [draft, view],
+  );
+  const pending = usePending();
+  const [showDetails, setShowDetails] = useShowDetails();
+  const { selected, select, close, list, rowRef } = useRowSelection(view);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const label = labelOf(view);
 
-  const isOwn = (r: EffectiveDnt) => sameScope(r.entry.scope, view);
-  const offHere = (r: EffectiveDnt) => typeof r.offBy === "object" && sameScope(r.offBy.scope, view);
+  const isOwn = (r: EntryRow<DntEntry>) => sameScope(r.entry.scope, view);
+  // Off rows never count. They only show with details on, or when someone has to act on them.
+  const applying = rows.filter((r) => !r.offBy);
   const counts: Record<Filter, number> = {
-    all: rows.filter((r) => !r.offBy).length,
-    added: rows.filter(isOwn).length,
-    removed: rows.filter(offHere).length,
-    exceptions: rows.filter((r) => r.beatenBy && !r.offBy).length,
-    warnings: rows.filter((r) => r.duplicateOf && !r.offBy).length,
+    all: applying.length,
+    exceptions: applying.filter((r) => r.beatenBy).length,
+    warnings: applying.filter((r) => r.duplicateOf).length,
   };
-  const shown = rows.filter((r) => {
+  const matchesFilter = (r: EntryRow<DntEntry>) => {
     if (query && !r.entry.term.toLowerCase().includes(query.toLowerCase())) return false;
-    if (filter === "added") return isOwn(r);
-    if (filter === "removed") return offHere(r);
     if (filter === "exceptions") return r.beatenBy && !r.offBy;
     if (filter === "warnings") return r.duplicateOf && !r.offBy;
     return true;
-  });
+  };
+  // The open row stays listed whatever the filter.
+  const shown = visibleRows(rows, view, pending, { showDetails, selected }).filter((r) => rowKey(r) === selected || matchesFilter(r));
+  const current = selected === null ? undefined : rows.find((r) => rowKey(r) === selected);
   // Two entries clash when they can match the same text, so with exact case "api" and "API" can both be listed.
   const exists = (term: string, ignoreCase: boolean) =>
     rows.some((r) => !r.offBy && termsOverlap(r.entry.term, ignoresCase(r.entry), term.trim(), ignoreCase));
@@ -81,141 +98,184 @@ export function DoNotTranslate() {
   };
 
   return (
-    <Card>
-      <SectionHeader
-        title={`Do not translate · ${label}`}
-        sub={
-          view.locale === ALL_LOCALES
-            ? "Terms the model keeps in English. Locale and project layers can add terms, or turn inherited ones off."
-            : "Everything that applies here. A preferred translation in Terminology wins over this list."
-        }
-        actions={
-          <>
-            <AddTermsDialog label={label} exists={exists} onAdd={addTerms} />
-            <input ref={fileInput} type="file" accept="application/json" hidden onChange={(e) => void importFile(e.currentTarget)} />
-            <Button size="sm" icon={<UploadSimpleIcon />} onClick={() => fileInput.current?.click()}>
-              Import JSON
-            </Button>
-            <Button
-              size="sm"
-              icon={<DownloadSimpleIcon />}
-              onClick={() =>
-                saveFile(
-                  new Blob(
-                    [
-                      JSON.stringify(
-                        rows.filter((r) => !r.offBy && !r.beatenBy).map((r) => r.entry.term),
-                        null,
-                        2,
+    <ListDetail
+      list={
+        <Card>
+          <SectionHeader
+            title={`Do not translate · ${label}`}
+            sub={
+              view.locale === ALL_LOCALES
+                ? "Terms the model keeps in English. Locale and project layers can add terms, or turn inherited ones off."
+                : "Everything that applies here. A preferred translation wins over this list."
+            }
+            actions={
+              <>
+                <AddTermsDialog label={label} exists={exists} onAdd={addTerms} />
+                <input ref={fileInput} type="file" accept="application/json" hidden onChange={(e) => void importFile(e.currentTarget)} />
+                <Button size="sm" icon={<UploadSimpleIcon />} onClick={() => fileInput.current?.click()}>
+                  Import JSON
+                </Button>
+                <Button
+                  size="sm"
+                  icon={<DownloadSimpleIcon />}
+                  onClick={() =>
+                    saveFile(
+                      new Blob(
+                        [
+                          JSON.stringify(
+                            rows.filter((r) => !r.offBy && !r.beatenBy).map((r) => r.entry.term),
+                            null,
+                            2,
+                          ),
+                        ],
+                        {
+                          type: "application/json",
+                        },
                       ),
-                    ],
-                    {
-                      type: "application/json",
-                    },
-                  ),
-                  `do-not-translate.${scopeKey(view).replaceAll(":", ".")}.json`,
-                )
+                      `do-not-translate.${scopeKey(view).replaceAll(":", ".")}.json`,
+                    )
+                  }
+                >
+                  Export JSON
+                </Button>
+              </>
+            }
+          />
+          <div className="mt-3 flex flex-wrap gap-6">
+            <Stat value={counts.all} label="terms apply here" />
+            <Stat value={applying.filter(isOwn).length} label={`added in ${label}`} />
+            <Stat value={counts.exceptions} label="won by a preferred translation" />
+            <Stat value={counts.warnings} label="terms with a case duplicate" />
+          </div>
+
+          <div className="mt-4">
+            <Tabs
+              variant="segmented"
+              size="sm"
+              value={filter}
+              onValueChange={(v) => setFilter(v as Filter)}
+              tabs={(
+                [
+                  ["all", "All"],
+                  ["exceptions", "Won by a preferred translation"],
+                  ["warnings", "Warnings"],
+                ] as const
+              ).map(([value, text]) => ({
+                value,
+                label: (
+                  <span>
+                    {text} <span className="text-kumo-subtle tabular-nums">{counts[value]}</span>
+                  </span>
+                ),
+              }))}
+            />
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="relative min-w-48 flex-1">
+              <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-kumo-subtle" size={14} />
+              <Input
+                size="sm"
+                className="w-full pl-8"
+                aria-label="Search terms"
+                placeholder="Search terms"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <ShowDetailsSwitch on={showDetails} onChange={setShowDetails} off={offCount(rows)} />
+          </div>
+
+          <ul ref={list} tabIndex={-1} aria-label="Do not translate" className="mt-3 flex flex-col outline-none">
+            {shown.map((r) => {
+              const key = rowKey(r);
+              return (
+                <EntryRowButton
+                  key={key}
+                  selected={selected === key}
+                  dimmed={showDetails && r.offBy !== undefined}
+                  rowRef={rowRef(key)}
+                  onSelect={() => select(key)}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium">{r.entry.term}</span>
+                    <RowBadges row={r} view={view} pending={pending} showDetails={showDetails}>
+                      <DntNotes row={r} />
+                    </RowBadges>
+                  </div>
+                </EntryRowButton>
+              );
+            })}
+          </ul>
+          {shown.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No terms match.</p> : null}
+          {filter === "all" ? <UnmatchedMarkers list="dnt" rows={rows} /> : null}
+        </Card>
+      }
+      detail={
+        current ? (
+          <EntryDetail key={selected} row={current} view={view} title={current.entry.term} pending={pending} onClose={close}>
+            <DntBody
+              row={current}
+              onSave={({ ignoreCase, inflections, warnOnly }) =>
+                save({ kind: "dnt", value: { ...current.entry, ignoreCase, inflections, warnOnly } })
               }
-            >
-              Export JSON
+              onDelete={async () => {
+                if ((await remove(dntRef(current.entry))) && current.replaces.length === 0) close();
+              }}
+            />
+          </EntryDetail>
+        ) : (
+          <EmptyDetail />
+        )
+      }
+    />
+  );
+}
+
+function DntNotes({ row }: { row: EntryRow<DntEntry> }) {
+  return (
+    <>
+      {row.beatenBy && !row.offBy ? (
+        <Badge variant="info">Preferred translation wins: “{translationsOf(row.beatenBy).join(" · ")}”</Badge>
+      ) : null}
+      {row.duplicateOf && !row.offBy ? <Badge variant="warning">Same as “{row.duplicateOf}” apart from case</Badge> : null}
+    </>
+  );
+}
+
+function DntBody({
+  row,
+  onSave,
+  onDelete,
+}: {
+  row: EntryRow<DntEntry>;
+  onSave: (flags: GlossaryEntryFlags) => Promise<boolean>;
+  onDelete: () => Promise<void>;
+}) {
+  const { view } = useStore();
+  const flags = differingFlags(row.entry);
+  const isOwn = sameScope(row.entry.scope, view);
+  return (
+    <>
+      <p className="text-lg font-medium">{row.entry.term}</p>
+      <p className="mt-1 text-sm text-kumo-subtle">
+        {flags.length > 0 ? flags.map((f) => f.label).join(", ") : "Exact capitalisation, no other forms"}
+      </p>
+      <div className="mt-2 flex flex-wrap gap-1 empty:hidden">
+        <DntNotes row={row} />
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        {isOwn ? (
+          <>
+            <MatchingDialog term={row.entry.term} kind="dnt" flags={row.entry} onSave={onSave} />
+            <Button size="sm" variant="secondary-destructive" icon={<TrashIcon />} onClick={() => void onDelete()}>
+              {row.replaces.length > 0 ? "Reset" : "Delete"}
             </Button>
           </>
-        }
-      />
-      <div className="mt-3 flex flex-wrap gap-6">
-        <Stat value={counts.all} label="terms apply here" />
-        <Stat value={counts.added} label={`added in ${label}`} />
-        <Stat value={counts.exceptions} label="won by Terminology" />
-        <Stat value={counts.warnings} label="terms with a case duplicate" />
+        ) : (
+          <EntryStateButton list="dnt" row={row} />
+        )}
       </div>
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Tabs
-          variant="segmented"
-          size="sm"
-          value={filter}
-          onValueChange={(v) => setFilter(v as Filter)}
-          tabs={(
-            [
-              ["all", "All"],
-              ["added", "Added here"],
-              ["removed", "Turned off here"],
-              ["exceptions", "Won by Terminology"],
-              ["warnings", "Warnings"],
-            ] as const
-          ).map(([value, text]) => ({
-            value,
-            label: (
-              <span>
-                {text} <span className="text-kumo-subtle tabular-nums">{counts[value]}</span>
-              </span>
-            ),
-          }))}
-        />
-        <div className="relative min-w-48 flex-1">
-          <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-kumo-subtle" size={14} />
-          <Input
-            size="sm"
-            className="w-full pl-8"
-            aria-label="Search terms"
-            placeholder="Search terms"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-      </div>
-
-      <div className="mt-3 overflow-x-auto">
-        <Table>
-          <Table.Header>
-            <Table.Row>
-              <Table.Head>Term</Table.Head>
-              <Table.Head>From</Table.Head>
-              <Table.Head />
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {shown.map((r) => (
-              <Table.Row key={r.entry.id}>
-                <Table.Cell>
-                  <span className={`font-medium ${r.offBy ? "text-kumo-subtle line-through" : ""}`}>{r.entry.term}</span>
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {r.beatenBy ? <Badge variant="info">Terminology wins: “{translationsOf(r.beatenBy).join(" · ")}”</Badge> : null}
-                    {r.duplicateOf ? <Badge variant="warning">Same as “{r.duplicateOf}” apart from case</Badge> : null}
-                    {r.offBy ? <Badge variant="neutral">{offText(r.offBy, draft.projects)}</Badge> : null}
-                  </div>
-                  <ReviewNote flagRef={refHere("dnt", r, view)} />
-                </Table.Cell>
-                <Table.Cell>
-                  {isOwn(r) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={r.entry.scope} />}
-                </Table.Cell>
-                <Table.Cell className="text-right whitespace-nowrap">
-                  {isOwn(r) ? (
-                    <div className="flex justify-end gap-1">
-                      <MatchingDialog
-                        term={r.entry.term}
-                        kind="dnt"
-                        flags={r.entry}
-                        onSave={({ ignoreCase, inflections, warnOnly }) =>
-                          save({ kind: "dnt", value: { ...r.entry, ignoreCase, inflections, warnOnly } })
-                        }
-                      />
-                      <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => remove(dntRef(r.entry))}>
-                        {r.replaces.length > 0 ? "Reset" : "Delete"}
-                      </Button>
-                    </div>
-                  ) : (
-                    <EntryStateButton list="dnt" row={r} />
-                  )}
-                </Table.Cell>
-              </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
-        {shown.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No terms match.</p> : null}
-      </div>
-      {filter === "all" || filter === "removed" ? <UnmatchedMarkers list="dnt" rows={rows} /> : null}
-    </Card>
+    </>
   );
 }
 

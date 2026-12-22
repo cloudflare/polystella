@@ -23,9 +23,11 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
 - **Do not translate** lists add up from Global upwards. A higher layer's entry replaces the inherited entries it overlaps, so adding a term again with other Matching settings changes them for that layer. Two entries in one layer both stay.
-- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate. An entry can hold several equally approved translations.
+- **Preferred translations** belong to a locale; a higher layer replaces a lower one, and a preferred translation beats Do not translate. An entry can hold several equally approved translations.
 
 **Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry. Capitalisation and other forms are off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). The first two switches show a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does; warn-only explains what it does for the entry instead. The examples use PolyStella's built-in English inflection rules.
+
+**Reading a list.** Each list shows what applies in the chosen layer as plain rows, with **Needs review** and **Unpublished** markers where someone has to act. **Show details**, remembered per person in that browser, adds where each entry comes from, dimmed rows that are turned off, and small icons for matching switches that differ from the default. Opening an entry shows its value, state and actions first; **Why this value?** lists the layers behind it, and at project and shared level **Where this ends up** says what each content source gets in the chosen locale.
 
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A project can switch off any shared list and start from nothing. Its project and source layers can still turn single shared entries back on.

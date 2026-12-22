@@ -20,11 +20,23 @@ import {
   termsOverlap,
   translationsOf,
 } from "../../../src/index.js";
-import { languageName, offText, refHere } from "../describe";
+import {
+  EmptyDetail,
+  EntryDetail,
+  EntryRowButton,
+  ListDetail,
+  RowBadges,
+  ShowDetailsSwitch,
+  usePending,
+  useRowSelection,
+  useShowDetails,
+} from "../EntryParts";
+import { differingFlags, languageName } from "../describe";
+import { type EntryRow, offCount, rowKey, termRows, visibleRows } from "../glossary-view";
 import { MatchingSection } from "../MatchingControls";
 import { clashingTerm, editedTerm } from "../terms";
 import { newId, useStore } from "../state";
-import { Card, EntryStateButton, ExportMenu, ReviewNote, ScopeBadge, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
+import { Card, EntryStateButton, ExportMenu, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "attention" | "dnt" | "same";
 
@@ -38,18 +50,24 @@ export function Terminology() {
 function LocaleTerms() {
   const { server, draft, view, label: labelOf, save, remove, edit, act } = useStore();
   const label = labelOf(view);
-  const rows = useMemo(() => effectiveTerms(draft.terms, view, draft.projects, draft.markers, { includeOff: true }), [draft, view]);
+  const rows = useMemo(
+    () => termRows(effectiveTerms(draft.terms, view, draft.projects, draft.markers, { includeOff: true })),
+    [draft, view],
+  );
   const beatingDnt = useMemo(() => {
     const dnt = effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers);
     return new Set(
       rows
         .filter(
-          ({ term: t, offBy }) => !offBy && dnt.some((d) => termsOverlap(d.entry.term, ignoresCase(d.entry), t.source, ignoresCase(t))),
+          ({ entry: t, offBy }) => !offBy && dnt.some((d) => termsOverlap(d.entry.term, ignoresCase(d.entry), t.source, ignoresCase(t))),
         )
-        .map((r) => r.term.id),
+        .map((r) => r.entry.id),
     );
   }, [draft, view, rows]);
   const importFormats = server.formats.filter((f) => f.import);
+  const pending = usePending();
+  const [showDetails, setShowDetails] = useShowDetails();
+  const { selected, select, close, list, rowRef } = useRowSelection(view);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [imported, setImported] = useState<string | null>(null);
@@ -60,24 +78,24 @@ function LocaleTerms() {
   const same = (t: Term) => translationsOf(t).every((translation) => translation.toLowerCase() === t.source.toLowerCase());
   const attention = (t: Term) => same(t) || t.warning !== undefined;
   const own = (t: Term) => sameScope(t.scope, view);
-  // Off rows still show under All, so they can be turned back on, but never count or need attention.
+  // Off rows never count or need attention. They only show with details on, or when someone has to act on them.
   const applying = rows.filter((r) => !r.offBy);
   const counts: Record<Filter, number> = {
     all: applying.length,
-    attention: applying.filter((r) => attention(r.term)).length,
-    dnt: applying.filter((r) => beatsDnt(r.term)).length,
-    same: applying.filter((r) => same(r.term)).length,
+    attention: applying.filter((r) => attention(r.entry)).length,
+    dnt: applying.filter((r) => beatsDnt(r.entry)).length,
+    same: applying.filter((r) => same(r.entry)).length,
   };
-  // The row being edited stays listed whatever the filter, so a failed save keeps its dialog and what was typed.
-  const [editingSource, setEditingSource] = useState<string | null>(null);
-  const shown = rows.filter(({ term: t, offBy }) => {
-    if (t.source === editingSource) return true;
+  const matchesFilter = ({ entry: t, offBy }: EntryRow<Term>) => {
     if (query && !`${t.source} ${translationsOf(t).join(" ")}`.toLowerCase().includes(query.toLowerCase())) return false;
     if (filter === "attention") return !offBy && attention(t);
     if (filter === "dnt") return beatsDnt(t);
     if (filter === "same") return !offBy && same(t);
     return true;
-  });
+  };
+  // The open row stays listed whatever the filter, so a failed save keeps its dialog and what was typed.
+  const shown = visibleRows(rows, view, pending, { showDetails, selected }).filter((r) => rowKey(r) === selected || matchesFilter(r));
+  const current = selected === null ? undefined : rows.find((r) => rowKey(r) === selected);
   const ownMatch = (source: string, ignoreCase: boolean) => findOwnTerm(draft.terms, view, source.trim(), ignoreCase);
 
   /** Updates this layer's entry for `source`, or adds one (an override when a lower layer has the term). */
@@ -91,9 +109,9 @@ function LocaleTerms() {
     value: editedTerm(existing, { id: newId(), scope: view, source }, translations, flags),
   });
 
-  const moveToDnt = (t: Term) => {
+  const moveToDnt = async (t: Term) => {
     const listed = draft.dnt.some((d) => sameScope(d.scope, view) && d.term === t.source);
-    void edit([
+    const moved = await edit([
       { ref: termRef(t), after: null },
       ...(listed
         ? []
@@ -113,6 +131,7 @@ function LocaleTerms() {
             } as const,
           ]),
     ]);
+    if (moved) close();
   };
 
   const importFile = async (input: HTMLInputElement) => {
@@ -129,174 +148,238 @@ function LocaleTerms() {
   };
 
   return (
-    <Card>
-      <SectionHeader
-        title={`Terminology · ${label}`}
-        sub="Preferred translations. Sent only when the source term appears in the text, and they win over Do not translate."
-        actions={
-          <>
-            <AddTermsDialog
-              label={label}
-              locale={view.locale}
-              exists={(source, ignoreCase) => ownMatch(source, ignoreCase) !== undefined}
-              onAdd={(terms, flags) =>
-                save(...terms.map((t) => termEntity(ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, t.translations, flags)))
-              }
-            />
-            <input ref={fileInput} type="file" hidden onChange={(e) => void importFile(e.currentTarget)} />
-            {importFormats.length > 0 ? (
-              <DropdownMenu>
-                <DropdownMenu.Trigger
-                  render={
-                    <Button size="sm" icon={<UploadSimpleIcon />}>
-                      Import
-                    </Button>
+    <ListDetail
+      list={
+        <Card>
+          <SectionHeader
+            title={`Preferred translations · ${label}`}
+            sub="Sent only when the source term appears in the text, and they win over Do not translate."
+            actions={
+              <>
+                <AddTermsDialog
+                  label={label}
+                  locale={view.locale}
+                  exists={(source, ignoreCase) => ownMatch(source, ignoreCase) !== undefined}
+                  onAdd={(terms, flags) =>
+                    save(
+                      ...terms.map((t) => termEntity(ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, t.translations, flags)),
+                    )
                   }
                 />
-                <DropdownMenu.Content>
-                  <DropdownMenu.Group>
-                    <DropdownMenu.Label>Into {label}, as drafts</DropdownMenu.Label>
-                    {importFormats.map((f) => (
-                      <DropdownMenu.Item
-                        key={f.id}
-                        onClick={() => {
-                          importFormat.current = f.id;
-                          fileInput.current?.click();
-                        }}
-                      >
-                        {f.label}
-                      </DropdownMenu.Item>
-                    ))}
-                  </DropdownMenu.Group>
-                </DropdownMenu.Content>
-              </DropdownMenu>
-            ) : null}
-            {/* Exports carry the default source's view, so another source's view offers none. */}
-            {view.source === ALL_SOURCES || view.source === DEFAULT_SOURCE ? (
-              <ExportMenu project={view.project} locale={view.locale} />
-            ) : null}
-          </>
-        }
-      />
-      <div className="mt-3 flex flex-wrap gap-6">
-        <Stat value={counts.all} label="terms" />
-        <Stat value={counts.attention} label="need attention" />
-        <Stat value={rows.filter((r) => own(r.term)).length} label={`in ${label}`} />
-      </div>
-      {imported ? <p className="mt-2 text-sm text-kumo-success">{imported}</p> : null}
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Tabs
-          variant="segmented"
-          size="sm"
-          value={filter}
-          onValueChange={(v) => setFilter(v as Filter)}
-          tabs={(
-            [
-              ["all", "All"],
-              ["attention", "Needs attention"],
-              ["dnt", "Beats Do not translate"],
-              ["same", "Same as source"],
-            ] as const
-          ).map(([value, tabLabel]) => ({
-            value,
-            label: (
-              <span>
-                {tabLabel} <span className="text-kumo-subtle tabular-nums">{counts[value]}</span>
-              </span>
-            ),
-          }))}
-        />
-        <div className="relative min-w-48 flex-1">
-          <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-kumo-subtle" size={14} />
-          <Input
-            size="sm"
-            className="w-full pl-8"
-            aria-label="Search terms"
-            placeholder="Search source or translation"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-      </div>
-      <div className="mt-3 overflow-x-auto">
-        <Table>
-          <Table.Header>
-            <Table.Row>
-              <Table.Head>Source</Table.Head>
-              <Table.Head>{languageName(view.locale)}</Table.Head>
-              <Table.Head>From</Table.Head>
-              <Table.Head />
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {shown.map((r) => {
-              const { term: t, replaces, offBy } = r;
-              const row = { entry: t, markers: r.markers, offBy };
-              return (
-                // Keyed by source, so an override's optimistic row keeps its dialog (and typed values) if the save fails.
-                <Table.Row key={t.source}>
-                  <Table.Cell className={`font-medium ${offBy ? "text-kumo-subtle line-through" : ""}`}>{t.source}</Table.Cell>
-                  <Table.Cell>
-                    <span className={offBy ? "text-kumo-subtle line-through" : ""}>{translationsOf(t).join(" · ")}</span>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {beatsDnt(t) ? <Badge variant="info">Beats Do not translate</Badge> : null}
-                      {same(t) ? <Badge variant="warning">Same as source</Badge> : null}
-                      {t.warning ? <Badge variant="warning">{t.warning}</Badge> : null}
-                      {offBy ? <Badge variant="neutral">{offText(offBy, draft.projects)}</Badge> : null}
-                    </div>
-                    <ReviewNote flagRef={refHere("term", row, view)} />
-                    {same(t) && own(t) && replaces[0] ? (
-                      <p className="mt-1 text-xs text-kumo-subtle">
-                        Can't move to Do not translate: this overrides {labelOf(replaces[0].scope)}, whose translation would come back and
-                        win.
-                      </p>
-                    ) : null}
-                  </Table.Cell>
-                  <Table.Cell>
-                    {own(t) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={t.scope} />}
-                  </Table.Cell>
-                  <Table.Cell className="text-right whitespace-nowrap">
-                    {same(t) && own(t) ? (
-                      <Button size="xs" variant="ghost" disabled={replaces.length > 0} onClick={() => moveToDnt(t)}>
-                        Move to Do not translate
-                      </Button>
-                    ) : null}
-                    <EditTermDialog
-                      term={t}
-                      label={own(t) ? "Edit" : `Override for ${label}`}
-                      locale={view.locale}
-                      onOpenChange={(isOpen) => setEditingSource(isOpen ? t.source : null)}
-                      clash={(flags) => clashingTerm(draft.terms, view, t, own(t), entryFlag(flags, "ignoreCase"))}
-                      onSave={(translations, flags) =>
-                        save(termEntity(own(t) ? t : ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, translations, flags))
+                <input ref={fileInput} type="file" hidden onChange={(e) => void importFile(e.currentTarget)} />
+                {importFormats.length > 0 ? (
+                  <DropdownMenu>
+                    <DropdownMenu.Trigger
+                      render={
+                        <Button size="sm" icon={<UploadSimpleIcon />}>
+                          Import
+                        </Button>
                       }
                     />
-                    {own(t) ? (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        shape="square"
-                        icon={<TrashIcon />}
-                        aria-label={`${replaces.length > 0 ? "Reset" : "Delete"} ${t.source}`}
-                        onClick={() => remove(termRef(t))}
-                      />
-                    ) : (
-                      <EntryStateButton list="terms" row={row} />
-                    )}
-                  </Table.Cell>
-                </Table.Row>
+                    <DropdownMenu.Content>
+                      <DropdownMenu.Group>
+                        <DropdownMenu.Label>Into {label}, as drafts</DropdownMenu.Label>
+                        {importFormats.map((f) => (
+                          <DropdownMenu.Item
+                            key={f.id}
+                            onClick={() => {
+                              importFormat.current = f.id;
+                              fileInput.current?.click();
+                            }}
+                          >
+                            {f.label}
+                          </DropdownMenu.Item>
+                        ))}
+                      </DropdownMenu.Group>
+                    </DropdownMenu.Content>
+                  </DropdownMenu>
+                ) : null}
+                {/* Exports carry the default source's view, so another source's view offers none. */}
+                {view.source === ALL_SOURCES || view.source === DEFAULT_SOURCE ? (
+                  <ExportMenu project={view.project} locale={view.locale} />
+                ) : null}
+              </>
+            }
+          />
+          <div className="mt-3 flex flex-wrap gap-6">
+            <Stat value={counts.all} label="terms" />
+            <Stat value={counts.attention} label="need attention" />
+            <Stat value={applying.filter((r) => own(r.entry)).length} label={`in ${label}`} />
+          </div>
+          {imported ? <p className="mt-2 text-sm text-kumo-success">{imported}</p> : null}
+          <div className="mt-4">
+            <Tabs
+              variant="segmented"
+              size="sm"
+              value={filter}
+              onValueChange={(v) => setFilter(v as Filter)}
+              tabs={(
+                [
+                  ["all", "All"],
+                  ["attention", "Needs attention"],
+                  ["dnt", "Beats Do not translate"],
+                  ["same", "Same as source"],
+                ] as const
+              ).map(([value, tabLabel]) => ({
+                value,
+                label: (
+                  <span>
+                    {tabLabel} <span className="text-kumo-subtle tabular-nums">{counts[value]}</span>
+                  </span>
+                ),
+              }))}
+            />
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="relative min-w-48 flex-1">
+              <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-kumo-subtle" size={14} />
+              <Input
+                size="sm"
+                className="w-full pl-8"
+                aria-label="Search preferred translations"
+                placeholder="Search source or translation"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <ShowDetailsSwitch on={showDetails} onChange={setShowDetails} off={offCount(rows)} />
+          </div>
+          <ul ref={list} tabIndex={-1} aria-label="Preferred translations" className="mt-3 flex flex-col outline-none">
+            {shown.map((row) => {
+              const t = row.entry;
+              const key = rowKey(row);
+              return (
+                <EntryRowButton
+                  key={key}
+                  selected={selected === key}
+                  dimmed={showDetails && row.offBy !== undefined}
+                  rowRef={rowRef(key)}
+                  onSelect={() => select(key)}
+                >
+                  <div className="grid grid-cols-2 items-baseline gap-x-3">
+                    <span className="truncate font-medium" title={t.source}>
+                      {t.source}
+                    </span>
+                    <span className="truncate" title={translationsOf(t).join(" · ")}>
+                      {translationsOf(t).join(" · ")}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1 empty:hidden">
+                    <RowBadges row={row} view={view} pending={pending} showDetails={showDetails}>
+                      {row.offBy ? null : <QualityBadges term={t} beatsDnt={beatsDnt(t)} same={same(t)} />}
+                    </RowBadges>
+                  </div>
+                </EntryRowButton>
               );
             })}
-          </Table.Body>
-        </Table>
-        {shown.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No terms match.</p> : null}
-      </div>
-      {filter === "all" ? <UnmatchedMarkers list="terms" rows={rows} /> : null}
-      <p className="mt-2 text-xs text-kumo-subtle">
-        Terms match in their exact capitalisation, and without other forms, unless you change that under Matching. Import adds drafts;
-        Export reads what's published.
+          </ul>
+          {shown.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No preferred translations match.</p> : null}
+          {filter === "all" ? <UnmatchedMarkers list="terms" rows={rows} /> : null}
+          <p className="mt-2 text-xs text-kumo-subtle">
+            Terms match in their exact capitalisation, and without other forms, unless you change that under Matching. Import adds drafts;
+            Export reads what's published.
+          </p>
+        </Card>
+      }
+      detail={
+        current ? (
+          <EntryDetail key={selected} row={current} view={view} title={current.entry.source} pending={pending} onClose={close}>
+            <TermBody
+              row={current}
+              beatsDnt={beatsDnt(current.entry)}
+              same={same(current.entry)}
+              onMoveToDnt={() => void moveToDnt(current.entry)}
+              onDelete={async () => {
+                if ((await remove(termRef(current.entry))) && current.replaces.length === 0) close();
+              }}
+              clash={(flags) => clashingTerm(draft.terms, view, current.entry, own(current.entry), entryFlag(flags, "ignoreCase"))}
+              onSave={(translations, flags) =>
+                save(
+                  termEntity(
+                    own(current.entry) ? current.entry : ownMatch(current.entry.source, entryFlag(flags, "ignoreCase")),
+                    current.entry.source,
+                    translations,
+                    flags,
+                  ),
+                )
+              }
+            />
+          </EntryDetail>
+        ) : (
+          <EmptyDetail />
+        )
+      }
+    />
+  );
+}
+
+function QualityBadges({ term, beatsDnt, same }: { term: Term; beatsDnt: boolean; same: boolean }) {
+  return (
+    <>
+      {beatsDnt ? <Badge variant="info">Beats Do not translate</Badge> : null}
+      {same ? <Badge variant="warning">Same as source</Badge> : null}
+      {term.warning ? <Badge variant="warning">{term.warning}</Badge> : null}
+    </>
+  );
+}
+
+function TermBody({
+  row,
+  beatsDnt,
+  same,
+  onMoveToDnt,
+  onDelete,
+  clash,
+  onSave,
+}: {
+  row: EntryRow<Term>;
+  beatsDnt: boolean;
+  same: boolean;
+  onMoveToDnt: () => void;
+  onDelete: () => Promise<void>;
+  clash: (flags: GlossaryEntryFlags) => Term | undefined;
+  onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags) => Promise<boolean>;
+}) {
+  const { view, label } = useStore();
+  const t = row.entry;
+  const isOwn = sameScope(t.scope, view);
+  const flags = differingFlags(t);
+  return (
+    <>
+      <p className="text-lg">{translationsOf(t).join(" · ")}</p>
+      <p className="mt-1 text-sm text-kumo-subtle">
+        {languageName(view.locale)} · {flags.length > 0 ? flags.map((f) => f.label).join(", ") : "Exact capitalisation, no other forms"}
       </p>
-    </Card>
+      <div className="mt-2 flex flex-wrap gap-1 empty:hidden">
+        <QualityBadges term={t} beatsDnt={beatsDnt} same={same} />
+      </div>
+      {same && isOwn && row.replaces[0] ? (
+        <p className="mt-2 text-xs text-kumo-subtle">
+          Can't move to Do not translate: this overrides {label(row.replaces[0].scope)}, whose translation would come back and win.
+        </p>
+      ) : null}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <EditTermDialog
+          term={t}
+          label={isOwn ? "Edit" : `Override for ${label(view)}`}
+          locale={view.locale}
+          clash={clash}
+          onSave={onSave}
+        />
+        {same && isOwn ? (
+          <Button size="sm" variant="secondary" disabled={row.replaces.length > 0} onClick={onMoveToDnt}>
+            Move to Do not translate
+          </Button>
+        ) : null}
+        {isOwn ? (
+          <Button size="sm" variant="secondary-destructive" icon={<TrashIcon />} onClick={() => void onDelete()}>
+            {row.replaces.length > 0 ? "Reset" : "Delete"}
+          </Button>
+        ) : (
+          <EntryStateButton list="terms" row={row} />
+        )}
+      </div>
+    </>
   );
 }
 
@@ -362,21 +445,15 @@ function EditTermDialog({
   label,
   locale,
   clash,
-  onOpenChange,
   onSave,
 }: {
   term: Term;
   label: string;
   locale: string;
   clash: (flags: GlossaryEntryFlags) => Term | undefined;
-  onOpenChange: (open: boolean) => void;
   onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags) => Promise<boolean>;
 }) {
-  const [open, setOpenState] = useState(false);
-  const setOpen = (isOpen: boolean) => {
-    setOpenState(isOpen);
-    onOpenChange(isOpen);
-  };
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [translations, setTranslations] = useState<string[]>([]);
   const [flags, setFlags] = useState<GlossaryEntryFlags>({});
@@ -397,7 +474,7 @@ function EditTermDialog({
     >
       <Dialog.Trigger
         render={
-          <Button size="xs" variant="ghost" icon={<PencilSimpleIcon />}>
+          <Button size="sm" variant="primary" icon={<PencilSimpleIcon />}>
             {label}
           </Button>
         }
@@ -459,7 +536,7 @@ function AddTermsDialog({
   const problem = (r: (typeof trimmed)[number], i: number): string | undefined => {
     if (!r.source && r.translations.length === 0) return undefined;
     if (!r.source || r.translations.length === 0) return r.source ? "Needs a translation." : "Needs the source term.";
-    if (exists(r.source, ignoreCase)) return "Already in this layer. Edit it in the table instead.";
+    if (exists(r.source, ignoreCase)) return "Already in this layer. Open it in the list instead.";
     if (trimmed.findIndex((o) => termsOverlap(o.source, ignoreCase, r.source, ignoreCase)) !== i)
       return "Listed twice. Only the first one is added.";
     return undefined;
@@ -496,7 +573,7 @@ function AddTermsDialog({
         }
       />
       <Dialog className="max-h-[90vh] overflow-y-auto p-6" size="xl">
-        <Dialog.Title className="text-lg font-semibold">Add to Terminology</Dialog.Title>
+        <Dialog.Title className="text-lg font-semibold">Add preferred translations</Dialog.Title>
         <Dialog.Description className="mt-1 text-sm text-kumo-subtle">
           Adds to {label}. Press Enter in the last row to add another.
         </Dialog.Description>
@@ -599,7 +676,7 @@ function Coverage() {
   return (
     <Card>
       <SectionHeader
-        title={`Terminology · ${label(view)}`}
+        title={`Preferred translations · ${label(view)}`}
         sub="Translations are per locale, so there's nothing to edit here. This shows every source term and where it's missing."
       />
       <div className="mt-4 grid gap-4 sm:grid-cols-[auto_1fr]">
