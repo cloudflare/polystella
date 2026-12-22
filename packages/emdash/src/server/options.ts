@@ -279,10 +279,12 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
     const defaults = readRecord(options.glossaryDefaults, "options.glossaryDefaults");
     for (const [locale, glossary] of Object.entries(defaults)) {
       if (!configuredLocales.has(locale)) fail(`options.glossaryDefaults.${locale} must match a configured catalog locale`);
-      const { source, inflectionRules, ...terms } = validateGlossary(glossary, `options.glossaryDefaults.${locale}`);
+      // The bound covers a bundle's inflection rules too, so big rule lists can't slip past it.
+      const { source, ...stored } = validateGlossary(glossary, `options.glossaryDefaults.${locale}`);
+      const { inflectionRules } = stored;
       const rulesProblem = inflectionRules === undefined ? undefined : glossaryInflectionRulesProblem(inflectionRules);
       if (rulesProblem !== undefined) fail(`options.glossaryDefaults.${locale}.inflectionRules: ${rulesProblem}`);
-      if (JSON.stringify(terms).length > MAX_GLOSSARY_DEFAULT_CHARACTERS) {
+      if (JSON.stringify(stored).length > MAX_GLOSSARY_DEFAULT_CHARACTERS) {
         fail(`options.glossaryDefaults.${locale} cannot exceed ${MAX_GLOSSARY_DEFAULT_CHARACTERS} characters`);
       }
       if (source !== undefined && (typeof source !== "string" || source.length > MAX_GLOSSARY_DEFAULT_CHARACTERS)) {
