@@ -1,7 +1,17 @@
 import { Button, Dialog, Input, Radio } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useMemo, useState } from "react";
-import { type Rule, SHARED, type SendMode, effectiveRules, entityRef, layersFor, rulePattern, sameScope } from "../../../src/index.js";
+import {
+  type Rule,
+  SHARED,
+  type SendMode,
+  effectiveRules,
+  entityRef,
+  layersFor,
+  rulePattern,
+  sameScope,
+  scopeKey,
+} from "../../../src/index.js";
 import {
   EmptyDetail,
   EntryDetail,
@@ -132,13 +142,23 @@ export function Rules() {
         startedHere ? (
           <NewRule key={startedHere.id} rule={startedHere} onDone={done} />
         ) : current ? (
-          <EntryDetail key={selected} row={current} view={view} title={current.entry.category} pending={pending} onClose={close}>
+          <EntryDetail
+            key={`${selected}@${scopeKey(view)}`}
+            row={current}
+            view={view}
+            title={current.entry.category}
+            pending={pending}
+            onClose={close}
+          >
             {sameScope(current.entry.scope, view) ? (
               <RuleEditor rule={current.entry} replaces={current.replaces[0]} onDone={done} />
             ) : (
               <InheritedRule
                 row={current}
-                onOpen={() => setView(current.entry.scope)}
+                onOpen={() => {
+                  setView(current.entry.scope);
+                  select(rowKey(current), current.entry.scope);
+                }}
                 onOverride={() => setStarted({ ...current.entry, id: newId(), scope: view })}
               />
             )}

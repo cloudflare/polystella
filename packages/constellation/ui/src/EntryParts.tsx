@@ -70,7 +70,8 @@ export function useRowSelection(view: Scope) {
   }, [open, viewKey]);
   return {
     selected,
-    select: (key: string | null) => setOpen(key === null ? null : { key, viewKey }),
+    /** `inView` opens the row in the view a button is about to switch to, so that switch doesn't close it. */
+    select: (key: string | null, inView: Scope = view) => setOpen(key === null ? null : { key, viewKey: scopeKey(inView) }),
     close: () => {
       returnTo.current = selected;
       setOpen(null);
