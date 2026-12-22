@@ -15,9 +15,9 @@
     "link-env": "node ./scripts/link-shared-env.mjs"
   },
   "dependencies": {
-    "@astrojs/mdx": "^8.1.6",
+    "@astrojs/mdx": "^8.2.0",
     "@cloudflare/polystella-astro": "workspace:*",
-    "astro": "^7.4.7"
+    "astro": "^7.5.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
