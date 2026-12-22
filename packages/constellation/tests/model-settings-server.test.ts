@@ -74,10 +74,19 @@ async function seed() {
 describe("model settings routes", () => {
   it("shows the deployment's models and limits, and applies a change at once without a release", async () => {
     await seed();
-    const { body: tokenBody } = await call("POST", "/api/projects/blog/token", {});
-    const bundlePath = "https://constellation.test/glossaries/blog.json";
-    const bundle = async () =>
-      (await app.fetch(new Request(bundlePath, { headers: { authorization: `Bearer ${String(tokenBody.token)}` } }))).text();
+    const { body: account } = await call("POST", "/api/service-accounts", {
+      name: "Build",
+      grants: [{ project: "blog", source: "*", locale: "*", permissions: ["glossary:read"] }],
+    });
+    const bundle = async () => {
+      const response = await app.fetch(
+        new Request("https://constellation.test/glossaries/blog/default.json", {
+          headers: { authorization: `Bearer ${String(account.token)}` },
+        }),
+      );
+      expect(response.status).toBe(200);
+      return response.text();
+    };
     const before = await stateOf();
     const bundleBefore = await bundle();
     expect(before.models?.available.map((m) => m.id)).toEqual(["deepseek", "gpt", "llama", "claude-opus-4-7"]);
@@ -443,7 +452,7 @@ describe("model settings routes", () => {
     expect(blog?.settings).toEqual({ allowed: ["gpt"], chain: ["gpt"] });
   });
 
-  it("a person without a grant is refused even when the body is invalid or the layer is unused", async () => {
+  it("a person without a grant is refused, even for a layer nobody uses", async () => {
     await seed();
     user = EDITOR;
     expect((await setModels(BLOG, { maxTokens: 1024 })).status).toBe(403);

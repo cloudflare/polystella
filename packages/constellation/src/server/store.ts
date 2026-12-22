@@ -251,7 +251,7 @@ export const deleteModelSettings = (s: Scope): SqlStatement => ({
   params: [s.project, s.source, s.locale],
 });
 
-/** Drops the settings of a deleted project, or of one deleted source, so a project or source made later with that id starts clean. */
+/** Drops the settings of a deleted project, or of one deleted source, so settings never outlive what a publish deleted. */
 export const deleteModelSettingsOf = (project: string, source?: string): SqlStatement =>
   source === undefined
     ? { sql: "DELETE FROM model_settings WHERE project = ?", params: [project] }
