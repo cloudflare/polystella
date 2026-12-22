@@ -412,6 +412,7 @@ describe("constellation in workerd", () => {
           id: "blog",
           name: "Blog",
           locales: ["de-DE"],
+          sourceLocale: "en-US",
           useShared: { rules: true, dnt: true, terms: true },
           sources: [{ id: "default", name: "Default" }],
         },
@@ -421,6 +422,7 @@ describe("constellation in workerd", () => {
       terms: [],
       readmes: [],
       markers: [],
+      inflections: [],
     };
     const settings = [{ scope: { project: "shared", source: "all", locale: "global" }, settings: { temperature: 0.2 }, revision: 1 }];
     const view = { catalog, settings, workspace, project: "blog", source: "default", locale: "de-DE" };
