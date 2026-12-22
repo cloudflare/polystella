@@ -1408,6 +1408,25 @@ describe("source grants", () => {
     expect(refused.body.error).not.toContain("blog:mobile:de-DE");
   });
 
+  it("needs a grant for every locale to pin or rotate, not one for the All-locales layer", async () => {
+    await seed();
+    await setGrants([
+      { project: "blog", source: "mobile", locale: "global" },
+      { project: "blog", source: "*", locale: "de-DE" },
+    ]);
+    user = EDITOR;
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(403);
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
+    await draft({ kind: "rule", value: rule("m", "m", MOBILE_ALL, "x") });
+    const moved = await call("POST", "/api/publish", { refs: ["rule:m"], movePins: [{ project: "blog", source: "mobile" }] });
+    expect(moved.status).toBe(403);
+    expect(moved.body.error).toContain("move the pin of blog/mobile");
+    user = ADMIN;
+    await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
+    user = EDITOR;
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(200);
+  });
+
   it("lets a source grant pin and move the pin of its own source only", async () => {
     await seed();
     await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);

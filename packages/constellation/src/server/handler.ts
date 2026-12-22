@@ -13,7 +13,6 @@ import {
 import { type ReviewFlag, raisedReviews } from "../reviews.js";
 import { type GlossaryFormat, builtInFormats } from "../formats.js";
 import {
-  ALL_LOCALES,
   ALL_SOURCES,
   type ActivityEvent,
   type Person,
@@ -25,6 +24,7 @@ import {
   type ProjectDelivery,
   type SourceDelivery,
   type Workspace,
+  canDeliver,
   canPublish,
   isDeletedProject,
   sameScope,
@@ -106,12 +106,11 @@ export interface Constellation {
 const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
 // The access token is project-wide, so only a grant for every source of the project (or everything) can rotate it.
-const canManage = (me: Person, project: string, retired: RetiredSource[]): boolean =>
-  canPublish(me.grants, { project, source: ALL_SOURCES, locale: ALL_LOCALES }, retired);
+const canManage = (me: Person, project: string, retired: RetiredSource[]): boolean => canDeliver(me.grants, project, ALL_SOURCES, retired);
 
 // A pin is one source's: a grant naming a deleted source or project covers nothing.
 const canPin = (me: Person, { project, source }: { project: string; source: string }, retired: RetiredSource[]): boolean =>
-  canPublish(me.grants, { project, source, locale: ALL_LOCALES }, retired);
+  canDeliver(me.grants, project, source, retired);
 
 const now = (): string => new Date().toISOString();
 
