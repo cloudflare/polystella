@@ -21,6 +21,7 @@ import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
+import { Models } from "./screens/Models";
 import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
 import { Terminology } from "./screens/Terminology";
@@ -32,6 +33,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
   { value: "terms", label: "Preferred translations" },
+  { value: "models", label: "Models" },
   { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
 ];
@@ -45,7 +47,7 @@ export function App() {
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
   const scoped = tab !== "projects" && tab !== "activity" && !noProjects;
-  const tabs = TABS.map((t) =>
+  const tabs = TABS.filter((t) => t.value !== "models" || server.models !== null).map((t) =>
     t.value === "activity" && pending > 0
       ? {
           value: t.value,
@@ -84,7 +86,7 @@ export function App() {
         </div>
         <Tabs variant="segmented" size="sm" tabs={tabs} value={tab} onValueChange={(v) => setTab(v as Tab)} />
         <span className="flex-1" />
-        {scoped ? <WhatWins /> : null}
+        {scoped && tab !== "models" ? <WhatWins /> : null}
         <Me />
       </header>
 
@@ -159,6 +161,7 @@ export function App() {
             {tab === "humans" && <ForHumans />}
             {tab === "dnt" && <DoNotTranslate />}
             {tab === "terms" && <Terminology />}
+            {tab === "models" && <Models />}
             {tab === "projects" && <Projects />}
             {tab === "activity" && <Activity />}
           </>

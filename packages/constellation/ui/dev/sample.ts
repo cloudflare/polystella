@@ -2,6 +2,7 @@ import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type DeploymentModels,
   type DntEntry,
   type Entity,
   type Marker,
@@ -13,6 +14,17 @@ import {
   type Project,
   type Term,
 } from "../../src/index.js";
+
+/** Sample models with made-up prices, so the Models screen has something to show. */
+export const MODELS: DeploymentModels = {
+  available: [
+    { id: "@cf/deepseek-ai/deepseek-v3", label: "DeepSeek", price: { inputPerMillion: 0.27, outputPerMillion: 1.1 } },
+    { id: "@cf/openai/gpt-oss-120b", label: "GPT OSS 120B", price: { inputPerMillion: 0.35, outputPerMillion: 0.75 } },
+    { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", label: "Llama 3.3 70B" },
+    { id: "claude-opus-4-7", label: "Claude Opus 4.7" },
+  ],
+  limits: { maxTokens: 16_384 },
+};
 
 const at = (project: string, locale: string, source = ALL_SOURCES): Scope => ({ project, source, locale });
 const G = at(SHARED, ALL_LOCALES);

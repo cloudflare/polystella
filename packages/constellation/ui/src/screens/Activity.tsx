@@ -21,6 +21,7 @@ const TYPE_LABEL: Record<ActivityType, [string, "purple" | "green" | "blue" | "n
   publish: ["Publish", "green"],
   delivery: ["Delivery", "neutral"],
   people: ["People", "blue"],
+  models: ["Models", "neutral"],
 };
 
 const STATUS: Record<RequestStatus, [string, "info" | "success" | "warning" | "neutral"]> = {
@@ -63,6 +64,7 @@ export function Activity() {
             ["publish", "Publishes"],
             ["delivery", "Delivery"],
             ["people", "People"],
+            ["models", "Models"],
           ] as const
         ).map(([value, text]) => ({
           value,
