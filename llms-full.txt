@@ -590,7 +590,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - **Import/export format** — [`formats.ts`](./src/formats.ts) (`polystellaYaml`) and the app example [`example-format.ts`](./template/common/src/example-format.ts). Tests: [`formats.test.ts`](./tests/formats.test.ts), [`example-format.test.ts`](./tests/example-format.test.ts).
 - **Node host or CLI** — [`node/http.ts`](./src/node/http.ts), [`node/cli.ts`](./src/node/cli.ts). Tests: [`node-http.test.ts`](./tests/node-http.test.ts), [`init.test.ts`](./tests/init.test.ts); sign-in and `recover` are in [`passkeys.test.ts`](./tests/passkeys.test.ts).
 - **Generated app template** — edit [`template/`](./template/) and [`init.ts`](./src/node/init.ts); example entry files are [`worker.ts`](./template/workers/src/worker.ts) and [`server.ts`](./template/node/src/server.ts). Test: [`init.test.ts`](./tests/init.test.ts).
-- **UI screen** — [`ui/src/screens/`](./ui/src/screens/) and pure helpers like [`describe.ts`](./ui/src/describe.ts) ([`describe.test.ts`](./ui/src/describe.test.ts)). Look at it with `pnpm playground:constellation:dev`.
+- **UI screen** — [`ui/src/screens/`](./ui/src/screens/) and pure helpers like [`describe.ts`](./ui/src/describe.ts) ([`describe.test.ts`](./ui/src/describe.test.ts)). What a list row or an entry detail shows (states, visible rows, layer stack, where an entry ends up) is decided in [`glossary-view.ts`](./ui/src/glossary-view.ts) ([`glossary-view.test.ts`](./ui/src/glossary-view.test.ts)) from the rows `merge.ts` already resolved, never by resolving precedence again in the UI. Look at it with `pnpm playground:constellation:dev`.
 
 ## Local rules
 

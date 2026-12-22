@@ -80,7 +80,7 @@ const weDo = (locale: string, language: string, extra: { passive?: boolean; tone
     `- Make the text read as if it was written in ${language} first.`,
     `- Follow ${locale} conventions for grammar, formatting, and technical writing.`,
     "- Leave names from the Do not translate list in English.",
-    `- Use the ${locale} terminology list whenever a listed term appears.`,
+    `- Use the ${locale} preferred translations whenever a listed term appears.`,
     "- Keep UI labels short and use the wording readers know from everyday software.",
     `- Cut words that ${language} doesn't need.`,
     ...(extra.passive === false ? [] : ["- Prefer active sentences."]),
@@ -179,7 +179,7 @@ export const RULES: Rule[] = [
     md(
       "- Make the translation read as if it was first written in the target language; restructure sentences when needed.",
       "- Follow the target locale’s conventions for grammar, formatting, and technical writing.",
-      "- Leave names from the Do not translate list in English, and use the supplied terminology whenever a listed term appears.",
+      "- Leave names from the Do not translate list in English, and use the supplied preferred translations whenever a listed term appears.",
       "- Spell out an uncommon acronym in the target language the first time it appears.",
       "- Speak to the reader directly when the target language allows it.",
       "- Keep UI labels short and use the wording people know from everyday software.",
@@ -662,7 +662,7 @@ const READMES: Readme[] = [
       "## Lists",
       "",
       "- Do not translate: names the model must leave in English. Sent with every request.",
-      "- Terminology: preferred translations, one list per locale.",
+      "- Preferred translations: one list per locale.",
       "",
       "## Contact",
       "Questions and suggestions go to loc-team@example.com. For an urgent fix, ask a publisher to review your change the same day.",
@@ -832,7 +832,84 @@ const PROJECTS: Project[] = [
       { id: "app", name: "Dashboard app", locales: ["de-DE", "ja-JP"] },
     ],
   },
+  {
+    id: "bookshop",
+    name: "Bookshop",
+    locales: ["pt-PT", "de-DE"],
+    useShared: { rules: true, dnt: true, terms: true },
+    sources: [
+      { id: "default", name: "Help center" },
+      { id: "app", name: "Mobile app", locales: ["pt-PT"] },
+      { id: "kiosk", name: "In-store kiosk", locales: ["pt-PT"] },
+    ],
+  },
 ];
+
+// A small bookshop, so every entry state shows up: inherited, edited, added, off, on, flagged and unpublished.
+const BOOK = at("bookshop", ALL_LOCALES);
+const BOOK_PT = at("bookshop", "pt-PT");
+const BOOK_APP = at("bookshop", ALL_LOCALES, "app");
+const BOOK_APP_PT = at("bookshop", "pt-PT", "app");
+const BOOK_KIOSK = at("bookshop", ALL_LOCALES, "kiosk");
+const BOOK_KIOSK_PT = at("bookshop", "pt-PT", "kiosk");
+const SHARED_PT = at(SHARED, "pt-PT");
+
+const BOOKSHOP_RULES: Rule[] = [
+  rule("book-tone", "tone", BOOK, "Tone", "Address readers informally and keep sentences short."),
+  rule("book-tone-app", "tone", BOOK_APP, "Tone", "Keep labels under four words and drop articles when the grammar allows."),
+  rule("book-returns", "returns", BOOK_PT, "Returns", "Say “devolução” for a return and “reembolso” only for money back.", {
+    send: "contains",
+    terms: ["return", "refund"],
+  }),
+  rule("book-authors", "authors", BOOK, "Author names", "Never translate or transliterate an author's name."),
+];
+
+const BOOKSHOP_DNT: DntEntry[] = [
+  { id: "book-dnt-bookshop", scope: BOOK, term: "Bookshop" },
+  { id: "book-dnt-club", scope: BOOK, term: "Book Club" },
+  { id: "book-dnt-press", scope: BOOK, term: "Pocket Press", ignoreCase: true, inflections: true },
+  { id: "book-dnt-basket", scope: BOOK, term: "Basket" },
+];
+
+const BOOKSHOP_TERMS: Term[] = [
+  { id: "book-term-shared-account", scope: SHARED_PT, source: "account", translation: "conta" },
+  { id: "book-term-shared-settings", scope: SHARED_PT, source: "settings", translation: "definições", ignoreCase: true },
+  { id: "book-term-account", scope: BOOK_PT, source: "account", translation: "conta de cliente" },
+  { id: "book-term-checkout", scope: BOOK_PT, source: "checkout", translation: "finalizar compra" },
+  {
+    id: "book-term-reader",
+    scope: BOOK_PT,
+    source: "reader",
+    translation: "leitor",
+    otherTranslations: ["leitora"],
+    ignoreCase: true,
+    inflections: true,
+  },
+  { id: "book-term-wishlist", scope: BOOK_PT, source: "wishlist", translation: "lista de desejos" },
+  { id: "book-term-checkout-app", scope: BOOK_APP_PT, source: "checkout", translation: "pagamento" },
+  { id: "book-term-basket-app", scope: BOOK_APP_PT, source: "Basket", translation: "Cesto" },
+];
+
+const BOOKSHOP_MARKERS: Marker[] = [
+  { id: "book-off-reader-kiosk", scope: BOOK_KIOSK_PT, list: "terms", key: "reader", ignoreCase: true, state: "off" },
+  { id: "book-off-club-kiosk", scope: BOOK_KIOSK_PT, list: "dnt", key: "Book Club", state: "off" },
+  { id: "book-off-returns-kiosk", scope: BOOK_KIOSK_PT, list: "rules", key: "returns", state: "off" },
+  { id: "book-off-authors-kiosk", scope: BOOK_KIOSK, list: "rules", key: "authors", state: "off" },
+  { id: "book-on-authors-kiosk", scope: BOOK_KIOSK_PT, list: "rules", key: "authors", state: "on" },
+];
+
+const BOOKSHOP: Entity[] = [
+  ...BOOKSHOP_RULES.map((value): Entity => ({ kind: "rule", value })),
+  ...BOOKSHOP_DNT.map((value): Entity => ({ kind: "dnt", value })),
+  ...BOOKSHOP_TERMS.map((value): Entity => ({ kind: "term", value })),
+  ...BOOKSHOP_MARKERS.map((value): Entity => ({ kind: "marker", value })),
+];
+
+const bookshopRule = (id: string): Rule => {
+  const found = BOOKSHOP_RULES.find((r) => r.id === id);
+  if (!found) throw new Error(`No sample rule ${id}`);
+  return found;
+};
 
 export const PEOPLE: Person[] = [
   { email: "inger@example.com", name: "Inger", grants: [{ project: "*", source: "*", locale: "*" }] },
@@ -860,6 +937,34 @@ export const DRAFTS: { by: string; after: Entity }[] = [
   { by: "inger@example.com", after: { kind: "rule", value: byId("de-plans") } },
   { by: "roberta@example.com", after: { kind: "rule", value: deNumbers } },
   { by: "inger@example.com", after: { kind: "rule", value: blogVoice } },
+  // The mobile app turns a term off and the help center rewords one, so Unpublished shows on an off row and on an edit.
+  {
+    by: "inger@example.com",
+    after: {
+      kind: "marker",
+      value: { id: "book-off-press-app", scope: BOOK_APP_PT, list: "dnt", key: "Pocket Press", ignoreCase: true, state: "off" },
+    },
+  },
+  {
+    by: "inger@example.com",
+    after: { kind: "term", value: { id: "book-term-wishlist", scope: BOOK_PT, source: "wishlist", translation: "lista de favoritos" } },
+  },
+];
+
+/** A second publish that rewords what edits and off markers build on, so those are flagged for review. */
+export const LATER: Entity[] = [
+  {
+    kind: "rule",
+    value: { ...bookshopRule("book-tone"), instruction: "Address readers informally and keep every sentence under 20 words." },
+  },
+  {
+    kind: "rule",
+    value: {
+      ...bookshopRule("book-returns"),
+      instruction: "Say “devolução” for a return, “troca” for an exchange and “reembolso” only for money back.",
+    },
+  },
+  { kind: "term", value: { id: "book-term-shared-account", scope: SHARED_PT, source: "account", translation: "conta de utilizador" } },
 ];
 
 /** What the drafted rules looked like before, so their drafts have something to diff against. */
@@ -882,4 +987,5 @@ export const PUBLISHED: Entity[] = [
   ...TERMS.map((value): Entity => ({ kind: "term", value })),
   ...READMES.map((value): Entity => ({ kind: "readme", value })),
   ...MARKERS.map((value): Entity => ({ kind: "marker", value })),
+  ...BOOKSHOP,
 ];

@@ -32,7 +32,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "rules", label: "Rules" },
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
-  { value: "terms", label: "Terminology" },
+  { value: "terms", label: "Preferred translations" },
   { value: "models", label: "Models" },
   { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
@@ -134,11 +134,12 @@ export function App() {
             <LanguageVersion />
           </>
         ) : null}
-        <span className="flex-1" />
-        {server.drafts.length > 0 ? <Badge variant="warning">{plural(server.drafts.length, "unpublished change")}</Badge> : null}
-        <Button variant="primary" size="sm" disabled={server.drafts.length === 0} onClick={() => setPublishOpen(true)}>
-          Review &amp; publish
-        </Button>
+        <div className="ml-auto flex items-center gap-2 whitespace-nowrap">
+          {server.drafts.length > 0 ? <Badge variant="warning">{plural(server.drafts.length, "unpublished change")}</Badge> : null}
+          <Button variant="primary" size="sm" disabled={server.drafts.length === 0} onClick={() => setPublishOpen(true)}>
+            Review &amp; publish
+          </Button>
+        </div>
       </div>
 
       <main className="flex-1">
@@ -298,7 +299,7 @@ function WhatWins() {
                   <tr key={kind}>
                     <th className="pr-1 text-left font-medium whitespace-nowrap">{label}</th>
                     {layers.map((l, col) => {
-                      // The list type decides first: Terminology from any layer beats Do not translate from any layer.
+                      // The list type decides first: a preferred translation from any layer beats Do not translate from any layer.
                       const strength = (row * layers.length + col + 1) / cells;
                       return (
                         <td
@@ -317,8 +318,8 @@ function WhatWins() {
               </tbody>
             </table>
             <p className="mt-2 rounded-lg bg-kumo-recessed p-2 text-xs text-kumo-subtle">
-              <b className="font-medium text-kumo-default">Example:</b> API is on Do not translate in Global, but de-DE Terminology says
-              “die API”. Terminology is lower in the grid, so German pages use “die API”.
+              <b className="font-medium text-kumo-default">Example:</b> API is on Do not translate in Global, but de-DE has a preferred
+              translation “die API”. Preferred translations are lower in the grid, so German pages use “die API”.
             </p>
           </Popover.Popup>
         </Popover.Positioner>
