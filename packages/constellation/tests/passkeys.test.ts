@@ -68,9 +68,10 @@ class Authenticator {
   /** A fixed key, so a coordinate that starts with a zero byte (1 in 256 random keys) is tested every run. */
   static async fromJwk(jwk: { crv: string; d: string; x: string; y: string }) {
     const algorithm = { name: "ECDSA", namedCurve: "P-256" };
-    const { d: _private, ...publicJwk } = { ...jwk, kty: "EC" };
+    const privateJwk = { ...jwk, kty: "EC" };
+    const { d: _private, ...publicJwk } = privateJwk;
     return new Authenticator({
-      privateKey: await crypto.subtle.importKey("jwk", { ...jwk, kty: "EC" }, algorithm, false, ["sign"]),
+      privateKey: await crypto.subtle.importKey("jwk", privateJwk, algorithm, false, ["sign"]),
       publicKey: await crypto.subtle.importKey("jwk", publicJwk, algorithm, true, ["verify"]),
     });
   }
@@ -230,6 +231,30 @@ describe("passkey sign-in", () => {
     const again = await signIn(key);
     expect(again.status).toBe(200);
     expect((await call("GET", "/api/state", undefined, again.cookie)).body.me).toMatchObject({ email: ADMIN });
+  });
+
+  it.each([
+    [
+      "x",
+      {
+        crv: "P-256",
+        d: "G93avtAEhWqoocos5cXaksW7HXaSNFbd7bkgHtqj2YA",
+        x: "ACHje020Y3KMae_riMvO8zLHs9HnQjwmEiX_M09RBPI",
+        y: "2kt9qRJyeZJI_55_k-qcnrucjhj5dnYtrkqc5G4EA4M",
+      },
+    ],
+    [
+      "y",
+      {
+        crv: "P-256",
+        d: "pbYAwilnskSmqwywtIHZC4TZX4dyDm0c-wR87oGUUL0",
+        x: "Ov1PRi8FHVEXTNlyn-sXzmp1bytqdO7IlgbRGwcbdvg",
+        y: "ADkYqQt_bw2_Q623e8WTd29zMmCGRN3g3N2-IQMKa_I",
+      },
+    ],
+  ])("signs in with a key whose %s coordinate starts with a zero byte", async (_coordinate, jwk) => {
+    const { key } = await setUp(ADMIN, "Inger", await Authenticator.fromJwk(jwk));
+    expect((await signIn(key)).status).toBe(200);
   });
 
   it("lets only one of two people racing through setup win", async () => {
@@ -410,30 +435,6 @@ describe("passkey sign-in: hostile input", () => {
     const { key } = await setUp();
     expect((await signIn(key, { rpId: "evil.test" })).status).toBe(401);
     expect((await signIn(key, { flags: 0x04 })).status).toBe(401);
-    expect((await signIn(key)).status).toBe(200);
-  });
-
-  it.each([
-    [
-      "x",
-      {
-        crv: "P-256",
-        d: "G93avtAEhWqoocos5cXaksW7HXaSNFbd7bkgHtqj2YA",
-        x: "ACHje020Y3KMae_riMvO8zLHs9HnQjwmEiX_M09RBPI",
-        y: "2kt9qRJyeZJI_55_k-qcnrucjhj5dnYtrkqc5G4EA4M",
-      },
-    ],
-    [
-      "y",
-      {
-        crv: "P-256",
-        d: "pbYAwilnskSmqwywtIHZC4TZX4dyDm0c-wR87oGUUL0",
-        x: "Ov1PRi8FHVEXTNlyn-sXzmp1bytqdO7IlgbRGwcbdvg",
-        y: "ADkYqQt_bw2_Q623e8WTd29zMmCGRN3g3N2-IQMKa_I",
-      },
-    ],
-  ])("signs in with a key whose %s coordinate starts with a zero byte", async (_coordinate, jwk) => {
-    const { key } = await setUp(ADMIN, "Inger", await Authenticator.fromJwk(jwk));
     expect((await signIn(key)).status).toBe(200);
   });
 

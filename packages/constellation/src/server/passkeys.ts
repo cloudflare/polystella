@@ -126,7 +126,7 @@ function clientDataOf(encoded: Uint8Array, type: ClientDataType, config: Passkey
   return data;
 }
 
-/** Both coordinates left-padded to 32 bytes; the library's own encoder drops a leading zero of y, which corrupts the key. */
+/** Both coordinates left-padded to 32 bytes; @oslojs/crypto 1.0.1's own encoder drops a leading zero of y, which corrupts the key. */
 function sec1Uncompressed(x: bigint, y: bigint): Uint8Array {
   const bytes = new Uint8Array(65);
   bytes[0] = 0x04;
