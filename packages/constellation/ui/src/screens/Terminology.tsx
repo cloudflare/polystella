@@ -22,7 +22,7 @@ import {
 } from "../../../src/index.js";
 import { languageName, offText, refHere } from "../describe";
 import { MatchingSection } from "../MatchingControls";
-import { editedTerm } from "../terms";
+import { clashingTerm, editedTerm } from "../terms";
 import { newId, useStore } from "../state";
 import { Card, EntryStateButton, ExportMenu, ReviewNote, ScopeBadge, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
@@ -261,6 +261,7 @@ function LocaleTerms() {
                       term={t}
                       label={own(t) ? "Edit" : `Override for ${label}`}
                       locale={view.locale}
+                      clash={(flags) => clashingTerm(draft.terms, view, t, own(t), entryFlag(flags, "ignoreCase"))}
                       onSave={(translations, flags) =>
                         save(termEntity(own(t) ? t : ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, translations, flags))
                       }
@@ -355,11 +356,13 @@ function EditTermDialog({
   term,
   label,
   locale,
+  clash,
   onSave,
 }: {
   term: Term;
   label: string;
   locale: string;
+  clash: (flags: GlossaryEntryFlags) => Term | undefined;
   onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
@@ -367,6 +370,7 @@ function EditTermDialog({
   const [translations, setTranslations] = useState<string[]>([]);
   const [flags, setFlags] = useState<GlossaryEntryFlags>({});
   const [first, ...others] = clean(translations);
+  const clashing = clash(flags);
 
   return (
     <Dialog.Root
@@ -396,11 +400,17 @@ function EditTermDialog({
           <TranslationInputs translations={translations} label={`Translation for ${term.source}`} onChange={setTranslations} />
         </div>
         <MatchingSection term={term.source} kind="term" flags={flags} onChange={setFlags} />
+        {clashing ? (
+          <p className="mt-3 text-xs text-kumo-warning">
+            Already in this layer as “{clashing.source}”, which can match the same text. Edit that one instead, or keep exact
+            capitalisation.
+          </p>
+        ) : null}
         <div className="mt-5 flex items-center justify-end gap-2">
           <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
           <Button
             variant="primary"
-            disabled={first === undefined || busy}
+            disabled={first === undefined || busy || clashing !== undefined}
             loading={busy}
             onClick={async () => {
               if (first === undefined) return;

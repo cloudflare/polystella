@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BLOG_DE, term } from "../../tests/fixtures.js";
-import { editedTerm } from "./terms";
+import { BLOG_DE, SHARED_DE, term } from "../../tests/fixtures.js";
+import { clashingTerm, editedTerm } from "./terms";
 
 const fresh = { id: "new", scope: BLOG_DE, source: "zone" };
 
@@ -33,5 +33,29 @@ describe("editedTerm", () => {
     expect(saved.ignoreCase).toBeUndefined();
     expect(saved.warnOnly).toBeUndefined();
     expect(saved.inflections).toBe(true);
+  });
+});
+
+describe("clashingTerm", () => {
+  const upper = term("u", BLOG_DE, "API", "API");
+  const lower = term("l", BLOG_DE, "api", "Schnittstelle");
+  const inherited = term("i", SHARED_DE, "api", "Schnittstelle");
+
+  it("lets two exact-case entries differ only in case, until one starts ignoring case", () => {
+    expect(clashingTerm([upper, lower], BLOG_DE, lower, true, false)).toBeUndefined();
+    expect(clashingTerm([upper, lower], BLOG_DE, lower, true, true)).toBe(upper);
+    expect(clashingTerm([upper, lower], BLOG_DE, upper, true, true)).toBe(lower);
+  });
+
+  it("counts an entry that already ignores case, and never the entry being edited or another layer's", () => {
+    const loose = term("x", BLOG_DE, "API", "API", { ignoreCase: true });
+    expect(clashingTerm([loose, lower], BLOG_DE, lower, true, false)).toBe(loose);
+    expect(clashingTerm([upper], BLOG_DE, upper, true, true)).toBeUndefined();
+    expect(clashingTerm([inherited], BLOG_DE, upper, true, true)).toBeUndefined();
+  });
+
+  it("stops an override from landing on this layer's own entry", () => {
+    expect(clashingTerm([upper, inherited], BLOG_DE, inherited, false, false)).toBeUndefined();
+    expect(clashingTerm([upper, inherited], BLOG_DE, inherited, false, true)).toBe(upper);
   });
 });
