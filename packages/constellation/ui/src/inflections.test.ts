@@ -18,6 +18,7 @@ describe("inflection rule lists", () => {
     ];
     expect(parseWords(wordsText(words))).toEqual(words);
     expect(parseWords(" child ,children,\n\n , \n")).toEqual([["child", "children"]]);
+    expect(parseWords("child, children, child")).toEqual([["child", "children"]]);
   });
 
   it("names the line of a suffix rule without an arrow", () => {
@@ -42,6 +43,9 @@ describe("inflection rule lists", () => {
       ]),
     ).toEqual({
       error: "“child” is in more than one whole-word rule; put all its forms on one line.",
+    });
+    expect(inflectionEntity("en", undefined, parseWords("child, child"))).toEqual({
+      error: expect.stringMatching(/^Whole-word rules, rule 1: must list at least two/),
     });
   });
 

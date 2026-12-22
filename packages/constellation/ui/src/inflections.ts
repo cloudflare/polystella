@@ -47,12 +47,14 @@ export function parseSuffixes(text: string): Parsed<[string, string][]> {
 export const parseWords = (text: string): string[][] =>
   text
     .split("\n")
-    .map((line) =>
-      line
-        .split(",")
-        .map((word) => word.trim())
-        .filter(Boolean),
-    )
+    .map((line) => [
+      ...new Set(
+        line
+          .split(",")
+          .map((word) => word.trim())
+          .filter(Boolean),
+      ),
+    ])
     .filter((group) => group.length > 0);
 
 /**
