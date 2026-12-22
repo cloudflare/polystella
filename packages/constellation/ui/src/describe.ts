@@ -6,6 +6,7 @@ import {
   type ContentSource,
   type Entity,
   type GlossaryLine,
+  type InflectionRules,
   type ListKind,
   type Marker,
   type OffReason,
@@ -25,8 +26,11 @@ import {
   termsOverlap,
   translationsOf,
 } from "../../src/index.js";
+import { builtInRules } from "./inflections";
 
 type Projects = Record<string, Project>;
+
+export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export const projectName = (projects: Projects, id: string): string => projects[id]?.name ?? id;
 
@@ -55,17 +59,38 @@ export function grantLabel(g: PublishGrant, projects: Projects): string {
   return scopeLabel({ ...g, source: g.source === "*" ? ALL_SOURCES : g.source }, projects);
 }
 
-/** The matching flags that differ from the defaults, in the words the editor uses. */
-function flagsText(e: GlossaryEntryFlags): string {
+/** A matching flag that differs from its default: `label` for icons and badges, `text` for lines of text. */
+export interface DifferingFlag {
+  flag: keyof GlossaryEntryFlags;
+  label: string;
+  text: string;
+}
+
+/** The matching flags that differ from PolyStella's defaults: `warnOnly` follows `inflections` unless set. */
+export function differingFlags(e: GlossaryEntryFlags): DifferingFlag[] {
   const inflections = entryFlag(e, "inflections");
   const warnOnly = entryFlag(e, "warnOnly");
-  const flags = [
-    ...(entryFlag(e, "ignoreCase") ? ["ignore capitalisation"] : []),
-    ...(inflections ? ["other forms"] : []),
-    ...(warnOnly !== inflections ? [warnOnly ? "warn only" : "retries"] : []),
+  return [
+    ...(entryFlag(e, "ignoreCase")
+      ? [{ flag: "ignoreCase" as const, label: "Ignores capitalisation", text: "ignore capitalisation" }]
+      : []),
+    ...(inflections ? [{ flag: "inflections" as const, label: "Matches other forms", text: "other forms" }] : []),
+    ...(warnOnly !== inflections
+      ? [
+          warnOnly
+            ? { flag: "warnOnly" as const, label: "Warns instead of retrying", text: "warn only" }
+            : { flag: "warnOnly" as const, label: "Retries instead of warning", text: "retries" },
+        ]
+      : []),
   ];
+}
+
+/** The matching flags that differ from the defaults, in the words the editor uses. */
+function flagsText(e: GlossaryEntryFlags): string {
+  const flags = differingFlags(e).map((f) => f.text);
   return flags.length > 0 ? ` (${flags.join(", ")})` : "";
 }
+
 /** One effective glossary entry, as a publish preview lists it. */
 export function glossaryLineText(line: GlossaryLine): string {
   if (line.list === "doNotTranslate") {
@@ -78,6 +103,15 @@ export function glossaryLineText(line: GlossaryLine): string {
     if (typeof e === "string") return `“${line.source}” → “${e}”`;
     const translations = typeof e.translation === "string" ? [e.translation] : e.translation;
     return `“${line.source}” → “${translations.join(" / ")}”${flagsText(e)}`;
+  }
+  if (line.list === "inflectionRules") {
+    const { language } = line.rule;
+    const name = `${languageName(language)} (${language})`;
+    if ("suffix" in line.rule) {
+      const [ending, replacement] = line.rule.suffix;
+      return `${name} suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`;
+    }
+    return `${name} whole-word rule: ${line.rule.words.join(", ")}`;
   }
   const { category, instruction, when } = line.entry;
   const condition = !when
@@ -138,19 +172,32 @@ const onOff = (on: boolean): string => (on ? "on" : "off");
 export const sourceLocalesText = (source: ContentSource): string =>
   source.locales === undefined ? "all project locales" : source.locales.join(", ") || "no locales";
 
+/** One line per rule matching uses, built-in ones for unset lists, so a diff shows what changes like the publish preview. */
+export function inflectionLines(r: InflectionRules): string[] {
+  const builtIn = builtInRules(r.language);
+  return [
+    ...(r.suffixes ?? builtIn.suffixes ?? []).map(
+      ([ending, replacement]) => `Suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`,
+    ),
+    ...(r.words ?? builtIn.words ?? []).map((group) => `Whole-word rule: ${group.join(", ")}`),
+  ];
+}
+
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
   if (e.kind === "dnt") return [`${e.value.term}${flagsText(e.value)}`];
   if (e.kind === "term") return [termText(e.value)];
   if (e.kind === "marker") return [`Turned ${e.value.state} here`];
   if (e.kind === "readme") return e.value.body.split("\n");
+  if (e.kind === "inflection") return inflectionLines(e.value);
   const s = e.value;
   return [
     `Name: ${s.name}`,
     `Locales: ${s.locales.join(", ") || "none"}`,
+    `Source locale: ${s.sourceLocale ?? "not set"}`,
     `Shared rules: ${onOff(s.useShared.rules)}`,
     `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
-    `Shared Terminology: ${onOff(s.useShared.terms)}`,
+    `Shared preferred translations: ${onOff(s.useShared.terms)}`,
     ...s.sources.map((source) => `Source ${source.id}: ${source.name} · ${sourceLocalesText(source)}`),
   ];
 }
@@ -166,7 +213,9 @@ const titleOf = (e: Entity): string =>
           ? readmeFile(e.value.scope)
           : e.kind === "marker"
             ? e.value.key
-            : e.value.name;
+            : e.kind === "inflection"
+              ? languageName(e.value.language)
+              : e.value.name;
 
 const NOUN: Record<Entity["kind"], string> = {
   rule: "rule",
@@ -175,6 +224,7 @@ const NOUN: Record<Entity["kind"], string> = {
   readme: "README",
   project: "project",
   marker: "marker",
+  inflection: "inflection rules",
 };
 
 const LIST_NAME: Record<ListKind, string> = { rules: "Rule", dnt: "Do not translate", terms: "Preferred translation" };

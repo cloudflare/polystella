@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   createPlugin,
@@ -7,7 +7,8 @@ import {
   type EmDashCatalogLocale,
   type PolystellaEmdashOptions,
 } from "../src/index.js";
-import { codeDefaultThinking, codeFallbackModel, deserializeOptions } from "../src/server/options.js";
+import { selectGlossaryForText, type Glossary } from "@cloudflare/polystella-core";
+import { codeDefaultThinking, codeFallbackModel, deserializeOptions, localeInflectionRules } from "../src/server/options.js";
 import { effectiveModelChoice, type StoredTranslationSettings } from "../src/server/settings-storage.js";
 
 function validOptions(): PolystellaEmdashOptions {
@@ -316,6 +317,25 @@ describe("polystellaEmdash", () => {
     expect(() => validatePolystellaEmdashOptions({ ...options, glossaryInflectionRules: { es: [["", "s"]] } })).toThrow(
       "options.glossaryInflectionRules: es must be an object with suffixes and/or words",
     );
+    const fromBundle = { en: { suffixes: [["", "s"]], words: [["mouse", "mice"]] } } as const;
+    const glossaryDefaults = {
+      "ja-JP": { version: "1", doNotTranslate: [], preferredTranslations: {}, styleRules: [], notes: "", inflectionRules: fromBundle },
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const withBundle = polystellaEmdash({ ...options, glossaryDefaults }).options;
+      if (withBundle === undefined) throw new Error("descriptor options are missing");
+      expect(deserializeOptions(withBundle).glossaryDefaults?.["ja-JP"]?.inflectionRules).toEqual(fromBundle);
+      expect(warn.mock.calls).toEqual([[`[polystella-emdash] glossaryInflectionRules replaces the glossary bundle's words for "en"`]]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(() =>
+      validatePolystellaEmdashOptions({
+        ...options,
+        glossaryDefaults: { "ja-JP": { ...glossaryDefaults["ja-JP"], inflectionRules: { en: { words: [["mouse"]] } } } },
+      }),
+    ).toThrow("options.glossaryDefaults.ja-JP.inflectionRules: en.words[0]");
     expect(() => validatePolystellaEmdashOptions({ ...options, glossaryPluralRules: { es: [["", "s"]] } })).toThrow(
       "options.glossaryPluralRules was renamed to glossaryInflectionRules",
     );
@@ -656,6 +676,111 @@ describe("polystellaEmdash", () => {
     const runtimeOptions = descriptor.options;
     if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
     expect(deserializeOptions(runtimeOptions).localeTags).toEqual({ jp: "ja" });
+  });
+
+  it("stores only the bundle's inflection rules each locale can use, following localeTags", () => {
+    const inflectionRules = {
+      en: { words: [["child", "children"]] },
+      ja: { suffixes: [["", "たち"]] },
+      pt: { suffixes: [["", "s"]] },
+      de: { suffixes: [["", "e"]] },
+    } as const;
+    const glossary = (preferredTranslations: Glossary["preferredTranslations"]) => ({
+      version: "1",
+      doNotTranslate: [],
+      preferredTranslations,
+      styleRules: [],
+      notes: "",
+      inflectionRules,
+    });
+    const configured: PolystellaEmdashOptions = {
+      ...validOptions(),
+      catalogs: {
+        defaultLocale: "en-US",
+        locales: {
+          "en-US": { dictionary: { greeting: "Hello" }, filePath: "src/i18n/en-US.json" },
+          "ja-JP": { dictionary: { greeting: "Hello" }, filePath: "src/i18n/ja-JP.json" },
+          jp: { dictionary: { greeting: "Hello" }, filePath: "src/i18n/jp.json" },
+          "pt-BR": { dictionary: { greeting: "Hello" }, filePath: "src/i18n/pt-BR.json" },
+        },
+      },
+      localeTags: { jp: "ja" },
+      models: { allowed: ["model-a"], defaults: "model-a" },
+      glossaryDefaults: {
+        "ja-JP": glossary({}),
+        jp: glossary({}),
+        "pt-BR": glossary({ child: { translation: "criança", inflections: true } }),
+      },
+    };
+    const runtimeOptions = polystellaEmdash(configured).options;
+    if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
+    const restored = deserializeOptions(runtimeOptions);
+
+    expect(restored.glossaryDefaults?.["ja-JP"]?.inflectionRules).toEqual({ en: inflectionRules.en, ja: inflectionRules.ja });
+    expect(restored.glossaryDefaults?.jp?.inflectionRules).toEqual({ en: inflectionRules.en, ja: inflectionRules.ja });
+    expect(restored.glossaryDefaults?.["pt-BR"]?.inflectionRules).toEqual({ en: inflectionRules.en, pt: inflectionRules.pt });
+    const ptBR = restored.glossaryDefaults?.["pt-BR"];
+    if (ptBR === undefined) throw new Error("pt-BR glossary is missing");
+    const { glossary: selected } = selectGlossaryForText(ptBR, "The children play.", {
+      sourceLocale: "en-US",
+      inflectionRules: localeInflectionRules(restored, "pt-BR").rules,
+    });
+    expect(selected.preferredTranslations).toHaveProperty("child");
+  });
+
+  it("stores an empty rule set for a locale whose bundle rules are all for other languages", () => {
+    const configured: PolystellaEmdashOptions = {
+      ...validOptions(),
+      catalogs: {
+        defaultLocale: "en-US",
+        locales: {
+          "en-US": { dictionary: { greeting: "Hello" }, filePath: "src/i18n/en-US.json" },
+          "ja-JP": { dictionary: { greeting: "Hello" }, filePath: "src/i18n/ja-JP.json" },
+        },
+      },
+      models: { allowed: ["model-a"], defaults: "model-a" },
+      glossaryDefaults: {
+        "ja-JP": {
+          version: "1",
+          doNotTranslate: [],
+          preferredTranslations: {},
+          styleRules: [],
+          notes: "",
+          inflectionRules: { de: { suffixes: [["", "e"]] }, pt: { suffixes: [["", "s"]] } },
+        },
+      },
+    };
+    const runtimeOptions = polystellaEmdash(configured).options;
+    if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
+    expect(deserializeOptions(runtimeOptions).glossaryDefaults?.["ja-JP"]?.inflectionRules).toEqual({});
+  });
+
+  it("merges a locale's bundle rules with the configured ones list by list, and falls back to the configured ones", () => {
+    const glossary = { version: "1", doNotTranslate: [], preferredTranslations: {}, styleRules: [], notes: "" };
+    const glossaryDefaults = {
+      "ja-JP": { ...glossary, inflectionRules: { en: { suffixes: [["", "s"]] }, pt: { words: [["ir", "vá"]] } } as const },
+      "de-DE": glossary,
+    };
+    const configured = { en: { words: [["mouse", "mice"]] }, es: { suffixes: [["z", "ces"]] } } as const;
+    expect(localeInflectionRules({ glossaryDefaults, glossaryInflectionRules: configured }, "ja-JP")).toEqual({
+      rules: {
+        en: { suffixes: [["", "s"]], words: [["mouse", "mice"]] },
+        pt: { words: [["ir", "vá"]] },
+        es: { suffixes: [["z", "ces"]] },
+      },
+      replaced: [],
+    });
+    expect(localeInflectionRules({ glossaryDefaults, glossaryInflectionRules: { pt: { words: [] } } }, "ja-JP").replaced).toEqual([
+      `words for "pt"`,
+    ]);
+    // No bundle rules, an unknown locale or a prototype name: the configured rules, untouched.
+    for (const locale of ["de-DE", "fr-FR", "constructor", "__proto__"]) {
+      expect(localeInflectionRules({ glossaryDefaults, glossaryInflectionRules: configured }, locale)).toEqual({
+        rules: configured,
+        replaced: [],
+      });
+    }
+    expect(localeInflectionRules({}, "ja-JP")).toEqual({ rules: undefined, replaced: [] });
   });
 
   it("validates the catalog block and round-trips it through serialized runtime options", () => {

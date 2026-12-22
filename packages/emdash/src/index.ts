@@ -7,7 +7,13 @@ import { POLYSTELLA_PLUGIN_ID } from "./contracts.js";
 import { MCP_TOOLS } from "./mcp-tools.js";
 import { clearEditedAiTranslation, confirmPendingAiTranslation } from "./server/ai-translation-hooks.js";
 import { createPluginRoutes } from "./server/routes/routes.js";
-import { deserializeOptions, serializeOptions, validatePolystellaEmdashOptions, type PolystellaEmdashOptions } from "./server/options.js";
+import {
+  deserializeOptions,
+  localeInflectionRules,
+  serializeOptions,
+  validatePolystellaEmdashOptions,
+  type PolystellaEmdashOptions,
+} from "./server/options.js";
 
 export {
   applyCatalogOverrides,
@@ -60,6 +66,11 @@ const ADMIN_PAGES = [
 
 export function polystellaEmdash(options: PolystellaEmdashOptions): PluginDescriptor<{ serialized: string }> {
   validatePolystellaEmdashOptions(options);
+  // Once at config time, not per translation; every locale of one bundle carries the same rules.
+  const replaced = new Set(
+    Object.keys(options.glossaryDefaults ?? {}).flatMap((locale) => localeInflectionRules(options, locale).replaced),
+  );
+  for (const lists of replaced) console.warn(`[polystella-emdash] glossaryInflectionRules replaces the glossary bundle's ${lists}`);
   return {
     id: POLYSTELLA_PLUGIN_ID,
     version,

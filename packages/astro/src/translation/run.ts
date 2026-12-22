@@ -16,6 +16,7 @@ import {
   summarizeUsage,
   usageFor,
   type Glossary,
+  type GlossaryInflectionRules,
   type Logger,
   type TokenUsage,
   type Translator,
@@ -23,7 +24,7 @@ import {
 import { resolveLocaleTag } from "@cloudflare/polystella-core/catalog";
 
 import type { PolyStellaResolvedOptions } from "../config/options.js";
-import { EMPTY_GLOSSARY_HASH, glossarySourceLabel, hashGlossary, loadGlossaries } from "../glossary/glossary.js";
+import { EMPTY_GLOSSARY_HASH, glossarySourceLabel, hashGlossary, loadGlossariesWithSources } from "../glossary/glossary.js";
 import type { FileTypeAdapter } from "../parsing/adapter.js";
 import { computeMdxRulesPolicyHash, normalizeMdxRulesForSource } from "../parsing/mdx-rules.js";
 import { rewriteInternalLinks, rewriteUrlIfInternal, type RewriteInternalLinksOptions } from "../parsing/rewrite-links.js";
@@ -268,12 +269,41 @@ function buildFallbackKeys(args: { resolved: PolyStellaResolvedOptions; locale: 
   );
 }
 
+/** Glossaries by locale, and the inflection rules of locales whose glossary came from a bundle that has them. */
+export interface SiteGlossaries {
+  glossaries: Map<string, Glossary>;
+  inflectionRulesByLocale: Map<string, GlossaryInflectionRules>;
+}
+
+/** Loads the configured glossaries. A locale without bundle rules uses `resolved.glossary.inflectionRules`. */
+export async function loadSiteGlossaries(
+  resolved: PolyStellaResolvedOptions,
+  rootDir: string,
+  logger: Logger,
+  signal?: AbortSignal | undefined,
+): Promise<SiteGlossaries> {
+  const loaded = await loadGlossariesWithSources({ config: resolved, projectRoot: pathToFileURL(rootDir + path.sep), signal, logger });
+  return {
+    glossaries: new Map([...loaded].map(([locale, { glossary }]) => [locale, glossary])),
+    inflectionRulesByLocale: new Map(
+      [...loaded].flatMap(([locale, { inflectionRules }]) => (inflectionRules === undefined ? [] : [[locale, inflectionRules] as const])),
+    ),
+  };
+}
+
 /**
  * Walk sources → load glossaries → build translators + R2 client →
  * orchestrate every (file, locale) pair → optionally prune. Returns
  * the data needed to emit a build report; caller serialises.
  */
 export async function runTranslationPass(opts: RunTranslationOptions): Promise<RunTranslationResult> {
+  return (await runTranslationPassWithRules(opts)).result;
+}
+
+/** `runTranslationPass`, also returning the inflection rules it loaded so the runtime bridge can reuse them. */
+export async function runTranslationPassWithRules(
+  opts: RunTranslationOptions,
+): Promise<{ result: RunTranslationResult; inflectionRulesByLocale: Map<string, GlossaryInflectionRules> }> {
   const { resolved, rootDir, stagingDir, logger, polystellaVersion, r2Override, translatorOverrides, signal } = opts;
   // Fail fast if the caller pre-aborted; cheaper than spinning up
   // the whole pipeline only to throw at the first await.
@@ -296,12 +326,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
   // Load + hash glossaries once; shared across every (file, locale)
   // pair using the same glossary. `pathToFileURL` handles spaces/
   // unicode in paths that manual concatenation would mishandle.
-  const glossaries = await loadGlossaries({
-    config: resolved,
-    projectRoot: pathToFileURL(rootDir + path.sep),
-    signal,
-    logger,
-  });
+  const { glossaries, inflectionRulesByLocale } = await loadSiteGlossaries(resolved, rootDir, logger, signal);
   const glossaryHashByLocale = new Map<string, string>();
   for (const locale of resolved.locales) {
     const glossary = glossaries.get(locale);
@@ -315,16 +340,19 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
     }
   }
 
-  const runResult = (liveRan: boolean): RunTranslationResult => ({
-    entries,
-    pruning,
-    glossariesForReport,
-    touchedPairs,
-    counts,
-    noTranslateSources,
-    liveRan,
-    glossariesByLocale: glossaries,
-    glossaryHashByLocale,
+  const runResult = (liveRan: boolean) => ({
+    result: {
+      entries,
+      pruning,
+      glossariesForReport,
+      touchedPairs,
+      counts,
+      noTranslateSources,
+      liveRan,
+      glossariesByLocale: glossaries,
+      glossaryHashByLocale,
+    },
+    inflectionRulesByLocale,
   });
 
   if (glossaries.size > 0) {
@@ -771,6 +799,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
         const translator = translatorByLocale.get(locale);
         if (!translator) continue;
         const glossary = glossaries.get(locale) ?? EMPTY_GLOSSARY;
+        const inflectionRules = inflectionRulesByLocale.get(locale) ?? resolved.glossary?.inflectionRules;
         const glossaryHash = glossaryHashByLocale.get(locale) ?? EMPTY_GLOSSARY_HASH;
         const { sourceHash, r2Key: key } = keysFor(locale);
 
@@ -824,7 +853,7 @@ export async function runTranslationPass(opts: RunTranslationOptions): Promise<R
           ...(resolved.provider?.batchInputTokenBudget !== undefined ? { inputTokenBudget: resolved.provider.batchInputTokenBudget } : {}),
           ...(resolved.provider?.maxPromptTokens !== undefined ? { maxPromptTokens: resolved.provider.maxPromptTokens } : {}),
           ...(resolved.glossary?.matchInflections !== undefined ? { matchInflections: resolved.glossary.matchInflections } : {}),
-          ...(resolved.glossary?.inflectionRules !== undefined ? { inflectionRules: resolved.glossary.inflectionRules } : {}),
+          ...(inflectionRules !== undefined ? { inflectionRules } : {}),
           logger,
           sourcePath: source.relativePath,
           apply: (translations) =>

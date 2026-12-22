@@ -126,6 +126,7 @@ function makeBridge(overrides: Partial<PolystellaRuntimeBridge> = {}): Polystell
     translatorsByLocale: new Map([["pt-BR", translator]]),
     glossariesByLocale: new Map([["pt-BR", EMPTY_GLOSSARY]]),
     glossaryHashByLocale: new Map([["pt-BR", ""]]),
+    inflectionRulesByLocale: new Map(),
     readFallbackPrefixes: [],
     concurrency: 4,
     reportSink: [],
@@ -304,6 +305,22 @@ describe("createCustomLoaderSibling — translation flow", () => {
       expect.stringContaining('kept with glossary warnings: "Hello" must be translated as "Olá"'),
     ]);
     expect((spy.sets[0]?.data as Record<string, unknown>).title).toBe("X:Hello");
+  });
+
+  it("matches with a locale's bundle rules, which win over the site's", async () => {
+    const translator = makeTranslator();
+    const glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { Hellos: { translation: "Olás", inflections: true } } };
+    setRuntimeBridge(
+      makeBridge({
+        translatorsByLocale: new Map([["pt-BR", translator]]),
+        glossariesByLocale: new Map([["pt-BR", glossary]]),
+        inflectionRules: { en: { words: [] } },
+        inflectionRulesByLocale: new Map([["pt-BR", { en: { words: [["hello", "hellos"]] } }]]),
+      }),
+    );
+    await createCustomLoaderSibling({ marker: makeMarker(), locale: "pt-BR" }).load(makeCtx(makeStoreSpy().store));
+    const systemPrompts = vi.mocked(translator.translate).mock.calls.map(([systemPrompt]) => systemPrompt);
+    expect(systemPrompts.join("\n")).toContain("Olás");
   });
 
   it("records ai-translated outcomes in the report sink", async () => {

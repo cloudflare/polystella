@@ -10,7 +10,7 @@ import {
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, project, rule } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, inflection, project, rule, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -79,6 +79,26 @@ async function seed() {
 }
 
 describe("model settings routes", () => {
+  it("keeps inflection rules and model settings apart: publishing one never changes the other", async () => {
+    await seed();
+    await draft({ kind: "term", value: term("cart", BLOG_DE, "cart", "Warenkorb", { inflections: true }) });
+    expect((await publishAll()).status).toBe(200);
+    expect((await setModels(BLOG_DE, { chain: ["deepseek"] })).status).toBe(200);
+    const before = await stateOf();
+
+    await draft({ kind: "inflection", value: inflection("en", { suffixes: [["", "s"]] }) });
+    expect((await publishAll()).status).toBe(200);
+    const ruled = await stateOf();
+    expect(ruled.modelSettings).toEqual(before.modelSettings);
+    expect(ruled.releases.length).toBeGreaterThan(before.releases.length);
+
+    expect((await setModels(BLOG_DE, { chain: ["gpt"] })).status).toBe(200);
+    const after = await stateOf();
+    expect(after.workspace.inflections).toEqual(ruled.workspace.inflections);
+    expect(after.releases).toEqual(ruled.releases);
+    expect(after.drafts).toEqual([]);
+  });
+
   it("shows the deployment's models and limits, and applies a change at once without a release", async () => {
     await seed();
     const { body: account } = await call("POST", "/api/service-accounts", {

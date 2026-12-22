@@ -590,7 +590,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - **Import/export format** — [`formats.ts`](./src/formats.ts) (`polystellaYaml`) and the app example [`example-format.ts`](./template/common/src/example-format.ts). Tests: [`formats.test.ts`](./tests/formats.test.ts), [`example-format.test.ts`](./tests/example-format.test.ts).
 - **Node host or CLI** — [`node/http.ts`](./src/node/http.ts), [`node/cli.ts`](./src/node/cli.ts). Tests: [`node-http.test.ts`](./tests/node-http.test.ts), [`init.test.ts`](./tests/init.test.ts); sign-in and `recover` are in [`passkeys.test.ts`](./tests/passkeys.test.ts).
 - **Generated app template** — edit [`template/`](./template/) and [`init.ts`](./src/node/init.ts); example entry files are [`worker.ts`](./template/workers/src/worker.ts) and [`server.ts`](./template/node/src/server.ts). Test: [`init.test.ts`](./tests/init.test.ts).
-- **UI screen** — [`ui/src/screens/`](./ui/src/screens/) and pure helpers like [`describe.ts`](./ui/src/describe.ts) ([`describe.test.ts`](./ui/src/describe.test.ts)). Look at it with `pnpm playground:constellation:dev`.
+- **UI screen** — [`ui/src/screens/`](./ui/src/screens/) and pure helpers like [`describe.ts`](./ui/src/describe.ts) ([`describe.test.ts`](./ui/src/describe.test.ts)). What a list row or an entry detail shows (states, visible rows, layer stack, where an entry ends up) is decided in [`glossary-view.ts`](./ui/src/glossary-view.ts) ([`glossary-view.test.ts`](./ui/src/glossary-view.test.ts)) from the rows `merge.ts` already resolved, never by resolving precedence again in the UI. Look at it with `pnpm playground:constellation:dev`.
 
 ## Local rules
 
@@ -599,6 +599,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - Layers are `{project, source, locale}`, six per source view (`layersFor`); each source's bundle is its view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; deleting a project records all its sources, so its id can't come back and `isDeletedProject` (a retired `default`) is the one check `canPublish`, the re-add refusal and the UI share; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
 - Entry states: an on or off `marker` stores only its link (the text and `ignoreCase` for preferred translations and Do not translate) and its state, never a copy; effective functions hide off rows unless asked for `includeOff`. Review flags (`reviews` table) are raised inside `publish`, from [`raisedReviews`](./src/reviews.ts), and cleared there when the entry is edited or reset; `POST /api/reviews/keep` is the only other way to clear one: it needs a grant on the entry's layer and deletes only the flag the client saw.
 - Entries store PolyStella's own flags (`ignoreCase`, `inflections`, `warnOnly`; [`GlossaryEntryFlags`](../core/src/glossary.ts)) and take its defaults from Core's `entryFlag`: both off, `warnOnly` following `inflections`. The bundle sends a flag only when it differs from that default and an array only for several different translations (`otherTranslations` after `translation`), so entries without any stay plain strings; keep drafts, merge and bundle in agreement. Live examples in the editor come from Core's `selectGlossaryForText` ([`matching.ts`](./src/matching.ts)), never a copy of its rules; [`matching.test.ts`](./tests/matching.test.ts) checks them against a parsed bundle.
+- Inflection rules are `inflection` entities, one per language (`inflection:<language>`), always in `INFLECTION_SCOPE` (Shared · all locales) so the usual grant checks cover them; [`parse.ts`](./src/server/parse.ts) enforces the size limits that keep matching fast. A project's `sourceLocale` is required when saving, but stored projects may lack it: they still release, their bundles carry their locales' languages only, any of which the host may write in (so `matchingRuleLines` counts them all), and nothing may crash on them; the UI disables other project edits until one is set. A locale's matching rules (`matchingRuleLines` in [`releases.ts`](./src/releases.ts): its project's source language and its own, with PolyStella's built-in list for any list left unset, sorted, and only when an effective entry has inflections on) feed `changedSources` and `previewChanges` alike, so a release, the publish preview and an approval's digest always agree; `buildBundle` ships the rules of every language a source uses.
 - Service accounts reach only `/glossaries/*` and `/api/v1/*`, which check the credential (`machineCaller`: a `cst_` key, or a linked machine identity when no `Authorization` header is sent) before anything else and never answer with `state()`; workspace routes never read a Bearer token and refuse machine identities. Keys are stored only as hashes, and credentials are revoked, never deleted. A `glossary:draft` request never reads or writes `drafts`, and checks grants before any other check so refusals reveal nothing.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
@@ -677,7 +678,7 @@ A **translation catalog** maps message keys to text. A **JSON document** can als
 - **Recognized form** — a form that matches a configured `words` group or `suffixes` rule for an approved word. A rule match is an approximation, not proof of correct grammar. If no rule matches, PolyStella cannot tell from that alone whether the wording is an unfamiliar inflection or a different word.
 - **Warn only** — what happens when output can't be verified: keep it and show a warning instead of rejecting and retrying. Default: on when inflections are on, off otherwise; setting it explicitly wins. Example: with “Enabled” → “ativo” and inflections on, “ligado” is kept with a warning; with inflections off, it is rejected.
 - **Unverified preferred translation** — no approved wording or recognized form was found. Recognition and enforcement are separate: strict enforcement rejects a mismatch, while advisory enforcement keeps the result with a warning. Neither makes an alternative word an inflection.
-- **Inflection rule** — helps identify a variation in the source text, and the target language's rules give the recognized forms of an approved wording in a translation. A **suffix rule** replaces a word ending. A **whole-word rule** such as “child → children” matches the named word only. With inflections enabled and that English rule, “Children” activates the preferred translation for “Child” and can become “Crianças”.
+- **Inflection rule** — helps identify a variation in the source text, and the target language's rules give the recognized forms of an approved wording in a translation. A **suffix rule** replaces a word ending. A **whole-word rule** such as “child → children” matches the named word only. With inflections enabled and that English rule, “Children” activates the preferred translation for “Child” and can become “Crianças”. Rules are set per language (`en`, not `en-GB`); a project's source locale picks the rules that find terms in its text.
 - **Do-not-translate term (DNT)** — a name or expression to preserve, such as the bookshop’s brand name.
 - **Style rule** — an instruction about how to write, such as “Address readers informally.”
 - **Effective glossary** — the rules that apply after shared, project, content-source and locale-specific choices have been combined.
@@ -1049,6 +1050,11 @@ Inputs:
   block — editing them doesn't bust the cache (see [#translation-batching](#translation-batching)).
 - `noPrefixUrls` and other URL-rewriting config — applied
   post-cache (see [#url-rewriting](#url-rewriting)).
+- Inflection rules and `matchInflections`, including a glossary bundle's
+  top-level `inflectionRules`. A bundle producer that changes them changes
+  the `version` of each locale whose matching they affect; Constellation
+  does this for each locale with an entry that has inflections on, when the
+  change is to the project's source language or the locale's own.
 
 This is **Invariant 1**. Any change to the formula is a cache-wide
 invalidation. Treat its stability as part of the public contract.
@@ -1633,8 +1639,10 @@ picks `suffixes` (`[ending, replacement]` pairs on the term's end) and
 `words` (unordered groups of whole forms, swapped at the term's last
 word, so `man`→`men` never touches `human`) from
 `DEFAULT_GLOSSARY_INFLECTION_RULES` (built-in `en` suffixes: `s`, `es`,
-`y`→`ies`) and the `inflectionRules` option, where each array a language
-sets replaces the built-in one. Terms ending in a digit or symbol (`R2`,
+`y`→`ies`), then a glossary bundle's `inflectionRules`, then the
+`inflectionRules` option, each array a language sets replacing the one
+before it (Core's bundle loader merges and warns when the option replaces
+a bundle array; EmDash does the same for `glossaryDefaults`). Terms ending in a digit or symbol (`R2`,
 `C++`) get no inflected forms; a language with no rules matches exactly.
 `ignoreCase` and `inflections` default off for both lists, and
 `entryFlag` resolves an omitted flag through a per-flag default
@@ -1646,8 +1654,8 @@ equally approved renderings; do-not-translate terms are kept as written
 in the source text. `matchInflections` drops the end boundary for every
 entry and form (`Access` matches "Accessibility"), whatever an entry's
 `inflections` says, mainly for inflected non-English sources.
-`matchInflections` and `inflectionRules` are config options, not part
-of `Glossary`, so `hashGlossary` ignores them.
+`matchInflections` and `inflectionRules` are not part of `Glossary`, so
+`hashGlossary` ignores them.
 A style rule with `when: { terms }` is sent
 only when one of its terms matches (same matcher, case-insensitive, no inflections);
 `when: { pattern }` tests a JS regex against each segment's raw text and

@@ -23,9 +23,13 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
 - **Do not translate** lists add up from Global upwards. A higher layer's entry replaces the inherited entries it overlaps, so adding a term again with other Matching settings changes them for that layer. Two entries in one layer both stay.
-- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate. An entry can hold several equally approved translations.
+- **Preferred translations** belong to a locale; a higher layer replaces a lower one, and a preferred translation beats Do not translate. An entry can hold several equally approved translations.
 
-**Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry. Capitalisation and other forms are off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). The first two switches show a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does; warn-only explains what it does for the entry instead. The examples use PolyStella's built-in English inflection rules.
+**Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry. Capitalisation and other forms are off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). The first two switches show a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does; warn-only explains what it does for the entry instead. The examples use the draft's inflection rules for the project's source locale; in shared layers, the source locale every project shares, or English.
+
+**Inflection rules.** The **Inflection rules** tab manages PolyStella's inflection rules per language (`en`, not `en-US`), in the shared layer only: **Suffix rules** replace a word ending, and **Whole-word rules** list forms of one word. A language starts from PolyStella's built-in rules; each list it sets replaces the built-in one, as in PolyStella's `inflectionRules` option, and turning **Use built-in** back on keeps the hidden list until you save. Publishing rules, or approving a request for them, needs a grant on Shared · all locales. The publish and approval screens list a rules change under each source and locale whose matching it changes. To keep matching fast, a language has at most 60 suffix rules and 1,000 groups of up to 8 words, each word in one group. Every project sets its **source locale**, which picks the rules that find terms in its text. A project saved before source locales existed keeps releasing, but must set one before its other settings can change; until then a rules change to any language its bundle carries moves its inflected locales.
+
+**Reading a list.** Each list shows what applies in the chosen layer as plain rows, with **Needs review** and **Unpublished** markers where someone has to act. **Show details**, remembered per person in that browser, adds where each entry comes from, dimmed rows that are turned off, and small icons for matching switches that differ from the default. Opening an entry shows its value, state and actions first; **Why this value?** lists the layers behind it, and at project and shared level **Where this ends up** says what each content source gets in the chosen locale.
 
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A project can switch off any shared list and start from nothing. Its project and source layers can still turn single shared entries back on.
@@ -248,6 +252,15 @@ Send the key as `Authorization: Bearer <key>`, or use a linked machine identity.
   "project": "blog",
   "source": "default",
   "release": 12,
+  "inflectionRules": {
+    "de": {
+      "suffixes": [
+        ["", "e"],
+        ["", "en"]
+      ]
+    },
+    "en": { "words": [["child", "children"]] }
+  },
   "locales": {
     "de-DE": {
       "version": "3",
@@ -266,6 +279,8 @@ Send the key as `Authorization: Bearer <key>`, or use a linked machine identity.
 **Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a key: you should get Constellation's `401`, not a sign-in page. Let `/api/v1/*` past sign-in as well, so service accounts can send requests; every other `/api/*` path stays behind the normal sign-in.
 
 Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
+
+`inflectionRules` carries the rules set on the **Inflection rules** tab for the project's source language and the languages of the source's locales, and is left out when there are none; a list a language doesn't set keeps PolyStella's built-in one. A site's own `inflectionRules` replaces them list by list. PolyStella leaves rules out of the cache key, so a rules change moves the version of each locale whose matching it can change: one with an entry that has inflections on, when the change is to the project's source language or the locale's own. A source with no such locale gets no release, so its latest bundle keeps the old rules until its next one; terms an EmDash administrator adds on top of that bundle get the new rules only then. A pinned release keeps the rules it was released with.
 
 ## Model settings
 

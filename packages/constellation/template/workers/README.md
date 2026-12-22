@@ -38,7 +38,7 @@ The schema creates itself on the first request, and updates itself after you upg
 
 ## Connect a project
 
-In the app, add the project and its locales and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:
+In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:
 
 ```sh
 curl -H "Authorization: Bearer $CONSTELLATION_KEY" https://{{name}}.<your-subdomain>.workers.dev/glossaries/<project>/<source>.json

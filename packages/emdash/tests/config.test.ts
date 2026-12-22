@@ -30,6 +30,17 @@ describe("loadGlossaryDefaults", () => {
     expect(glossaries["pt-BR"]).not.toHaveProperty("source");
   });
 
+  it("keeps a glossary bundle's inflection rules on each locale", async () => {
+    const inflectionRules = { en: { words: [["child", "children"]] } };
+    vi.stubGlobal("fetch", async () => Response.json({ locales: { "pt-BR": {}, "de-DE": {} }, inflectionRules }));
+    vi.spyOn(console, "info").mockImplementation(() => {});
+
+    const glossaries = await loadGlossaryDefaults({ locales: ["pt-BR", "de-DE"], bundle: { url: "https://example.com/blog.json" } });
+
+    expect(glossaries["pt-BR"]?.inflectionRules).toEqual(inflectionRules);
+    expect(glossaries["de-DE"]?.inflectionRules).toEqual(inflectionRules);
+  });
+
   it("rejects multiple sources at runtime", async () => {
     const mixed = {
       locales: ["pt-BR"],

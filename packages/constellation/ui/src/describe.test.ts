@@ -12,10 +12,11 @@ import {
   entityRef,
   entityScope,
 } from "../../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, inflection, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
   describeChange,
   describeRule,
+  differingFlags,
   entryStateAction,
   formatTime,
   grantLabel,
@@ -52,6 +53,38 @@ const voice = rule("g-voice", "voice", GLOBAL, "Be friendly.");
 const ws: Workspace = workspace({ rules: [voice], terms: [term("t-de", SHARED_DE, "data center", "Rechenzentrum")] });
 
 describe("describeChange", () => {
+  it("lists each inflection rule that changed, under the language's name", () => {
+    const before = inflection("en", { words: [["child", "children"]] });
+    const after = inflection("en", {
+      suffixes: [
+        ["", "s"],
+        ["y", "ies"],
+      ],
+      words: [
+        ["child", "children"],
+        ["man", "men"],
+      ],
+    });
+    expect(describeChange(change(null, { kind: "inflection", value: before }), ws)).toEqual({
+      kind: "New inflection rules",
+      title: "English",
+      diff: [
+        { sign: "+", text: "Suffix rule: add s" },
+        { sign: "+", text: "Suffix rule: add es" },
+        { sign: "+", text: "Suffix rule: y → ies" },
+        { sign: "+", text: "Whole-word rule: child, children" },
+      ],
+    });
+    expect(describeChange(change({ kind: "inflection", value: before }, { kind: "inflection", value: after }), ws).diff).toEqual([
+      { sign: "-", text: "Suffix rule: add es" },
+      { sign: "+", text: "Whole-word rule: man, men" },
+    ]);
+    // A language without built-in rules shows only the lists it sets.
+    expect(describeChange(change(null, { kind: "inflection", value: inflection("pt", { words: [["mão", "mãos"]] }) }), ws).diff).toEqual([
+      { sign: "+", text: "Whole-word rule: mão, mãos" },
+    ]);
+  });
+
   it("tells new rules from overrides of a lower layer", () => {
     const fresh = describeChange(change(null, { kind: "rule", value: rule("r", "tone", BLOG, "Short.") }), ws);
     expect(fresh).toEqual({ kind: "New rule", title: "tone", diff: [{ sign: "+", text: "[tone] Short." }] });
@@ -509,5 +542,26 @@ describe("service account credentials", () => {
     expect(expiryOf("")).toBeUndefined();
     const end = new Date(expiryOf("2027-03-14") ?? "");
     expect([end.getFullYear(), end.getMonth(), end.getDate(), end.getHours(), end.getMinutes()]).toEqual([2027, 2, 14, 23, 59]);
+  });
+});
+
+describe("differingFlags", () => {
+  const labels = (flags: Parameters<typeof differingFlags>[0]) => differingFlags(flags).map((f) => f.flag);
+
+  it("lists nothing for the defaults", () => {
+    expect(differingFlags({})).toEqual([]);
+    expect(differingFlags({ ignoreCase: false, inflections: false, warnOnly: false })).toEqual([]);
+  });
+
+  it("lists each switch that is on", () => {
+    expect(labels({ ignoreCase: true })).toEqual(["ignoreCase"]);
+    expect(labels({ ignoreCase: true, inflections: true })).toEqual(["ignoreCase", "inflections"]);
+  });
+
+  it("treats warn only as a difference only when it departs from what other forms implies", () => {
+    expect(labels({ inflections: true })).toEqual(["inflections"]);
+    expect(labels({ inflections: true, warnOnly: true })).toEqual(["inflections"]);
+    expect(differingFlags({ inflections: true, warnOnly: false }).map((f) => f.text)).toEqual(["other forms", "retries"]);
+    expect(differingFlags({ warnOnly: true }).map((f) => f.label)).toEqual(["Warns instead of retrying"]);
   });
 });

@@ -53,7 +53,7 @@ import {
 import { resolveGlossary, resolveInstructions } from "../../settings.js";
 import { assertTemperatureAccepted, layerModelSettings, readModelSettings, storedJobModelSettings } from "../model-settings.js";
 import type { PolystellaEmdashOptions } from "../options.js";
-import { catalogIgnoreKey, localeTag, targetLocales } from "../options.js";
+import { catalogIgnoreKey, localeInflectionRules, localeTag, targetLocales } from "../options.js";
 import { modelPrice, reasoningCapability, type ReasoningCapability } from "../reasoning.js";
 import {
   defaultMaxTokens,
@@ -837,7 +837,7 @@ async function translationSettings(
     requestInput: workersAIRequestParams(translatorParams(options, model, locale, thinking), model) ?? null,
     glossary,
     matchInflections: options.glossaryMatchInflections === true,
-    inflectionRules: options.glossaryInflectionRules,
+    inflectionRules: localeInflectionRules(options, locale).rules,
     debugEnabled: storedSettings.debugEnabled,
     maxTokens,
     price,

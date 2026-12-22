@@ -52,6 +52,15 @@ function parseLocales(text: string): { locales: string[]; localeError: string | 
   };
 }
 
+/** The canonical source locale, or the reason there isn't one: it's required. */
+function parseSourceLocale(text: string): { sourceLocale: string | null; sourceError: string | undefined } {
+  const sourceLocale = canonicalLocale(text.trim());
+  if (sourceLocale) return { sourceLocale, sourceError: undefined };
+  return { sourceLocale: null, sourceError: text.trim() === "" ? "Required." : `“${text.trim()}” isn't a locale tag like en-US.` };
+}
+
+const SOURCE_LOCALE_HELP = "The locale the content is written in; picks its inflection rules.";
+
 export function Projects() {
   const { server, draft } = useStore();
   const projects = Object.values(draft.projects);
@@ -111,8 +120,10 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [localesText, setLocalesText] = useState("");
+  const [sourceText, setSourceText] = useState("");
   const [busy, setBusy] = useState(false);
   const { locales, localeError } = parseLocales(localesText);
+  const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const idError =
     id === ""
       ? undefined
@@ -125,7 +136,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
             : isDeletedProject(id, server.retiredSources)
               ? "A deleted project used this id, so it can't be used again."
               : undefined;
-  const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError;
+  const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError && sourceLocale !== null;
 
   return (
     <Card>
@@ -133,7 +144,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
         title={canCancel ? "Add a project" : "Add your first project"}
         sub="Each project starts with a default source, which gets one glossary bundle with every locale the project lists. The project joins the draft and gets its first release when you publish."
       />
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div className="mt-4 grid items-start gap-3 sm:grid-cols-2">
         <Input
           label="Project id"
           description="Part of the bundle URL, e.g. blog. Can't change later."
@@ -143,16 +154,22 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
           {...(idError ? { error: idError } : {})}
         />
         <Input label="Name" placeholder="Blog" value={name} onChange={(e) => setName(e.target.value)} />
-        <div className="sm:col-span-2">
-          <Input
-            label="Locales"
-            description="Comma-separated locale tags, e.g. de-DE, ja-JP."
-            placeholder="de-DE, ja-JP"
-            value={localesText}
-            onChange={(e) => setLocalesText(e.target.value)}
-            {...(localeError ? { error: localeError } : {})}
-          />
-        </div>
+        <Input
+          label="Source locale"
+          description={SOURCE_LOCALE_HELP}
+          placeholder="en-US"
+          value={sourceText}
+          onChange={(e) => setSourceText(e.target.value)}
+          {...(sourceText !== "" && sourceError ? { error: sourceError } : {})}
+        />
+        <Input
+          label="Locales"
+          description="Comma-separated locale tags, e.g. de-DE, ja-JP."
+          placeholder="de-DE, ja-JP"
+          value={localesText}
+          onChange={(e) => setLocalesText(e.target.value)}
+          {...(localeError ? { error: localeError } : {})}
+        />
       </div>
       <div className="mt-4 flex justify-end gap-2">
         {canCancel ? (
@@ -173,6 +190,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
                 id,
                 name: name.trim(),
                 locales,
+                ...(sourceLocale ? { sourceLocale } : {}),
                 useShared: { rules: true, dnt: true, terms: true },
                 sources: [{ id: DEFAULT_SOURCE, name: "Default" }],
               },
@@ -188,16 +206,23 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
   );
 }
 
+// The server refuses any project edit until the project has a source locale, so other settings wait for it.
+const SET_SOURCE_LOCALE_FIRST = "Set and save the project's source locale first. Other project changes are refused until then.";
+
 function ProjectSettings({ project }: { project: Project }) {
   const { server, save, setView, setTab } = useStore();
   const [name, setName] = useState(project.name);
   const [localesText, setLocalesText] = useState(project.locales.join(", "));
+  const [sourceText, setSourceText] = useState(project.sourceLocale ?? "");
   const { locales, localeError } = parseLocales(localesText);
+  const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const dropped = localeError ? [] : project.locales.filter((l) => !locales.includes(l));
   const narrowedDropped = project.sources.filter((src) => src.locales?.some((l) => dropped.includes(l)));
   const emptied = trimSources(project.sources, locales).filter((src) => src.locales?.length === 0);
-  const dirty = name.trim() !== project.name || locales.join() !== project.locales.join();
+  const dirty =
+    name.trim() !== project.name || locales.join() !== project.locales.join() || sourceLocale !== (project.sourceLocale ?? null);
   const allShared = LISTS.every((l) => !project.useShared[l.kind]);
+  const needsSourceLocale = !project.sourceLocale;
   const exampleLocale = project.locales[0] ?? ALL_LOCALES;
 
   const editLayer = (scope: Scope) => {
@@ -243,8 +268,17 @@ function ProjectSettings({ project }: { project: Project }) {
         sub={`${project.locales.length} locale${project.locales.length === 1 ? "" : "s"} · bundle id ${project.id}`}
         actions={server.workspace.projects[project.id] ? null : <Badge variant="warning">Not published yet</Badge>}
       />
-      <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_2fr]">
+      <div className="mt-4 grid items-start gap-3 sm:grid-cols-[1fr_1fr_2fr]">
         <Input size="sm" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+        <Input
+          size="sm"
+          label="Source locale"
+          description={SOURCE_LOCALE_HELP}
+          placeholder="en-US"
+          value={sourceText}
+          onChange={(e) => setSourceText(e.target.value)}
+          {...(sourceError ? { error: sourceError } : {})}
+        />
         <Input
           size="sm"
           label="Locales"
@@ -273,6 +307,7 @@ function ProjectSettings({ project }: { project: Project }) {
           onClick={() => {
             setName(project.name);
             setLocalesText(project.locales.join(", "));
+            setSourceText(project.sourceLocale ?? "");
           }}
         >
           Reset
@@ -280,9 +315,13 @@ function ProjectSettings({ project }: { project: Project }) {
         <Button
           size="xs"
           variant="primary"
-          disabled={!dirty || name.trim() === "" || Boolean(localeError) || emptied.length > 0}
+          disabled={!dirty || name.trim() === "" || Boolean(localeError) || sourceLocale === null || emptied.length > 0}
           onClick={() =>
-            save({ kind: "project", value: { ...project, name: name.trim(), locales, sources: trimSources(project.sources, locales) } })
+            sourceLocale &&
+            save({
+              kind: "project",
+              value: { ...project, name: name.trim(), locales, sourceLocale, sources: trimSources(project.sources, locales) },
+            })
           }
         >
           Save to draft
@@ -313,6 +352,7 @@ function ProjectSettings({ project }: { project: Project }) {
       <p className="mt-4 mb-1 text-sm font-medium">
         Use shared <span className="font-normal text-kumo-subtle">· off means {project.name} starts empty for that list</span>
       </p>
+      {needsSourceLocale ? <Banner className="mb-1" size="sm" variant="alert" description={SET_SOURCE_LOCALE_FIRST} /> : null}
       <div className="flex flex-col">
         {LISTS.map((l) => (
           <div key={l.kind} className="flex items-center gap-2 py-1.5 text-sm">
@@ -321,6 +361,7 @@ function ProjectSettings({ project }: { project: Project }) {
             <Switch
               size="sm"
               aria-label={`Use shared ${l.label}`}
+              disabled={needsSourceLocale}
               checked={project.useShared[l.kind]}
               onCheckedChange={() =>
                 save({ kind: "project", value: { ...project, useShared: { ...project.useShared, [l.kind]: !project.useShared[l.kind] } } })
@@ -401,6 +442,7 @@ function KeyOnce({ shown, onClose }: { shown: ShownKey | null; onClose: () => vo
 function SourceDelivery({ project, source, canDeliver }: { project: Project; source: ContentSource; canDeliver: boolean }) {
   const { server, act, post } = useStore();
   const [shown, setShown] = useState<ShownKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const delivery = server.sourceDelivery.find((d) => d.project === project.id && d.source === source.id);
   const pin = delivery?.pin ?? null;
   const releases = server.releases.filter((r) => r.project === project.id && r.source === source.id);
@@ -414,7 +456,9 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
 
   const createReadToken = async () => {
     const account = readTokenAccount(project, source.id);
+    setBusy(true);
     const answer = await post<{ key: { secret: string } }>("/api/service-accounts", { ...account, key: { name: FIRST_KEY } });
+    setBusy(false);
     if (answer) setShown({ name: account.name, key: answer.key.secret });
   };
 
@@ -486,7 +530,15 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
             </Badge>
           ))}
           {server.me.admin ? (
-            <Button size="xs" variant="ghost" icon={<PlusIcon />} onClick={() => void createReadToken()}>
+            // Stays off while the new key shows, so a double click slower than the request still makes one key.
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={<PlusIcon />}
+              disabled={busy || shown !== null}
+              loading={busy}
+              onClick={() => void createReadToken()}
+            >
               Create read token
             </Button>
           ) : (
@@ -554,6 +606,7 @@ function Sources({ project }: { project: Project }) {
   const published = server.workspace.projects[project.id]?.sources ?? [];
   const idError = sourceIdError(id, project, retired);
   const saveSources = (sources: ContentSource[]) => save({ kind: "project", value: { ...project, sources } });
+  const needsSourceLocale = !project.sourceLocale;
 
   return (
     <Card>
@@ -561,54 +614,57 @@ function Sources({ project }: { project: Project }) {
         title="Content sources"
         sub={`Each source can add rules on top of ${project.name}'s: its own for one locale beat its own for all locales, which beat ${project.name}'s. Each source publishes its own bundle.`}
       />
-      <ul className="mt-3 flex flex-col divide-y divide-kumo-hairline">
-        {project.sources.map((source) => (
-          <SourceRow
-            key={JSON.stringify(source)}
-            source={source}
-            project={project}
-            unpublished={!published.some((s) => s.id === source.id)}
-            onSave={(next) => saveSources(project.sources.map((s) => (s.id === source.id ? next : s)))}
-            onDelete={() => setDeleting(source)}
-          />
-        ))}
-      </ul>
-      <div className="mt-3 flex flex-col gap-2 border-t border-kumo-hairline pt-3">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Input
-            size="sm"
-            label="New source id"
-            description="Permanent, e.g. mobile. Can't change later."
-            placeholder="mobile"
-            value={id}
-            onChange={(e) => setId(e.target.value.trim())}
-            {...(idError ? { error: idError } : {})}
-          />
-          <Input size="sm" label="Name" placeholder="Mobile app" value={name} onChange={(e) => setName(e.target.value)} />
+      {needsSourceLocale ? <Banner className="mt-3" size="sm" variant="alert" description={SET_SOURCE_LOCALE_FIRST} /> : null}
+      <fieldset disabled={needsSourceLocale} className="contents">
+        <ul className="mt-3 flex flex-col divide-y divide-kumo-hairline">
+          {project.sources.map((source) => (
+            <SourceRow
+              key={JSON.stringify(source)}
+              source={source}
+              project={project}
+              unpublished={!published.some((s) => s.id === source.id)}
+              onSave={(next) => saveSources(project.sources.map((s) => (s.id === source.id ? next : s)))}
+              onDelete={() => setDeleting(source)}
+            />
+          ))}
+        </ul>
+        <div className="mt-3 flex flex-col gap-2 border-t border-kumo-hairline pt-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              size="sm"
+              label="New source id"
+              description="Permanent, e.g. mobile. Can't change later."
+              placeholder="mobile"
+              value={id}
+              onChange={(e) => setId(e.target.value.trim())}
+              {...(idError ? { error: idError } : {})}
+            />
+            <Input size="sm" label="Name" placeholder="Mobile app" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <SourceLocales label="New source" projectLocales={project.locales} value={locales} onChange={setLocales} />
+          <div className="flex items-center gap-2">
+            {retired.length > 0 ? (
+              <span className="text-xs text-kumo-subtle">Deleted ids, which can't be used again: {retired.join(", ")}</span>
+            ) : null}
+            <span className="flex-1" />
+            <Button
+              size="xs"
+              variant="primary"
+              icon={<PlusIcon />}
+              disabled={id === "" || Boolean(idError) || name.trim() === ""}
+              onClick={async () => {
+                if (await saveSources([...project.sources, { id, name: name.trim(), locales }])) {
+                  setId("");
+                  setName("");
+                  setLocales(undefined);
+                }
+              }}
+            >
+              Add source
+            </Button>
+          </div>
         </div>
-        <SourceLocales label="New source" projectLocales={project.locales} value={locales} onChange={setLocales} />
-        <div className="flex items-center gap-2">
-          {retired.length > 0 ? (
-            <span className="text-xs text-kumo-subtle">Deleted ids, which can't be used again: {retired.join(", ")}</span>
-          ) : null}
-          <span className="flex-1" />
-          <Button
-            size="xs"
-            variant="primary"
-            icon={<PlusIcon />}
-            disabled={id === "" || Boolean(idError) || name.trim() === ""}
-            onClick={async () => {
-              if (await saveSources([...project.sources, { id, name: name.trim(), locales }])) {
-                setId("");
-                setName("");
-                setLocales(undefined);
-              }
-            }}
-          >
-            Add source
-          </Button>
-        </div>
-      </div>
+      </fieldset>
 
       <Dialog.Root open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <Dialog className="p-6" size="lg">
@@ -1034,12 +1090,15 @@ function ServiceAccounts() {
   const { server, post } = useStore();
   const [name, setName] = useState("");
   const [shown, setShown] = useState<ShownKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const create = async () => {
+    setBusy(true);
     const answer = await post<{ key: { secret: string } }>("/api/service-accounts", {
       name: name.trim(),
       grants: [],
       key: { name: FIRST_KEY },
     });
+    setBusy(false);
     if (!answer) return;
     setShown({ name: name.trim(), key: answer.key.secret });
     setName("");
@@ -1055,7 +1114,7 @@ function ServiceAccounts() {
         className="mt-3 flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim() !== "") void create();
+          if (name.trim() !== "" && !busy) void create();
         }}
       >
         <Input
@@ -1067,7 +1126,7 @@ function ServiceAccounts() {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <Button type="submit" size="sm" icon={<PlusIcon />} disabled={name.trim() === ""}>
+        <Button type="submit" size="sm" icon={<PlusIcon />} disabled={name.trim() === "" || busy} loading={busy}>
           Create
         </Button>
       </form>
@@ -1186,6 +1245,7 @@ function AccountCredentials({ account, onKey }: { account: ServiceAccount; onKey
   const [expires, setExpires] = useState("");
   const [showOld, setShowOld] = useState(false);
   const [revoking, setRevoking] = useState<Credential | null>(null);
+  const [busy, setBusy] = useState(false);
   const at = new Date().toISOString();
   const mine = server.credentials.filter((c) => c.account === account.id);
   const current = mine.filter((c) => credentialStatus(c, at) === "active");
@@ -1199,12 +1259,15 @@ function AccountCredentials({ account, onKey }: { account: ServiceAccount; onKey
   };
   const add = async () => {
     const fields = { name: name.trim(), expiresAt: expiryOf(expires) };
+    setBusy(true);
+    let added: object | null;
     if (adding === "key") {
       const answer = await post<{ secret: string }>(`${base}/keys`, fields);
-      if (!answer) return;
-      onKey({ name: `${account.name} (${fields.name})`, key: answer.secret });
-    } else if (!(await act(`${base}/identities`, { ...fields, subject: subject.trim() }))) return;
-    close();
+      if (answer) onKey({ name: `${account.name} (${fields.name})`, key: answer.secret });
+      added = answer;
+    } else added = await act(`${base}/identities`, { ...fields, subject: subject.trim() });
+    setBusy(false);
+    if (added) close();
   };
 
   return (
@@ -1245,7 +1308,7 @@ function AccountCredentials({ account, onKey }: { account: ServiceAccount; onKey
           className="mt-2 flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void add();
+            if (!busy) void add();
           }}
         >
           <Input
@@ -1276,7 +1339,12 @@ function AccountCredentials({ account, onKey }: { account: ServiceAccount; onKey
             value={expires}
             onChange={(e) => setExpires(e.target.value)}
           />
-          <Button type="submit" size="sm" disabled={name.trim() === "" || (adding === "identity" && subject.trim() === "")}>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={name.trim() === "" || (adding === "identity" && subject.trim() === "") || busy}
+            loading={busy}
+          >
             {adding === "key" ? "Add key" : "Link"}
           </Button>
           <Button size="sm" variant="ghost" onClick={close}>

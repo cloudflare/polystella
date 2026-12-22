@@ -1,8 +1,8 @@
-import { parseGlossaryBundle, selectGlossaryForText } from "@cloudflare/polystella-core";
+import { EMPTY_GLOSSARY, parseGlossaryBundle, selectGlossaryForText } from "@cloudflare/polystella-core";
 import { describe, expect, it } from "vitest";
 
-import { buildBundle, entryMatches, matchExamples } from "../src/index.js";
-import { GLOBAL, SHARED_DE, dnt, term as termEntry, workspace } from "./fixtures.js";
+import { type ExampleRules, buildBundle, entryMatches, exampleRules, glossaryInflectionRules, matchExamples } from "../src/index.js";
+import { GLOBAL, SHARED_DE, dnt, inflection, project, term as termEntry, workspace } from "./fixtures.js";
 
 // Core is the reference: build the bundle a project would fetch, read it as PolyStella does, and see what its matcher picks.
 const coreAgrees = (term: string, flags: object, text: string): boolean => {
@@ -59,7 +59,7 @@ describe("matchExamples", () => {
     expect(entryMatches("Worker", {}, "A worker runs.")).toBe(false);
     expect(entryMatches("Worker", { inflections: true }, "Workers run.")).toBe(true);
     // Core has no inflection rules for a language it wasn't given.
-    expect(entryMatches("Worker", { inflections: true }, "Workers run.", "xx")).toBe(false);
+    expect(entryMatches("Worker", { inflections: true }, "Workers run.", { sourceLocale: "xx", inflectionRules: {} })).toBe(false);
   });
 
   it("agrees with Core for multi-word, s/x/z-ending, all-caps and mixed-script terms", () => {
@@ -94,5 +94,74 @@ describe("matchExamples", () => {
     expect(matchExamples("CDN", {}).ignoreCase?.text).toBe("cdn");
     expect(matchExamples("cdn", {}).ignoreCase?.text).toBe("Cdn");
     expect(matchExamples("Cdn", {}).ignoreCase?.text).toBe("cdn");
+  });
+});
+
+describe("examples with a workspace's inflection rules", () => {
+  const rules = [
+    inflection("pt", {
+      suffixes: [
+        ["", "s"],
+        ["ão", "ões"],
+      ],
+      words: [["ir", "vá"]],
+    }),
+    inflection("en", { words: [["child", "children"]] }),
+  ];
+  const ws = workspace({
+    projects: {
+      blog: project("blog", ["de-DE"], { sourceLocale: "pt-BR" }),
+      www: project("www", ["de-DE"], { sourceLocale: "pt-PT" }),
+      docs: project("docs", ["de-DE"], { sourceLocale: "en-US" }),
+      old: project("old", ["de-DE"], { sourceLocale: undefined }),
+    },
+    inflections: rules,
+  });
+  const inLanguage = (sourceLocale: string, inflectionRules = glossaryInflectionRules(rules)): ExampleRules => ({
+    sourceLocale,
+    inflectionRules,
+  });
+
+  it("takes the view's project's source locale, or in shared layers the one every project shares, else English", () => {
+    expect(exampleRules(ws, { project: "blog" })).toEqual(inLanguage("pt-BR"));
+    expect(exampleRules(ws, { project: "old" }).sourceLocale).toBe("en");
+    expect(exampleRules(ws, { project: "shared" }).sourceLocale).toBe("en");
+    const allPortuguese = { ...ws, projects: { blog: project("blog", [], { sourceLocale: "pt-BR" }) } };
+    expect(exampleRules(allPortuguese, { project: "shared" }).sourceLocale).toBe("pt-BR");
+  });
+
+  it("shows a form from the source language's rules, keyed by language so pt-BR uses pt", () => {
+    expect(matchExamples("casa", { inflections: true }, inLanguage("pt-BR")).inflections).toEqual({ text: "casas", matches: true });
+    expect(matchExamples("Avião", { inflections: true }, inLanguage("pt-PT")).inflections).toEqual({ text: "Aviões", matches: true });
+    expect(matchExamples("ir", {}, inLanguage("pt")).inflections).toEqual({ text: "vá", matches: false });
+    expect(matchExamples("Child", { inflections: true }, inLanguage("en-US")).inflections).toEqual({ text: "Children", matches: true });
+    // Rules that set one list keep the built-in other one.
+    expect(matchExamples("policy", { inflections: true }, inLanguage("en-US")).inflections).toEqual({ text: "policies", matches: true });
+  });
+
+  it("shows a form that doesn't count when the rules turn the built-in ones off, and none for a language without rules", () => {
+    const noSuffixes = inLanguage("en", { en: { suffixes: [] } });
+    expect(matchExamples("Worker", { inflections: true }, noSuffixes).inflections).toEqual({ text: "Workers", matches: false });
+    expect(matchExamples("casa", { inflections: true }, inLanguage("ja-JP")).inflections).toBeUndefined();
+  });
+
+  it("agrees with Core given the same rules", () => {
+    for (const [term, sourceLocale] of [
+      ["casa", "pt-BR"],
+      ["Avião", "pt"],
+      ["ir", "pt"],
+      ["Child", "en"],
+      ["box", "en"],
+      ["luz", "es"],
+    ] as const) {
+      for (const flags of [{}, { inflections: true }, { ignoreCase: true, inflections: true }]) {
+        const given = inLanguage(sourceLocale);
+        for (const example of Object.values(matchExamples(term, flags, given))) {
+          const glossary = { ...EMPTY_GLOSSARY, doNotTranslate: [{ term, ...flags }] };
+          const core = selectGlossaryForText(glossary, example.text, given).stats.sentTerms > 0;
+          expect(example.matches, `${term} ${JSON.stringify(flags)} ${example.text}`).toBe(core);
+        }
+      }
+    }
   });
 });

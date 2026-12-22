@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { type Change, type Entity, entityRef, entityScope, previewChanges, previewDigest } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, project, rule, term, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, inflection, marker, project, rule, term, workspace } from "./fixtures.js";
 
 const SOURCES = [
   { id: "default", name: "Help center" },
@@ -118,16 +118,21 @@ describe("previewChanges", () => {
     expect(lines({ ignoreCase: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], ignoreCase: true } },
     ]);
+    // The locale's first inflected entry also brings in the rules it now matches with: here, English's built-in ones.
     expect(lines({ inflections: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], inflections: true } },
+      { list: "inflectionRules", rule: { language: "en", suffix: ["", "es"] } },
+      { list: "inflectionRules", rule: { language: "en", suffix: ["", "s"] } },
+      { list: "inflectionRules", rule: { language: "en", suffix: ["y", "ies"] } },
     ]);
     expect(lines({ warnOnly: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], warnOnly: true } },
     ]);
     const flagged = [add({ kind: "dnt", value: dnt("d", SHARED_DE, "Workers", { ignoreCase: true, inflections: true, warnOnly: false }) })];
-    expect(previewChanges(published, flagged)[0]?.added).toEqual([
-      { list: "doNotTranslate", entry: { term: "Workers", ignoreCase: true, inflections: true, warnOnly: false } },
-    ]);
+    expect(previewChanges(published, flagged)[0]?.added[0]).toEqual({
+      list: "doNotTranslate",
+      entry: { term: "Workers", ignoreCase: true, inflections: true, warnOnly: false },
+    });
   });
 
   it("fingerprints a changed flag or second translation, but not key order or a flag spelled out at its default", async () => {
@@ -162,5 +167,114 @@ describe("previewChanges", () => {
     } finally {
       reversed.mockRestore();
     }
+  });
+  describe("inflection rules", () => {
+    const de = inflection("de", { suffixes: [["", "er"]] });
+    const en = inflection("en", { words: [["child", "children"]] });
+    const ja = inflection("ja", { suffixes: [["", "たち"]] });
+    const withRules = workspace({
+      projects: { blog: project("blog", ["de-DE", "ja-JP"]) },
+      terms: [term("t", BLOG_DE, "child", "Kind", { inflections: true }), term("j", at("blog", "ja-JP"), "child", "子供")],
+      inflections: [de, en, ja],
+    });
+    const editRule = (rule: ReturnType<typeof inflection>, extra: object): Change[] => [
+      {
+        id: "c",
+        ref: entityRef({ kind: "inflection", value: rule }),
+        scope: entityScope({ kind: "inflection", value: rule }),
+        before: { kind: "inflection", value: rule },
+        after: { kind: "inflection", value: { ...rule, ...extra } },
+        by: "a",
+        at: "t",
+      },
+    ];
+
+    it("shows the rule lines of an inflected locale only, as removed and added lines", () => {
+      expect(previewChanges(withRules, editRule(de, { suffixes: [["", "n"]] }))).toEqual([
+        {
+          project: "blog",
+          source: "default",
+          locale: "de-DE",
+          removed: [{ list: "inflectionRules", rule: { language: "de", suffix: ["", "er"] } }],
+          added: [{ list: "inflectionRules", rule: { language: "de", suffix: ["", "n"] } }],
+        },
+      ]);
+      // ja-JP's only entry has inflections off, so its rules are never used.
+      expect(previewChanges(withRules, editRule(ja, { suffixes: [] }))).toEqual([]);
+    });
+
+    it("shows an emptied list's rules as removed, a replaced built-in list by what it drops, and the lines an entry gains", () => {
+      expect(previewChanges(withRules, editRule(en, { words: [] }))[0]).toMatchObject({
+        removed: [{ list: "inflectionRules", rule: { language: "en", words: ["child", "children"] } }],
+        added: [],
+      });
+      expect(previewChanges(withRules, editRule(en, { suffixes: [["", "s"]] }))[0]).toMatchObject({
+        removed: [
+          { list: "inflectionRules", rule: { language: "en", suffix: ["", "es"] } },
+          { list: "inflectionRules", rule: { language: "en", suffix: ["y", "ies"] } },
+        ],
+        added: [],
+      });
+      // Spelling out the built-in list changes nothing.
+      expect(
+        previewChanges(
+          withRules,
+          editRule(en, {
+            suffixes: [
+              ["", "s"],
+              ["", "es"],
+              ["y", "ies"],
+            ],
+          }),
+        ),
+      ).toEqual([]);
+      const [diff] = previewChanges(withRules, [
+        add({ kind: "term", value: term("j", at("blog", "ja-JP"), "child", "子供", { inflections: true }) }),
+      ]);
+      expect(diff).toMatchObject({ locale: "ja-JP", removed: [{ list: "preferredTranslations", source: "child", entry: "子供" }] });
+      expect(diff?.added).toEqual([
+        { list: "preferredTranslations", source: "child", entry: { translation: "子供", inflections: true } },
+        { list: "inflectionRules", rule: { language: "en", suffix: ["", "es"] } },
+        { list: "inflectionRules", rule: { language: "en", suffix: ["", "s"] } },
+        { list: "inflectionRules", rule: { language: "en", suffix: ["y", "ies"] } },
+        { list: "inflectionRules", rule: { language: "en", words: ["child", "children"] } },
+        { list: "inflectionRules", rule: { language: "ja", suffix: ["", "たち"] } },
+      ]);
+    });
+
+    it("fingerprints a used rule's change, and not an unused language's, or a rule line in another order", async () => {
+      const digest = async (rule: ReturnType<typeof inflection>, extra: object) => previewDigest(withRules, editRule(rule, extra));
+      expect(await digest(de, { suffixes: [["", "n"]] })).toMatch(/^[0-9a-f]{64}$/);
+      expect(await digest(de, { suffixes: [["", "n"]] })).toBe(await digest(de, { suffixes: [["", "n"]] }));
+      expect(await digest(de, { suffixes: [["", "n"]] })).not.toBe(await digest(de, { suffixes: [["", "en"]] }));
+      expect(await digest(de, { suffixes: [["", "n"]] })).not.toBe(await previewDigest(withRules, []));
+      // Japanese is only used by an entry with inflections off, so editing its rules leaves the approval valid.
+      expect(await digest(ja, { suffixes: [] })).toBe(await previewDigest(withRules, []));
+      expect(await digest(ja, { suffixes: [] })).toBe(await digest(ja, { suffixes: [["", "ら"]] }));
+    });
+
+    it("shows no rule lines for a project without a source locale, beyond its locale's own language", () => {
+      const noSource = { ...withRules, projects: { blog: project("blog", ["de-DE"], { sourceLocale: undefined }) } };
+      expect(previewChanges(noSource, editRule(en, { words: [] }))).toEqual([]);
+      expect(previewChanges(noSource, editRule(de, { suffixes: [] }))).toHaveLength(1);
+    });
+
+    it("loses the rule lines with a deleted locale", () => {
+      const blog = withRules.projects.blog!;
+      const narrowed = { ...blog, locales: ["ja-JP"], sources: [{ id: "default", name: "Default" }] };
+      const [diff] = previewChanges(withRules, [
+        {
+          id: "c",
+          ref: entityRef({ kind: "project", value: blog }),
+          scope: entityScope({ kind: "project", value: blog }),
+          before: { kind: "project", value: blog },
+          after: { kind: "project", value: narrowed },
+          by: "a",
+          at: "t",
+        },
+      ]);
+      expect(diff).toMatchObject({ locale: "de-DE", added: [] });
+      expect(diff?.removed).toContainEqual({ list: "inflectionRules", rule: { language: "de", suffix: ["", "er"] } });
+    });
   });
 });

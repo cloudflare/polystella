@@ -16,10 +16,11 @@ import {
   localeVersion,
   nextReleases,
   planReleases,
+  previewChanges,
   releaseLabel,
   sourceLabel,
 } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, change, dnt, marker, rule, project, term, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, change, dnt, inflection, marker, rule, project, term, workspace } from "./fixtures.js";
 
 const publish = (before: ReturnType<typeof workspace>, changes: Change[]) => planReleases(before, applyChanges(before, changes), changes);
 
@@ -313,7 +314,7 @@ describe("bundle loaded by PolyStella's glossary loader", () => {
     const first = nextReleases([], [{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"] }], meta);
     const initial = await loadFromBundle(before, first, 1);
     expect([...initial.loaded.keys()]).toEqual(["de-DE", "ja-JP"]);
-    expect(initial.info).toHaveBeenCalledWith(expect.stringContaining("blog@1"));
+    expect(initial.info).toHaveBeenCalledWith(expect.stringContaining("blog/default@1"));
     expect(["de-DE", "ja-JP"].map((l) => glossaryOf(initial, l).version)).toEqual(["1", "1"]);
 
     const changes = [change(null, { kind: "term", value: term("t3", BLOG_JA, "zone", "ゾーン") })];
@@ -322,7 +323,7 @@ describe("bundle loaded by PolyStella's glossary loader", () => {
     expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
     const second = await loadFromBundle(after, [...first, ...nextReleases(first, plans, meta)], 2);
 
-    expect(second.info).toHaveBeenCalledWith(expect.stringContaining("blog@2"));
+    expect(second.info).toHaveBeenCalledWith(expect.stringContaining("blog/default@2"));
     expect(glossaryOf(second, "de-DE")).toEqual(glossaryOf(initial, "de-DE"));
     expect(glossaryOf(second, "de-DE").version).toBe("1");
     expect(hashGlossary(glossaryOf(second, "de-DE"))).toBe(hashGlossary(glossaryOf(initial, "de-DE")));
@@ -788,5 +789,288 @@ describe("flag and translation edits across sources", () => {
     });
     expect(bundleOf("mobile")).toMatchObject({ source: "mobile" });
     expect(bundleOf("mobile").locales["de-DE"]?.preferredTranslations.zone).toEqual({ translation: "Zone", inflections: true });
+  });
+});
+
+describe("inflection rules in releases and bundles", () => {
+  const sources = [
+    { id: "default", name: "Help center" },
+    { id: "mobile", name: "Mobile app", locales: ["de-DE"] },
+  ];
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const rules = [
+    inflection("en", { words: [["child", "children"]] }),
+    inflection("de", { suffixes: [["", "er"]] }),
+    inflection("ja", { suffixes: [] }),
+    inflection("es", { suffixes: [["", "s"]] }),
+    inflection("fr", { suffixes: [["", "x"]] }),
+  ];
+  const base = workspace({
+    projects: {
+      blog: project("blog", ["de-DE", "ja-JP", "pt-BR"], { sources }),
+      www: project("www", ["de-DE"], { sourceLocale: "es-MX" }),
+    },
+    terms: [
+      term("de", BLOG_DE, "child", "Kind", { inflections: true }),
+      // Mobile's own entry for the same text, with inflections off, hides the project's.
+      term("mobile", MOBILE_DE, "child", "Kind"),
+      term("ja", at("blog", "ja-JP"), "child", "子供"),
+      term("pt", at("blog", "pt-BR"), "child", "criança", { inflections: true }),
+      term("www", at("www", "de-DE"), "niño", "Kind", { inflections: true }),
+    ],
+    inflections: rules,
+  });
+  const ruleOf = (language: string) => {
+    const found = rules.find((r) => r.language === language);
+    if (!found) throw new Error(language);
+    return found;
+  };
+  const editRules = (language: string, extra: object) =>
+    publish(base, [
+      change({ kind: "inflection", value: ruleOf(language) }, { kind: "inflection", value: { ...ruleOf(language), ...extra } }),
+    ]);
+
+  it("moves only the locales with an inflected entry whose source or own language the change is about", () => {
+    expect(editRules("de", { suffixes: [["", "n"]] })).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE"] },
+      { project: "www", source: "default", locales: ["de-DE"] },
+    ]);
+    expect(editRules("en", { words: [["child", "children", "childs"]] })).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE", "pt-BR"] },
+    ]);
+    expect(editRules("es", { suffixes: [] })).toEqual([{ project: "www", source: "default", locales: ["de-DE"] }]);
+    // ja-JP's only entry has inflections off, and no project writes in French.
+    expect(editRules("ja", { suffixes: [["", "たち"]] })).toEqual([]);
+    expect(editRules("fr", { suffixes: undefined })).toEqual([]);
+  });
+
+  it("treats a new language, a deleted one and a list set to none as changes, and a list back to built-in too", () => {
+    const pt = inflection("pt", { words: [["criança", "crianças"]] });
+    expect(publish(base, [change(null, { kind: "inflection", value: pt })])).toEqual([
+      { project: "blog", source: "default", locales: ["pt-BR"] },
+    ]);
+    expect(publish(base, [change({ kind: "inflection", value: ruleOf("de") }, null)])).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE"] },
+      { project: "www", source: "default", locales: ["de-DE"] },
+    ]);
+    expect(editRules("en", { suffixes: [] })).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"] }]);
+    expect(editRules("en", { words: undefined })).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"] }]);
+  });
+
+  it("moves the inflected locales when a project's source locale picks other rules, and nothing when the language stays", () => {
+    const blog = base.projects.blog;
+    if (!blog) throw new Error("blog");
+    const moveTo = (sourceLocale: string | undefined) =>
+      publish(base, [change({ kind: "project", value: blog }, { kind: "project", value: { ...blog, sourceLocale } })]);
+    expect(moveTo("es-ES")).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"] }]);
+    expect(moveTo("en-GB")).toEqual([]);
+    expect(moveTo(undefined)).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"] }]);
+  });
+
+  it("ships each source the rules of its locales' languages and its project's source language, sorted, and no others", () => {
+    const bundle = (ws: typeof base, projectId: string, source = "default") => buildBundle(ws, [], projectId, source, 1);
+    expect(Object.keys(bundle(base, "blog").inflectionRules ?? {})).toEqual(["de", "en", "ja"]);
+    expect(bundle(base, "blog", "mobile").inflectionRules).toEqual({
+      de: { suffixes: [["", "er"]] },
+      en: { words: [["child", "children"]] },
+    });
+    expect(Object.keys(bundle(base, "www").inflectionRules ?? {})).toEqual(["de", "es"]);
+    // A project saved before source locales existed ships its locales' languages; the host may write in any of them.
+    const noSource = { ...base, projects: { blog: project("blog", ["de-DE"], { sourceLocale: undefined }) } };
+    expect(Object.keys(bundle(noSource, "blog").inflectionRules ?? {})).toEqual(["de"]);
+    expect(bundle({ ...base, inflections: [] }, "blog")).not.toHaveProperty("inflectionRules");
+  });
+
+  it("is read by PolyStella's bundle parser, and a reader that ignores the rules loads the same glossaries", async () => {
+    const releases = nextReleases([], [{ project: "blog", source: "default", locales: ["de-DE", "ja-JP", "pt-BR"] }], {
+      note: "",
+      by: "",
+      at: "",
+    });
+    const sent = JSON.parse(JSON.stringify(buildBundle(base, releases, "blog", "default", 1)));
+    const parsed = parseGlossaryBundle(sent, "bundle");
+    expect(parsed.inflectionRules).toEqual({
+      de: { suffixes: [["", "er"]] },
+      en: { words: [["child", "children"]] },
+      ja: { suffixes: [] },
+    });
+    const { inflectionRules: _rules, ...withoutRules } = sent;
+    expect(parseGlossaryBundle(withoutRules, "bundle").locales).toEqual(parsed.locales);
+    // The rules sit beside the locales, never inside one, so an older reader's glossaries and hashes are unchanged.
+    expect(Object.keys(sent)).toEqual(["project", "source", "release", "inflectionRules", "locales"]);
+    const load = async (body: object) =>
+      loadGlossaries({
+        config: { locales: ["de-DE", "pt-BR"], glossary: { bundle: { url: "https://c.example.com/glossaries/blog/default.json" } } },
+        fetch: vi.fn(async () => Response.json(body)),
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+    const [withRules, without] = await Promise.all([load(sent), load(withoutRules)]);
+    for (const locale of ["de-DE", "pt-BR"]) {
+      const a = withRules.get(locale);
+      const b = without.get(locale);
+      if (!a || !b) throw new Error(locale);
+      expect(hashGlossary(a)).toBe(hashGlossary(b));
+    }
+    // And PolyStella matches with them: "children" finds "child" only through the English whole-word rule.
+    const de = parsed.locales["de-DE"];
+    if (!de) throw new Error("de-DE");
+    const match = (inflectionRules?: typeof parsed.inflectionRules) =>
+      Object.keys(selectGlossaryForText(de, "the children", { sourceLocale: "en-US", inflectionRules }).glossary.preferredTranslations);
+    expect(match(parsed.inflectionRules)).toEqual(["child"]);
+    expect(match({ en: { words: [] } })).toEqual([]);
+  });
+});
+
+describe("inflection rules in releases and bundles: edge cases", () => {
+  const SOURCES = [
+    { id: "default", name: "Help center" },
+    { id: "mobile", name: "Mobile app", locales: ["de-DE"] },
+  ];
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const de = inflection("de", { suffixes: [["", "er"]] });
+  const ja = inflection("ja", { suffixes: [["", "たち"]] });
+  const en = inflection("en", { words: [["child", "children"]] });
+  const pt = inflection("pt", { suffixes: [["", "s"]] });
+  const edit = (ws: ReturnType<typeof workspace>, rules: ReturnType<typeof inflection>[], extra: object = {}) =>
+    rules.map((r): Change => change({ kind: "inflection", value: r }, { kind: "inflection", value: { ...r, ...extra } }));
+
+  it("lists a locale once when a rules change and a glossary edit reach it together, and unions the locales", () => {
+    const base = workspace({
+      projects: { blog: project("blog", ["de-DE", "ja-JP"]) },
+      terms: [term("de", BLOG_DE, "child", "Kind", { inflections: true })],
+      inflections: [de, ja],
+    });
+    const glossaryEdit = change(null, { kind: "term", value: term("n", BLOG_DE, "toy", "Spielzeug") });
+    expect(publish(base, [...edit(base, [de], { suffixes: [["", "n"]] }), glossaryEdit])).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE"] },
+    ]);
+    const jaEdit = change(null, { kind: "term", value: term("j", at("blog", "ja-JP"), "toy", "おもちゃ") });
+    expect(publish(base, [...edit(base, [de], { suffixes: [["", "n"]] }), jaEdit])).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE", "ja-JP"] },
+    ]);
+  });
+
+  it("counts a Do not translate entry's inflections, so its locales move with the rules", () => {
+    const base = workspace({
+      projects: { blog: project("blog", ["de-DE", "ja-JP"]) },
+      dnt: [dnt("d", GLOBAL, "Worker", { inflections: true })],
+      inflections: [de, ja, en],
+    });
+    expect(publish(base, edit(base, [de], { suffixes: [] }))).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+    expect(publish(base, edit(base, [ja], { suffixes: [] }))).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
+    expect(publish(base, edit(base, [en], { words: [] }))).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"] }]);
+    const off = { ...base, dnt: [dnt("d", GLOBAL, "Worker", { inflections: false })] };
+    expect(publish(off, edit(off, [de, ja, en], { suffixes: [], words: [] }))).toEqual([]);
+  });
+
+  it("follows an off marker per source: a source whose layers bring the entry back still moves with the rules", () => {
+    const base = workspace({
+      projects: { blog: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES }) },
+      dnt: [dnt("d", GLOBAL, "Worker", { inflections: true })],
+      markers: [marker("off", BLOG_DE, "dnt", "Worker", "off"), marker("on", MOBILE_DE, "dnt", "Worker", "on")],
+      inflections: [de, ja, en],
+    });
+    // Default turns de-DE's entry off; mobile's own marker turns it back on.
+    expect(publish(base, edit(base, [de], { suffixes: [] }))).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+    expect(publish(base, edit(base, [ja], { suffixes: [] }))).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
+  });
+
+  it("moves nothing for a language only a beaten entry uses", () => {
+    const base = workspace({
+      projects: { blog: project("blog", ["de-DE"]) },
+      dnt: [dnt("d", GLOBAL, "Worker", { inflections: true }), dnt("o", BLOG, "Worker")],
+      // The project's own entry for the same text, inflections off, wins over the shared one.
+      inflections: [de, en],
+    });
+    expect(publish(base, edit(base, [de, en], { suffixes: [], words: [] }))).toEqual([]);
+  });
+
+  it("counts every language the bundle ships as a possible source language when the project has no source locale", () => {
+    const base = workspace({
+      projects: { blog: project("blog", ["en-GB", "de-DE"], { sourceLocale: undefined }) },
+      terms: [term("de", BLOG_DE, "child", "Kind", { inflections: true })],
+      inflections: [de, en],
+    });
+    // en-GB makes the bundle ship English rules, which a host writing in English uses to match German entries too.
+    expect(publish(base, edit(base, [en], { words: [] }))).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+    expect(publish(base, edit(base, [de], { suffixes: [] }))).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+    const germanOnly = { ...base, projects: { blog: project("blog", ["de-DE"], { sourceLocale: undefined }) } };
+    expect(publish(germanOnly, edit(germanOnly, [en], { words: [] }))).toEqual([]);
+  });
+
+  it("moves nothing when rules are only reordered", () => {
+    const pairs: [string, string][] = [
+      ["", "s"],
+      ["z", "ces"],
+    ];
+    const groups = [
+      ["child", "children"],
+      ["man", "men"],
+    ];
+    const ordered = inflection("en", { suffixes: pairs, words: groups });
+    const base = workspace({ terms: [term("de", BLOG_DE, "child", "Kind", { inflections: true })], inflections: [ordered] });
+    const reordered = { ...ordered, suffixes: [...pairs].reverse(), words: [...groups].reverse() };
+    const changes = [change({ kind: "inflection", value: ordered }, { kind: "inflection", value: reordered })];
+    expect(publish(base, changes)).toEqual([]);
+    expect(previewChanges(base, changes)).toEqual([]);
+    const repeated = {
+      ...ordered,
+      suffixes: [...pairs, ["", "s"] as [string, string]],
+      words: [
+        ["children", "child", "child"],
+        ["man", "men"],
+      ],
+    };
+    const repeats = [change({ kind: "inflection", value: ordered }, { kind: "inflection", value: repeated })];
+    expect(publish(base, repeats)).toEqual([]);
+    expect(previewChanges(base, repeats)).toEqual([]);
+  });
+
+  it("moves nothing when a list spells out PolyStella's built-in one", () => {
+    const base = workspace({ terms: [term("de", BLOG_DE, "child", "Kind", { inflections: true })] });
+    const builtIn = inflection("en", {
+      suffixes: [
+        ["", "s"],
+        ["", "es"],
+        ["y", "ies"],
+      ],
+    });
+    expect(publish(base, [change(null, { kind: "inflection", value: builtIn })])).toEqual([]);
+  });
+
+  it("treats pt-BR and pt-PT as one language: one rule set in the bundle, and only the locale with an entry moves", () => {
+    const base = workspace({
+      projects: { blog: project("blog", ["pt-BR", "pt-PT"]) },
+      terms: [term("p", at("blog", "pt-PT"), "child", "criança", { inflections: true })],
+      inflections: [pt, en],
+    });
+    expect(publish(base, edit(base, [pt], { suffixes: [] }))).toEqual([{ project: "blog", source: "default", locales: ["pt-PT"] }]);
+    const both = {
+      ...base,
+      terms: [...base.terms, term("q", at("blog", "pt-BR"), "child", "criança", { inflections: true })],
+    };
+    expect(publish(both, edit(both, [pt], { suffixes: [] }))).toEqual([
+      { project: "blog", source: "default", locales: ["pt-BR", "pt-PT"] },
+    ]);
+    expect(Object.keys(buildBundle(both, [], "blog", "default", 1).inflectionRules ?? {})).toEqual(["en", "pt"]);
+  });
+
+  it("ships no rules, and still lists the source's locales, once a source is deleted or narrowed", () => {
+    const base = workspace({
+      projects: { blog: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES }) },
+      terms: [term("de", BLOG_DE, "child", "Kind", { inflections: true })],
+      inflections: [de, en],
+    });
+    const blog = base.projects.blog;
+    if (!blog) throw new Error("blog");
+    const withoutMobile = { ...blog, sources: [{ id: "default", name: "Help center" }] };
+    const dropped = applyChanges(base, [change({ kind: "project", value: blog }, { kind: "project", value: withoutMobile })]);
+    expect(buildBundle(dropped, [], "blog", "mobile", 1)).toEqual({ project: "blog", source: "mobile", release: 1, locales: {} });
+    expect(Object.keys(buildBundle(base, [], "blog", "mobile", 1).inflectionRules ?? {})).toEqual(["de", "en"]);
+    expect(changedSources(base, dropped)).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+    // Narrowing mobile to ja-JP drops German rules; only the source language's remain (there are none for Japanese).
+    const narrowed = { ...blog, sources: [SOURCES[0]!, { ...SOURCES[1]!, locales: ["ja-JP"] }] };
+    const after = applyChanges(base, [change({ kind: "project", value: blog }, { kind: "project", value: narrowed })]);
+    expect(Object.keys(buildBundle(after, [], "blog", "mobile", 1).inflectionRules ?? {})).toEqual(["en"]);
   });
 });

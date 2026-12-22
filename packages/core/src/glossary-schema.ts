@@ -2,9 +2,11 @@ import {
   doNotTranslateTerm,
   entryFlag,
   GLOSSARY_ENTRY_FLAGS,
+  glossaryInflectionRulesProblem,
   type DoNotTranslateEntry,
   type Glossary,
   type GlossaryEntryFlags,
+  type GlossaryInflectionRules,
   type PreferredTranslation,
   type StyleRule,
   type StyleRuleCondition,
@@ -18,6 +20,8 @@ export interface GlossaryBundle {
   site?: string | undefined;
   release?: number | undefined;
   locales: Record<string, Glossary>;
+  /** Inflection rules for the languages the bundle uses. Not hashed: the producer moves each affected locale's `version`. */
+  inflectionRules?: GlossaryInflectionRules | undefined;
 }
 
 /** Validates a parsed bundle; each locale goes through `validateGlossary`. Unknown top-level keys are ignored. */
@@ -35,6 +39,9 @@ export function parseGlossaryBundle(raw: unknown, context: string): GlossaryBund
   }
   const locales = asRecord(value.locales);
   if (locales === undefined) issues.push("  • locales: Expected object");
+  const inflectionRules = value.inflectionRules;
+  const rulesProblem = inflectionRules === undefined ? undefined : glossaryInflectionRulesProblem(inflectionRules);
+  if (rulesProblem !== undefined) issues.push(`  • inflectionRules: ${rulesProblem}`);
   if (issues.length > 0) throw new Error(`[polystella] invalid glossary bundle at ${context}:\n${issues.join("\n")}`);
 
   // fromEntries defines own properties, so a "__proto__" locale stays a plain key.
@@ -47,6 +54,7 @@ export function parseGlossaryBundle(raw: unknown, context: string): GlossaryBund
     ...(site === undefined ? {} : { site }),
     ...(typeof release === "number" ? { release } : {}),
     locales: glossaries,
+    ...(inflectionRules === undefined ? {} : { inflectionRules: inflectionRules as GlossaryInflectionRules }),
   };
 }
 

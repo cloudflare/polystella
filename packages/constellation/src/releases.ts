@@ -1,7 +1,9 @@
 import {
+  DEFAULT_GLOSSARY_INFLECTION_RULES,
   GLOSSARY_ENTRY_FLAGS,
   type DoNotTranslateEntry,
   type GlossaryEntryFlags,
+  type GlossaryInflectionRules,
   type PreferredTranslation,
   entryFlag,
 } from "@cloudflare/polystella-core";
@@ -14,6 +16,8 @@ import {
   type DntEntry,
   type Project,
   SHARED,
+  glossaryInflectionRules,
+  languageOf,
   sourceLocales,
   type Term,
   translationsOf,
@@ -57,6 +61,50 @@ export interface GlossaryBundle {
   source: string;
   release: number;
   locales: Record<string, { version: string } & LocaleGlossary>;
+  /** Rules for the project's source language and the source's locales' languages; left out when there are none. */
+  inflectionRules?: GlossaryInflectionRules;
+}
+
+/** One inflection rule a locale's matching uses: a set list's, or PolyStella's built-in one for a list left unset. */
+export type InflectionLine = { language: string } & ({ suffix: [string, string] } | { words: string[] });
+
+/** The languages whose rules a source's locale matches with: the project's source language and the locale's own. */
+function matchingLanguages(ws: Workspace, project: string, locale: string, source: string): string[] {
+  const config = ws.projects[project];
+  // Without a source locale the host may write in any language the source's bundle ships rules for.
+  const sourceLanguages = config?.sourceLocale ? [config.sourceLocale] : config ? sourceLocales(config, source) : [];
+  return [...new Set([...sourceLanguages, locale].map(languageOf))].filter((l) => l !== "");
+}
+
+/**
+ * The inflection rules that can change how `glossary` matches, one line each: none unless an entry has inflections on,
+ * since only those entries use the rules. Releases and previews compare these lines.
+ */
+export function matchingRuleLines(
+  ws: Workspace,
+  project: string,
+  locale: string,
+  source: string,
+  glossary: LocaleGlossary,
+): InflectionLine[] {
+  const inflected =
+    glossary.doNotTranslate.some((e) => entryFlag(e, "inflections")) ||
+    Object.values(glossary.preferredTranslations).some((e) => entryFlag(e, "inflections"));
+  if (!inflected) return [];
+  const lines = matchingLanguages(ws, project, locale, source).flatMap((language): InflectionLine[] => {
+    const rules = ws.inflections.find((r) => r.language === language);
+    // The built-in lists count as rules too, so replacing one shows (and moves) exactly what changes.
+    const builtIn = Object.hasOwn(DEFAULT_GLOSSARY_INFLECTION_RULES, language) ? DEFAULT_GLOSSARY_INFLECTION_RULES[language] : undefined;
+    const suffixes = rules?.suffixes ?? builtIn?.suffixes ?? [];
+    const words = rules?.words ?? builtIn?.words ?? [];
+    return [
+      ...suffixes.map(([ending, replacement]): InflectionLine => ({ language, suffix: [ending, replacement] })),
+      ...words.map((group): InflectionLine => ({ language, words: [...new Set(group)].sort() })),
+    ];
+  });
+  // Order and repeats don't change what matches, so they must move no version.
+  const byKey = new Map(lines.map((line) => [JSON.stringify(line), line]));
+  return [...byKey.keys()].sort().map((key) => byKey.get(key) as InflectionLine);
 }
 
 export interface Release {
@@ -110,10 +158,13 @@ export function localeGlossary(ws: Workspace, project: string, locale: string, s
 export function buildBundle(ws: Workspace, releases: Release[], project: string, source: string, release: number): GlossaryBundle {
   const config = ws.projects[project];
   const locales = config ? sourceLocales(config, source) : [];
+  const languages = new Set(locales.flatMap((locale) => matchingLanguages(ws, project, locale, source)));
+  const rules = ws.inflections.filter((r) => languages.has(r.language)).sort((a, b) => (a.language < b.language ? -1 : 1));
   return {
     project,
     source,
     release,
+    ...(rules.length === 0 ? {} : { inflectionRules: glossaryInflectionRules(rules) }),
     locales: Object.fromEntries(
       locales.map((locale) => [
         locale,
@@ -126,7 +177,7 @@ export function buildBundle(ws: Workspace, releases: Release[], project: string,
 export interface SourceChange {
   project: string;
   source: string;
-  /** Locales whose glossary changes, including ones the source starts or stops using. */
+  /** Locales whose glossary or matching rules change, including ones the source starts or stops using. */
   locales: string[];
 }
 
@@ -145,7 +196,10 @@ export function changedSources(before: Workspace, after: Workspace, only?: strin
     return [...new Set(ids)].flatMap((source) => {
       if (only !== undefined && source !== only) return [];
       const [previous, current] = [used(before, source), used(after, source)];
-      const glossary = (ws: Workspace, locale: string) => JSON.stringify(localeGlossary(ws, project, locale, source));
+      const glossary = (ws: Workspace, locale: string) => {
+        const terms = localeGlossary(ws, project, locale, source);
+        return JSON.stringify([terms, matchingRuleLines(ws, project, locale, source, terms)]);
+      };
       const locales = [...new Set([...current, ...previous])].filter(
         (locale) => !previous.includes(locale) || !current.includes(locale) || glossary(before, locale) !== glossary(after, locale),
       );

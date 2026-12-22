@@ -137,9 +137,12 @@ export function Models() {
           />
           <div className="mt-2 flex flex-col">
             {unpickable.map((r) => (
-              <div key={scopeKey(r.scope)} className="flex items-center gap-2 border-t border-kumo-hairline py-2 text-sm first:border-t-0">
+              <div
+                key={scopeKey(r.scope)}
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-kumo-hairline py-2 text-sm first:border-t-0"
+              >
                 <span className="font-medium">{layerName(ws, r.scope)}:</span>
-                <span className="flex-1">{modelSettingsSummary(catalog, r.settings) || "Inherits everything"}</span>
+                <span className="min-w-0 grow basis-48">{modelSettingsSummary(catalog, r.settings) || "Inherits everything"}</span>
                 <Button
                   size="sm"
                   disabled={!canPublish(server.me.grants, r.scope, server.retiredSources)}
@@ -198,6 +201,9 @@ function LayerSettings({ catalog, details }: { catalog: ModelCatalog; details: b
             ) : null
           }
         />
+        {current ? (
+          <p className="mt-3 text-sm">Stored: {modelSettingsSummary(catalog, current.settings) || "Inherits everything"}</p>
+        ) : null}
       </Card>
     );
   }
