@@ -26,6 +26,7 @@ import {
   termsOverlap,
   translationsOf,
 } from "../../src/index.js";
+import { builtInRules } from "./inflections";
 
 type Projects = Record<string, Project>;
 
@@ -148,13 +149,16 @@ const onOff = (on: boolean): string => (on ? "on" : "off");
 export const sourceLocalesText = (source: ContentSource): string =>
   source.locales === undefined ? "all project locales" : source.locales.join(", ") || "no locales";
 
-/** One line per rule, so a diff shows exactly which ones changed. Unset lists keep PolyStella's built-in ones. */
-export const inflectionLines = (r: InflectionRules): string[] => [
-  ...(r.suffixes === undefined
-    ? ["Suffix rules: built-in"]
-    : r.suffixes.map(([ending, replacement]) => `Suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`)),
-  ...(r.words === undefined ? ["Whole-word rules: built-in"] : r.words.map((group) => `Whole-word rule: ${group.join(", ")}`)),
-];
+/** One line per rule matching uses, built-in ones for unset lists, so a diff shows what changes like the publish preview. */
+export function inflectionLines(r: InflectionRules): string[] {
+  const builtIn = builtInRules(r.language);
+  return [
+    ...(r.suffixes ?? builtIn.suffixes ?? []).map(
+      ([ending, replacement]) => `Suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`,
+    ),
+    ...(r.words ?? builtIn.words ?? []).map((group) => `Whole-word rule: ${group.join(", ")}`),
+  ];
+}
 
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];

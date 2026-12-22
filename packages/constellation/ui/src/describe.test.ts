@@ -53,15 +53,19 @@ describe("describeChange", () => {
       kind: "New inflection rules",
       title: "English",
       diff: [
-        { sign: "+", text: "Suffix rules: built-in" },
+        { sign: "+", text: "Suffix rule: add s" },
+        { sign: "+", text: "Suffix rule: add es" },
+        { sign: "+", text: "Suffix rule: y → ies" },
         { sign: "+", text: "Whole-word rule: child, children" },
       ],
     });
     expect(describeChange(change({ kind: "inflection", value: before }, { kind: "inflection", value: after }), ws).diff).toEqual([
-      { sign: "-", text: "Suffix rules: built-in" },
-      { sign: "+", text: "Suffix rule: add s" },
-      { sign: "+", text: "Suffix rule: y → ies" },
+      { sign: "-", text: "Suffix rule: add es" },
       { sign: "+", text: "Whole-word rule: man, men" },
+    ]);
+    // A language without built-in rules shows only the lists it sets.
+    expect(describeChange(change(null, { kind: "inflection", value: inflection("pt", { words: [["mão", "mãos"]] }) }), ws).diff).toEqual([
+      { sign: "+", text: "Whole-word rule: mão, mãos" },
     ]);
   });
 
