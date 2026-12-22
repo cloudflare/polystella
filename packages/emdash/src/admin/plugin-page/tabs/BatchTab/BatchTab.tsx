@@ -412,7 +412,7 @@ export function BatchTab(): ReactNode {
     .filter(({ locale }) => locales.includes(locale))
     .map(({ locale, code }) => localeLabel(locale, code));
   const blockReason =
-    (jobSettingsError(jobSettings) === undefined ? null : "Fix Max output tokens in Run settings.") ??
+    (jobSettingsError(jobSettings) === undefined ? null : "Fix the highlighted values in Run settings.") ??
     sizeError ??
     (scope === "selected" && Array.isArray(missingLocales)
       ? selectedRunBlockReason(selected.size, chosenLocaleLabels, missingLocales)

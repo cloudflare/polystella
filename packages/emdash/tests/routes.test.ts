@@ -1555,6 +1555,176 @@ describe("EmDash plugin routes", () => {
     expect(maxTokens).toEqual([8192, 16_000, 8192]);
   });
 
+  describe("temperature and timeouts", () => {
+    const limited = (provider: Record<string, unknown> = {}) =>
+      ({
+        ...options(),
+        provider: { kind: "workers-ai-binding", binding: "AI", ...provider },
+      }) as PolystellaEmdashOptions;
+    const settingsBody = (revision: string | null, extra: Record<string, unknown>) => ({
+      revision,
+      ...extra,
+      locales: { "fr-FR": { model: null, glossaryMode: "default", glossaryText: "" } },
+      instructions: { mode: "default", text: "" },
+    });
+
+    it("stores temperature and timeouts within the deployment's limits, and shows them with their defaults and limits", async () => {
+      const routes = createPluginRoutes(
+        limited({
+          temperature: 0.4,
+          timeoutMs: 100_000,
+          limits: { maxTokens: 20_000, temperature: 1, timeoutMs: 300_000, idleTimeoutMs: 60_000 },
+        }),
+        dependencies(),
+      );
+      const kv = createKv();
+      const storage = createStorage();
+      const settingsRoute = route(routes, "settings/translation");
+      const put = (revision: string | null, extra: Record<string, unknown>) =>
+        settingsRoute.handler(context(settingsBody(revision, extra), "PUT", kv, storage));
+
+      await expect(settingsRoute.handler(context({}, "GET", kv, storage))).resolves.toMatchObject({
+        temperature: null,
+        timeoutMs: null,
+        firstTokenTimeoutMs: null,
+        idleTimeoutMs: null,
+        defaultTemperature: 0.4,
+        defaultTimeoutMs: 100_000,
+        defaultFirstTokenTimeoutMs: 60_000,
+        defaultIdleTimeoutMs: 30_000,
+        limits: { maxTokens: 20_000, temperature: 1, timeoutMs: 300_000, firstTokenTimeoutMs: 600_000, idleTimeoutMs: 60_000 },
+      });
+
+      for (const bad of [
+        { maxTokens: 20_001 },
+        { temperature: 1.1 },
+        { temperature: -0.1 },
+        { temperature: "0.5" },
+        { timeoutMs: 999 },
+        { timeoutMs: 300_001 },
+        { timeoutMs: 1000.5 },
+        { firstTokenTimeoutMs: 600_001 },
+        { idleTimeoutMs: 60_001 },
+      ]) {
+        await expect(put(null, bad)).rejects.toMatchObject({ status: 400 });
+      }
+
+      const saved = (await put(null, {
+        maxTokens: 20_000,
+        temperature: 1,
+        timeoutMs: 300_000,
+        firstTokenTimeoutMs: 1000,
+        idleTimeoutMs: 60_000,
+      })) as TranslationSettingsResponse;
+      expect(saved).toMatchObject({
+        maxTokens: 20_000,
+        temperature: 1,
+        timeoutMs: 300_000,
+        firstTokenTimeoutMs: 1000,
+        idleTimeoutMs: 60_000,
+      });
+
+      const cleared = (await put(saved.revision, {})) as TranslationSettingsResponse;
+      expect(cleared).toMatchObject({
+        maxTokens: null,
+        temperature: null,
+        timeoutMs: null,
+        firstTokenTimeoutMs: null,
+        idleTimeoutMs: null,
+      });
+    });
+
+    it("refuses non-number settings and a temperature an allowed model rejects when saving", async () => {
+      const kv = createKv();
+      const storage = createStorage();
+      const strict = createPluginRoutes(
+        {
+          ...limited(),
+          models: { allowed: ["model-a", "claude-opus-4-8"], defaults: { default: "model-a" } },
+        } as PolystellaEmdashOptions,
+        dependencies(),
+      );
+      const put = (target: ReturnType<typeof createPluginRoutes>, extra: Record<string, unknown>) =>
+        route(target, "settings/translation").handler(context(settingsBody(null, extra), "PUT", kv, storage));
+
+      await expect(put(strict, { temperature: 0.5 })).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining("claude-opus-4-8"),
+      });
+      await expect(put(strict, { temperature: null, timeoutMs: 5000 })).resolves.toMatchObject({ timeoutMs: 5000 });
+
+      const routes = createPluginRoutes(limited(), dependencies());
+      for (const bad of [{ temperature: true }, { timeoutMs: false }, { maxTokens: "1000" }, { idleTimeoutMs: [] }, { temperature: {} }]) {
+        await expect(put(routes, bad)).rejects.toMatchObject({ status: 400 });
+      }
+      await expect(
+        route(routes, "settings/translation").handler(context(settingsBody(null, { temperature: 0 }), "PUT", createKv(), createStorage())),
+      ).resolves.toMatchObject({ temperature: 0 });
+    });
+
+    it("lowers the maxTokens ceiling to the deployment's limit when saving, naming it", async () => {
+      const routes = createPluginRoutes(limited({ limits: { maxTokens: 4000 } }), dependencies());
+      const handler = route(routes, "settings/translation").handler;
+      await expect(handler(context(settingsBody(null, { maxTokens: 4001 }), "PUT", createKv(), createStorage()))).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining("4000"),
+      });
+    });
+
+    it("applies provider.limits for the http provider kind", async () => {
+      const routes = createPluginRoutes(
+        {
+          ...options(),
+          provider: { kind: "workers-ai-http", accountIdEnv: "CF_ACCOUNT_ID", apiTokenEnv: "CF_API_TOKEN", limits: { temperature: 0.3 } },
+        } as unknown as PolystellaEmdashOptions,
+        dependencies(),
+      );
+      const handler = route(routes, "settings/translation").handler;
+      const put = (extra: Record<string, unknown>) => handler(context(settingsBody(null, extra), "PUT", createKv(), createStorage()));
+      await expect(put({ temperature: 0.4 })).rejects.toMatchObject({ status: 400 });
+      await expect(put({ temperature: 0.3 })).resolves.toMatchObject({ temperature: 0.3 });
+    });
+
+    it("ignores a stored value the deployment's limits no longer allow", async () => {
+      const routes = createPluginRoutes(limited({ limits: { temperature: 0.5, timeoutMs: 10_000 } }), dependencies());
+      const kv = createKv();
+      await kv.set("settings:translation", { maxTokens: 100_000, temperature: 0.9, timeoutMs: 20_000, idleTimeoutMs: 5000 });
+      await expect(route(routes, "settings/translation").handler(context({}, "GET", kv, createStorage()))).resolves.toMatchObject({
+        maxTokens: 100_000,
+        temperature: null,
+        timeoutMs: null,
+        idleTimeoutMs: 5000,
+      });
+    });
+
+    it("sends the administrator's temperature to the model, and none when unset", async () => {
+      const temperatures: unknown[] = [];
+      const routes = createPluginRoutes(options(), {
+        ...dependencies(),
+        getEnv: async () => ({
+          AI: {
+            run: async (_model: string, input: WorkersAIInput) => {
+              temperatures.push(input.temperature);
+              return { response: "@@catalog:0@@\nBonjour" };
+            },
+          },
+        }),
+      });
+      const kv = createKv();
+      const storage = createStorage();
+      const generate = () =>
+        route(routes, "catalog/generate").handler(context({ locale: "fr-FR", keys: ["greeting"] }, "POST", kv, storage));
+      await generate();
+      const saved = (await route(routes, "settings/translation").handler(
+        context(settingsBody(null, { temperature: 0.3 }), "PUT", kv, storage),
+      )) as TranslationSettingsResponse;
+      await generate();
+      await route(routes, "settings/translation").handler(context(settingsBody(saved.revision, {}), "PUT", kv, storage));
+      await generate();
+      expect(temperatures).toEqual([undefined, 0.3, undefined]);
+    });
+  });
+
   it("supports Workers AI HTTP credentials from runtime environment values", async () => {
     const configured = options();
     configured.provider = {
@@ -2755,11 +2925,11 @@ describe("EmDash plugin routes", () => {
 });
 
 describe("EmDash batch queue routes", () => {
-  function batchSetup(env: Record<string, unknown> = {}) {
+  function batchSetup(env: Record<string, unknown> = {}, overrides: Partial<PolystellaEmdashOptions> = {}) {
     const sent: unknown[] = [];
     const queue = { sendBatch: async (messages: Array<{ body: unknown }>) => sent.push(...messages.map(({ body }) => body)) };
     const routes = createPluginRoutes(
-      { ...options(), batchQueueBinding: "BATCH_QUEUE" },
+      { ...options(), batchQueueBinding: "BATCH_QUEUE", ...overrides },
       { ...dependencies(), getEnv: async () => ({ ...(await dependencies().getEnv()), BATCH_QUEUE: queue, ...env }) },
     );
     const kv = createKv();
@@ -4127,7 +4297,7 @@ describe("EmDash batch queue routes", () => {
       },
     ];
 
-    function settingsSetup(env: Record<string, unknown> = {}) {
+    function settingsSetup(env: Record<string, unknown> = {}, overrides: Partial<PolystellaEmdashOptions> = {}) {
       const inputs: Array<{ model: string; input: WorkersAIInput }> = [];
       const AI = {
         models: async ({ search }: { search: string }) => catalog.filter(({ name }) => name === search),
@@ -4136,7 +4306,7 @@ describe("EmDash batch queue routes", () => {
           return { response: "@@field:0@@\nBonjour" };
         },
       };
-      return { inputs, ...batchSetup({ AI, ...env }) };
+      return { inputs, ...batchSetup({ AI, ...env }, overrides) };
     }
 
     const settings = { model: "model-a", reasoning: "high", maxTokens: 1234, instructions: "  Be formal.  " };
@@ -4207,6 +4377,138 @@ describe("EmDash batch queue routes", () => {
       const system = after?.input.messages[0]?.content ?? "";
       expect(system).toContain("Keep product names unchanged.");
       expect(system.indexOf("Be formal.")).toBeGreaterThan(system.indexOf("Keep product names unchanged."));
+    });
+
+    it("lets a job's temperature and timeouts win over the administrator's, within the limits, without listing them", async () => {
+      const { inputs, kv, call, batch } = settingsSetup();
+      await enablePosts(kv);
+      await kv.set("settings:translation", { temperature: 0.2 });
+      for (const bad of [
+        { temperature: 2.5 },
+        { temperature: -1 },
+        { timeoutMs: 999 },
+        { firstTokenTimeoutMs: "5000" },
+        { idleTimeoutMs: 600_001 },
+      ]) {
+        await expect(call("batch/start", { ...start, settings: bad })).rejects.toMatchObject({ status: 400 });
+      }
+      const plain = (await call("batch/start", start)) as BatchJobView;
+      const tuned = (await call("batch/start", { ...start, settings: { temperature: 0.9, timeoutMs: 5000 } })) as BatchJobView;
+      expect(tuned.settings).toEqual({ model: null, reasoning: null, maxTokens: null, instructions: "" });
+      expect(await batch.jobs.get(tuned.id)).toMatchObject({ settings: { temperature: 0.9, timeoutMs: 5000 } });
+
+      await call("batch/translate", message(plain.id), "POST", sourceEntry);
+      await call("batch/translate", message(tuned.id), "POST", sourceEntry);
+      expect(inputs.map(({ input }) => input.temperature)).toEqual([0.2, 0.9]);
+    });
+
+    it("stores a job's temperature and timeouts on batch/retry, and refuses ones outside the limits", async () => {
+      const { kv, call, batch } = settingsSetup(
+        {},
+        { provider: { kind: "workers-ai-binding", binding: "AI", limits: { temperature: 1, idleTimeoutMs: 5000 } } },
+      );
+      await enablePosts(kv);
+      const job = (await call("batch/start", start)) as BatchJobView;
+      await call("batch/cancel", { jobId: job.id });
+      for (const bad of [{ temperature: 1.5 }, { idleTimeoutMs: 5001 }, { temperature: null, timeoutMs: 0.5 }]) {
+        await expect(call("batch/retry", { jobId: job.id, settings: bad })).rejects.toMatchObject({ status: 400 });
+      }
+      const retry = (await call("batch/retry", {
+        jobId: job.id,
+        settings: { temperature: 0.7, firstTokenTimeoutMs: 2000 },
+      })) as BatchJobView;
+      expect(await batch.jobs.get(retry.id)).toMatchObject({ settings: { temperature: 0.7, firstTokenTimeoutMs: 2000 } });
+      expect(retry.settings).toEqual({ model: null, reasoning: null, maxTokens: null, instructions: "" });
+    });
+
+    it("leaves temperature and timeouts out of a job that sets none, and stores explicit nulls as unset", async () => {
+      const { kv, call, batch } = settingsSetup();
+      await enablePosts(kv);
+      const plain = (await call("batch/start", { ...start, settings: { temperature: null, timeoutMs: null } })) as BatchJobView;
+      expect(plain.settings).toBeNull();
+      const named = (await call("batch/start", { ...start, settings: { maxTokens: 300, temperature: 0 } })) as BatchJobView;
+      expect((await batch.jobs.get(named.id)) as Record<string, unknown>).toMatchObject({ settings: { temperature: 0 } });
+      expect(((await batch.jobs.get(plain.id)) as { settings: unknown }).settings).toBeNull();
+    });
+
+    it("rejects non-number and non-finite job temperatures and timeouts", async () => {
+      const { kv, call } = settingsSetup();
+      await enablePosts(kv);
+      for (const bad of [
+        { temperature: true },
+        { temperature: "0.5" },
+        { temperature: [] },
+        { timeoutMs: true },
+        { timeoutMs: "5000" },
+        { idleTimeoutMs: 1e400 },
+      ]) {
+        await expect(call("batch/start", { ...start, settings: bad })).rejects.toMatchObject({ status: 400 });
+      }
+    });
+
+    it("refuses a temperature for a model that rejects it, naming the model, on job start and settings save", async () => {
+      const claude = "claude-opus-4-8";
+      const overrides = { models: { allowed: ["model-a", claude], defaults: { default: "model-a" } } };
+      const { kv, call } = settingsSetup({}, overrides);
+      await enablePosts(kv);
+      await expect(call("batch/start", { ...start, settings: { temperature: 0.5 } })).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(claude),
+      });
+      await expect(call("batch/start", { ...start, settings: { model: claude, temperature: 0.5 } })).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(claude),
+      });
+      await expect(call("batch/start", { ...start, settings: { model: "model-a", temperature: 0.5 } })).resolves.toMatchObject({
+        total: 1,
+      });
+      await expect(call("batch/start", { ...start, settings: { model: claude, timeoutMs: 5000 } })).resolves.toMatchObject({ total: 1 });
+    });
+
+    it("uses the deployment's maxTokens limit as the ceiling for jobs, naming it in the error", async () => {
+      const { kv, call } = settingsSetup({}, { provider: { kind: "workers-ai-binding", binding: "AI", limits: { maxTokens: 2000 } } });
+      await enablePosts(kv);
+      await expect(call("batch/start", { ...start, settings: { maxTokens: 2001 } })).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining("2000"),
+      });
+      await expect(call("batch/start", { ...start, settings: { maxTokens: 2000 } })).resolves.toMatchObject({
+        settings: { maxTokens: 2000 },
+      });
+    });
+
+    it("sends a translate-content job's temperature to the model, over the administrator's", async () => {
+      const { inputs, kv, call } = settingsSetup();
+      await enablePosts(kv);
+      await kv.set("settings:translation", { temperature: 0.2 });
+      const input = { collection: "posts", entryId: "entry-1", targetLocale: "fr-FR", fields: ["title"] };
+      await call("translate-content", input);
+      await call("translate-content", { ...input, settings: { temperature: 0.8 } });
+      await expect(call("translate-content", { ...input, settings: { temperature: 3 } })).rejects.toMatchObject({ status: 400 });
+      expect(inputs.map(({ input }) => input.temperature)).toEqual([0.2, 0.8]);
+    });
+
+    it("ignores a stored job setting that a limit lowered after the job started", async () => {
+      const { inputs, kv, call, batch } = settingsSetup(
+        {},
+        { provider: { kind: "workers-ai-binding", binding: "AI", limits: { temperature: 0.5, maxTokens: 2000 } } },
+      );
+      await enablePosts(kv);
+      await kv.set("settings:translation", { temperature: 0.2 });
+      const job = (await call("batch/start", start)) as BatchJobView;
+      await batch.jobs.put(job.id, {
+        ...((await batch.jobs.get(job.id)) as Record<string, unknown>),
+        settings: { model: null, reasoning: null, maxTokens: 5000, temperature: 0.9, instructions: "" },
+      });
+      await call("batch/translate", message(job.id), "POST", sourceEntry);
+      expect(inputs[0]?.input).toMatchObject({ temperature: 0.2 });
+      expect(inputs[0]?.input.max_tokens).not.toBe(5000);
+    });
+
+    it("refuses a non-finite job temperature at start", async () => {
+      const { kv, call } = settingsSetup();
+      await enablePosts(kv);
+      await expect(call("batch/start", { ...start, settings: { temperature: Number.NaN } })).rejects.toMatchObject({ status: 400 });
     });
 
     it("refuses a job whose stored model is no longer allowed", async () => {

@@ -88,6 +88,36 @@ describe("createTranslator", () => {
     expect(inputs[2]).toMatchObject({ reasoning_effort: "high" });
   });
 
+  it("passes temperature and timeouts to the translator, run settings winning over the deployment's", async () => {
+    const glm = "@cf/zai-org/glm-4.7-flash";
+    const inputs: Array<Record<string, unknown>> = [];
+    const env = {
+      AI: {
+        run: async (_model: string, input: Record<string, unknown>) => (
+          inputs.push(input),
+          new ReadableStream({ cancel: () => undefined })
+        ),
+      },
+    };
+    const log = { error: () => undefined } as unknown as Parameters<typeof createTranslator>[4];
+    const dependencies = { getEnv: async () => env, now: () => new Date() };
+    const options = {
+      provider: { kind: "workers-ai-binding", binding: "AI", temperature: 0.1, firstTokenTimeoutMs: 60_000 },
+      models: { allowed: [glm], defaults: glm },
+    } as unknown as PolystellaEmdashOptions;
+
+    const deployment = createTranslator(options, env, glm, "de-DE", log, dependencies, undefined, undefined, { firstTokenTimeoutMs: 5 });
+    await expect(deployment.translate("system", "user")).rejects.toThrow("sent no token");
+    expect(inputs[0]).toMatchObject({ temperature: 0.1 });
+
+    const tuned = createTranslator(options, env, glm, "de-DE", log, dependencies, undefined, undefined, {
+      temperature: 0.8,
+      firstTokenTimeoutMs: 5,
+    });
+    await expect(tuned.translate("system", "user")).rejects.toThrow("sent no token");
+    expect(inputs[1]).toMatchObject({ temperature: 0.8 });
+  });
+
   it("passes the streamed-reply settings to the translator", async () => {
     const glm = "@cf/zai-org/glm-4.7-flash";
     const inputs: unknown[] = [];
