@@ -264,11 +264,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const after = applyChanges(edited, cleanup);
     const created = nextReleases(releases, planReleases(published, after, written), { note, by: me.email, at: now() });
     const allReleases = [...releases, ...created];
-    // A fresh key per publish: a publish that loses the race below can't overwrite the winner's snapshot.
-    const publishId = crypto.randomUUID();
+    // A fresh key per release: a publish that loses the race below can't overwrite the winner's snapshot, and
+    // sources whose ids differ only in case can't share a file on a case-insensitive disk.
     const stored: StoredRelease[] = created.map((r) => ({
       ...r,
-      snapshot: `bundles/${r.project}/${r.source}/${r.number}-${publishId}.json`,
+      snapshot: `bundles/${r.project}/${r.source}/${r.number}-${crypto.randomUUID()}.json`,
     }));
     await Promise.all(
       stored.map((r) => snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.project, r.source, r.number)))),

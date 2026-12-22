@@ -1203,6 +1203,20 @@ describe("one bundle per content source", () => {
     ]);
   });
 
+  it("gives sources whose ids differ only in case snapshot keys that differ even in lower case", async () => {
+    const snapshots = memorySnapshots();
+    app = createConstellation({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    const sources = [DEFAULT, { id: "Mobile", name: "Mobile" }, { id: "mobile", name: "mobile" }];
+    await draft({ kind: "project", value: project("blog", ["de-DE"], { sources }) });
+    expect((await publishAll()).status).toBe(200);
+    const keys = [...snapshots.entries.keys()];
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(3);
+    const token = String((await call("POST", "/api/projects/blog/token", {})).body.token);
+    expect((await fetchBundle("/glossaries/blog/Mobile.json", token)).body).toMatchObject({ source: "Mobile" });
+    expect((await fetchBundle("/glossaries/blog/mobile.json", token)).body).toMatchObject({ source: "mobile" });
+  });
+
   it("answers 410 Gone for a deleted source's latest, numbered and pinned URLs, and keeps its history", async () => {
     const { blog } = await setup("blog");
     const token = String(blog);

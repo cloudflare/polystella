@@ -699,7 +699,8 @@ function Releases({ project }: { project: Project }) {
   const pinOf = (source: string): number | null =>
     server.sourceDelivery.find((d) => d.project === project.id && d.source === source)?.pin ?? null;
   const publishedProject = server.workspace.projects[project.id];
-  const retired = server.retiredSources.filter((r) => r.project === project.id).map((r) => r.source);
+  // The bundle route's rule: a source the published project doesn't list is gone, whether retired or the project was recreated.
+  const deleted = (source: string) => !publishedProject?.sources.some((s) => s.id === source);
   // Counts deleted sources too: their releases stay listed, so the Source column must stay.
   const several = new Set(releases.map((r) => r.source)).size > 1 || (publishedProject?.sources.length ?? 0) > 1;
   const locales = publishedProject ? sourceLocales(publishedProject, DEFAULT_SOURCE) : [];
@@ -766,14 +767,14 @@ function Releases({ project }: { project: Project }) {
                     )}
                   </Table.Cell>
                   <Table.Cell>
-                    {retired.includes(r.source) ? (
+                    {deleted(r.source) ? (
                       <Badge variant="neutral">Source deleted</Badge>
                     ) : r.number === serving ? (
                       <Badge variant={pin === null ? "success" : "info"}>{pin === null ? "Serving · latest" : "Serving · pinned"}</Badge>
                     ) : null}
                   </Table.Cell>
                   <Table.Cell className="text-right">
-                    {canDeliver && r.number !== pin && !retired.includes(r.source) ? (
+                    {canDeliver && r.number !== pin && !deleted(r.source) ? (
                       <Button
                         size="xs"
                         variant="ghost"
