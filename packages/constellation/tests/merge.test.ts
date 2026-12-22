@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ALL_LOCALES,
   ALL_SOURCES,
+  type AccountGrant,
   type DntEntry,
   type Marker,
   type OffReason,
+  PERMISSIONS,
+  type Permission,
+  type ServiceAccount,
   type Term,
+  accountCan,
+  accountGrantProblem,
   canPublish,
   effectiveDnt,
   effectiveRules,
@@ -267,6 +274,72 @@ describe("canPublish", () => {
     expect(canPublish(grant("blog", "*", "*"), MOBILE_DE, gone)).toBe(false);
     expect(canPublish(grant("*", "*", "*"), BLOG_DE, gone)).toBe(true);
     expect(canPublish(grant("www", "*", "*"), at("www", "de-DE"), gone)).toBe(true);
+  });
+});
+
+describe("accountCan", () => {
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const DEFAULT_ALL = at("blog", "global", "default");
+  const account = (grants: AccountGrant[], disabled = false): ServiceAccount => ({ id: "a", name: "CI", grants, disabled });
+  const grant = (project: string, source: string, locale: string, permissions: Permission[]): AccountGrant => ({
+    project,
+    source,
+    locale,
+    permissions,
+  });
+
+  it("counts only the grants that list the permission", () => {
+    const ci = account([grant("blog", "default", "*", ["glossary:read"]), grant("blog", "mobile", "de-DE", ["glossary:draft"])]);
+    expect(accountCan(ci, "glossary:read", DEFAULT_ALL, [])).toBe(true);
+    expect(accountCan(ci, "glossary:draft", DEFAULT_ALL, [])).toBe(false);
+    expect(accountCan(ci, "glossary:draft", MOBILE_DE, [])).toBe(true);
+    expect(accountCan(ci, "glossary:read", MOBILE_DE, [])).toBe(false);
+    expect(accountCan(ci, "usage:read", DEFAULT_ALL, [])).toBe(false);
+  });
+
+  it("never lets translate read or draft glossaries", () => {
+    const translator = account([grant("*", "*", "*", ["translate"])]);
+    for (const scope of [DEFAULT_ALL, MOBILE_DE, BLOG, GLOBAL]) {
+      expect(accountCan(translator, "translate", scope, [])).toBe(true);
+      expect(accountCan(translator, "glossary:read", scope, [])).toBe(false);
+      expect(accountCan(translator, "glossary:draft", scope, [])).toBe(false);
+    }
+  });
+
+  it("lets a disabled account do nothing", () => {
+    const off = account([grant("*", "*", "*", [...PERMISSIONS])], true);
+    for (const permission of PERMISSIONS) expect(accountCan(off, permission, DEFAULT_ALL, [])).toBe(false);
+  });
+
+  it("keeps the people rules for sources: no project layers for a source grant, nothing for a deleted source", () => {
+    const mobile = account([grant("blog", "mobile", "*", ["glossary:draft"])]);
+    expect(accountCan(mobile, "glossary:draft", BLOG_DE, [])).toBe(false);
+    expect(accountCan(mobile, "glossary:draft", at("blog", "de-DE", "docs"), [])).toBe(false);
+    expect(accountCan(mobile, "glossary:draft", MOBILE_DE, [{ project: "blog", source: "mobile" }])).toBe(false);
+  });
+
+  it("lets no permission of a grant naming a deleted project or source cover anything", () => {
+    const wholeBlog = account([grant("blog", "*", "*", [...PERMISSIONS])]);
+    const mobile = account([grant("blog", "mobile", "*", [...PERMISSIONS])]);
+    // Deleting a project retires all its sources, default included.
+    const blogDeleted = ["default", "mobile"].map((source) => ({ project: "blog", source }));
+    const mobileDeleted = [{ project: "blog", source: "mobile" }];
+    for (const permission of PERMISSIONS) {
+      for (const scope of [DEFAULT_ALL, MOBILE_DE, BLOG, BLOG_DE]) {
+        expect(accountCan(wholeBlog, permission, scope, blogDeleted), permission).toBe(false);
+        expect(accountCan(mobile, permission, scope, blogDeleted), permission).toBe(false);
+      }
+      expect(accountCan(mobile, permission, at("blog", "global", "mobile"), mobileDeleted), permission).toBe(false);
+      expect(accountCan(mobile, permission, at("blog", "global", "mobile"), []), permission).toBe(true);
+      expect(accountCan(wholeBlog, permission, DEFAULT_ALL, mobileDeleted), permission).toBe(true);
+    }
+  });
+
+  it("needs locale * for glossary:read and usage:read", () => {
+    expect(accountGrantProblem(grant("blog", "*", "de-DE", ["glossary:read"]))).toMatch(/locale "\*"/);
+    expect(accountGrantProblem(grant("blog", "*", ALL_LOCALES, ["translate", "usage:read"]))).toMatch(/locale "\*"/);
+    expect(accountGrantProblem(grant("blog", "*", "de-DE", ["translate", "glossary:draft"]))).toBeNull();
+    expect(accountGrantProblem(grant("blog", "*", "*", [...PERMISSIONS]))).toBeNull();
   });
 });
 

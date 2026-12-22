@@ -4,12 +4,17 @@ import { Fragment, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type AccountGrant,
   type ContentSource,
   DEFAULT_SOURCE,
+  PERMISSIONS,
+  type Permission,
   type PublishGrant,
   SHARED,
   type Scope,
+  type ServiceAccount,
   type Project,
+  accountGrantProblem,
   allLocales,
   canDeliver,
   isDeletedProject,
@@ -21,7 +26,7 @@ import {
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { formatTime, grantLabel, sourceLocalesText } from "../describe";
-import { draftsIn, entriesIn, deadGrant, grantSources, sourceIdError, trimSources } from "../sources";
+import { bundleReaders, draftsIn, entriesIn, deadGrant, grantSources, readTokenAccount, sourceIdError, trimSources } from "../sources";
 import { personName, useStore } from "../state";
 import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink, plural } from "../ui";
 
@@ -84,6 +89,7 @@ export function Projects() {
       )}
 
       {server.me.admin ? <People /> : null}
+      {server.me.admin ? <ServiceAccounts /> : null}
     </div>
   );
 }
@@ -328,25 +334,14 @@ function ProjectSettings({ project }: { project: Project }) {
 }
 
 function Delivery({ project }: { project: Project }) {
-  const { server, post } = useStore();
-  const [token, setToken] = useState<string | null>(null);
-  const [askRotate, setAskRotate] = useState(false);
+  const { server } = useStore();
   const published = server.workspace.projects[project.id];
-  const delivery = server.delivery.find((d) => d.project === project.id);
-  const canRotate = canDeliver(server.me.grants, project.id, ALL_SOURCES, server.retiredSources);
-
-  const rotate = async () => {
-    const answer = await post<{ token: string }>(`/api/projects/${project.id}/token`, {});
-    if (answer) setToken(answer.token);
-  };
 
   if (!published) {
     return (
       <Card>
         <SectionHeader title="How it connects" sub="These settings apply right away. They aren't part of a release." />
-        <p className="mt-4 text-sm text-kumo-subtle">
-          Publish {project.name} first. Its bundle URLs and access token are ready once it has a release.
-        </p>
+        <p className="mt-4 text-sm text-kumo-subtle">Publish {project.name} first. Its bundle URLs are ready once it has a release.</p>
       </Card>
     );
   }
@@ -354,9 +349,6 @@ function Delivery({ project }: { project: Project }) {
   return (
     <Card>
       <SectionHeader title="How it connects" sub="These settings apply right away. They aren't part of a release." />
-      {!canRotate ? (
-        <p className="mt-2 text-xs text-kumo-warning">Only publishers for all of {project.name} can rotate its token.</p>
-      ) : null}
       {published.sources.map((source) => (
         <SourceDelivery
           key={source.id}
@@ -365,60 +357,37 @@ function Delivery({ project }: { project: Project }) {
           canDeliver={canDeliver(server.me.grants, project.id, source.id, server.retiredSources)}
         />
       ))}
-      {token ? (
-        <div className="mt-4 flex flex-col gap-2 rounded-lg bg-kumo-warning-tint p-3">
-          <p className="text-sm font-medium text-kumo-warning">
-            Copy the new token now. It isn't shown again, and the old one stopped working.
-          </p>
-          <ClipboardText size="sm" text={token} />
-          <p className="text-xs text-kumo-subtle">Builds send it in this header:</p>
-          <ClipboardText size="sm" text={`Authorization: Bearer ${token}`} />
-          <Button className="self-end" size="xs" variant="ghost" icon={<XIcon />} onClick={() => setToken(null)}>
-            I've saved it
-          </Button>
-        </div>
-      ) : null}
-      <dl className="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 border-t border-kumo-hairline pt-3 text-sm">
-        <dt className="text-kumo-subtle">Access token</dt>
-        <dd className="flex items-center gap-2">
-          {delivery?.hasToken ? "Set" : <span className="text-kumo-warning">None yet, builds can't fetch</span>}
-          <Button size="xs" variant="ghost" disabled={!canRotate} onClick={() => (delivery?.hasToken ? setAskRotate(true) : void rotate())}>
-            {delivery?.hasToken ? "Rotate token" : "Create token"}
-          </Button>
-        </dd>
-      </dl>
       <p className="mt-2 text-xs text-kumo-subtle">
-        One token opens every source of {project.name}. Each source has its own bundle URL, release numbers and pin, and each language
-        counts its own changes, so editing one language doesn't re-translate the others.
+        Each source has its own bundle URL, release numbers, pin and read tokens, and each language counts its own changes, so editing one
+        language doesn't re-translate the others.
       </p>
-
-      <Dialog.Root open={askRotate} onOpenChange={setAskRotate}>
-        <Dialog className="p-6" size="lg">
-          <Dialog.Title className="text-lg font-semibold">Rotate {project.name}'s access token?</Dialog.Title>
-          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
-            Builds using the current token stop working right away, until they get the new one.
-          </Dialog.Description>
-          <div className="mt-6 flex flex-wrap justify-end gap-2">
-            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
-            <Button
-              variant="destructive"
-              onClick={() => {
-                setAskRotate(false);
-                void rotate();
-              }}
-            >
-              Rotate token
-            </Button>
-          </div>
-        </Dialog>
-      </Dialog.Root>
     </Card>
   );
 }
 
-/** One content source's release, pin, bundle URL and last fetch. A project's token is shared, so it isn't here. */
+type ShownToken = { name: string; token: string };
+
+/** A service account token, shown once right after it's made. */
+function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () => void }) {
+  if (!token) return null;
+  return (
+    <div className="mt-4 flex flex-col gap-2 rounded-lg bg-kumo-warning-tint p-3">
+      <p className="text-sm font-medium text-kumo-warning">Copy {token.name}'s new token now. It isn't shown again.</p>
+      <ClipboardText size="sm" text={token.token} />
+      <p className="text-xs text-kumo-subtle">Callers send it in this header:</p>
+      <ClipboardText size="sm" text={`Authorization: Bearer ${token.token}`} />
+      <Button className="self-end" size="xs" variant="ghost" icon={<XIcon />} onClick={onClose}>
+        I've saved it
+      </Button>
+    </div>
+  );
+}
+
+/** One content source's release, pin, bundle URL, read access and last fetch. */
 function SourceDelivery({ project, source, canDeliver }: { project: Project; source: ContentSource; canDeliver: boolean }) {
-  const { server, act } = useStore();
+  const { server, act, post } = useStore();
+  const [token, setToken] = useState<ShownToken | null>(null);
+  const [busy, setBusy] = useState(false);
   const delivery = server.sourceDelivery.find((d) => d.project === project.id && d.source === source.id);
   const pin = delivery?.pin ?? null;
   const releases = server.releases.filter((r) => r.project === project.id && r.source === source.id);
@@ -428,6 +397,15 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
   const url = `${location.origin}/glossaries/${project.id}/${source.id}.json`;
   const label = sourceLabel(project, source.id);
   const setPin = (release: number | null) => void act(`/api/projects/${project.id}/pin`, { source: source.id, release });
+  const readers = bundleReaders(server.serviceAccounts, project.id, source.id, server.retiredSources);
+
+  const createReadToken = async () => {
+    const account = readTokenAccount(project, source.id);
+    setBusy(true);
+    const answer = await post<{ token: string }>("/api/service-accounts", account);
+    setBusy(false);
+    if (answer) setToken({ name: account.name, token: answer.token });
+  };
 
   return (
     <section
@@ -483,10 +461,27 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
       <p className="mt-1 text-xs text-kumo-subtle">
         Add <code>@12</code> before <code>.json</code> for an exact release.
       </p>
+      <TokenOnce token={token} onClose={() => setToken(null)} />
       <p className="mt-3 mb-1.5 text-sm font-medium">Fetch from a build</p>
       <pre className="overflow-x-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed">{`curl -H "Authorization: Bearer $CONSTELLATION_TOKEN" \\
   ${url}`}</pre>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+        <dt className="text-kumo-subtle">Read access</dt>
+        <dd className="flex flex-wrap items-center gap-1.5">
+          {readers.length === 0 ? <span className="text-kumo-warning">No service account yet, builds can't fetch</span> : null}
+          {readers.map((a) => (
+            <Badge key={a.id} variant="neutral">
+              {a.name}
+            </Badge>
+          ))}
+          {server.me.admin ? (
+            <Button size="xs" variant="ghost" icon={<PlusIcon />} disabled={busy} loading={busy} onClick={() => void createReadToken()}>
+              Create read token
+            </Button>
+          ) : (
+            <span className="text-xs text-kumo-subtle">Admins create read tokens.</span>
+          )}
+        </dd>
         <dt className="text-kumo-subtle">Last fetched</dt>
         <dd>{delivery?.fetchedAt ? `${formatTime(delivery.fetchedAt)}, release ${delivery.fetchedRelease ?? "?"}` : "Never"}</dd>
         <dt className="text-kumo-subtle">Locale versions</dt>
@@ -864,7 +859,8 @@ function People() {
         </p>
         <p>
           A change that touches several areas needs a publisher for all of them. A grant for one source covers only that source's own
-          layers, not the project's or shared ones. Pins and tokens need a publisher for the whole project.
+          layers, not the project's or shared ones. Pinning a source needs a grant for it with every locale, not the All-locales layer. Read
+          tokens are service accounts, which admins manage below.
         </p>
       </div>
     </Card>
@@ -877,13 +873,9 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
   const [askRevoke, setAskRevoke] = useState(false);
   const [name, setName] = useState(person.name);
   const [grants, setGrants] = useState(person.grants);
-  const [project, setProject] = useState("*");
-  const [source, setSource] = useState("*");
-  const [locale, setLocale] = useState("*");
+  const [scope, setScope] = useState<PublishGrant>(EVERY_SCOPE);
   const isMe = person.email === server.me.email;
   const dirty = name.trim() !== person.name || JSON.stringify(grants) !== JSON.stringify(person.grants);
-  const has = (g: PublishGrant) => grants.some((o) => o.project === g.project && o.source === g.source && o.locale === g.locale);
-  const sources = grantSources(draft.projects, project);
 
   return (
     <li className="py-3">
@@ -960,51 +952,241 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
             </span>
           ))}
           <span className="flex-1" />
-          <Select
-            aria-label="Project to grant"
-            size="xs"
-            className="w-32"
-            items={{
-              "*": "All projects",
-              [SHARED]: "Shared layers",
-              ...Object.fromEntries(Object.values(draft.projects).map((s) => [s.id, s.name])),
-            }}
-            value={project}
-            onValueChange={(v) => {
-              if (!v) return;
-              setProject(v);
-              setSource("*");
-            }}
-          />
-          {sources.length > 0 ? (
-            <Select
-              aria-label="Source to grant"
-              size="xs"
-              className="w-32"
-              items={{ "*": "All sources", ...Object.fromEntries(sources.map((s) => [s.id, s.name])) }}
-              value={source}
-              onValueChange={(v) => v && setSource(v)}
-            />
-          ) : null}
-          <Select
-            aria-label="Locale to grant"
-            size="xs"
-            className="w-32"
-            items={{ "*": "Every locale", [ALL_LOCALES]: "All-locales layer", ...Object.fromEntries(allLocales(draft).map((l) => [l, l])) }}
-            value={locale}
-            onValueChange={(v) => v && setLocale(v)}
-          />
+          <GrantScopePicker value={scope} onChange={setScope} />
           <Button
             size="xs"
             variant="ghost"
             icon={<PlusIcon />}
-            disabled={has({ project, source, locale })}
-            onClick={() => setGrants([...grants, { project, source, locale }])}
+            disabled={grants.some((g) => sameGrantScope(g, scope))}
+            onClick={() => setGrants([...grants, scope])}
           >
             Add
           </Button>
         </div>
       )}
+    </li>
+  );
+}
+
+const EVERY_SCOPE: PublishGrant = { project: "*", source: "*", locale: "*" };
+const sameGrantScope = (a: PublishGrant, b: PublishGrant): boolean =>
+  a.project === b.project && a.source === b.source && a.locale === b.locale;
+
+/** Project, source (when the project has several) and locale of a grant, for people and service accounts alike. */
+function GrantScopePicker({ value, onChange }: { value: PublishGrant; onChange: (scope: PublishGrant) => void }) {
+  const { draft } = useStore();
+  const sources = grantSources(draft.projects, value.project);
+  return (
+    <>
+      <Select
+        aria-label="Project to grant"
+        size="xs"
+        className="w-32"
+        items={{
+          "*": "All projects",
+          [SHARED]: "Shared layers",
+          ...Object.fromEntries(Object.values(draft.projects).map((s) => [s.id, s.name])),
+        }}
+        value={value.project}
+        onValueChange={(v) => v && onChange({ ...value, project: v, source: "*" })}
+      />
+      {sources.length > 0 ? (
+        <Select
+          aria-label="Source to grant"
+          size="xs"
+          className="w-32"
+          items={{ "*": "All sources", ...Object.fromEntries(sources.map((s) => [s.id, s.name])) }}
+          value={value.source}
+          onValueChange={(v) => v && onChange({ ...value, source: v })}
+        />
+      ) : null}
+      <Select
+        aria-label="Locale to grant"
+        size="xs"
+        className="w-32"
+        items={{ "*": "Every locale", [ALL_LOCALES]: "All-locales layer", ...Object.fromEntries(allLocales(draft).map((l) => [l, l])) }}
+        value={value.locale}
+        onValueChange={(v) => v && onChange({ ...value, locale: v })}
+      />
+    </>
+  );
+}
+
+const PERMISSION_LABEL: Record<Permission, string> = {
+  translate: "Translate",
+  "glossary:read": "Download glossaries",
+  "glossary:draft": "Ask to publish changes",
+  "usage:read": "See usage",
+};
+
+function ServiceAccounts() {
+  const { server, post } = useStore();
+  const [name, setName] = useState("");
+  const [token, setToken] = useState<ShownToken | null>(null);
+  const [busy, setBusy] = useState(false);
+  const create = async () => {
+    setBusy(true);
+    const answer = await post<{ token: string }>("/api/service-accounts", { name: name.trim(), grants: [] });
+    setBusy(false);
+    if (!answer) return;
+    setToken({ name: name.trim(), token: answer.token });
+    setName("");
+  };
+
+  return (
+    <Card>
+      <SectionHeader
+        title="Service accounts"
+        sub="Builds, CI and other machines. Each has its own token and permissions per project, source and locale. Disable one to stop it; its history stays."
+      />
+      <form
+        className="mt-3 flex flex-wrap items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (name.trim() !== "" && !busy) void create();
+        }}
+      >
+        <Input
+          size="sm"
+          className="w-64"
+          required
+          label="Add a service account"
+          placeholder="Mobile CI"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <Button type="submit" size="sm" icon={<PlusIcon />} disabled={name.trim() === "" || busy} loading={busy}>
+          Create
+        </Button>
+      </form>
+      <TokenOnce token={token} onClose={() => setToken(null)} />
+      <ul className="mt-2 flex flex-col divide-y divide-kumo-hairline">
+        {server.serviceAccounts.map((a) => (
+          <ServiceAccountRow key={JSON.stringify(a)} account={a} onToken={setToken} />
+        ))}
+      </ul>
+      {server.serviceAccounts.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No service accounts yet.</p> : null}
+      <p className="mt-3 border-t border-kumo-hairline pt-3 text-xs text-kumo-subtle">
+        Downloading glossaries and seeing usage need every locale, because a bundle holds them all. Asking to publish only creates approval
+        requests; publishing and approving stay with people. Translating never downloads glossaries.
+      </p>
+    </Card>
+  );
+}
+
+function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onToken: (token: ShownToken) => void }) {
+  const { server, draft, act, post } = useStore();
+  const [name, setName] = useState(account.name);
+  const [grants, setGrants] = useState(account.grants);
+  const [scope, setScope] = useState<PublishGrant>(EVERY_SCOPE);
+  const [permissions, setPermissions] = useState<Permission[]>([]);
+  const [askReplace, setAskReplace] = useState(false);
+  const candidate: AccountGrant = { ...scope, permissions };
+  const problem = permissions.length === 0 ? null : accountGrantProblem(candidate);
+  const dirty = name.trim() !== account.name || JSON.stringify(grants) !== JSON.stringify(account.grants);
+  const update = (fields: Pick<ServiceAccount, "name" | "grants" | "disabled">) => void act(`/api/service-accounts/${account.id}`, fields);
+  const replaceToken = async () => {
+    const answer = await post<{ token: string }>(`/api/service-accounts/${account.id}/token`, {});
+    if (answer) onToken({ name: account.name, token: answer.token });
+  };
+
+  return (
+    <li className="py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Avatar email={account.id} name={name || account.name} />
+        <Input size="sm" className="w-48" aria-label={`Name of ${account.name}`} value={name} onChange={(e) => setName(e.target.value)} />
+        {account.disabled ? <Badge variant="warning">Disabled</Badge> : null}
+        <span className="flex-1" />
+        <Button size="xs" variant="ghost" onClick={() => setAskReplace(true)}>
+          Replace token
+        </Button>
+        {/* Leaves unsaved edits out, so enabling never puts a grant live that wasn't saved. */}
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => update({ name: account.name, grants: account.grants, disabled: !account.disabled })}
+        >
+          {account.disabled ? "Enable" : "Disable"}
+        </Button>
+        <Button
+          size="xs"
+          variant="primary"
+          disabled={!dirty || name.trim() === ""}
+          onClick={() => update({ name: name.trim(), grants, disabled: account.disabled })}
+        >
+          Save
+        </Button>
+      </div>
+      <Dialog.Root open={askReplace} onOpenChange={setAskReplace}>
+        <Dialog className="p-6" size="lg">
+          <Dialog.Title className="text-lg font-semibold">Replace {account.name}'s token?</Dialog.Title>
+          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
+            Callers using the current token stop working right away, until they get the new one.
+          </Dialog.Description>
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setAskReplace(false);
+                void replaceToken();
+              }}
+            >
+              Replace token
+            </Button>
+          </div>
+        </Dialog>
+      </Dialog.Root>
+      <div className="mt-2 flex flex-wrap items-center gap-1 pl-9 text-xs">
+        {grants.length === 0 ? <span className="text-kumo-subtle">No permissions yet</span> : null}
+        {grants.map((g, i) => (
+          <span
+            key={`${g.project}-${g.source}-${g.locale}-${g.permissions.join()}`}
+            className="inline-flex items-center gap-1 rounded-md bg-kumo-tint px-1.5 py-0.5 ring ring-kumo-hairline"
+          >
+            {grantLabel(g, draft.projects)}: {g.permissions.map((p) => PERMISSION_LABEL[p]).join(", ")}
+            {deadGrant(g, server.retiredSources) ? <Badge variant="warning">{deadGrant(g, server.retiredSources)}</Badge> : null}
+            <button
+              type="button"
+              aria-label={`Remove ${grantLabel(g, draft.projects)}`}
+              className="cursor-pointer text-kumo-subtle hover:text-kumo-default"
+              onClick={() => setGrants(grants.filter((_, j) => j !== i))}
+            >
+              <XIcon size={10} />
+            </button>
+          </span>
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2 pl-9 text-xs">
+        <GrantScopePicker value={scope} onChange={setScope} />
+        {PERMISSIONS.map((p) => (
+          <Checkbox
+            key={p}
+            label={PERMISSION_LABEL[p]}
+            checked={permissions.includes(p)}
+            onCheckedChange={(on) => setPermissions(PERMISSIONS.filter((q) => (q === p ? on : permissions.includes(q))))}
+          />
+        ))}
+        <Button
+          size="xs"
+          variant="ghost"
+          icon={<PlusIcon />}
+          disabled={
+            permissions.length === 0 ||
+            problem !== null ||
+            grants.some(
+              (g) =>
+                sameGrantScope(g, scope) &&
+                g.permissions.length === permissions.length &&
+                permissions.every((p) => g.permissions.includes(p)),
+            )
+          }
+          onClick={() => setGrants([...grants, candidate])}
+        >
+          Add
+        </Button>
+        {problem ? <span className="text-kumo-warning">{problem}</span> : null}
+      </div>
     </li>
   );
 }

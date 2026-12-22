@@ -12,6 +12,7 @@ import {
   sameScope,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
+import { sha256 } from "../src/sha256.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, rule, project, term } from "./fixtures.js";
 
@@ -77,12 +78,19 @@ const publishAll = async (note = "") => {
 };
 const fetchBundle = (path: string, token?: string) => call("GET", path, undefined, token ? { authorization: `Bearer ${token}` } : {});
 
+/** What "Create read token" sends for a project's default source. */
+const readGrant = (projectId: string) => [{ project: projectId, source: "default", locale: "*", permissions: ["glossary:read"] }];
+
+async function createAccount(name: string, grants: unknown[]) {
+  const { body } = await call("POST", "/api/service-accounts", { name, grants });
+  return { id: String(body.id), token: String(body.token) };
+}
+
 async function seedBlog() {
   await draft({ kind: "project", value: project("blog", ["de-DE"]) });
   await draft({ kind: "rule", value: rule("g-voice", "voice", GLOBAL, "Be friendly.") });
   await publishAll("Initial import");
-  const { body } = await call("POST", "/api/projects/blog/token", {});
-  return String(body.token);
+  return (await createAccount("Blog read token", readGrant("blog"))).token;
 }
 
 describe("server", () => {
@@ -113,12 +121,12 @@ describe("server", () => {
   it("keeps the project routes behind sign-in and admin rights", async () => {
     await seedBlog();
     user = null;
-    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(401);
+    expect((await call("POST", "/api/service-accounts", { name: "x", grants: [] })).status).toBe(401);
     expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(401);
     user = EDITOR;
     expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(403);
     const state = (await call("GET", "/api/state")).body;
-    expect(state.delivery).toEqual([{ project: "blog", hasToken: true }]);
+    expect(state).not.toHaveProperty("delivery");
     expect(state.sourceDelivery).toEqual([]);
   });
 
@@ -183,7 +191,6 @@ describe("server", () => {
       },
     });
     const { body: after } = await call("GET", "/api/state");
-    expect(after.delivery).toEqual([{ project: "blog", hasToken: true }]);
     expect(after.sourceDelivery).toEqual([
       { project: "blog", source: "default", pin: null, fetchedAt: expect.any(String), fetchedRelease: 1 },
     ]);
@@ -303,7 +310,7 @@ describe("server", () => {
     const published = await publishAll();
     expect(published.status).toBe(200);
     expect(published.body.releases).toMatchObject([{ number: 1 }, { project: "blog", number: 2, locales: ["de-DE"] }]);
-    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
+    expect((await call("POST", "/api/service-accounts", { name: "Blog CI", grants: readGrant("blog") })).status).toBe(403);
   });
 
   it("routes changes through approval requests and logs each step", async () => {
@@ -339,7 +346,7 @@ describe("server", () => {
       "Roberta asked to publish 1 change",
       "Inger asked Roberta for changes",
       "Roberta asked to publish 1 change",
-      "Inger rotated the blog access token",
+      "Inger created Blog read token (service account)",
       "Inger published blog 1",
     ]);
   });
@@ -405,7 +412,7 @@ describe("server", () => {
     expect(published.body.sourceDelivery).toMatchObject([{ project: "blog", source: "default", pin: 2 }]);
   });
 
-  it("revokes a deleted project's token and releases a removed locale", async () => {
+  it("stops serving a deleted project's bundle and releases a removed locale", async () => {
     const token = await seedBlog();
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"]) });
     await publishAll();
@@ -416,8 +423,8 @@ describe("server", () => {
 
     await remove("project:blog");
     await publishAll();
-    expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(401);
-    expect((await call("GET", "/api/state")).body.delivery).toEqual([]);
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(410);
+    expect((await call("GET", "/api/state")).body.sourceDelivery).toEqual([]);
   });
 
   it("rejects a publish over changed entries and a lost release race without writing anything", async () => {
@@ -502,8 +509,8 @@ describe("server", () => {
   it("normalizes locale casing and accepts any Bearer casing", async () => {
     await draft({ kind: "project", value: project("blog", ["de-de"]) });
     await publishAll();
-    const { body } = await call("POST", "/api/projects/blog/token", {});
-    const bundle = await call("GET", "/glossaries/blog/default.json", undefined, { authorization: `bearer ${String(body.token)}` });
+    const { token } = await createAccount("Blog read token", readGrant("blog"));
+    const bundle = await call("GET", "/glossaries/blog/default.json", undefined, { authorization: `bearer ${token}` });
     expect(Object.keys(bundle.body.locales as object)).toEqual(["de-DE"]);
     expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: true })).status).toBe(400);
   });
@@ -785,8 +792,7 @@ describe("content sources", () => {
   it("cuts a release when the default source narrows its locales", async () => {
     await draft(blog([DEFAULT]));
     await publishAll();
-    const { body } = await call("POST", "/api/projects/blog/token", {});
-    const token = String(body.token);
+    const { token } = await createAccount("Blog read token", readGrant("blog"));
     const wide = (await fetchBundle("/glossaries/blog/default.json", token)).body;
     expect(Object.keys(wide.locales as object)).toEqual(["de-DE", "ja-JP"]);
     const releases = (await stateOf()).releases.length;
@@ -1078,8 +1084,7 @@ describe("server edge cases", () => {
     await publishAll();
     await draft({ kind: "project", value: project("www", ["de-DE"]) });
     await publishAll();
-    const { body } = await call("POST", "/api/projects/www/token", {});
-    const wwwToken = String(body.token);
+    const { token: wwwToken } = await createAccount("WWW read token", readGrant("www"));
     const releases = (await stateOf()).releases as { project: string; number: number }[];
     expect(releases.map((r) => `${r.project}@${r.number}`)).toEqual(["blog@1", "blog@2", "www@1"]);
 
@@ -1087,17 +1092,17 @@ describe("server edge cases", () => {
     expect((await fetchBundle("/glossaries/www/default@2.json", wwwToken)).status).toBe(404);
     expect((await fetchBundle("/glossaries/blog/default@2.json", blogToken)).body.release).toBe(2);
     expect((await fetchBundle("/glossaries/blog/default@0.json", blogToken)).status).toBe(404);
-    expect((await fetchBundle("/glossaries/www/default.json", blogToken)).status).toBe(401);
-    expect((await fetchBundle("/glossaries/www/default@1.json", blogToken)).status).toBe(401);
-    expect((await fetchBundle("/glossaries/ghost/default.json", blogToken)).status).toBe(401);
+    expect((await fetchBundle("/glossaries/www/default.json", blogToken)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/www/default@1.json", blogToken)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/ghost/default.json", blogToken)).status).toBe(404);
   });
 
   it("answers 404 for a token holder whose project has no release yet", async () => {
     await draft({ kind: "project", value: project("blog", []) });
     expect((await publishAll()).body.releases).toEqual([]);
     expect((await fetchBundle("/glossaries/blog/default.json", "anything")).status).toBe(401);
-    const { body } = await call("POST", "/api/projects/blog/token", {});
-    const response = await fetchBundle("/glossaries/blog/default.json", String(body.token));
+    const { token } = await createAccount("Blog read token", readGrant("blog"));
+    const response = await fetchBundle("/glossaries/blog/default.json", token);
     expect(response.status).toBe(404);
     expect(response.body.error).toMatch(/no release/);
   });
@@ -1243,10 +1248,10 @@ describe("source grants", () => {
       expect(refused.status, key).toBe(403);
       expect(refused.body.error, key).toContain(key);
     }
-    // Project settings and the token are the project's; a pin is its own source's.
+    // Project settings are the project's, service accounts are admins', and a pin is its own source's.
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { name: "Renamed", sources: SOURCES }) });
     expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(403);
-    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
+    expect((await call("POST", "/api/service-accounts", { name: "Blog CI", grants: readGrant("blog") })).status).toBe(403);
     expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(403);
     expect((await call("POST", "/api/projects/blog/pin", { source: "docs", release: 1 })).status).toBe(403);
     const after = await stateOf();
@@ -1266,7 +1271,6 @@ describe("source grants", () => {
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { name: "Renamed", sources: SOURCES }) });
     expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(200);
     expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(200);
-    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(200);
     expect((await tryPublish(SHARED_DE)).status).toBe(403);
     expect((await tryPublish(at("www", "de-DE"))).status).toBe(403);
   });
@@ -1286,7 +1290,7 @@ describe("source grants", () => {
     expect((await tryPublish(BLOG)).status).toBe(403);
     expect((await tryPublish(MOBILE_ALL)).status).toBe(403);
     expect((await tryPublish(at("www", "global", "default"))).status).toBe(403);
-    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
+    expect((await call("POST", "/api/service-accounts", { name: "Blog CI", grants: readGrant("blog") })).status).toBe(403);
   });
 
   it("needs an approver to cover every change, and keeps the request intact when refused", async () => {
@@ -1408,7 +1412,7 @@ describe("source grants", () => {
     expect(refused.body.error).not.toContain("blog:mobile:de-DE");
   });
 
-  it("needs a grant for every locale to pin or rotate, not one for the All-locales layer", async () => {
+  it("needs a grant for every locale to pin, not one for the All-locales layer", async () => {
     await seed();
     await setGrants([
       { project: "blog", source: "mobile", locale: "global" },
@@ -1416,7 +1420,6 @@ describe("source grants", () => {
     ]);
     user = EDITOR;
     expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(403);
-    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
     await draft({ kind: "rule", value: rule("m", "m", MOBILE_ALL, "x") });
     const moved = await call("POST", "/api/publish", { refs: ["rule:m"], movePins: [{ project: "blog", source: "mobile" }] });
     expect(moved.status).toBe(403);
@@ -1470,7 +1473,6 @@ describe("source grants", () => {
     ]) {
       expect((await call("POST", "/api/projects/blog/pin", body)).status).toBe(403);
     }
-    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
     expect((await stateOf()).sourceDelivery).toEqual([]);
   });
 
@@ -1771,6 +1773,707 @@ describe("approval previews", () => {
   });
 });
 
+describe("service accounts", () => {
+  const SOURCES = [
+    { id: "default", name: "Help center" },
+    { id: "mobile", name: "Mobile app" },
+  ];
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const WWW_DE = at("www", "de-DE");
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const grant = (project: string, source: string, locale: string, permissions: string[]) => ({ project, source, locale, permissions });
+  const asBot = (token: string, method: string, path: string, body?: unknown) =>
+    call(method, path, body, { authorization: `Bearer ${token}` });
+  const submit = (token: string, items: unknown[], note?: string) => asBot(token, "POST", "/api/v1/requests", { items, note });
+  const add = (value: Entity) => ({ after: value });
+  const update = (id: string, body: object) => call("POST", `/api/service-accounts/${id}`, body);
+
+  async function seed() {
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES }) });
+    await draft({ kind: "project", value: project("www", ["de-DE", "fr-FR"]) });
+    await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Warenkorb") });
+    await publishAll();
+  }
+
+  it("lets only admins manage service accounts, and never shows a token again", async () => {
+    await seed();
+    user = EDITOR;
+    expect((await call("POST", "/api/service-accounts", { name: "CI", grants: readGrant("blog") })).status).toBe(403);
+    user = ADMIN;
+    const created = await createAccount("CI", readGrant("blog"));
+    user = EDITOR;
+    expect((await update(created.id, { name: "CI", grants: [], disabled: true })).status).toBe(403);
+    expect((await call("POST", `/api/service-accounts/${created.id}/token`, {})).status).toBe(403);
+
+    const state = await stateOf();
+    expect(state.serviceAccounts).toEqual([{ id: created.id, name: "CI", grants: readGrant("blog"), disabled: false }]);
+    const visible = JSON.stringify(state);
+    expect(visible).not.toContain(created.token);
+    expect(visible).not.toContain(await sha256(created.token));
+    // Disable, never delete.
+    user = ADMIN;
+    expect((await call("POST", `/api/service-accounts/${created.id}/delete`, {})).status).toBe(404);
+    expect((await call("DELETE", `/api/service-accounts/${created.id}`)).status).toBe(404);
+    expect((await update("00000000-0000-0000-0000-000000000000", { name: "x", grants: [], disabled: false })).status).toBe(404);
+  });
+
+  it("validates grants, permissions and names", async () => {
+    const refused = [
+      { name: "CI", grants: [grant("blog", "*", "*", ["publish"])] },
+      { name: "CI", grants: [grant("blog", "*", "*", [])] },
+      { name: "CI", grants: [{ project: "blog", source: "*", locale: "*" }] },
+      { name: "CI", grants: [grant("blog", "*", "de-DE", ["glossary:read"])] },
+      { name: "CI", grants: [grant("blog", "*", ALL_LOCALES, ["usage:read"])] },
+      { name: "CI", grants: [grant("blog", "all", "*", ["glossary:draft"])] },
+      { name: "CI", grants: [grant("*", "mobile", "*", ["glossary:draft"])] },
+      { name: "CI", grants: "everything" },
+      { name: " ", grants: [] },
+    ];
+    for (const body of refused) expect((await call("POST", "/api/service-accounts", body)).status, JSON.stringify(body)).toBe(400);
+    expect((await stateOf()).serviceAccounts).toEqual([]);
+
+    const { id } = await createAccount("CI", [
+      grant("blog", "*", "de-de", ["translate", "glossary:draft", "translate"]),
+      grant("shared", "*", ALL_LOCALES, ["glossary:draft"]),
+    ]);
+    expect((await stateOf()).serviceAccounts[0]?.grants).toEqual([
+      grant("blog", "*", "de-DE", ["translate", "glossary:draft"]),
+      grant("shared", "*", ALL_LOCALES, ["glossary:draft"]),
+    ]);
+    expect((await update(id, { name: "CI", grants: [], disabled: "yes" })).status).toBe(400);
+  });
+
+  it("gives one account different permissions in two projects", async () => {
+    await seed();
+    const ci = await createAccount("Shared CI", [
+      grant("blog", "default", "*", ["glossary:read"]),
+      grant("www", "*", "de-DE", ["glossary:draft"]),
+    ]);
+    expect((await fetchBundle("/glossaries/blog/default.json", ci.token)).body).toMatchObject({ project: "blog", release: 1 });
+    const www = await fetchBundle("/glossaries/www/default.json", ci.token);
+    expect(www.status).toBe(404);
+    expect(www.body.error).toBe("No glossary www/default for this service account");
+    expect((await fetchBundle("/glossaries/ghost/default.json", ci.token)).body.error).toBe(
+      "No glossary ghost/default for this service account",
+    );
+
+    expect((await submit(ci.token, [add({ kind: "term", value: term("www-cart", WWW_DE, "cart", "Warenkorb") })])).status).toBe(200);
+    expect((await submit(ci.token, [add({ kind: "rule", value: rule("w", "w", at("www", "de-DE", "default"), "x") })])).status).toBe(200);
+    for (const scope of [BLOG_DE, at("blog", "de-DE", "default"), at("www", "fr-FR"), at("www", ALL_LOCALES)]) {
+      const tried = await submit(ci.token, [add({ kind: "rule", value: rule("r", "r", scope, "x") })]);
+      expect(tried.status, JSON.stringify(scope)).toBe(403);
+    }
+  });
+
+  it("parses a service account's entries like a person's, matching flags and extra translations included", async () => {
+    await seed();
+    const ci = await createAccount("CI", [grant("www", "*", "*", ["glossary:draft"])]);
+    const flagged = {
+      ...term("w-dc", WWW_DE, "data center", "Rechenzentrum"),
+      otherTranslations: ["Datencenter"],
+      ignoreCase: true,
+      inflections: true,
+      warnOnly: false,
+    };
+    const dntEntry = { ...dnt("w-api", at("www", ALL_LOCALES), "API"), ignoreCase: true, warnOnly: true };
+    const id = String((await submit(ci.token, [add({ kind: "term", value: flagged }), add({ kind: "dnt", value: dntEntry })])).body.id);
+    const [request] = (await stateOf()).requests;
+    expect(request?.id).toBe(id);
+    expect(request?.changes.map((c) => c.after?.value)).toEqual([flagged, dntEntry]);
+
+    for (const [value, field] of [
+      [{ ...flagged, ignoreCase: "yes" }, /term.ignoreCase/],
+      [{ ...flagged, otherTranslations: [""] }, /term.otherTranslations\[0\]/],
+      [{ ...flagged, translation: " " }, /term.translation/],
+    ] as const) {
+      const bot = await submit(ci.token, [add({ kind: "term", value } as Entity)]);
+      const person = await draft({ kind: "term", value } as Entity);
+      expect(bot.status).toBe(400);
+      expect(bot.body.error).toMatch(field);
+      expect(bot.body.error).toBe(person.body.error);
+    }
+  });
+
+  it("keeps several accounts in one project apart", async () => {
+    await seed();
+    const reader = await createAccount("Reader", readGrant("blog"));
+    const both = [grant("blog", "*", "*", ["glossary:read", "glossary:draft"])];
+    const drafter = await createAccount("Drafter", both);
+    const translator = await createAccount("Translator", [grant("*", "*", "*", ["translate"])]);
+    const tryDraft = (token: string, id: string) => submit(token, [add({ kind: "rule", value: rule(id, id, BLOG, "x") })]);
+
+    expect((await fetchBundle("/glossaries/blog/default.json", reader.token)).status).toBe(200);
+    expect((await fetchBundle("/glossaries/blog/default.json", drafter.token)).status).toBe(200);
+    // translate never returns glossary content, nor drafts it.
+    expect((await fetchBundle("/glossaries/blog/default.json", translator.token)).status).toBe(404);
+    expect((await tryDraft(translator.token, "t")).status).toBe(403);
+    expect((await tryDraft(reader.token, "t")).status).toBe(403);
+    expect((await tryDraft(drafter.token, "t")).status).toBe(200);
+
+    const fresh = String((await call("POST", `/api/service-accounts/${reader.id}/token`, {})).body.token);
+    expect((await fetchBundle("/glossaries/blog/default.json", reader.token)).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/default.json", fresh)).status).toBe(200);
+    expect((await fetchBundle("/glossaries/blog/default.json", drafter.token)).status).toBe(200);
+
+    await update(drafter.id, { name: "Drafter", grants: both, disabled: true });
+    expect((await fetchBundle("/glossaries/blog/default.json", drafter.token)).status).toBe(401);
+    expect((await tryDraft(drafter.token, "u")).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/default.json", fresh)).status).toBe(200);
+    await update(drafter.id, { name: "Drafter", grants: [grant("blog", "*", "*", ["glossary:read"])], disabled: false });
+    expect((await fetchBundle("/glossaries/blog/default.json", drafter.token)).status).toBe(200);
+    expect((await tryDraft(drafter.token, "u")).status).toBe(403);
+    expect((await stateOf()).events.slice(0, 3).map((e) => e.title)).toEqual([
+      "Inger enabled Drafter (service account)",
+      "Inger disabled Drafter (service account)",
+      "Inger replaced the token of Reader (service account)",
+    ]);
+  });
+
+  it("keeps a source grant to its source and a deleted source's grant to nothing", async () => {
+    await seed();
+    const mobile = await createAccount("Mobile CI", [
+      grant("blog", "mobile", "*", ["glossary:read"]),
+      grant("blog", "mobile", "de-DE", ["glossary:draft"]),
+    ]);
+    expect((await fetchBundle("/glossaries/blog/mobile.json", mobile.token)).body).toMatchObject({ project: "blog", source: "mobile" });
+    expect((await fetchBundle("/glossaries/blog/default.json", mobile.token)).status).toBe(404);
+    expect((await submit(mobile.token, [add({ kind: "term", value: term("m1", MOBILE_DE, "tap", "tippen") })])).status).toBe(200);
+    for (const scope of [
+      BLOG_DE,
+      BLOG,
+      at("blog", "de-DE", "default"),
+      at("blog", "ja-JP", "mobile"),
+      at("blog", ALL_LOCALES, "mobile"),
+      SHARED_DE,
+    ]) {
+      expect((await submit(mobile.token, [add({ kind: "rule", value: rule("r", "r", scope, "x") })])).status, JSON.stringify(scope)).toBe(
+        403,
+      );
+    }
+    // Project settings belong to the project, not the source.
+    const settings = project("blog", ["de-DE", "ja-JP"], { name: "Renamed", sources: SOURCES });
+    expect((await submit(mobile.token, [add({ kind: "project", value: settings })])).status).toBe(403);
+
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.slice(0, 1) }) });
+    await publishAll();
+    const gone = await submit(mobile.token, [add({ kind: "term", value: term("m2", MOBILE_DE, "swipe", "wischen") })]);
+    expect(gone).toEqual({ status: 403, body: { error: "This service account can't draft term:m2" } });
+    expect((await fetchBundle("/glossaries/blog/mobile.json", mobile.token)).status).toBe(410);
+  });
+
+  it("answers a missing, unknown or disabled token the same way", async () => {
+    await seed();
+    const grants = [grant("*", "*", "*", ["glossary:read", "glossary:draft"])];
+    const ci = await createAccount("CI", grants);
+    const pending = await submit(ci.token, [add({ kind: "rule", value: rule("r", "r", BLOG, "x") })]);
+    await update(ci.id, { name: "CI", grants, disabled: true });
+    const tries = (headers: Record<string, string>) =>
+      Promise.all([
+        call("GET", "/glossaries/blog/default.json", undefined, headers),
+        call("POST", "/api/v1/requests", { items: [] }, headers),
+        call("POST", `/api/v1/requests/${String(pending.body.id)}/withdraw`, {}, headers),
+        call("POST", "/api/v1/elsewhere", {}, headers),
+      ]);
+    const expected = { status: 401, body: { error: "Send a service account token as a Bearer token" } };
+    for (const headers of [
+      {},
+      { authorization: "Bearer wrong" },
+      { authorization: `Bearer ${ci.token}` },
+      { authorization: `Basic ${ci.token}` },
+    ]) {
+      expect(await tries(headers), JSON.stringify(headers)).toEqual([expected, expected, expected, expected]);
+    }
+  });
+
+  it("turns glossary:draft into approval requests, never drafts in the shared pool", async () => {
+    await seed();
+    user = EDITOR;
+    await draft({ kind: "rule", value: rule("human", "human", WWW_DE, "Mine.") });
+    user = ADMIN;
+    const ci = await createAccount("WWW CI", [grant("www", "*", "*", ["glossary:draft"]), grant("blog", "*", "de-DE", ["glossary:draft"])]);
+    const before = await stateOf();
+
+    const items = [add({ kind: "term", value: term("www-cart", WWW_DE, "cart", "Warenkorb") }), { ref: "term:blog-cart", after: null }];
+    const answer = await submit(ci.token, items, "From CI");
+    expect(answer.status).toBe(200);
+    expect(Object.keys(answer.body).sort()).toEqual(["id", "status"]);
+    expect(answer.body.status).toBe("pending");
+
+    const after = await stateOf();
+    expect(after.drafts).toEqual(before.drafts);
+    expect(after.workspace).toEqual(before.workspace);
+    expect(after.requests).toMatchObject([
+      {
+        id: answer.body.id,
+        by: `service-account:${ci.id}`,
+        note: "From CI",
+        status: "pending",
+        changes: [{ ref: "term:www-cart" }, { ref: "term:blog-cart", after: null }],
+      },
+    ]);
+    expect(after.events[0]).toMatchObject({ by: `service-account:${ci.id}`, title: "WWW CI (service account) asked to publish 2 changes" });
+
+    // The people routes' checks still apply: no-ops, unknown deletes, layer moves, missing sources, counts and sizes.
+    expect((await submit(ci.token, [add({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Warenkorb") })])).status).toBe(400);
+    expect((await submit(ci.token, [{ ref: "rule:never-existed", after: null }])).body).toEqual({
+      error: "This service account can't draft rule:never-existed",
+    });
+    const moved = await submit(ci.token, [add({ kind: "term", value: term("blog-cart", WWW_DE, "cart", "Korb") })]);
+    expect(moved.status).toBe(400);
+    expect(moved.body.error).toMatch(/another layer/);
+    expect((await submit(ci.token, [add({ kind: "term", value: term("x", at("www", "de-DE", "nope"), "a", "b") })])).body.error).toMatch(
+      /no source nope/,
+    );
+    expect((await submit(ci.token, [])).status).toBe(400);
+    const many = Array.from({ length: 5001 }, (_, i) => add({ kind: "rule", value: rule(`r${i}`, `r${i}`, WWW_DE, "x") }));
+    expect((await submit(ci.token, many)).status).toBe(400);
+    const huge = "語".repeat(100_000);
+    const big = ["de-DE", "fr-FR", "it-IT", ALL_LOCALES]
+      .flatMap((loc) => [at("www", loc), at("www", loc, "default")])
+      .map((scope) => add({ kind: "readme", value: { scope, body: huge } }));
+    expect((await submit(ci.token, big)).status).toBe(413);
+    expect((await submit(ci.token, [{ after: { kind: "term", value: { id: "bad" } } }])).status).toBe(400);
+    expect((await stateOf()).requests).toHaveLength(1);
+  });
+
+  it("lets a service account withdraw only its own pending requests", async () => {
+    await seed();
+    const grants = [grant("www", "*", "*", ["glossary:draft"])];
+    const a = await createAccount("A", grants);
+    const b = await createAccount("B", grants);
+    const mine = String((await submit(a.token, [add({ kind: "rule", value: rule("a", "a", WWW_DE, "x") })])).body.id);
+    const theirs = String((await submit(b.token, [add({ kind: "rule", value: rule("b", "b", WWW_DE, "x") })])).body.id);
+    user = EDITOR;
+    await draft({ kind: "rule", value: rule("p", "p", WWW_DE, "x") });
+    const person = (await call("POST", "/api/requests", { refs: ["rule:p"] })).body.requests as { id: string; by: string }[];
+    const personal = person.find((r) => r.by === EDITOR.email)?.id ?? "";
+    // People can't withdraw a service account's request either.
+    expect((await call("POST", `/api/requests/${theirs}/withdraw`, {})).status).toBe(403);
+    user = ADMIN;
+
+    const missing = { status: 404, body: { error: "This service account has no such request" } };
+    for (const id of [theirs, personal, "00000000-0000-0000-0000-000000000000"]) {
+      expect(await asBot(a.token, "POST", `/api/v1/requests/${id}/withdraw`, {}), id).toEqual(missing);
+    }
+    const drafts = (await stateOf()).drafts;
+    expect(await asBot(a.token, "POST", `/api/v1/requests/${mine}/withdraw`, {})).toEqual({
+      status: 200,
+      body: { id: mine, status: "withdrawn" },
+    });
+    expect((await asBot(a.token, "POST", `/api/v1/requests/${mine}/withdraw`, {})).status).toBe(409);
+    const state = await stateOf();
+    expect(state.drafts).toEqual(drafts);
+    expect(state.requests.find((r) => r.id === mine)).toMatchObject({ status: "withdrawn", settledBy: `service-account:${a.id}` });
+    expect(
+      state.requests
+        .filter((r) => r.status === "pending")
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual([theirs, personal].sort());
+    expect(state.events[0]?.title).toBe("A (service account) withdrew a request");
+  });
+
+  it("leaves publishing and approving to people", async () => {
+    await seed();
+    const all = await createAccount("Everything", [grant("*", "*", "*", ["translate", "glossary:read", "glossary:draft", "usage:read"])]);
+    const id = String((await submit(all.token, [add({ kind: "rule", value: rule("r", "r", WWW_DE, "x") })], "Please")).body.id);
+    user = null;
+    for (const [method, path, body] of [
+      ["GET", "/api/state", undefined],
+      ["POST", "/api/drafts", { items: [add({ kind: "rule", value: rule("s", "s", WWW_DE, "x") })] }],
+      ["POST", "/api/publish", { refs: ["rule:r"] }],
+      ["POST", "/api/requests", { refs: ["rule:r"] }],
+      ["POST", `/api/requests/${id}/approve`, {}],
+      ["POST", `/api/requests/${id}/approve`, { confirm: "any preview" }],
+      ["POST", `/api/requests/${id}/return`, { comment: "x" }],
+      ["POST", "/api/reviews/keep", { flags: [{ ref: "rule:r", at: "x" }] }],
+      ["POST", "/api/projects/www/pin", { release: 1 }],
+      ["POST", "/api/service-accounts", { name: "More", grants: [] }],
+      ["POST", "/api/people", { email: "x@example.com", name: "X", grants: [] }],
+    ] as const) {
+      expect((await asBot(all.token, method, path, body)).status, path).toBe(401);
+    }
+    for (const path of ["/api/v1/publish", `/api/v1/requests/${id}/approve`, `/api/v1/requests/${id}/return`, "/api/v1/reviews/keep"]) {
+      expect((await asBot(all.token, "POST", path, {})).status, path).toBe(404);
+    }
+    expect((await asBot(all.token, "GET", "/api/v1/requests")).status).toBe(404);
+
+    user = ADMIN;
+    expect((await stateOf()).requests).toMatchObject([{ id, status: "pending" }]);
+    const approved = await call("POST", `/api/requests/${id}/approve`, {});
+    expect(approved.status).toBe(200);
+    expect((approved.body as unknown as ConstellationState).events[0]).toMatchObject({
+      by: ADMIN.email,
+      title: "Inger approved and published www 2",
+      detail: "Requested by Everything (service account) · Please",
+    });
+  });
+
+  it("closes a service account's request when a publisher asks for changes, drafting nothing", async () => {
+    await seed();
+    const ci = await createAccount("WWW CI", [grant("www", "*", "*", ["glossary:draft"])]);
+    const id = String((await submit(ci.token, [add({ kind: "rule", value: rule("r", "r", WWW_DE, "x") })])).body.id);
+    const returned = (await call("POST", `/api/requests/${id}/return`, { comment: "Not this" })).body as unknown as ConstellationState;
+    expect(returned.drafts).toEqual([]);
+    expect(returned.requests).toMatchObject([{ id, status: "changes", comment: "Not this" }]);
+    expect(returned.events[0]?.title).toBe("Inger asked WWW CI (service account) for changes");
+  });
+
+  it("disables without deleting, so the account's history keeps its name", async () => {
+    await seed();
+    const grants = [grant("blog", "*", "*", ["glossary:read", "glossary:draft"])];
+    const ci = await createAccount("Blog CI", grants);
+    await fetchBundle("/glossaries/blog/default.json", ci.token);
+    const id = String((await submit(ci.token, [add({ kind: "rule", value: rule("r", "r", BLOG, "x") })])).body.id);
+    await update(ci.id, { name: "Blog CI", grants, disabled: true });
+    expect((await asBot(ci.token, "POST", `/api/v1/requests/${id}/withdraw`, {})).status).toBe(401);
+
+    const state = await stateOf();
+    expect(state.serviceAccounts).toMatchObject([{ id: ci.id, name: "Blog CI", disabled: true, grants }]);
+    expect(state.events.map((e) => e.title)).toEqual([
+      "Inger disabled Blog CI (service account)",
+      "Blog CI (service account) asked to publish 1 change",
+      "Blog CI (service account) fetched blog · Help center release 1",
+      "Inger created Blog CI (service account)",
+      "Inger published blog · Help center 1, blog · Mobile app 1, www 1",
+    ]);
+    expect(state.events.filter((e) => e.by === `service-account:${ci.id}`)).toHaveLength(2);
+    // Its pending request is still a person's call.
+    expect((await call("POST", `/api/requests/${id}/approve`, {})).status).toBe(200);
+  });
+
+  it("rebases only drafts saved after a service account's request when approving it, so older ones conflict", async () => {
+    await seed();
+    await draft({ kind: "rule", value: rule("old", "old", BLOG, "Published") });
+    await draft({ kind: "rule", value: rule("new", "new", BLOG, "Published") });
+    await publishAll();
+    const ci = await createAccount("Blog CI", [grant("blog", "*", "*", ["glossary:draft"])]);
+    const setAt = (ref: string, at: string) => db.batch([{ sql: "UPDATE drafts SET at = ? WHERE ref = ?", params: [at, ref] }]);
+    await draft({ kind: "rule", value: rule("old", "old", BLOG, "Mine, from before") });
+    await setAt("rule:old", "2000-01-01T00:00:00.000Z");
+    const items = ["old", "new"].map((id) => add({ kind: "rule", value: rule(id, id, BLOG, "From CI") }));
+    const id = String((await submit(ci.token, items)).body.id);
+    await draft({ kind: "rule", value: rule("new", "new", BLOG, "Mine, from after") });
+    await setAt("rule:new", "2999-01-01T00:00:00.000Z");
+
+    const approved = await call("POST", `/api/requests/${id}/approve`, {});
+    expect(approved.status).toBe(200);
+    expect((approved.body as unknown as ConstellationState).drafts).toMatchObject([
+      { ref: "rule:old", before: { value: { instruction: "Published" } } },
+      { ref: "rule:new", before: { value: { instruction: "From CI" } } },
+    ]);
+    const old = await call("POST", "/api/publish", { refs: ["rule:old"] });
+    expect(old.status).toBe(409);
+    expect(old.body.error).toMatch(/Someone published over/);
+    expect((await call("POST", "/api/publish", { refs: ["rule:new"] })).status).toBe(200);
+  });
+
+  it("records each newly fetched release once, attributed to the account, and serves the pinned release", async () => {
+    await seed();
+    const ci = await createAccount("Blog build", [grant("*", "*", "*", ["glossary:read"])]);
+    await fetchBundle("/glossaries/blog/default.json", ci.token);
+    await fetchBundle("/glossaries/blog/default.json", ci.token);
+    await draft({ kind: "rule", value: rule("b", "b", BLOG, "x") });
+    await publishAll();
+    await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 });
+    expect((await fetchBundle("/glossaries/blog/default.json", ci.token)).body.release).toBe(1);
+    expect((await fetchBundle("/glossaries/blog/default@2.json", ci.token)).body.release).toBe(2);
+    expect((await fetchBundle("/glossaries/www/default.json", ci.token)).body.project).toBe("www");
+    const state = await stateOf();
+    expect(state.events.filter((e) => e.type === "delivery" && e.by.startsWith("service-account:")).map((e) => e.title)).toEqual([
+      "Blog build (service account) fetched www release 1",
+      "Blog build (service account) fetched blog · Help center release 2",
+      "Blog build (service account) fetched blog · Help center release 1",
+    ]);
+    expect(state.sourceDelivery.find((d) => d.project === "blog" && d.source === "default")).toMatchObject({ pin: 1, fetchedRelease: 2 });
+  });
+
+  const wwwGrant = [grant("www", "*", "*", ["glossary:draft"])];
+  const botRule = (token: string, id: string, scope = WWW_DE) => submit(token, [add({ kind: "rule", value: rule(id, id, scope, "x") })]);
+
+  it("settles a bot request once when its withdraw races an approval", async () => {
+    await seed();
+    const ci = await createAccount("CI", wwwGrant);
+    const id = String((await botRule(ci.token, "r")).body.id);
+    const [withdrawn, approved] = await Promise.all([
+      asBot(ci.token, "POST", `/api/v1/requests/${id}/withdraw`, {}),
+      call("POST", `/api/requests/${id}/approve`, {}),
+    ]);
+    const state = await stateOf();
+    const final = state.requests.find((r) => r.id === id)?.status;
+    const published = state.workspace.rules.some((r) => r.id === "r");
+    // Exactly one side wins, and what's published matches the final status.
+    expect([withdrawn.status, approved.status].filter((s) => s === 200)).toHaveLength(1);
+    expect(published).toBe(final === "approved");
+  });
+
+  it("refuses to approve a bot request whose source was deleted meanwhile", async () => {
+    await seed();
+    const ci = await createAccount("Mobile", [grant("blog", "mobile", "*", ["glossary:draft"])]);
+    const id = String((await submit(ci.token, [add({ kind: "term", value: term("m1", MOBILE_DE, "tap", "tippen") })])).body.id);
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.slice(0, 1) }) });
+    await publishAll();
+    expect((await call("POST", `/api/requests/${id}/approve`, {})).status).toBeGreaterThanOrEqual(400);
+    expect((await stateOf()).workspace.terms.some((t) => t.id === "m1")).toBe(false);
+  });
+
+  it("keeps one change per ref when a bot request repeats a ref", async () => {
+    await seed();
+    const ci = await createAccount("CI", wwwGrant);
+    const answer = await submit(ci.token, [
+      add({ kind: "rule", value: rule("d", "d", WWW_DE, "first") }),
+      add({ kind: "rule", value: rule("d", "d", WWW_DE, "second") }),
+    ]);
+    expect(answer.status).toBe(200);
+    const changes = (await stateOf()).requests[0]?.changes ?? [];
+    expect(changes.filter((c) => c.ref === "rule:d")).toHaveLength(1);
+  });
+
+  it("lets a bot delete an entry it covers, and refuses one it doesn't like a missing one", async () => {
+    await seed();
+    await draft({ kind: "rule", value: rule("w1", "w1", WWW_DE, "x") });
+    await publishAll();
+    const ci = await createAccount("CI", wwwGrant);
+    expect((await submit(ci.token, [{ ref: "rule:w1", after: null }])).status).toBe(200);
+    const denied = await submit(ci.token, [{ ref: "term:blog-cart", after: null }]);
+    const missing = await submit(ci.token, [{ ref: "term:nope", after: null }]);
+    expect(denied).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart" } });
+    expect(missing.status).toBe(403);
+  });
+
+  it("leaves an account unchanged when an update is refused", async () => {
+    await seed();
+    const ci = await createAccount("CI", wwwGrant);
+    const before = (await stateOf()).serviceAccounts;
+    const bad = [
+      { name: "CI2", grants: [grant("www", "*", "de-DE", ["glossary:read"])], disabled: true },
+      { name: "CI2", grants: [grant("www", "*", "*", ["publish"])], disabled: true },
+      { name: " ", grants: wwwGrant, disabled: true },
+      { name: "CI2", grants: wwwGrant },
+      { name: "CI2", grants: wwwGrant, disabled: "no" },
+    ];
+    for (const body of bad) expect((await update(ci.id, body)).status, JSON.stringify(body)).toBe(400);
+    expect((await stateOf()).serviceAccounts).toEqual(before);
+    expect((await botRule(ci.token, "ok")).status).toBe(200);
+  });
+
+  it("replaces the token of a disabled account without enabling it", async () => {
+    await seed();
+    const ci = await createAccount("CI", readGrant("blog"));
+    await update(ci.id, { name: "CI", grants: readGrant("blog"), disabled: true });
+    const fresh = String((await call("POST", `/api/service-accounts/${ci.id}/token`, {})).body.token);
+    expect((await fetchBundle("/glossaries/blog/default.json", fresh)).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/default.json", ci.token)).status).toBe(401);
+    await update(ci.id, { name: "CI", grants: readGrant("blog"), disabled: false });
+    expect((await fetchBundle("/glossaries/blog/default.json", fresh)).status).toBe(200);
+    expect((await fetchBundle("/glossaries/blog/default.json", ci.token)).status).toBe(401);
+  });
+
+  it("shows a renamed account under its new name in earlier requests", async () => {
+    await seed();
+    const ci = await createAccount("Old name", wwwGrant);
+    const id = String((await botRule(ci.token, "r")).body.id);
+    await update(ci.id, { name: "New name", grants: wwwGrant, disabled: false });
+    const approved = (await call("POST", `/api/requests/${id}/approve`, {})).body as unknown as ConstellationState;
+    expect(approved.events[0]?.detail).toContain("Requested by New name (service account)");
+  });
+
+  it("refuses everything for an account whose grants were cleared, but keeps its token valid", async () => {
+    await seed();
+    const ci = await createAccount("CI", [grant("www", "*", "*", ["glossary:read", "glossary:draft"])]);
+    await update(ci.id, { name: "CI", grants: [], disabled: false });
+    expect((await fetchBundle("/glossaries/www/default.json", ci.token)).status).toBe(404);
+    expect((await botRule(ci.token, "r")).status).toBe(403);
+    expect((await asBot(ci.token, "POST", "/api/v1/requests/00000000-0000-0000-0000-000000000000/withdraw", {})).status).toBe(404);
+  });
+
+  it("tells only accounts that could read a deleted source that it's gone", async () => {
+    await seed();
+    const mobile = await createAccount("Mobile", [grant("blog", "mobile", "*", ["glossary:read"])]);
+    const helpCenter = await createAccount("Help center", readGrant("blog"));
+    const drafter = await createAccount("Drafter", [grant("blog", "*", "*", ["glossary:draft"])]);
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.slice(0, 1) }) });
+    await publishAll();
+
+    for (const path of ["mobile.json", "mobile@1.json", "mobile@9.json"]) {
+      expect(await fetchBundle(`/glossaries/blog/${path}`, mobile.token)).toEqual({
+        status: 410,
+        body: { error: "blog/mobile was deleted" },
+      });
+    }
+    // Everyone else gets what a source that never existed gets, and the grant reads nothing else.
+    const refused = (source: string) => ({ status: 404, body: { error: `No glossary blog/${source} for this service account` } });
+    for (const token of [helpCenter.token, drafter.token]) {
+      expect(await fetchBundle("/glossaries/blog/mobile.json", token)).toEqual(refused("mobile"));
+      expect(await fetchBundle("/glossaries/blog/never.json", token)).toEqual(refused("never"));
+    }
+    expect(await fetchBundle("/glossaries/blog/default.json", mobile.token)).toEqual(refused("default"));
+    expect((await fetchBundle("/glossaries/blog/default.json", helpCenter.token)).status).toBe(200);
+  });
+
+  it("covers nothing in a deleted project, not even the entries it left behind", async () => {
+    await seed();
+    const ci = await createAccount("CI", [grant("blog", "*", "*", ["glossary:read", "glossary:draft"])]);
+    expect((await fetchBundle("/glossaries/blog/default.json", ci.token)).status).toBe(200);
+    await remove("project:blog");
+    await publishAll();
+    expect((await stateOf()).workspace.terms.map((t) => t.id)).toContain("blog-cart");
+
+    expect(await fetchBundle("/glossaries/blog/default.json", ci.token)).toEqual({
+      status: 410,
+      body: { error: "blog/default was deleted" },
+    });
+    expect(await submit(ci.token, [{ ref: "term:blog-cart", after: null }])).toEqual({
+      status: 403,
+      body: { error: "This service account can't draft term:blog-cart" },
+    });
+    expect((await stateOf()).requests).toEqual([]);
+  });
+
+  it("treats a deleted project like people do under an all-projects grant", async () => {
+    await seed();
+    const everywhere = await createAccount("Everywhere", [grant("*", "*", "*", ["glossary:read", "glossary:draft"])]);
+    const blogOnly = await createAccount("Blog only", [grant("blog", "*", "*", ["glossary:draft"])]);
+    await remove("project:blog");
+    await publishAll();
+    expect((await fetchBundle("/glossaries/blog/default.json", everywhere.token)).status).toBe(410);
+    expect((await fetchBundle("/glossaries/blog/never.json", everywhere.token)).status).toBe(404);
+
+    // Its id can't come back, and an account whose grant named it learns nothing more.
+    const revived = add({ kind: "project", value: project("blog", ["de-DE"]) });
+    const asEverywhere = await submit(everywhere.token, [revived]);
+    expect(asEverywhere.status).toBe(400);
+    expect(asEverywhere.body.error).toMatch(/was deleted and can't be used again/);
+    expect(await submit(blogOnly.token, [revived])).toEqual({
+      status: 403,
+      body: { error: "This service account can't draft project:blog" },
+    });
+
+    // It may still ask to delete what the project left behind, but not edit it.
+    expect((await submit(everywhere.token, [{ ref: "term:blog-cart", after: null }])).status).toBe(200);
+    expect((await submit(everywhere.token, [add({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Korb") })])).status).toBe(400);
+  });
+
+  it("refuses a second marker for one entry in one layer, in a request, against what's published and when approving", async () => {
+    await seed();
+    const ci = await createAccount("CI", [grant("blog", "*", "*", ["glossary:draft"])]);
+    const toggle = (id: string, state: "on" | "off") => add({ kind: "marker", value: marker(id, BLOG, "rules", "voice", state) });
+
+    const both = await submit(ci.token, [toggle("m1", "off"), toggle("m2", "on")]);
+    expect(both.status).toBe(400);
+    expect(both.body.error).toMatch(/already turns that entry on or off/);
+
+    // Two requests can each add one, so publishing is where the second is refused.
+    const first = String((await submit(ci.token, [toggle("m1", "off")])).body.id);
+    const second = String((await submit(ci.token, [toggle("m2", "on")])).body.id);
+    expect((await call("POST", `/api/requests/${first}/approve`, {})).status).toBe(200);
+    const clash = await call("POST", `/api/requests/${second}/approve`, {});
+    expect(clash.status).toBe(409);
+    expect(clash.body.error).toMatch(/already turns that entry on or off/);
+    expect((await stateOf()).workspace.markers.map((m) => m.id)).toEqual(["m1"]);
+    expect((await submit(ci.token, [toggle("m3", "on")])).status).toBe(400);
+  });
+
+  it("keeps a bot request out of the people's withdraw", async () => {
+    await seed();
+    const ci = await createAccount("CI", wwwGrant);
+    const id = String((await botRule(ci.token, "r")).body.id);
+    expect((await call("POST", `/api/requests/${id}/withdraw`, {})).status).toBe(403);
+    const state = await stateOf();
+    expect(state.requests[0]?.status).toBe("pending");
+    expect(state.drafts).toEqual([]);
+  });
+
+  it("reads the Bearer scheme case-insensitively but nothing else", async () => {
+    await seed();
+    const ci = await createAccount("CI", readGrant("blog"));
+    for (const scheme of ["bearer", "BEARER", "Bearer"]) {
+      expect(
+        (await call("GET", "/glossaries/blog/default.json", undefined, { authorization: `${scheme} ${ci.token}` })).status,
+        scheme,
+      ).toBe(200);
+    }
+    for (const value of ["Bearer", "Bearer ", `Bearer ${ci.token}x`, `Token ${ci.token}`, ci.token]) {
+      expect((await call("GET", "/glossaries/blog/default.json", undefined, { authorization: value })).status, value).toBe(401);
+    }
+  });
+
+  it("covers a project-settings change only under a project-wide grant", async () => {
+    await seed();
+    const settings = project("blog", ["de-DE", "ja-JP"], { name: "Renamed", sources: SOURCES });
+    const narrow = await createAccount("Narrow", [grant("blog", "*", "de-DE", ["glossary:draft"])]);
+    expect((await submit(narrow.token, [add({ kind: "project", value: settings })])).status).toBe(403);
+    const other = await createAccount("Other", wwwGrant);
+    expect((await submit(other.token, [add({ kind: "project", value: settings })])).status).toBe(403);
+    const wide = await createAccount("Wide", [grant("blog", "*", "*", ["glossary:draft"])]);
+    expect((await submit(wide.token, [add({ kind: "project", value: settings })])).status).toBe(200);
+  });
+
+  it("answers a missing source like an uncovered one under a source grant", async () => {
+    await seed();
+    const ci = await createAccount("CI", [grant("blog", "mobile", "*", ["glossary:draft"])]);
+    const missingSource = await submit(ci.token, [add({ kind: "term", value: term("x", at("blog", "de-DE", "nope"), "a", "b") })]);
+    const otherSource = await submit(ci.token, [add({ kind: "term", value: term("x", at("blog", "de-DE"), "a", "b") })]);
+    expect(missingSource).toEqual({ status: 403, body: { error: "This service account can't draft term:x" } });
+    expect(otherSource).toEqual(missingSource);
+  });
+
+  it("refuses an id taken in a layer outside the grants without saying it exists", async () => {
+    await seed();
+    const ci = await createAccount("CI", wwwGrant);
+    const taken = await submit(ci.token, [add({ kind: "term", value: term("blog-cart", WWW_DE, "cart", "Korb") })]);
+    expect(taken).toEqual({ status: 403, body: { error: "This service account can't draft term:blog-cart" } });
+  });
+
+  it("caps an account's pending and recent requests, while settling, people and other accounts still work", async () => {
+    await seed();
+    const ci = await createAccount("CI", wwwGrant);
+    const ids: string[] = [];
+    for (let i = 0; i < 20; i++) ids.push(String((await botRule(ci.token, `r${i}`)).body.id));
+    const over = await botRule(ci.token, "r20");
+    expect(over.status).toBe(429);
+    expect(over.body.error).toMatch(/20 requests that are pending or less than an hour old/);
+    const state = await stateOf();
+    expect(state.requests).toHaveLength(20);
+    expect(state.events.filter((e) => e.type === "request")).toHaveLength(20);
+
+    // Settling works at the cap, but a settled request keeps counting while it's recent.
+    expect((await call("POST", `/api/requests/${ids[0]}/approve`, {})).status).toBe(200);
+    // Withdrawing needs no body.
+    expect((await asBot(ci.token, "POST", `/api/v1/requests/${ids[1]}/withdraw`)).status).toBe(200);
+    expect((await botRule(ci.token, "r20")).status).toBe(429);
+
+    // Past the hour, the two settled requests stop counting and the 18 pending ones still do.
+    const earlier = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    await db.batch([{ sql: "UPDATE requests SET at = ? WHERE by = ?", params: [earlier, `service-account:${ci.id}`] }]);
+    expect((await botRule(ci.token, "r20")).status).toBe(200);
+    expect((await botRule(ci.token, "r21")).status).toBe(200);
+    expect((await botRule(ci.token, "r22")).status).toBe(429);
+
+    const other = await createAccount("Other", wwwGrant);
+    expect((await botRule(other.token, "o")).status).toBe(200);
+    user = EDITOR;
+    for (let i = 0; i < 21; i++) {
+      await draft({ kind: "rule", value: rule(`p${i}`, `p${i}`, WWW_DE, "x") });
+      expect((await call("POST", "/api/requests", { refs: [`rule:p${i}`] })).status, `person request ${i}`).toBe(200);
+    }
+  });
+
+  it("records a repeated fetch of the same release once", async () => {
+    await seed();
+    const ci = await createAccount("CI", readGrant("blog"));
+    await fetchBundle("/glossaries/blog/default@1.json", ci.token);
+    expect((await fetchBundle("/glossaries/blog/default@9.json", ci.token)).status).toBe(404);
+    await fetchBundle("/glossaries/blog/default@1.json", ci.token);
+    expect((await stateOf()).events.filter((e) => e.type === "delivery")).toHaveLength(1);
+  });
+
+  it("refuses a person whose identity looks like a service account", async () => {
+    user = { email: "Service-Account:abc", name: "Impostor" };
+    expect((await call("GET", "/api/state")).status).toBe(401);
+  });
+});
+
 describe("one bundle per content source", () => {
   const DEFAULT = { id: "default", name: "Help center" };
   const MOBILE = { id: "mobile", name: "Mobile app" };
@@ -1785,13 +2488,16 @@ describe("one bundle per content source", () => {
   const terms = (response: { body: Record<string, unknown> }) =>
     Object.keys((response.body.locales as Record<string, { preferredTranslations: object }>)["de-DE"]?.preferredTranslations ?? {});
 
-  /** Publishes projects with a default and a mobile source and returns each project's read token. */
+  /** Every source of one project, as a project's builds read them. */
+  const readsProject = (projectId: string) => [{ project: projectId, source: "*", locale: "*", permissions: ["glossary:read"] }];
+
+  /** Publishes projects with a default and a mobile source and returns a read token for each project's sources. */
   async function setup(...ids: string[]): Promise<Record<string, string>> {
     for (const id of ids) await draft(twoSources(id));
     await publishAll();
-    return Object.fromEntries(
-      await Promise.all(ids.map(async (id) => [id, String((await call("POST", `/api/projects/${id}/token`, {})).body.token)] as const)),
-    );
+    const tokens: Record<string, string> = {};
+    for (const id of ids) tokens[id] = (await createAccount(`${id} builds`, readsProject(id))).token;
+    return tokens;
   }
 
   it("answers exactly two path segments, and nothing at the old one-segment URL", async () => {
@@ -1864,8 +2570,8 @@ describe("one bundle per content source", () => {
         expect(terms(response)).toEqual([term]);
       }
     }
-    expect((await fetchBundle("/glossaries/www/mobile.json", String(tokens.blog))).status).toBe(401);
-    expect((await fetchBundle("/glossaries/blog/mobile@1.json", String(tokens.www))).status).toBe(401);
+    expect((await fetchBundle("/glossaries/www/mobile.json", String(tokens.blog))).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog/mobile@1.json", String(tokens.www))).status).toBe(404);
   });
 
   it("stores each source's snapshot under its own key", async () => {
@@ -1889,7 +2595,7 @@ describe("one bundle per content source", () => {
     const keys = [...snapshots.entries.keys()];
     expect(keys).toHaveLength(3);
     expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(3);
-    const token = String((await call("POST", "/api/projects/blog/token", {})).body.token);
+    const { token } = await createAccount("blog builds", readsProject("blog"));
     expect((await fetchBundle("/glossaries/blog/Mobile.json", token)).body).toMatchObject({ source: "Mobile" });
     expect((await fetchBundle("/glossaries/blog/mobile.json", token)).body).toMatchObject({ source: "mobile" });
   });
@@ -1910,8 +2616,10 @@ describe("one bundle per content source", () => {
       expect(response.status).toBe(410);
       expect(response.body.error).toMatch(/deleted/);
     }
-    // Only token holders learn that a source was deleted.
+    // Only accounts that could read it learn that a source was deleted.
     expect((await fetchBundle("/glossaries/blog/mobile.json")).status).toBe(401);
+    const other = await createAccount("www builds", readsProject("www"));
+    expect((await fetchBundle("/glossaries/blog/mobile.json", other.token)).status).toBe(404);
     expect((await fetchBundle("/glossaries/blog/ghost.json", token)).status).toBe(404);
     expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(200);
     expect(await releasesOf("blog", "mobile")).toEqual([1, 2]);
@@ -1928,7 +2636,7 @@ describe("one bundle per content source", () => {
     const again = await draft({ kind: "project", value: project("blog", ["de-DE"]) });
     expect(again.status).toBe(400);
     expect(again.body.error).toContain("can't be used again");
-    expect((await fetchBundle("/glossaries/blog/mobile.json", String(blog))).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/mobile.json", String(blog))).status).toBe(410);
     expect((await stateOf()).sourceDelivery).toEqual([]);
   });
 
@@ -1978,14 +2686,17 @@ describe("one bundle per content source", () => {
     await publishAll();
     // A pin row created before any fetch has no highest release yet.
     await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 3 });
-    const fetched = async () => (await stateOf()).events.filter((e) => e.title.startsWith("blog/mobile build fetched")).map((e) => e.title);
+    const fetched = async () =>
+      (await stateOf()).events
+        .filter((e) => e.title.startsWith("blog builds (service account) fetched blog · Mobile app"))
+        .map((e) => e.title);
     const last = async () => (await stateOf()).sourceDelivery.find((d) => d.source === "mobile");
 
     // One caller stays on the pin, another asks for an older release: switching never repeats an event.
     for (const path of ["mobile.json", "mobile@1.json", "mobile.json", "mobile@1.json", "mobile@2.json", "mobile.json"]) {
       expect((await fetchBundle(`/glossaries/blog/${path}`, token)).status).toBe(200);
     }
-    expect(await fetched()).toEqual(["blog/mobile build fetched release 3"]);
+    expect(await fetched()).toEqual(["blog builds (service account) fetched blog · Mobile app release 3"]);
     expect(await last()).toMatchObject({ pin: 3, fetchedRelease: 3, fetchedAt: expect.any(String) });
     await fetchBundle("/glossaries/blog/mobile@1.json", token);
     expect(await last()).toMatchObject({ fetchedRelease: 1 });
@@ -1998,7 +2709,10 @@ describe("one bundle per content source", () => {
     await fetchBundle("/glossaries/blog/mobile.json", token);
     await fetchBundle("/glossaries/blog/mobile@3.json", token);
     await fetchBundle("/glossaries/blog/mobile.json", token);
-    expect(await fetched()).toEqual(["blog/mobile build fetched release 4", "blog/mobile build fetched release 3"]);
+    expect(await fetched()).toEqual([
+      "blog builds (service account) fetched blog · Mobile app release 4",
+      "blog builds (service account) fetched blog · Mobile app release 3",
+    ]);
     expect(await last()).toMatchObject({ fetchedRelease: 4 });
   });
 
@@ -2008,7 +2722,7 @@ describe("one bundle per content source", () => {
     await fetchBundle("/glossaries/blog/mobile.json", String(blog));
     const state = await stateOf();
     expect(state.sourceDelivery).toMatchObject([{ project: "blog", source: "mobile", fetchedRelease: 1, pin: null }]);
-    expect(state.events.filter((e) => e.title === "blog/mobile build fetched release 1")).toHaveLength(1);
+    expect(state.events.filter((e) => e.title === "blog builds (service account) fetched blog · Mobile app release 1")).toHaveLength(1);
   });
 
   it("answers 404 for release 0, huge numbers and other methods, and reads leading zeros as the same release", async () => {
@@ -2076,16 +2790,46 @@ describe("one bundle per content source", () => {
     expect(await releasesOf("blog", "mobile")).toEqual([1, 2]);
   });
 
-  it("answers a deleted project's source URLs with 401, since its token is gone", async () => {
+  it("answers a deleted project's source URLs with 410 to accounts that could read them, and drops its fetch records", async () => {
     const { blog } = await setup("blog");
     await fetchBundle("/glossaries/blog/mobile.json", String(blog));
     await remove("project:blog");
     await publishAll();
     for (const path of ["default.json", "mobile.json", "mobile@1.json"]) {
-      expect((await fetchBundle(`/glossaries/blog/${path}`, String(blog))).status).toBe(401);
+      expect((await fetchBundle(`/glossaries/blog/${path}`, String(blog))).status).toBe(410);
     }
+    expect((await fetchBundle("/glossaries/blog/ghost.json", String(blog))).status).toBe(404);
     const state = await stateOf();
     expect(state.sourceDelivery).toEqual([]);
-    expect(state.delivery).toEqual([]);
+    expect(state).not.toHaveProperty("delivery");
+  });
+
+  it("records neither a fetch nor its activity when the source is deleted while the bundle is read", async () => {
+    // A deleting publish lands after the fetch read the releases and before it writes.
+    let deleting = false;
+    const racing: SqlDatabase = {
+      all: async (sql, params) => {
+        const rows = await db.all(sql, params);
+        if (deleting && sql.includes("FROM releases WHERE"))
+          await db.batch([{ sql: "INSERT OR IGNORE INTO retired_sources (project, source) VALUES ('blog', 'mobile')" }]);
+        return rows;
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    const { blog } = await setup("blog");
+    const events = (await stateOf()).events.length;
+    deleting = true;
+    expect((await fetchBundle("/glossaries/blog/mobile.json", String(blog))).status).toBe(200);
+    const state = await stateOf();
+    expect(state.sourceDelivery).toEqual([]);
+    expect(state.events).toHaveLength(events);
+  });
+
+  it("has no project token route left", async () => {
+    await setup("blog");
+    const before = await stateOf();
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(404);
+    expect(await stateOf()).toEqual(before);
   });
 });

@@ -20,7 +20,7 @@ const state = (...drafts: string[]): ConstellationState => ({
   drafts: drafts.map(draftOf),
   releases: [],
   people: [],
-  delivery: [],
+  serviceAccounts: [],
   sourceDelivery: [],
   retiredSources: [],
   reviews: [],
