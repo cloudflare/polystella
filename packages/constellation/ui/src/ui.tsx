@@ -1,9 +1,19 @@
 import { Badge, Button, ClipboardText, Dialog, DropdownMenu, Text } from "@cloudflare/kumo";
-import { DownloadSimpleIcon } from "@phosphor-icons/react";
+import { ArrowCounterClockwiseIcon, DownloadSimpleIcon, MinusCircleIcon, PlusCircleIcon, TrashIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
-import { ALL_LOCALES, type ListKind, SHARED, type Scope } from "../../src/index.js";
-import type { DiffLine } from "./describe";
-import { useStore } from "./state";
+import {
+  ALL_LOCALES,
+  type ListKind,
+  type Marker,
+  type OffReason,
+  SHARED,
+  type Scope,
+  type Version,
+  entityRef,
+  sameScope,
+} from "../../src/index.js";
+import { type DiffLine, entryStateAction, markerFor } from "./describe";
+import { newId, useStore } from "./state";
 
 /** Lowest priority first, so the override grid reads top-left to bottom-right like layers stacking up. */
 export const LISTS: { kind: ListKind; label: string }[] = [
@@ -137,3 +147,97 @@ export function LinkDialog({ link, onClose }: { link: SignInLink | null; onClose
 }
 
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+type Row = { entry: Version; markers: Marker[]; offBy?: OffReason | undefined };
+
+/** Turns an inherited entry off or on in the open layer, or resets this layer's marker. */
+export function EntryStateButton({ list, row }: { list: ListKind; row: Row }) {
+  const { view, save, remove } = useStore();
+  const action = entryStateAction(row, view);
+  if (!action) return null;
+  if (action.kind === "reset") {
+    return (
+      <Button
+        size="xs"
+        variant="ghost"
+        icon={<ArrowCounterClockwiseIcon />}
+        onClick={() => void remove(entityRef({ kind: "marker", value: action.marker }))}
+      >
+        Reset
+      </Button>
+    );
+  }
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      icon={action.kind === "off" ? <MinusCircleIcon /> : <PlusCircleIcon />}
+      onClick={() => void save({ kind: "marker", value: markerFor(newId(), list, row.entry, view, action.kind) })}
+    >
+      {action.kind === "off" ? "Turn off here" : "Turn on here"}
+    </Button>
+  );
+}
+
+/** The server's flag on what this layer holds: what it builds on changed since it was published. */
+export function ReviewNote({ flagRef }: { flagRef: string | undefined }) {
+  const { server, act, remove } = useStore();
+  const flag = server.reviews.find((r) => r.ref === flagRef);
+  if (!flag) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 rounded-lg bg-kumo-warning-tint p-2 text-xs text-kumo-warning">
+      <span className="flex-1">
+        {flag.reason === "unmatched"
+          ? "Needs review: nothing inherited matches this any more."
+          : "Needs review: what this layer inherits changed since this was published."}
+      </span>
+      <Button size="xs" variant="secondary" onClick={() => void act("/api/reviews/keep", { flags: [flag] })}>
+        Keep mine
+      </Button>
+      {/* With nothing inherited left, removing your own version would delete the entry, not restore a parent. */}
+      {flag.reason === "changed" || flag.ref.startsWith("marker:") ? (
+        <Button size="xs" variant="ghost" onClick={() => void remove(flag.ref)}>
+          Use parent
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** This layer's markers that link to nothing inherited, so they show in no row. */
+export function UnmatchedMarkers({
+  list,
+  rows,
+  nameOf,
+}: {
+  list: ListKind;
+  rows: { markers: Marker[] }[];
+  nameOf?: (key: string) => string;
+}) {
+  const { draft, view, remove } = useStore();
+  const linked = new Set(rows.flatMap((r) => r.markers.map((m) => m.id)));
+  const unmatched = draft.markers.filter((m) => m.list === list && sameScope(m.scope, view) && !linked.has(m.id));
+  if (unmatched.length === 0) return null;
+  return (
+    <div className="mt-4 border-t border-kumo-hairline pt-3">
+      <p className="text-sm font-medium">
+        Turned on or off here <span className="font-normal text-kumo-subtle">· these change nothing right now</span>
+      </p>
+      <ul className="mt-1 flex flex-col">
+        {unmatched.map((m) => (
+          <li key={m.id} className="py-1 text-sm">
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-kumo-subtle">
+                {nameOf ? nameOf(m.key) : m.key} · {m.state}
+              </span>
+              <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => void remove(entityRef({ kind: "marker", value: m }))}>
+                Delete
+              </Button>
+            </div>
+            <ReviewNote flagRef={entityRef({ kind: "marker", value: m })} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

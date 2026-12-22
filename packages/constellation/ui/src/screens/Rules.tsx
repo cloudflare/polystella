@@ -2,7 +2,7 @@ import { Badge, Button, Dialog, Empty, Input, Radio } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import {
-  type Entity,
+  type EffectiveRule,
   type Rule,
   SHARED,
   type SendMode,
@@ -13,8 +13,9 @@ import {
   sameScope,
 } from "../../../src/index.js";
 import { MarkdownEditor } from "../MarkdownEditor";
+import { offText, refHere } from "../describe";
 import { newId, useStore } from "../state";
-import { Card, ScopeBadge, SectionHeader } from "../ui";
+import { Card, EntryStateButton, ReviewNote, ScopeBadge, SectionHeader, UnmatchedMarkers } from "../ui";
 
 const SEND_LABEL: Record<SendMode, string> = { always: "Always", contains: "When text contains", matches: "When text matches" };
 
@@ -33,7 +34,7 @@ type Selection = { id: string } | { draft: Rule };
 
 export function Rules() {
   const { server, draft, view, label } = useStore();
-  const list = effectiveRules(draft.rules, view, draft.projects);
+  const list = effectiveRules(draft.rules, view, draft.projects, draft.markers, { includeOff: true });
   const [selection, setSelection] = useState<Selection | null>(null);
   const [sample, setSample] = useState("Upgrade to the Business plan before 14:30 on the settings page.");
 
@@ -42,7 +43,9 @@ export function Rules() {
   const draftRule = selection && "draft" in selection && sameScope(selection.draft.scope, view) ? selection.draft : undefined;
   const current = draftRule ? undefined : (list.find((e) => e.rule.id === selectedId) ?? list[0]);
   const unpublished = new Set(server.drafts.map((c) => c.ref));
+  const flagged = new Set(server.reviews.map((r) => r.ref));
   const projectOff = view.project !== SHARED && draft.projects[view.project]?.useShared.rules === false;
+  const rowOf = (e: EffectiveRule) => ({ entry: e.rule, markers: e.markers, offBy: e.offBy });
 
   const startNew = () =>
     setSelection({
@@ -63,12 +66,14 @@ export function Rules() {
             }
           />
           {projectOff ? (
-            <p className="mt-2 text-xs text-kumo-warning">This project switched off shared rules, so only its own rules show.</p>
+            <p className="mt-2 text-xs text-kumo-warning">This project switched off shared rules. Turn one on here to use it anyway.</p>
           ) : null}
           <ul className="mt-3 flex flex-col gap-1">
-            {list.map(({ rule, replaces }) => {
+            {list.map((e) => {
+              const { rule, replaces, offBy } = e;
               const own = sameScope(rule.scope, view);
               const active = !draftRule && current?.rule.id === rule.id;
+              const here = refHere("rule", rowOf(e), view);
               return (
                 <li key={rule.id}>
                   <button
@@ -77,11 +82,14 @@ export function Rules() {
                     className={`w-full cursor-pointer rounded-lg px-3 py-2 text-left ${active ? "bg-kumo-tint ring ring-kumo-line" : "hover:bg-kumo-tint"}`}
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-medium">{rule.category}</span>
+                      <span className={`font-medium ${offBy ? "text-kumo-subtle line-through" : ""}`}>{rule.category}</span>
                       {!own ? <ScopeBadge scope={rule.scope} /> : null}
                       {replaces[0] ? <span className="text-xs text-kumo-subtle">replaces {label(replaces[0].scope)}</span> : null}
-                      {unpublished.has(ruleRef(rule)) ? <Badge variant="warning">Unpublished</Badge> : null}
-                      {rule.review ? <Badge variant="orange">Needs review</Badge> : null}
+                      {unpublished.has(ruleRef(rule)) || (here !== undefined && !own && unpublished.has(here)) ? (
+                        <Badge variant="warning">Unpublished</Badge>
+                      ) : null}
+                      {offBy ? <Badge variant="neutral">{offText(offBy, draft.projects)}</Badge> : null}
+                      {here !== undefined && flagged.has(here) ? <Badge variant="orange">Needs review</Badge> : null}
                       <span className="flex-1" />
                       <span className="text-xs text-kumo-subtle">{SEND_LABEL[rule.send]}</span>
                     </div>
@@ -96,13 +104,14 @@ export function Rules() {
               );
             })}
           </ul>
+          <UnmatchedMarkers list="rules" rows={list} />
         </Card>
         <Card>
           <SectionHeader title="Try it" sub="Which rules a piece of text would send to the model in this view." />
           <Input className="mt-3 w-full" aria-label="Sample text" value={sample} onChange={(e) => setSample(e.target.value)} />
           <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
             {list
-              .filter((e) => ruleApplies(e.rule, sample))
+              .filter((e) => !e.offBy && ruleApplies(e.rule, sample))
               .map((e) => `- [${e.rule.category}] ${e.rule.instruction}`)
               .join("\n") || "No rules sent."}
           </pre>
@@ -122,11 +131,9 @@ export function Rules() {
         ) : (
           <InheritedRule
             rule={current.rule}
+            row={rowOf(current)}
             onOpen={() => setSelection({ id: current.rule.id })}
-            onOverride={() => {
-              const { review: _review, ...inherited } = current.rule;
-              setSelection({ draft: { ...inherited, id: newId(), scope: view } });
-            }}
+            onOverride={() => setSelection({ draft: { ...current.rule, id: newId(), scope: view } })}
           />
         )
       ) : (
@@ -138,8 +145,18 @@ export function Rules() {
   );
 }
 
-function InheritedRule({ rule, onOpen, onOverride }: { rule: Rule; onOpen: () => void; onOverride: () => void }) {
-  const { view, setView, label } = useStore();
+function InheritedRule({
+  rule,
+  row,
+  onOpen,
+  onOverride,
+}: {
+  rule: Rule;
+  row: Parameters<typeof EntryStateButton>[0]["row"];
+  onOpen: () => void;
+  onOverride: () => void;
+}) {
+  const { draft, view, setView, label } = useStore();
   return (
     <Card className="self-start">
       <SectionHeader
@@ -147,6 +164,8 @@ function InheritedRule({ rule, onOpen, onOverride }: { rule: Rule; onOpen: () =>
         sub={<>Comes from {label(rule.scope)}. Read-only here.</>}
         actions={<ScopeBadge scope={rule.scope} />}
       />
+      {row.offBy ? <p className="mt-3 text-sm text-kumo-subtle">{offText(row.offBy, draft.projects)}, so it isn't sent here.</p> : null}
+      <ReviewNote flagRef={refHere("rule", row, view)} />
       <p className="mt-4 rounded-lg bg-kumo-recessed p-3 text-sm whitespace-pre-wrap">{rule.instruction}</p>
       <p className="mt-3 text-sm text-kumo-subtle">
         Sent to the model: <b className="font-medium text-kumo-default">{SEND_LABEL[rule.send]}</b>
@@ -166,6 +185,7 @@ function InheritedRule({ rule, onOpen, onOverride }: { rule: Rule; onOpen: () =>
         <Button size="sm" variant="primary" icon={<PencilSimpleIcon />} onClick={onOverride}>
           Override for {label(view)}
         </Button>
+        <EntryStateButton list="rules" row={row} />
       </div>
     </Card>
   );
@@ -182,15 +202,14 @@ function RuleEditor({
   isNew?: boolean;
   onDone: (id?: string) => void;
 }) {
-  const { draft, save, remove, label } = useStore();
+  const { draft, view, save, remove, label } = useStore();
   const [form, setForm] = useState(rule);
   const [termsText, setTermsText] = useState(rule.terms.join(", "));
   const [askRename, setAskRename] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { review: _review, ...withoutReview } = form;
   const cleaned: Rule = {
-    ...withoutReview,
+    ...form,
     category: form.category.trim(),
     instruction: form.instruction.trim(),
     terms: termsText
@@ -211,12 +230,10 @@ function RuleEditor({
       .some((l) => sameScope(l, rule.scope)),
   );
 
+  // Detached overrides get a review flag when this is published, since what they replaced is gone.
   const saveRule = async (detachOverrides = false) => {
-    const flagged = detachOverrides
-      ? overrides.map((r): Entity => ({ kind: "rule", value: { ...r, review: `“${rule.category}” is now a different rule` } }))
-      : [];
     setBusy(true);
-    const saved = await save({ kind: "rule", value: detachOverrides ? { ...cleaned, ruleId: newId() } : cleaned }, ...flagged);
+    const saved = await save({ kind: "rule", value: detachOverrides ? { ...cleaned, ruleId: newId() } : cleaned });
     setBusy(false);
     if (saved) onDone(form.id);
   };
@@ -239,21 +256,7 @@ function RuleEditor({
         sub={<>Saved to {label(form.scope)}. Changes wait in the draft until someone publishes.</>}
         actions={<ScopeBadge scope={form.scope} />}
       />
-      {rule.review ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-kumo-warning-tint p-2.5 text-sm text-kumo-warning">
-          <span className="flex-1">{rule.review}. Check this override still makes sense; saving it clears this flag.</span>
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() => {
-              const { review: _kept, ...reviewed } = rule;
-              void save({ kind: "rule", value: reviewed });
-            }}
-          >
-            Keep as is
-          </Button>
-        </div>
-      ) : null}
+      {isNew ? null : <ReviewNote flagRef={refHere("rule", { entry: rule, markers: [] }, view)} />}
       <div className="mt-4 flex flex-col gap-4">
         <Input
           label="Rule name"
