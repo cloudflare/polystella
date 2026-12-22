@@ -36,6 +36,7 @@ describe("init", () => {
       "README.md",
       "package.json",
       "src/example-format.ts",
+      "src/models.ts",
       "src/worker.ts",
       "tsconfig.json",
       "wrangler.jsonc",
@@ -47,6 +48,7 @@ describe("init", () => {
     expect(read("wrangler.jsonc")).toContain(`"compatibility_date": "${new Date().toISOString().slice(0, 10)}"`);
     expect(read("wrangler.jsonc")).toContain('"bucket_name": "my-glossary-snapshots"');
     for (const file of ["README.md", "package.json", "wrangler.jsonc", "src/worker.ts"]) expect(read(file)).not.toMatch(/\{\{/);
+    expect(read("src/worker.ts")).toContain('import { models } from "./models.js"');
   });
 
   it("takes --name, and refuses bad names and non-empty directories", () => {
@@ -72,6 +74,7 @@ describe("init", () => {
         "env.example",
         "package.json",
         "src/example-format.ts",
+        "src/models.ts",
         "src/server.ts",
         "tsconfig.json",
       ]);
@@ -82,6 +85,7 @@ describe("init", () => {
       expect(read("README.md")).toMatch(/^# my-glossary\n/);
       expect(read(".gitignore").split("\n")).toEqual(expect.arrayContaining(["node_modules/", "data/", ".env"]));
       expect(read("src/server.ts")).toContain('from "./example-format.ts"');
+      expect(read("src/server.ts")).toContain('import { models } from "./models.ts"');
       expect(existsSync(join(directory, "gitignore"))).toBe(false);
       for (const file of filesOnDisk(directory)) expect(read(file), file).not.toMatch(/\{\{|\}\}/);
     });

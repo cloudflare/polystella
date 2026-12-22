@@ -27,6 +27,8 @@ const state = (...drafts: string[]): ConstellationState => ({
   requests: [],
   events: [],
   formats: [],
+  models: null,
+  modelSettings: [],
   signIn: "external",
 });
 

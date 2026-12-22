@@ -37,24 +37,41 @@ import {
   serviceAccountLabel,
   serviceAccountRef,
 } from "../model.js";
+import {
+  type DeploymentModels,
+  type LayerModelSettings,
+  type ModelCatalog,
+  checkModelSettingsEdit,
+  describeBreak,
+  layerName,
+  liveLayer,
+  modelCatalog,
+  modelSettingsSummary,
+  shownBreaks,
+} from "../models.js";
 import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, accountGrant, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
+import { HttpError, accountGrant, id, locale, modelSettings, object, parseEntity, publishGrant, scope, string } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
   type StoredRelease,
   clearReview,
+  deleteModelSettings,
+  deleteModelSettingsOf,
   insertEvent,
+  insertModelSettingChange,
   insertPublish,
   insertRelease,
   insertServiceAccount,
+  lastModelSettingChange,
   lastPublish,
   loadDrafts,
   loadEvents,
+  loadModelSettings,
   loadPeople,
   loadPerson,
   loadProject,
@@ -71,6 +88,7 @@ import {
   replaceServiceAccountToken,
   retireSource,
   saveDraft,
+  saveModelSettings,
   savePerson,
   saveRequest,
   updateServiceAccount,
@@ -85,6 +103,8 @@ export interface ConstellationOptions {
   admins: string[];
   /** Export and import formats. Defaults to the built-ins. */
   formats?: GlossaryFormat[] | undefined;
+  /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
+  models?: DeploymentModels | undefined;
 }
 
 /** What GET /api/state and every write route answer. `workspace` is the published state. */
@@ -108,6 +128,9 @@ export interface ConstellationState {
   requests: ApprovalRequest[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
+  /** The deployment's models and limits; null when it configures none. */
+  models: ModelCatalog | null;
+  modelSettings: LayerModelSettings[];
 }
 
 export interface Constellation {
@@ -209,6 +232,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const identity = typeof options.identity === "function" ? options.identity : sessionIdentity(db, options.identity);
   const formats = options.formats ?? builtInFormats;
   const admins = new Set(options.admins.map((email) => email.toLowerCase()));
+  const catalog = options.models === undefined ? null : modelCatalog(options.models);
   let ready: Promise<void> | undefined;
 
   async function signedIn(request: Request): Promise<Person> {
@@ -238,19 +262,31 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, serviceAccounts, sourceDelivery, retiredSources, reviews, requests, events] =
-      await Promise.all([
-        loadWorkspace(db),
-        loadDrafts(db),
-        loadReleases(db),
-        loadPeople(db),
-        loadServiceAccounts(db),
-        loadSourceDelivery(db),
-        loadRetiredSources(db),
-        loadReviews(db),
-        loadRequests(db),
-        loadEvents(db),
-      ]);
+    const [
+      workspace,
+      drafts,
+      releases,
+      people,
+      serviceAccounts,
+      sourceDelivery,
+      retiredSources,
+      reviews,
+      requests,
+      events,
+      modelSettingRows,
+    ] = await Promise.all([
+      loadWorkspace(db),
+      loadDrafts(db),
+      loadReleases(db),
+      loadPeople(db),
+      loadServiceAccounts(db),
+      loadSourceDelivery(db),
+      loadRetiredSources(db),
+      loadReviews(db),
+      loadRequests(db),
+      loadEvents(db),
+      loadModelSettings(db),
+    ]);
     return {
       me: { ...me, admin: admins.has(me.email) },
       signIn: passkeys ? "passkeys" : "external",
@@ -265,6 +301,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
+      models: catalog,
+      modelSettings: modelSettingRows,
     };
   }
 
@@ -388,6 +426,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         })),
       ...removed.map((r) => ({ sql: "DELETE FROM source_delivery WHERE project = ? AND source = ?", params: [r.project, r.source] })),
       ...deletedProjects.map((project) => ({ sql: "DELETE FROM source_delivery WHERE project = ?", params: [project] })),
+      ...deletedProjects.map((project) => deleteModelSettingsOf(project)),
+      ...removed.map((r) => deleteModelSettingsOf(r.project, r.source)),
       ...extra(names),
     ]);
   }
@@ -739,6 +779,61 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
+  /** Sets or resets one layer's model settings. They apply at once: no draft, no approval and no release. */
+  async function modelSettingsRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    if (!catalog) throw new HttpError(400, "This installation has no models configured");
+    const target = scope(body.scope, "scope");
+    const settings = body.settings === null ? null : modelSettings(body.settings, catalog);
+    const revision = body.revision ?? 0;
+    if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0)
+      throw new HttpError(400, "revision must be a whole number");
+    // Read before the state, so a publish or settings change landing after these reads makes this write fail.
+    const [publishNumber, changeNumber] = await Promise.all([lastPublish(db), lastModelSettingChange(db)]);
+    const [published, rows, retired] = await Promise.all([loadWorkspace(db), loadModelSettings(db), loadRetiredSources(db)]);
+    const name = layerName(published, target);
+    if (!canPublish(me.grants, target, retired))
+      throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
+    const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
+    // A stored row for a locale the publish removed stays resettable.
+    const missing =
+      missingScope(published, target) ??
+      (liveLayer(published, target) || (!settings && current)
+        ? null
+        : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`);
+    if (missing) throw new HttpError(400, missing);
+    if ((current?.revision ?? 0) !== revision)
+      throw new HttpError(409, `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`);
+    if (!settings && !current) return json(await state(me));
+    const edit = checkModelSettingsEdit(catalog, published, rows, target, settings);
+    if (edit.problems.length > 0) throw new HttpError(400, edit.problems.join(" "));
+    if (edit.breaks.length > 0) {
+      const messages = shownBreaks(edit.breaks).map((b) => describeBreak(catalog, published, b, target));
+      return json({ error: `This change would break model settings elsewhere. ${messages.join(" ")}`, breaks: edit.breaks }, 409);
+    }
+    const before = current ? modelSettingsSummary(catalog, current.settings) : "";
+    const after = settings ? modelSettingsSummary(catalog, settings) : "";
+    const number = changeNumber + 1;
+    try {
+      await db.batch([
+        insertModelSettingChange(number, publishNumber),
+        settings ? saveModelSettings({ scope: target, settings, revision: number }) : deleteModelSettings(target),
+        event(
+          me,
+          "models",
+          `${me.name} ${settings ? "changed" : "reset"} the model settings for ${name}`,
+          [after || "Inherits everything", before && `was: ${before}`].filter(Boolean).join(" · "),
+        ),
+      ]);
+    } catch (error) {
+      const message = String(error);
+      // Only the change counter's guards: a duplicate number, or a NULL publish when another publish landed.
+      if (message.includes("model_setting_changes.number") || message.includes("model_setting_changes.publish"))
+        throw new HttpError(409, "Someone changed model settings or published at the same time. Reload and try again.");
+      throw error;
+    }
+    return json(await state(me));
+  }
+
   function assertAdmin(me: Person): void {
     if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage service accounts");
   }
@@ -886,6 +981,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/requests") return requestRoute(me, body);
     if (pathname === "/api/people") return peopleRoute(me, body);
     if (pathname === "/api/reviews/keep") return keepRoute(me, body);
+    if (pathname === "/api/model-settings") return modelSettingsRoute(me, body);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
     const account = ACCOUNT_PATH.exec(pathname);
     if (account?.[1]) return account[2] ? accountTokenRoute(me, account[1]) : updateAccountRoute(me, account[1], body);

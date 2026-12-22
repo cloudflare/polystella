@@ -17,7 +17,7 @@ import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
-export type Tab = "rules" | "humans" | "dnt" | "terms" | "projects" | "activity";
+export type Tab = "rules" | "humans" | "dnt" | "terms" | "models" | "projects" | "activity";
 
 interface Store {
   server: ConstellationState;

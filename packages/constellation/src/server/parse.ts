@@ -15,6 +15,7 @@ import {
   type SendMode,
   rulePattern,
 } from "../model.js";
+import { MODEL_LIMIT_KEYS, type ModelCatalog, type ModelSettings, limitRange, withinLimit } from "../models.js";
 
 export class HttpError extends Error {
   constructor(
@@ -236,4 +237,33 @@ export function parseEntity(value: unknown): Entity {
     default:
       return fail("entity.kind must be rule, dnt, term, readme, marker or project");
   }
+}
+
+const modelList = (value: unknown, at: string): string[] => {
+  const list = strings(value, at);
+  if (list.length > 100) fail(`${at} can list at most 100 models`);
+  const repeated = list.find((m, i) => list.indexOf(m) !== i);
+  return repeated === undefined ? list : fail(`${at} lists ${repeated} twice`);
+};
+
+/** A layer's model settings from a request, each value within the deployment's limits, rebuilt with a fixed key order. */
+export function modelSettings(value: unknown, catalog: ModelCatalog): ModelSettings {
+  const v = object(value, "settings");
+  const known = new Set<string>(["chain", "allowed", ...MODEL_LIMIT_KEYS]);
+  const unknown = Object.keys(v).find((key) => !known.has(key));
+  if (unknown !== undefined) fail(`settings.${unknown} is not a model setting`);
+  const settings: ModelSettings = {};
+  if (v.chain !== undefined) settings.chain = modelList(v.chain, "settings.chain");
+  if (v.allowed !== undefined) settings.allowed = modelList(v.allowed, "settings.allowed");
+  for (const key of MODEL_LIMIT_KEYS) {
+    const setting = v[key];
+    if (setting === undefined) continue;
+    if (key === "temperature" && setting === null) {
+      settings.temperature = null;
+      continue;
+    }
+    if (withinLimit(key, setting, catalog.limits)) settings[key] = setting;
+    else fail(`settings.${key} must be ${limitRange(key, catalog.limits)}`);
+  }
+  return settings;
 }

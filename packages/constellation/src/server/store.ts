@@ -1,5 +1,6 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, Project, RetiredSource, ServiceAccount, SourceDelivery, Workspace } from "../model.js";
+import type { ActivityEvent, Person, Project, RetiredSource, Scope, ServiceAccount, SourceDelivery, Workspace } from "../model.js";
+import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
@@ -220,3 +221,38 @@ export const insertEvent = (e: ActivityEvent, when?: SqlStatement): SqlStatement
   sql: `INSERT INTO events (id, at, by, type, title, detail, request_id) ${when ? `SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}` : "VALUES (?, ?, ?, ?, ?, ?, ?)"}`,
   params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId, ...(when?.params ?? [])],
 });
+
+export const loadModelSettings = async (db: SqlDatabase): Promise<LayerModelSettings[]> =>
+  (await db.all("SELECT * FROM model_settings ORDER BY project, source, locale")).map((r) => ({
+    scope: { project: text(r.project), source: text(r.source), locale: text(r.locale) },
+    settings: json(r.settings),
+    revision: Number(r.revision),
+  }));
+
+export async function lastModelSettingChange(db: SqlDatabase): Promise<number> {
+  const [row] = await db.all("SELECT COALESCE(MAX(number), 0) AS number FROM model_setting_changes");
+  return Number(row?.number ?? 0);
+}
+
+/** Takes the next settings change number. Fails the write when another publish landed after `publish` was read. */
+export const insertModelSettingChange = (number: number, publish: number): SqlStatement => ({
+  sql: "INSERT INTO model_setting_changes (number, publish) VALUES (?, (SELECT ? WHERE (SELECT COALESCE(MAX(number), 0) FROM publishes) = ?))",
+  params: [number, publish, publish],
+});
+
+export const saveModelSettings = (r: LayerModelSettings): SqlStatement => ({
+  sql: `INSERT INTO model_settings (project, source, locale, settings, revision) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(project, source, locale) DO UPDATE SET settings = excluded.settings, revision = excluded.revision`,
+  params: [r.scope.project, r.scope.source, r.scope.locale, JSON.stringify(r.settings), r.revision],
+});
+
+export const deleteModelSettings = (s: Scope): SqlStatement => ({
+  sql: "DELETE FROM model_settings WHERE project = ? AND source = ? AND locale = ?",
+  params: [s.project, s.source, s.locale],
+});
+
+/** Drops the settings of a deleted project, or of one deleted source, so settings never outlive what a publish deleted. */
+export const deleteModelSettingsOf = (project: string, source?: string): SqlStatement =>
+  source === undefined
+    ? { sql: "DELETE FROM model_settings WHERE project = ?", params: [project] }
+    : { sql: "DELETE FROM model_settings WHERE project = ? AND source = ?", params: [project, source] };
