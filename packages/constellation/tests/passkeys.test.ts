@@ -65,6 +65,16 @@ class Authenticator {
     return new Authenticator(await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]));
   }
 
+  /** A fixed key, so a coordinate that starts with a zero byte (1 in 256 random keys) is tested every run. */
+  static async fromJwk(jwk: { crv: string; d: string; x: string; y: string }) {
+    const algorithm = { name: "ECDSA", namedCurve: "P-256" };
+    const { d: _private, ...publicJwk } = { ...jwk, kty: "EC" };
+    return new Authenticator({
+      privateKey: await crypto.subtle.importKey("jwk", { ...jwk, kty: "EC" }, algorithm, false, ["sign"]),
+      publicKey: await crypto.subtle.importKey("jwk", publicJwk, algorithm, true, ["verify"]),
+    });
+  }
+
   static async createRsa() {
     const algorithm = { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
     return new Authenticator(await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]), true);
@@ -400,6 +410,30 @@ describe("passkey sign-in: hostile input", () => {
     const { key } = await setUp();
     expect((await signIn(key, { rpId: "evil.test" })).status).toBe(401);
     expect((await signIn(key, { flags: 0x04 })).status).toBe(401);
+    expect((await signIn(key)).status).toBe(200);
+  });
+
+  it.each([
+    [
+      "x",
+      {
+        crv: "P-256",
+        d: "G93avtAEhWqoocos5cXaksW7HXaSNFbd7bkgHtqj2YA",
+        x: "ACHje020Y3KMae_riMvO8zLHs9HnQjwmEiX_M09RBPI",
+        y: "2kt9qRJyeZJI_55_k-qcnrucjhj5dnYtrkqc5G4EA4M",
+      },
+    ],
+    [
+      "y",
+      {
+        crv: "P-256",
+        d: "pbYAwilnskSmqwywtIHZC4TZX4dyDm0c-wR87oGUUL0",
+        x: "Ov1PRi8FHVEXTNlyn-sXzmp1bytqdO7IlgbRGwcbdvg",
+        y: "ADkYqQt_bw2_Q623e8WTd29zMmCGRN3g3N2-IQMKa_I",
+      },
+    ],
+  ])("signs in with a key whose %s coordinate starts with a zero byte", async (_coordinate, jwk) => {
+    const { key } = await setUp(ADMIN, "Inger", await Authenticator.fromJwk(jwk));
     expect((await signIn(key)).status).toBe(200);
   });
 
