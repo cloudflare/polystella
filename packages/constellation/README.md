@@ -196,7 +196,7 @@ Behind Cloudflare Access, the generated apps let `/glossaries/*` and `/api/v1/*`
 5. Pass both applications' AUD tags to `access()` as `audience: [people, machines]` (in the generated apps, comma-separated in `ACCESS_AUD`).
 6. In the app, use **Link machine identity** on the service account with the service token's Client ID.
 
-The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, so for key callers the app's activity and each key's last use are the record. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
+The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. To keep every key request, log requests in front of the app. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
 
 ## Service accounts
 
