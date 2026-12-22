@@ -65,12 +65,23 @@ class Authenticator {
     return new Authenticator(await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]));
   }
 
+  /** A fixed key, so a coordinate that starts with a zero byte (1 in 256 random keys) is tested every run. */
+  static async fromJwk(jwk: { crv: string; d: string; x: string; y: string }) {
+    const algorithm = { name: "ECDSA", namedCurve: "P-256" };
+    const privateJwk = { ...jwk, kty: "EC" };
+    const { d: _private, ...publicJwk } = privateJwk;
+    return new Authenticator({
+      privateKey: await crypto.subtle.importKey("jwk", privateJwk, algorithm, false, ["sign"]),
+      publicKey: await crypto.subtle.importKey("jwk", publicJwk, algorithm, true, ["verify"]),
+    });
+  }
+
   static async createRsa() {
     const algorithm = { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
     return new Authenticator(await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]), true);
   }
 
-  private async coseKey() {
+  private async coseKey(longX = false) {
     if (this.rsa) {
       const jwk = await crypto.subtle.exportKey("jwk", this.keys.publicKey);
       return cbor(
@@ -88,15 +99,15 @@ class Authenticator {
         [1, 2],
         [3, -7],
         [-1, 1],
-        [-2, raw.slice(1, 33)],
+        [-2, longX ? concat([0], raw.slice(1, 33)) : raw.slice(1, 33)],
         [-3, raw.slice(33)],
       ]),
     );
   }
 
   /** `flags` and `rpId` let tests send what a broken or hostile authenticator would. */
-  async register(options: Options, origin = ORIGIN, { flags = 0x45, rpId = options.rp?.id ?? "", authId = this.id } = {}) {
-    const coseKey = await this.coseKey();
+  async register(options: Options, origin = ORIGIN, { flags = 0x45, rpId = options.rp?.id ?? "", authId = this.id, longX = false } = {}) {
+    const coseKey = await this.coseKey(longX);
     const authData = concat(
       await digest(encode(rpId)),
       [flags],
@@ -220,6 +231,39 @@ describe("passkey sign-in", () => {
     const again = await signIn(key);
     expect(again.status).toBe(200);
     expect((await call("GET", "/api/state", undefined, again.cookie)).body.me).toMatchObject({ email: ADMIN });
+  });
+
+  it.each([
+    [
+      "x",
+      {
+        crv: "P-256",
+        d: "G93avtAEhWqoocos5cXaksW7HXaSNFbd7bkgHtqj2YA",
+        x: "ACHje020Y3KMae_riMvO8zLHs9HnQjwmEiX_M09RBPI",
+        y: "2kt9qRJyeZJI_55_k-qcnrucjhj5dnYtrkqc5G4EA4M",
+      },
+    ],
+    [
+      "y",
+      {
+        crv: "P-256",
+        d: "pbYAwilnskSmqwywtIHZC4TZX4dyDm0c-wR87oGUUL0",
+        x: "Ov1PRi8FHVEXTNlyn-sXzmp1bytqdO7IlgbRGwcbdvg",
+        y: "ADkYqQt_bw2_Q623e8WTd29zMmCGRN3g3N2-IQMKa_I",
+      },
+    ],
+  ])("signs in with a key whose %s coordinate starts with a zero byte", async (_coordinate, jwk) => {
+    const { key } = await setUp(ADMIN, "Inger", await Authenticator.fromJwk(jwk));
+    expect((await signIn(key)).status).toBe(200);
+  });
+
+  it("refuses a key coordinate longer than 32 bytes instead of storing a truncated key", async () => {
+    const key = await Authenticator.create();
+    const options = optionsOf(await call("POST", "/api/auth/register/options", { email: ADMIN }));
+    const done = await call("POST", "/api/auth/register/verify", { credential: await key.register(options, ORIGIN, { longX: true }) });
+    expect(done.status).toBe(400);
+    expect(done.setCookie).toBe("");
+    expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: true });
   });
 
   it("lets only one of two people racing through setup win", async () => {
