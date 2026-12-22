@@ -1,5 +1,5 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, Project, ProjectDelivery, RetiredSource, SourceDelivery, Workspace } from "../model.js";
+import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, SourceDelivery, Workspace } from "../model.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
@@ -124,13 +124,6 @@ export async function isRetired(db: SqlDatabase, project: string, source: string
   return (await db.all("SELECT 1 FROM retired_sources WHERE project = ? AND source = ?", [project, source])).length > 0;
 }
 
-/** The published project, or null when it doesn't exist (or was deleted). */
-export async function loadProject(db: SqlDatabase, id: string): Promise<Project | null> {
-  const [row] = await db.all("SELECT entity FROM entities WHERE ref = ?", [`project:${id}`]);
-  const entity = row ? json<Entity>(row.entity) : null;
-  return entity?.kind === "project" ? entity.value : null;
-}
-
 export const retireSource = (r: RetiredSource): SqlStatement => ({
   sql: "INSERT INTO retired_sources (project, source) VALUES (?, ?) ON CONFLICT(project, source) DO NOTHING",
   params: [r.project, r.source],
@@ -167,6 +160,7 @@ const toRequest = (r: SqlRow): ApprovalRequest => ({
   settledBy: textOrNull(r.settled_by),
   settledAt: textOrNull(r.settled_at),
   comment: text(r.comment),
+  preview: text(r.preview),
 });
 
 export const loadRequests = async (db: SqlDatabase, id?: string): Promise<ApprovalRequest[]> =>
@@ -178,9 +172,9 @@ export const loadRequests = async (db: SqlDatabase, id?: string): Promise<Approv
   ).map(toRequest);
 
 export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
-  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, settled_by = excluded.settled_by, settled_at = excluded.settled_at, comment = excluded.comment`,
-  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment],
+  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment, r.preview],
 });
 
 export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>

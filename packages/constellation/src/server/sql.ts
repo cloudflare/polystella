@@ -61,6 +61,10 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE IF NOT EXISTS reviews (ref TEXT PRIMARY KEY, reason TEXT NOT NULL, at TEXT NOT NULL)`,
   ],
   [
+    // What a request would publish when it was made, so approving can tell when inherited entries moved under it.
+    `ALTER TABLE requests ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
+  ],
+  [
     // Releases, pins and fetches belong to a content source; the token stays per project. Existing rows are the default source's.
     // Created first on purpose: an isolate that lost a race to another one fails here, before it rewrites any rows.
     `CREATE TABLE source_delivery (project TEXT NOT NULL, source TEXT NOT NULL, pin INTEGER, fetched_at TEXT, fetched_release INTEGER, highest_release INTEGER, PRIMARY KEY (project, source))`,

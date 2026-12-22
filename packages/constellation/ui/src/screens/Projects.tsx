@@ -12,6 +12,7 @@ import {
   type Project,
   allLocales,
   canPublish,
+  isDeletedProject,
   latestRelease,
   localeVersion,
   sourceLabel,
@@ -20,7 +21,7 @@ import {
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { formatTime, grantLabel, sourceLocalesText } from "../describe";
-import { draftsIn, entriesIn, sourceIdError, trimSources } from "../sources";
+import { draftsIn, entriesIn, deadGrant, grantSources, sourceIdError, trimSources } from "../sources";
 import { personName, useStore } from "../state";
 import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink, plural } from "../ui";
 
@@ -88,7 +89,7 @@ export function Projects() {
 }
 
 function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: string) => void }) {
-  const { draft, save } = useStore();
+  const { server, draft, save } = useStore();
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [localesText, setLocalesText] = useState("");
@@ -103,7 +104,9 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
           ? `“${SHARED}” is reserved for the shared layers.`
           : draft.projects[id]
             ? "A project with this id already exists."
-            : undefined;
+            : isDeletedProject(id, server.retiredSources)
+              ? "A deleted project used this id, so it can't be used again."
+              : undefined;
   const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError;
 
   return (
@@ -330,7 +333,7 @@ function Delivery({ project }: { project: Project }) {
   const [askRotate, setAskRotate] = useState(false);
   const published = server.workspace.projects[project.id];
   const delivery = server.delivery.find((d) => d.project === project.id);
-  const canDeliver = canPublish(server.me.grants, { project: project.id, locale: ALL_LOCALES });
+  const canRotate = canPublish(server.me.grants, { project: project.id, source: ALL_SOURCES, locale: ALL_LOCALES }, server.retiredSources);
 
   const rotate = async () => {
     const answer = await post<{ token: string }>(`/api/projects/${project.id}/token`, {});
@@ -351,9 +354,16 @@ function Delivery({ project }: { project: Project }) {
   return (
     <Card>
       <SectionHeader title="How it connects" sub="These settings apply right away. They aren't part of a release." />
-      {!canDeliver ? <p className="mt-2 text-xs text-kumo-warning">Only publishers for all of {project.name} can change these.</p> : null}
+      {!canRotate ? (
+        <p className="mt-2 text-xs text-kumo-warning">Only publishers for all of {project.name} can rotate its token.</p>
+      ) : null}
       {published.sources.map((source) => (
-        <SourceDelivery key={source.id} project={published} source={source} canDeliver={canDeliver} />
+        <SourceDelivery
+          key={source.id}
+          project={published}
+          source={source}
+          canDeliver={canPublish(server.me.grants, { project: project.id, source: source.id, locale: ALL_LOCALES }, server.retiredSources)}
+        />
       ))}
       {token ? (
         <div className="mt-4 flex flex-col gap-2 rounded-lg bg-kumo-warning-tint p-3">
@@ -372,12 +382,7 @@ function Delivery({ project }: { project: Project }) {
         <dt className="text-kumo-subtle">Access token</dt>
         <dd className="flex items-center gap-2">
           {delivery?.hasToken ? "Set" : <span className="text-kumo-warning">None yet, builds can't fetch</span>}
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={!canDeliver}
-            onClick={() => (delivery?.hasToken ? setAskRotate(true) : void rotate())}
-          >
+          <Button size="xs" variant="ghost" disabled={!canRotate} onClick={() => (delivery?.hasToken ? setAskRotate(true) : void rotate())}>
             {delivery?.hasToken ? "Rotate token" : "Create token"}
           </Button>
         </dd>
@@ -699,13 +704,14 @@ function Releases({ project }: { project: Project }) {
   const pinOf = (source: string): number | null =>
     server.sourceDelivery.find((d) => d.project === project.id && d.source === source)?.pin ?? null;
   const publishedProject = server.workspace.projects[project.id];
-  // The bundle route's rule: a source the published project doesn't list is gone, whether retired or the project was recreated.
-  const deleted = (source: string) => !publishedProject?.sources.some((s) => s.id === source);
+  const retired = server.retiredSources.filter((r) => r.project === project.id).map((r) => r.source);
+  const deleted = (source: string) => retired.includes(source);
   // Counts deleted sources too: their releases stay listed, so the Source column must stay.
   const several = new Set(releases.map((r) => r.source)).size > 1 || (publishedProject?.sources.length ?? 0) > 1;
   const locales = publishedProject ? sourceLocales(publishedProject, DEFAULT_SOURCE) : [];
   const [exportLocale, setExportLocale] = useState(locales[0] ?? "");
-  const canDeliver = canPublish(server.me.grants, { project: project.id, locale: ALL_LOCALES });
+  const canPin = (source: string) =>
+    canPublish(server.me.grants, { project: project.id, source, locale: ALL_LOCALES }, server.retiredSources);
   const sourceName = (id: string) => project.sources.find((s) => s.id === id)?.name ?? id;
 
   return (
@@ -774,7 +780,7 @@ function Releases({ project }: { project: Project }) {
                     ) : null}
                   </Table.Cell>
                   <Table.Cell className="text-right">
-                    {canDeliver && r.number !== pin && !deleted(r.source) ? (
+                    {canPin(r.source) && r.number !== pin && !deleted(r.source) ? (
                       <Button
                         size="xs"
                         variant="ghost"
@@ -858,7 +864,8 @@ function People() {
           <b className="font-medium text-kumo-default">Everyone else</b> edits anything, then asks a publisher to approve.
         </p>
         <p>
-          A change that touches several areas needs a publisher for all of them. Pins and tokens need a publisher for the whole project.
+          A change that touches several areas needs a publisher for all of them. A grant for one source covers only that source's own
+          layers, not the project's or shared ones. Pins and tokens need a publisher for the whole project.
         </p>
       </div>
     </Card>
@@ -872,10 +879,12 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
   const [name, setName] = useState(person.name);
   const [grants, setGrants] = useState(person.grants);
   const [project, setProject] = useState("*");
+  const [source, setSource] = useState("*");
   const [locale, setLocale] = useState("*");
   const isMe = person.email === server.me.email;
   const dirty = name.trim() !== person.name || JSON.stringify(grants) !== JSON.stringify(person.grants);
-  const has = (g: PublishGrant) => grants.some((o) => o.project === g.project && o.locale === g.locale);
+  const has = (g: PublishGrant) => grants.some((o) => o.project === g.project && o.source === g.source && o.locale === g.locale);
+  const sources = grantSources(draft.projects, project);
 
   return (
     <li className="py-3">
@@ -936,10 +945,11 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
           {grants.length === 0 ? <span className="text-kumo-subtle">nothing, editor only</span> : null}
           {grants.map((g, i) => (
             <span
-              key={`${g.project}-${g.locale}`}
+              key={`${g.project}-${g.source}-${g.locale}`}
               className="inline-flex items-center gap-1 rounded-md bg-kumo-tint px-1.5 py-0.5 ring ring-kumo-hairline"
             >
               {grantLabel(g, draft.projects)}
+              {deadGrant(g, server.retiredSources) ? <Badge variant="warning">{deadGrant(g, server.retiredSources)}</Badge> : null}
               <button
                 type="button"
                 aria-label={`Remove ${grantLabel(g, draft.projects)}`}
@@ -961,8 +971,22 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
               ...Object.fromEntries(Object.values(draft.projects).map((s) => [s.id, s.name])),
             }}
             value={project}
-            onValueChange={(v) => v && setProject(v)}
+            onValueChange={(v) => {
+              if (!v) return;
+              setProject(v);
+              setSource("*");
+            }}
           />
+          {sources.length > 0 ? (
+            <Select
+              aria-label="Source to grant"
+              size="xs"
+              className="w-32"
+              items={{ "*": "All sources", ...Object.fromEntries(sources.map((s) => [s.id, s.name])) }}
+              value={source}
+              onValueChange={(v) => v && setSource(v)}
+            />
+          ) : null}
           <Select
             aria-label="Locale to grant"
             size="xs"
@@ -975,8 +999,8 @@ function PersonRow({ person, onLink }: { person: ConstellationState["people"][nu
             size="xs"
             variant="ghost"
             icon={<PlusIcon />}
-            disabled={has({ project, locale })}
-            onClick={() => setGrants([...grants, { project, locale }])}
+            disabled={has({ project, source, locale })}
+            onClick={() => setGrants([...grants, { project, source, locale }])}
           >
             Add
           </Button>

@@ -1,20 +1,21 @@
-import { Badge, Banner, Button, Checkbox, Dialog, Input, Table } from "@cloudflare/kumo";
+import { Badge, Banner, Button, Checkbox, Dialog, Input } from "@cloudflare/kumo";
 import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useMemo, useState } from "react";
 import {
   ALL_LOCALES,
   applyChanges,
   canPublish,
+  canPublishChange,
   findConflicts,
   latestRelease,
-  localeVersion,
   planReleases,
   releaseLabel,
   sourceLabel,
-  sourceLocales,
 } from "../../src/index.js";
 import { describeChange } from "./describe";
+import { Expander, SourceSummary } from "./SourceSummary";
 import { personName, useStore } from "./state";
+import { summarizeSources } from "./summary";
 import { Diff, ScopeBadge, plural } from "./ui";
 
 export function PublishDialog() {
@@ -44,24 +45,27 @@ function PublishBody({ onClose }: { onClose: () => void }) {
 
   const summaries = useMemo(() => new Map(server.drafts.map((c) => [c.ref, describeChange(c, draft)])), [server.drafts, draft]);
   const chosen = useMemo(() => server.drafts.filter((c) => selected.has(c.ref)), [server.drafts, selected]);
-  const { direct, needsApproval, plans, conflicts } = useMemo(() => {
-    const mine = chosen.filter((c) => canPublish(me.grants, c.scope));
+  const retired = server.retiredSources;
+  const mayPublish = (c: (typeof chosen)[number]) => canPublishChange(me.grants, c, retired);
+  const { direct, needsApproval, plans, summary, conflicts } = useMemo(() => {
+    const mine = chosen.filter((c) => canPublishChange(me.grants, c, retired));
     // What publishing now releases; when everything needs approval, what the approval would release.
     const previewed = mine.length > 0 ? mine : chosen;
     return {
       direct: mine,
-      needsApproval: chosen.filter((c) => !canPublish(me.grants, c.scope)),
+      needsApproval: chosen.filter((c) => !canPublishChange(me.grants, c, retired)),
       plans: planReleases(published, applyChanges(published, previewed), previewed),
+      summary: summarizeSources(published, previewed, server.releases),
       conflicts: findConflicts(published, chosen),
     };
-  }, [chosen, me.grants, published]);
+  }, [chosen, me.grants, published, retired, server.releases]);
   const titles = chosen.map((c) => summaries.get(c.ref)?.title ?? c.ref);
   const defaultNote = titles.length > 5 ? `${titles.slice(0, 5).join(", ")} and ${titles.length - 5} more` : titles.join(", ");
   const releaseNote = note ?? defaultNote.slice(0, NOTE_LIMIT);
   const authors = [...new Set(server.drafts.map((c) => personName(server, c.by)))].join(" and ");
   const pinOf = (project: string, source: string) =>
     server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
-  const canMove = (project: string) => canPublish(me.grants, { project, locale: ALL_LOCALES });
+  const canMove = (project: string, source: string) => canPublish(me.grants, { project, source, locale: ALL_LOCALES }, retired);
   const keyOf = (p: { project: string; source: string }) => `${p.project}/${p.source}`;
   const nameOf = (p: { project: string; source: string }) => {
     const project = draft.projects[p.project] ?? published.projects[p.project];
@@ -132,6 +136,43 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         <Dialog.Close render={<Button variant="ghost" shape="square" size="sm" icon={<XIcon />} aria-label="Close" />} />
       </div>
 
+      <Section title={direct.length > 0 ? "What this publishes" : "What this publishes once approved"}>
+        <SourceSummary summary={summary} />
+        {pinned.length > 0 ? (
+          <Expander
+            label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
+          >
+            {pinned.map((p) => {
+              const next = latestRelease(server.releases, p.project, p.source) + 1;
+              return (
+                <div key={keyOf(p)} className="flex items-start gap-2 py-1 text-sm">
+                  <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
+                  <div>
+                    {nameOf(p)} is pinned to {pinOf(p.project, p.source)}, so it won't get release {next} on its own.
+                    {canMove(p.project, p.source) && direct.length > 0 ? (
+                      <div className="mt-1">
+                        <Checkbox
+                          label={`Move ${nameOf(p)} to ${next} after publishing`}
+                          checked={moveSources.includes(keyOf(p))}
+                          onCheckedChange={(on) =>
+                            setMoveSources((prev) => (on ? [...prev, keyOf(p)] : prev.filter((s) => s !== keyOf(p))))
+                          }
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </Expander>
+        ) : null}
+        <p className="mt-2 flex gap-2 rounded-lg bg-kumo-info-tint px-3 py-2 text-xs text-kumo-info">
+          <InfoIcon size={14} className="mt-px shrink-0" />
+          Only content translated during project builds re-translates by itself. UI strings and content translated outside a build keep
+          their current translations until someone re-runs them.
+        </p>
+      </Section>
+
       <Section title="Changes">
         {conflicts.length > 0 ? (
           <Banner
@@ -164,7 +205,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                   <span className="font-medium">{summary?.title}</span>
                   <Badge variant="neutral">{summary?.kind}</Badge>
                   <ScopeBadge scope={c.scope} />
-                  {!canPublish(me.grants, c.scope) ? <Badge variant="purple">Needs a publisher</Badge> : null}
+                  {!mayPublish(c) ? <Badge variant="purple">Needs a publisher</Badge> : null}
                   {conflicts.includes(c) ? <Badge variant="warning">Published over</Badge> : null}
                   <span className="flex-1" />
                   <span className="text-xs text-kumo-subtle">{personName(server, c.by)}</span>
@@ -181,105 +222,6 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           );
         })}
       </Section>
-
-      <Section title={direct.length > 0 ? "What this publishes" : "What this publishes once approved"}>
-        <div className="overflow-x-auto">
-          <Table>
-            <Table.Header>
-              <Table.Row>
-                <Table.Head>Source</Table.Head>
-                <Table.Head>New release</Table.Head>
-                <Table.Head>Locales that change</Table.Head>
-                <Table.Head>On its next build</Table.Head>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {Object.values(draft.projects).flatMap((project) =>
-                project.sources.map((source) => {
-                  const plan = plans.find((p) => p.project === project.id && p.source === source.id);
-                  const key = `${project.id}/${source.id}`;
-                  if (!plan)
-                    return (
-                      <Table.Row key={key}>
-                        <Table.Cell>{sourceLabel(project, source.id)}</Table.Cell>
-                        <Table.Cell className="text-kumo-subtle">No new release</Table.Cell>
-                        <Table.Cell className="text-kumo-subtle">—</Table.Cell>
-                        <Table.Cell className="text-kumo-subtle">Nothing changes</Table.Cell>
-                      </Table.Row>
-                    );
-                  const latest = latestRelease(server.releases, project.id, source.id);
-                  const locales = sourceLocales(project, source.id);
-                  const all = plan.locales.length > 1 && plan.locales.length === locales.length;
-                  const pin = pinOf(project.id, source.id);
-                  return (
-                    <Table.Row key={key}>
-                      <Table.Cell>{sourceLabel(project, source.id)}</Table.Cell>
-                      <Table.Cell className="tabular-nums">
-                        {latest} → <b className="font-semibold">{latest + 1}</b>
-                      </Table.Cell>
-                      <Table.Cell className="tabular-nums">
-                        {all
-                          ? `All ${locales.length} · each +1`
-                          : plan.locales.length === 0
-                            ? "None (README only)"
-                            : plan.locales.map((l) => {
-                                const v = localeVersion(server.releases, project.id, source.id, l);
-                                return (
-                                  <span key={l} className="block whitespace-nowrap">
-                                    {l} v{v} → <b className="font-semibold">v{v + 1}</b>
-                                  </span>
-                                );
-                              })}
-                      </Table.Cell>
-                      <Table.Cell>
-                        {pin !== null && !moveSources.includes(key) ? (
-                          <span className="text-sm text-kumo-subtle">Pinned to {pin}: nothing until the pin moves</span>
-                        ) : plan.locales.length === 0 ? (
-                          <span className="text-sm text-kumo-subtle">Nothing re-translates</span>
-                        ) : all ? (
-                          <Badge variant="warning">Re-translates every page in {locales.length} locales</Badge>
-                        ) : (
-                          `Re-translates ${plan.locales.join(", ")} pages`
-                        )}
-                      </Table.Cell>
-                    </Table.Row>
-                  );
-                }),
-              )}
-            </Table.Body>
-          </Table>
-        </div>
-        <p className="mt-2 flex gap-2 rounded-lg bg-kumo-info-tint px-3 py-2 text-xs text-kumo-info">
-          <InfoIcon size={14} className="mt-px shrink-0" />
-          Only content translated during project builds re-translates by itself. UI strings and content translated outside a build keep
-          their current translations until someone re-runs them.
-        </p>
-      </Section>
-
-      {pinned.length > 0 ? (
-        <Section title="Pinned sources">
-          {pinned.map((p) => {
-            const next = latestRelease(server.releases, p.project, p.source) + 1;
-            return (
-              <div key={keyOf(p)} className="flex items-start gap-2 py-1 text-sm">
-                <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
-                <div>
-                  {nameOf(p)} is pinned to {pinOf(p.project, p.source)}, so it won't get release {next} on its own.
-                  {canMove(p.project) && direct.length > 0 ? (
-                    <div className="mt-1">
-                      <Checkbox
-                        label={`Move ${nameOf(p)} to ${next} after publishing`}
-                        checked={moveSources.includes(keyOf(p))}
-                        onCheckedChange={(on) => setMoveSources((prev) => (on ? [...prev, keyOf(p)] : prev.filter((s) => s !== keyOf(p))))}
-                      />
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </Section>
-      ) : null}
 
       <Section title="Release note">
         <Input

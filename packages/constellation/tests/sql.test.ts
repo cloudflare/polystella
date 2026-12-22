@@ -10,6 +10,7 @@ describe("migrate", () => {
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY)" },
       {
         sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL DEFAULT '', PRIMARY KEY (site, number))",
       },
@@ -22,14 +23,14 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, source, number FROM releases")).toEqual([{ project: "blog", source: "default", number: 1 }]);
     expect(await db.all("SELECT project, source, pin FROM source_delivery")).toEqual([{ project: "blog", source: "default", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 8 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 9 }]);
   });
 
   it("gives existing releases, pins and fetches to the default source and keeps tokens per project", async () => {
     const db = sqlite();
     await db.batch([
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
-      ...[1, 2, 3, 4, 5, 6, 7].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       {
         sql: "CREATE TABLE releases (project TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, number))",
       },
@@ -75,6 +76,8 @@ describe("migrate", () => {
     await expect(db.batch([insert("blog", "mobile")])).rejects.toThrow();
     expect(await db.all("SELECT project, source FROM retired_sources")).toEqual([]);
     expect(await db.all("SELECT number FROM publishes")).toEqual([]);
+    expect(await db.all("SELECT ref FROM reviews")).toEqual([]);
+    expect(await db.all("SELECT preview FROM requests")).toEqual([]);
   });
 
   it("does not fail when another isolate applied the rename first", async () => {
@@ -83,6 +86,7 @@ describe("migrate", () => {
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY)" },
       {
         sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT, note TEXT, by TEXT, at TEXT, snapshot TEXT)",
       },
@@ -103,14 +107,14 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 8 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 9 }]);
   });
 
   it("keeps releases as they are when another isolate already moved them to sources", async () => {
     const db = sqlite();
     await db.batch([
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
-      ...[1, 2, 3, 4, 5, 6, 7].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       {
         sql: "CREATE TABLE releases (project TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, number))",
       },
@@ -138,7 +142,7 @@ describe("migrate", () => {
       { project: "blog", source: "default", number: 1 },
       { project: "blog", source: "mobile", number: 1 },
     ]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 8 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 9 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {
