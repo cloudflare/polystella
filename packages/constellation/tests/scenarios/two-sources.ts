@@ -147,7 +147,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
   const publishAll = async (by: SignedInUser = ADMIN) => ok(await publish(by));
 
   const releasesOf = (current: ConstellationState, source: string): Array<[number, string[], string[]]> =>
-    current.releases.filter((r) => r.source === source).map((r: Release) => [r.number, r.locales, r.dropped]);
+    current.releases.filter((r) => r.project === "bookshop" && r.source === source).map((r: Release) => [r.number, r.locales, r.dropped]);
 
   async function fetchBundle(source: string, key: string, release?: number) {
     const path = `/glossaries/bookshop/${source}${release === undefined ? "" : `@${release}`}.json`;
@@ -283,6 +283,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
       const onHelp = await translate(help, "fr-FR", BASKET_TEXT, "Ajoutez ceci au Panier");
       expect(onHelp.prompt).toContain("- Basket -> Panier");
       expect(onHelp.accepted).toBe(true);
+      // The output check is case-sensitive, so mobile's "Mon panier" doesn't satisfy "Panier".
       expect((await translate(help, "fr-FR", BASKET_TEXT, "Ajoutez ceci à Mon panier")).accepted).toBe(false);
     });
 
