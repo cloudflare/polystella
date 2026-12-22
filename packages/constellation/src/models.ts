@@ -248,6 +248,10 @@ export function modelSettingsBreaks(catalog: ModelCatalog, ws: Workspace, rows: 
   return modelViews(ws).flatMap((view) => breaksAt(catalog, effectiveModelSettings(catalog, index, view), view));
 }
 
+/** The breaks to tell people about: "not allowed" follows from "no model left" on the same view, so it's left out there. */
+export const shownBreaks = (breaks: ModelSettingsBreak[]): ModelSettingsBreak[] =>
+  breaks.filter((b) => b.problem !== "not-allowed" || !breaks.some((o) => o.problem === "no-models" && sameScope(o.view, b.view)));
+
 /** "Bookshop · Mobile app · fr-FR", "Shared · de-DE", "Global". */
 export function layerName(ws: Workspace, scope: Scope): string {
   if (scope.project === SHARED) return scope.locale === ALL_LOCALES ? "Global" : `Shared · ${scope.locale}`;
@@ -352,7 +356,9 @@ export function checkModelSettingsEdit(
   const [indexBefore, indexAfter] = [modelSettingsIndex(rows), modelSettingsIndex(next)];
   const noModels = (index: ModelSettingsIndex, view: Scope) => effectiveModelSettings(catalog, index, view).allowed.length === 0;
   const breaks = modelSettingsBreaks(catalog, ws, next).filter(
-    (b) => !alreadyBroken(before, b) && !(noModels(indexBefore, b.view) && noModels(indexAfter, b.view)),
+    (b) =>
+      !alreadyBroken(before, b) &&
+      !((b.problem === "no-models" || b.problem === "not-allowed") && noModels(indexBefore, b.view) && noModels(indexAfter, b.view)),
   );
   return { problems, breaks, rows: next };
 }
