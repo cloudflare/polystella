@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { modelCatalog } from "../../src/index.js";
-import { formOf, move, priceText, settingsOf } from "./models";
+import { ALL_LOCALES, ALL_SOURCES, SHARED, type Workspace, modelCatalog } from "../../src/index.js";
+import { formOf, ignoredWarnings, move, priceText, settingsOf } from "./models";
 
 const { limits } = modelCatalog({ available: [{ id: "a" }], limits: { maxTokens: 8192, temperature: 1 } });
 
@@ -92,5 +92,20 @@ describe("helpers", () => {
     expect(move(["a"], 0, 1)).toEqual(["a"]);
     expect(move(list, 2, 1)).toEqual(["a", "b", "c"]);
     expect(move(list, 2, -1)).toEqual(["a", "c", "b"]);
+  });
+});
+
+describe("ignored-value warnings", () => {
+  it("warns about values above the limit in the setting's units, but not on layers no longer live", () => {
+    const catalog = modelCatalog({ available: [{ id: "a" }], limits: { timeoutMs: 60_000 } });
+    const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [] };
+    const at = (locale: string) => ({ project: SHARED, locale, source: ALL_SOURCES });
+    const rows = [
+      { scope: at(ALL_LOCALES), settings: { timeoutMs: 90_000 }, revision: 1 },
+      { scope: at("de-DE"), settings: { timeoutMs: 90_000 }, revision: 2 },
+    ];
+    expect(ignoredWarnings(catalog, ws, rows)).toEqual([
+      "Global: Total timeout 90 s is above this installation's limit of 60 s, so the next layer's value applies.",
+    ]);
   });
 });

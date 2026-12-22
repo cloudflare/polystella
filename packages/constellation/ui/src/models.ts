@@ -1,12 +1,19 @@
 import type { ModelPrice } from "@cloudflare/polystella-core";
 import {
+  type LayerModelSettings,
   MIN_MAX_TOKENS,
   MIN_TIMEOUT_MS,
   MODEL_SETTING_NAMES,
   type ModelLimitKey,
+  type ModelCatalog,
   type ModelLimits,
   type ModelSettings,
+  type Workspace,
+  ignoredSettings,
   isTimeout,
+  layerName,
+  liveLayer,
+  settingText,
   withinLimit,
 } from "../../src/index.js";
 
@@ -16,6 +23,17 @@ const usd = (n: number): string => `$${Number.isInteger(Math.round(n * 1e6) / 1e
 /** "$0.27 in · $1.1 out per million tokens", or null when the deployment gives no price. */
 export const priceText = (price: ModelPrice | undefined): string | null =>
   price ? `${usd(price.inputPerMillion)} in · ${usd(price.outputPerMillion)} out per million tokens` : null;
+
+/** One warning per stored value above the deployment's limit. Rows of layers no longer live apply nowhere, so they're left out. */
+export const ignoredWarnings = (catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): string[] =>
+  rows
+    .filter((r) => liveLayer(ws, r.scope))
+    .flatMap((r) =>
+      ignoredSettings(catalog, r.settings).map(
+        (key) =>
+          `${layerName(ws, r.scope)}: ${MODEL_SETTING_NAMES[key]} ${settingText(key, r.settings[key] ?? null)} is above this installation's limit of ${settingText(key, catalog.limits[key])}, so the next layer's value applies.`,
+      ),
+    );
 
 const TIMEOUTS = ["timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"] as const;
 

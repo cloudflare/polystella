@@ -319,6 +319,16 @@ describe("checkModelSettingsEdit", () => {
     ]);
   });
 
+  it("lets a broken chain be repaired a step at a time or reordered, but not broken further", () => {
+    // Blog allows only deepseek, so Global's chain of gpt and llama fails on every blog view.
+    const rows = [row(GLOBAL, { chain: ["gpt", "llama", "deepseek"] }), row(BLOG, { allowed: ["deepseek"] })];
+    expect(checkModelSettingsEdit(catalog, ws, rows, GLOBAL, { chain: ["llama", "deepseek"] }).breaks).toEqual([]);
+    expect(checkModelSettingsEdit(catalog, ws, rows, GLOBAL, { chain: ["deepseek", "llama", "gpt"] }).breaks).toEqual([]);
+    const worse = checkModelSettingsEdit(catalog, ws, rows, GLOBAL, { chain: ["gpt", "llama", "claude-opus-4-7", "deepseek"] }).breaks;
+    expect(worse.length).toBeGreaterThan(0);
+    expect(worse.every((b) => b.models.includes("claude-opus-4-7"))).toBe(true);
+  });
+
   it("reports a view left with no models", () => {
     const rows = [row(MOBILE, { allowed: ["gpt"] })];
     const dropped = modelCatalog({ available: [{ id: "deepseek" }] });

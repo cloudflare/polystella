@@ -58,24 +58,26 @@ npx @cloudflare/polystella-constellation init my-glossary --target node
 
 ### Before it's on npm
 
-The package isn't published yet, so `npx` and `npm install` can't fetch it. Until it is, build it from a PolyStella checkout and install it from a tarball:
+The package isn't published yet, so `npx` and `npm install` can't fetch it. Until it is, build it from a PolyStella checkout and install it from a tarball. Pack `@cloudflare/polystella-core` from the same checkout too: Constellation may need Core changes that aren't on npm yet.
 
 ```sh
-# In the PolyStella checkout: build the package and pack it
+# In the PolyStella checkout: build Core and Constellation, and pack both
 pnpm install
+pnpm build:internal
 pnpm --filter @cloudflare/polystella-constellation build
+pnpm --filter @cloudflare/polystella-core pack --pack-destination /tmp
 pnpm --filter @cloudflare/polystella-constellation pack --pack-destination /tmp
 
 # Generate the app: Workers by default, or add --target node
 node packages/constellation/dist/node/cli.js init ~/my-glossary --target node
 
-# In the app: keep the tarball inside it, so the app can be copied to a server as is
+# In the app: keep the tarballs inside it, so the app can be copied to a server as is
 cd ~/my-glossary
-mkdir vendor && cp /tmp/cloudflare-polystella-constellation-*.tgz vendor/
-npm install ./vendor/cloudflare-polystella-constellation-*.tgz
+mkdir vendor && cp /tmp/cloudflare-polystella-core-*.tgz /tmp/cloudflare-polystella-constellation-*.tgz vendor/
+npm install ./vendor/cloudflare-polystella-core-*.tgz ./vendor/cloudflare-polystella-constellation-*.tgz
 ```
 
-`npm install` replaces the dependency with `file:vendor/…tgz`, so later installs (including `npm install --omit=dev` on the server) use the tarball and don't need the checkout. The same steps work for a Workers app: leave out `--target node`.
+`npm install` points both dependencies at `file:vendor/…tgz`, so later installs (including `npm install --omit=dev` on the server) use the tarball and don't need the checkout. The same steps work for a Workers app: leave out `--target node`.
 
 To wire it up yourself, `createConstellation` needs four things:
 
@@ -232,7 +234,7 @@ Each of the six layers can set, on the **Models** screen or with `POST /api/mode
 
 The screen leads with the chain each language ends up with, such as “Português (Portugal): DeepSeek, then GPT”, with list prices; **Show details** adds which layer each value comes from.
 
-Changes apply at once, with no draft or approval, but need a publish grant on that layer, and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it.
+Changes apply at once, with no draft or approval, but need a publish grant on that layer, and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source deletes its settings; settings for a language a project stops using stay stored, apply nowhere, and can only be reset.
 
 If the deployment later drops a model a chain names, requests for that chain fail clearly, naming the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
 
@@ -289,7 +291,7 @@ With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing
 ## Local development
 
 ```sh
-pnpm --filter @cloudflare/polystella-constellation dev
+pnpm playground:constellation:dev
 ```
 
 This runs the app with the real API on a SQLite file in `packages/constellation/.data/`, seeded with sample data. Delete the folder to start over. You're signed in as `inger@example.com` (admin); set `CONSTELLATION_USER=roberta@example.com` to try the approval flow as someone else, or `CONSTELLATION_PASSKEYS=1` to try passkey sign-in (set up as `inger@example.com`).

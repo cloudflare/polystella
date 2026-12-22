@@ -27,7 +27,7 @@ import {
   settingText,
 } from "../../../src/index.js";
 import { languageName } from "../describe";
-import { type ModelSettingsForm, formOf, move, priceText, settingsOf } from "../models";
+import { type ModelSettingsForm, formOf, ignoredWarnings, move, priceText, settingsOf } from "../models";
 import { useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
 
@@ -40,12 +40,7 @@ export function Models() {
   const rows = server.modelSettings;
   const breaks = modelSettingsBreaks(catalog, ws, rows);
   const index = modelSettingsIndex(rows);
-  const ignored = rows.flatMap((r) =>
-    ignoredSettings(catalog, r.settings).map(
-      (key) =>
-        `${layerName(ws, r.scope)}: ${MODEL_SETTING_NAMES[key]} ${String(r.settings[key])} is above this installation's limit of ${catalog.limits[key]}, so the next layer's value applies.`,
-    ),
-  );
+  const ignored = ignoredWarnings(catalog, ws, rows);
   const views = modelViews(ws).filter(
     (v) =>
       (view.project === SHARED || v.project === view.project) &&
@@ -157,17 +152,29 @@ function LayerSettings({ catalog, details }: { catalog: ModelCatalog; details: b
   const [form, setForm] = useState<ModelSettingsForm>(() => formOf(current?.settings));
   const others = rows.filter((r) => !sameScope(r.scope, view));
   const name = layerName(ws, view);
+  const mayEdit = canPublish(server.me.grants, view, server.retiredSources);
+  const reset = () => void act("/api/model-settings", { scope: view, settings: null, revision: current?.revision ?? 0 });
   if (!liveLayer(ws, view)) {
     return (
       <Card>
         <SectionHeader
           title={`Settings for ${name}`}
-          sub="Publish this project, source or locale first; model settings apply to what's published."
+          sub={
+            current
+              ? "This layer isn't published any more, so its stored settings apply nowhere. You can reset them."
+              : "Publish this project, source or locale first; model settings apply to what's published."
+          }
+          actions={
+            current ? (
+              <Button size="sm" disabled={!mayEdit} onClick={reset}>
+                Reset to inherited
+              </Button>
+            ) : null
+          }
         />
       </Card>
     );
   }
-  const mayEdit = canPublish(server.me.grants, view, server.retiredSources);
   const below = effectiveModelSettings(catalog, others, view);
   const parsed = settingsOf(form, catalog.limits);
   const settings = "settings" in parsed ? parsed.settings : null;
@@ -186,7 +193,6 @@ function LayerSettings({ catalog, details }: { catalog: ModelCatalog; details: b
     return value ? `Inherited: ${settingText(key, value.value)} from ${layerName(ws, value.from)}` : "Inherited: PolyStella's default";
   };
   const save = () => void act("/api/model-settings", { scope: view, settings, revision: current?.revision ?? 0 });
-  const reset = () => void act("/api/model-settings", { scope: view, settings: null, revision: current?.revision ?? 0 });
   const ignored = current ? ignoredSettings(catalog, current.settings) : [];
 
   return (

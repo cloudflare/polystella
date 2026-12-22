@@ -277,7 +277,9 @@ export function describeBreak(catalog: ModelCatalog, ws: Workspace, b: ModelSett
   }
 }
 
-const breakKey = (b: ModelSettingsBreak): string => JSON.stringify([b.view, b.problem, b.models, b.from]);
+/** Whether `b` was already failing before: the same view had the same problem with at least these models. */
+const alreadyBroken = (before: ModelSettingsBreak[], b: ModelSettingsBreak): boolean =>
+  before.some((old) => sameScope(old.view, b.view) && old.problem === b.problem && b.models.every((id) => old.models.includes(id)));
 
 /** Whether `scope` is a layer that exists in `ws`: its project, source and locale are in use. */
 export function liveLayer(ws: Workspace, scope: Scope): boolean {
@@ -342,8 +344,9 @@ export function checkModelSettingsEdit(
         `${refusing.map(label).join(", ")} doesn't accept a temperature. Remove the temperature, or that model from the chain.`,
       );
   }
-  const before = new Set(modelSettingsBreaks(catalog, ws, rows).map(breakKey));
-  const breaks = modelSettingsBreaks(catalog, ws, next).filter((b) => !before.has(breakKey(b)));
+  // Partly repairing or reordering a failing chain isn't a new break, so fixes can go one step at a time.
+  const before = modelSettingsBreaks(catalog, ws, rows);
+  const breaks = modelSettingsBreaks(catalog, ws, next).filter((b) => !alreadyBroken(before, b));
   return { problems, breaks, rows: next };
 }
 

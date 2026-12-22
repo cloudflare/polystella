@@ -602,11 +602,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const name = layerName(published, target);
     if (!canPublish(me.grants, target, retired))
       throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
+    const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
+    // A stored row for a locale the publish removed stays resettable.
     const missing =
       missingScope(published, target) ??
-      (liveLayer(published, target) ? null : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`);
+      (liveLayer(published, target) || (!settings && current)
+        ? null
+        : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`);
     if (missing) throw new HttpError(400, missing);
-    const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
     if ((current?.revision ?? 0) !== revision)
       throw new HttpError(409, `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`);
     if (!settings && !current) return json(await state(me));

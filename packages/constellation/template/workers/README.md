@@ -10,7 +10,7 @@ A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/co
    npm install
    ```
 
-   While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from a tarball inside this folder instead, such as `npm install ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build one.
+   While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from tarballs inside this folder instead, together with the matching `@cloudflare/polystella-core` one, such as `npm install ./vendor/cloudflare-polystella-core-*.tgz ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build them.
 
 2. Create the database and the bucket, then paste the database ID into `database_id` in `wrangler.jsonc`:
 

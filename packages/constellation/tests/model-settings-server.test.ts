@@ -280,6 +280,25 @@ describe("model settings routes", () => {
     expect(resolve).toThrow(`Model "gpt" in the chain set on blog isn't allowed for source "default" in project "blog"`);
   });
 
+  it("keeps a removed locale's rows, which can only be reset, with the publish grant", async () => {
+    await seed();
+    await setModels(BLOG_DE, { maxTokens: 1024 });
+    await setModels(MOBILE_DE, { maxTokens: 2048 });
+    await draft({ kind: "project", value: project("blog", ["ja-JP"], { sources: SOURCES }) });
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([BLOG_DE, MOBILE_DE]);
+    expect((await setModels(BLOG_DE, { maxTokens: 512 })).status).toBe(400);
+    await setGrants([{ project: "blog", source: "mobile", locale: "de-DE" }]);
+    user = EDITOR;
+    expect((await setModels(BLOG_DE, null)).status).toBe(403);
+    expect((await setModels(MOBILE_DE, null)).status).toBe(200);
+    user = ADMIN;
+    expect((await setModels(BLOG_DE, null)).status).toBe(200);
+    expect((await stateOf()).modelSettings).toEqual([]);
+    // A layer that was never stored still needs to be live.
+    expect((await setModels(at("blog", "fr-FR"), null)).status).toBe(400);
+  });
+
   it("answers 400 when the deployment configures no models", async () => {
     start(db, null);
     await seed();
