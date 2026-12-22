@@ -624,7 +624,8 @@ describe("describeBreak wording", () => {
 
   it("sends the temperature fix to the edited layer only when it is narrower than the temperature's layer", () => {
     const b = { view: MOBILE_DE, problem: "temperature", models: ["claude-opus-4-7"], from: BLOG } satisfies ModelSettingsBreak;
-    expect(describeBreak(catalog, ws, b, MOBILE_DE)).toContain("send no temperature on blog · Mobile · de-DE,");
+    expect(describeBreak(catalog, ws, b, MOBILE)).toContain("send no temperature on blog · Mobile,");
+    expect(describeBreak(catalog, ws, b, BLOG)).toContain("send no temperature on blog · Mobile · de-DE,");
     expect(describeBreak(catalog, ws, b, GLOBAL)).toContain("send no temperature on blog · Mobile · de-DE,");
     expect(describeBreak(catalog, ws, b)).toContain("send no temperature on blog · Mobile · de-DE,");
   });
