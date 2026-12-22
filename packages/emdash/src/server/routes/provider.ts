@@ -7,11 +7,9 @@ import {
 } from "@cloudflare/polystella-core/providers/workers-ai";
 import { PluginRouteError, type LogAccess } from "emdash";
 
+import { DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT_MS } from "../../contracts.js";
 import { codeModelParams, type PolystellaEmdashOptions } from "../options.js";
 import { isRecord } from "./validators.js";
-
-export const MAX_TOKENS = 8192;
-const REQUEST_TIMEOUT_MS = 200_000;
 
 /** Minimal EmDash runtime surface for revision-guarded single-entry saves. */
 export interface ContentWriteRuntime {
@@ -92,6 +90,13 @@ export interface PluginRouteDependencies {
   syncTranslateTimeoutMs?: number | undefined;
 }
 
+export interface ProviderModelSettings {
+  temperature?: number | undefined;
+  timeoutMs?: number | undefined;
+  firstTokenTimeoutMs?: number | undefined;
+  idleTimeoutMs?: number | undefined;
+}
+
 export function createTranslator(
   options: PolystellaEmdashOptions,
   env: Record<string, unknown> | undefined,
@@ -99,13 +104,19 @@ export function createTranslator(
   locale: string,
   log: LogAccess,
   dependencies: PluginRouteDependencies,
-  maxTokens: number = options.provider.maxTokens ?? MAX_TOKENS,
+  maxTokens: number = options.provider.maxTokens ?? DEFAULT_MAX_TOKENS,
   /** The admin's thinking choice for this model; its keys win over `models.params` and the code default. */
   thinkingParams?: Readonly<Record<string, unknown>> | undefined,
+  /** What an administrator or a job set; each setting left out comes from the deployment's `provider`. */
+  modelSettings: ProviderModelSettings = {},
 ): Translator {
   const provider = options.provider;
   const params = translatorParams(options, modelId, locale, thinkingParams);
-  const { stream, firstTokenTimeoutMs, idleTimeoutMs } = provider;
+  const { stream } = provider;
+  const temperature = modelSettings.temperature ?? provider.temperature;
+  const timeoutMs = modelSettings.timeoutMs ?? provider.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const firstTokenTimeoutMs = modelSettings.firstTokenTimeoutMs ?? provider.firstTokenTimeoutMs;
+  const idleTimeoutMs = modelSettings.idleTimeoutMs ?? provider.idleTimeoutMs;
   if (provider.kind === "workers-ai-binding") {
     const binding = env?.[provider.binding];
     if (!isWorkersAIBinding(binding)) {
@@ -116,7 +127,8 @@ export function createTranslator(
       modelId,
       maxTokens,
       params,
-      timeoutMs: provider.timeoutMs ?? REQUEST_TIMEOUT_MS,
+      temperature,
+      timeoutMs,
       stream,
       firstTokenTimeoutMs,
       idleTimeoutMs,
@@ -139,7 +151,8 @@ export function createTranslator(
     modelId,
     maxTokens,
     params,
-    timeoutMs: provider.timeoutMs ?? REQUEST_TIMEOUT_MS,
+    temperature,
+    timeoutMs,
     stream,
     firstTokenTimeoutMs,
     idleTimeoutMs,

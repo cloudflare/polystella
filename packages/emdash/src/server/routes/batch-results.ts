@@ -4,6 +4,7 @@ import {
   addTranslationUsage,
   MAX_BATCH_TRANSLATIONS,
   type BatchJobOutcome,
+  type BatchJobSettings,
   type BatchJobView,
   type TranslationUsage,
 } from "../../contracts.js";
@@ -20,6 +21,13 @@ export function batchStorage(storage: Record<string, StorageCollection | undefin
   return { jobs, results };
 }
 
+/** A job lists the settings it always has; its temperature and timeouts still apply but stay out of the listing. */
+function listedSettings(settings: BatchJobSettings | null): BatchJobSettings | null {
+  if (settings === null) return null;
+  const { model, reasoning, maxTokens, instructions } = settings;
+  return { model, reasoning, maxTokens, instructions };
+}
+
 export async function batchJobView(results: StorageCollection, id: string, job: StoredBatchJob): Promise<BatchJobView> {
   const countOutcome = (outcome: BatchJobOutcome) => results.count({ jobId: id, outcome });
   const [created, updated, skipped, failed] = await Promise.all([
@@ -33,7 +41,7 @@ export async function batchJobView(results: StorageCollection, id: string, job: 
     collection: job.collection,
     locales: job.locales,
     total: job.total,
-    settings: job.settings,
+    settings: listedSettings(job.settings),
     retryOf: job.retryOf,
     status:
       job.status === "cancelled"

@@ -362,9 +362,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const target = scope(body.scope, "scope");
     const content = string(body.content, "content", 5_000_000);
     const [published, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
+    const workspace = applyChanges(published, drafts);
+    const missing = missingScope(workspace, target);
+    if (missing) throw new HttpError(400, missing);
     let entities: Entity[];
     try {
-      entities = format.import?.({ content, target, workspace: applyChanges(published, drafts) }) ?? [];
+      entities = format.import?.({ content, target, workspace }) ?? [];
     } catch (error) {
       throw new HttpError(400, `Couldn't import this file: ${error instanceof Error ? error.message : String(error)}`);
     }

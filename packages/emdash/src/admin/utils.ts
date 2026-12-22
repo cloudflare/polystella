@@ -1,7 +1,6 @@
 import { ApiResponseError, apiFetch, parseApiResponse } from "@emdash-cms/admin";
 
 import {
-  MAX_MAX_TOKENS,
   MIN_MAX_TOKENS,
   POLYSTELLA_API_BASE,
   POLYSTELLA_PLUGIN_ID,
@@ -112,11 +111,11 @@ export function shortModelName(model: string): string {
   return model.replace(/^@[^/]+\/[^/]+\//, "");
 }
 
-/** Why `maxTokens` can't be used, or `undefined`; `null` falls back to the saved or code default. */
-export function maxTokensError(maxTokens: number | null): string | undefined {
+/** Why `maxTokens` can't be used, or `undefined`; `null` falls back to the saved or code default. `limit` is the deployment's. */
+export function maxTokensError(maxTokens: number | null, limit: number): string | undefined {
   if (maxTokens === null) return undefined;
-  if (!Number.isInteger(maxTokens) || maxTokens < MIN_MAX_TOKENS || maxTokens > MAX_MAX_TOKENS) {
-    return `Enter a whole number from ${MIN_MAX_TOKENS.toLocaleString()} to ${MAX_MAX_TOKENS.toLocaleString()}, or leave it empty.`;
+  if (!Number.isInteger(maxTokens) || maxTokens < MIN_MAX_TOKENS || maxTokens > limit) {
+    return `Enter a whole number from ${MIN_MAX_TOKENS.toLocaleString()} to ${limit.toLocaleString()}, or leave it empty.`;
   }
   return undefined;
 }

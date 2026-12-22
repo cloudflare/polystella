@@ -376,6 +376,65 @@ describe("polystellaEmdash", () => {
     );
   });
 
+  it("keeps provider temperature and limits through serialization, and rejects invalid ones", () => {
+    const binding = { kind: "workers-ai-binding", binding: "AI" } as const;
+    const provider = {
+      ...binding,
+      temperature: 0.3,
+      maxTokens: 8192,
+      timeoutMs: 100_000,
+      limits: { maxTokens: 16_000, temperature: 1, timeoutMs: 300_000, firstTokenTimeoutMs: 120_000, idleTimeoutMs: 60_000 },
+    };
+    for (const kind of [
+      provider,
+      { ...provider, kind: "workers-ai-http", accountIdEnv: "A", apiTokenEnv: "T", binding: undefined },
+    ] as const) {
+      const clean = JSON.parse(JSON.stringify(kind));
+      const runtimeOptions = polystellaEmdash({ ...validOptions(), provider: clean }).options;
+      if (runtimeOptions === undefined) throw new Error("descriptor options are missing");
+      expect(deserializeOptions(runtimeOptions).provider).toEqual(clean);
+    }
+
+    const invalid = (extra: Record<string, unknown>) => () =>
+      validatePolystellaEmdashOptions({ ...validOptions(), provider: { ...binding, ...extra } });
+    expect(invalid({ temperature: -1 })).toThrow("options.provider.temperature must be a number from 0 to 2");
+    expect(invalid({ temperature: 2.5 })).toThrow("options.provider.temperature must be a number from 0 to 2");
+    expect(invalid({ limits: { maxTokens: 100 } })).toThrow("options.provider.limits.maxTokens must be an integer from 256 to 131072");
+    expect(invalid({ limits: { timeoutMs: 500 } })).toThrow("options.provider.limits.timeoutMs must be an integer from 1000 to 600000");
+    expect(invalid({ limits: { temperature: 3 } })).toThrow("options.provider.limits.temperature must be a number from 0 to 2");
+    expect(invalid({ limits: { stream: true } })).toThrow("options.provider.limits.stream is not supported");
+    expect(invalid({ limits: "high" })).toThrow("options.provider.limits must be an object");
+    expect(invalid({ maxTokens: 9000, limits: { maxTokens: 8192 } })).toThrow(
+      "options.provider.maxTokens cannot be above options.provider.limits.maxTokens (8192)",
+    );
+    expect(invalid({ timeoutMs: 400_000, limits: { timeoutMs: 300_000 } })).toThrow("options.provider.timeoutMs cannot be above");
+    expect(invalid({ temperature: 1.5, limits: { temperature: 1 } })).toThrow("options.provider.temperature cannot be above");
+    // `provider` values are deployment-owned: PolyStella's ceilings bound administrators and runs, not these.
+    expect(invalid({ timeoutMs: 900_000, maxTokens: 200_000, firstTokenTimeoutMs: 900_000 })).not.toThrow();
+    expect(invalid({ temperature: 0.5, limits: { timeoutMs: 300_000 } })).not.toThrow();
+    // A limit below PolyStella's built-in default needs a `provider` value within it.
+    expect(invalid({ limits: { timeoutMs: 100_000 } })).toThrow(
+      "options.provider.limits.timeoutMs (100000) is below PolyStella's default of 200000",
+    );
+    expect(invalid({ timeoutMs: 100_000, limits: { timeoutMs: 100_000 } })).not.toThrow();
+    expect(invalid({ limits: { maxTokens: 4096 } })).toThrow(
+      "options.provider.limits.maxTokens (4096) is below PolyStella's default of 8192",
+    );
+    expect(invalid({ limits: { idleTimeoutMs: 10_000 } })).toThrow("options.provider.limits.idleTimeoutMs");
+  });
+
+  it("refuses a provider temperature while an allowed model rejects it", () => {
+    const options = { ...validOptions(), provider: { kind: "workers-ai-binding", binding: "AI", temperature: 0.5 } as const };
+    const allowed =
+      (...models: string[]) =>
+      () =>
+        validatePolystellaEmdashOptions({ ...options, models: { allowed: models, defaults: models[0] } });
+    expect(allowed("@cf/meta/llama-3.1-8b-instruct")).not.toThrow();
+    expect(allowed("@cf/meta/llama-3.1-8b-instruct", "claude-opus-4-8")).toThrow(
+      'options.provider.temperature: model "claude-opus-4-8" in options.models.allowed does not accept a temperature',
+    );
+  });
+
   describe("models.prices", () => {
     const withModels = (extra: Record<string, unknown>) => ({
       ...validOptions(),
