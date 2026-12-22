@@ -99,12 +99,12 @@ export function matchingRuleLines(
     const words = rules?.words ?? builtIn?.words ?? [];
     return [
       ...suffixes.map(([ending, replacement]): InflectionLine => ({ language, suffix: [ending, replacement] })),
-      ...words.map((group): InflectionLine => ({ language, words: [...group] })),
+      ...words.map((group): InflectionLine => ({ language, words: [...new Set(group)].sort() })),
     ];
   });
-  // Rule order doesn't change what matches, so reordering must move no version.
-  const key = (line: InflectionLine) => JSON.stringify(line);
-  return lines.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  // Order and repeats don't change what matches, so they must move no version.
+  const byKey = new Map(lines.map((line) => [JSON.stringify(line), line]));
+  return [...byKey.keys()].sort().map((key) => byKey.get(key) as InflectionLine);
 }
 
 export interface Release {

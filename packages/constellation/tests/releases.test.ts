@@ -1013,6 +1013,29 @@ describe("inflection rules in releases and bundles: edge cases", () => {
     const changes = [change({ kind: "inflection", value: ordered }, { kind: "inflection", value: reordered })];
     expect(publish(base, changes)).toEqual([]);
     expect(previewChanges(base, changes)).toEqual([]);
+    const repeated = {
+      ...ordered,
+      suffixes: [...pairs, ["", "s"] as [string, string]],
+      words: [
+        ["children", "child", "child"],
+        ["man", "men"],
+      ],
+    };
+    const repeats = [change({ kind: "inflection", value: ordered }, { kind: "inflection", value: repeated })];
+    expect(publish(base, repeats)).toEqual([]);
+    expect(previewChanges(base, repeats)).toEqual([]);
+  });
+
+  it("moves nothing when a list spells out PolyStella's built-in one", () => {
+    const base = workspace({ terms: [term("de", BLOG_DE, "child", "Kind", { inflections: true })] });
+    const builtIn = inflection("en", {
+      suffixes: [
+        ["", "s"],
+        ["", "es"],
+        ["y", "ies"],
+      ],
+    });
+    expect(publish(base, [change(null, { kind: "inflection", value: builtIn })])).toEqual([]);
   });
 
   it("treats pt-BR and pt-PT as one language: one rule set in the bundle, and only the locale with an entry moves", () => {
