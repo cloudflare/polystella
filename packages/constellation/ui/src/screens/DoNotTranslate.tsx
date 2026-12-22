@@ -1,13 +1,5 @@
 import { Badge, Button, Checkbox, Dialog, Input, InputArea, Switch, Table, Tabs } from "@cloudflare/kumo";
-import {
-  ArrowCounterClockwiseIcon,
-  DownloadSimpleIcon,
-  MagnifyingGlassIcon,
-  MinusCircleIcon,
-  PlusIcon,
-  TrashIcon,
-  UploadSimpleIcon,
-} from "@phosphor-icons/react";
+import { DownloadSimpleIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon, UploadSimpleIcon } from "@phosphor-icons/react";
 import { useRef, useState } from "react";
 import {
   ALL_LOCALES,
@@ -20,8 +12,9 @@ import {
   sameScope,
   scopeKey,
 } from "../../../src/index.js";
+import { offText, refHere } from "../describe";
 import { newId, saveFile, useStore } from "../state";
-import { Card, ScopeBadge, SectionHeader, Stat } from "../ui";
+import { Card, EntryStateButton, ReviewNote, ScopeBadge, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "added" | "removed" | "exceptions" | "warnings";
 
@@ -42,39 +35,33 @@ async function readPickedJson(input: HTMLInputElement, fail: (message: string) =
 
 export function DoNotTranslate() {
   const { draft, view, label: labelOf, save, remove, setError } = useStore();
-  const rows = effectiveDnt(draft.dnt, draft.terms, view, draft.projects);
-  const removing = new Set(rows.flatMap((r) => (r.removedBy ? [r.removedBy.id] : [])));
-  // Removals here that match nothing inherited don't show as rows, so they get their own list.
-  const unmatchedRemovals = draft.dnt.filter((d) => sameScope(d.scope, view) && d.action === "remove" && !removing.has(d.id));
+  const rows = effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers, { includeOff: true });
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const label = labelOf(view);
 
   const isOwn = (r: EffectiveDnt) => sameScope(r.entry.scope, view);
-  const removedHere = (r: EffectiveDnt) => r.removedBy !== undefined && sameScope(r.removedBy.scope, view);
+  const offHere = (r: EffectiveDnt) => typeof r.offBy === "object" && sameScope(r.offBy.scope, view);
   const counts: Record<Filter, number> = {
-    all: rows.filter((r) => !r.removedBy).length,
+    all: rows.filter((r) => !r.offBy).length,
     added: rows.filter(isOwn).length,
-    removed: rows.filter(removedHere).length + unmatchedRemovals.length,
-    exceptions: rows.filter((r) => r.beatenBy && !r.removedBy).length,
-    warnings: rows.filter((r) => r.duplicateOf && !r.removedBy).length,
+    removed: rows.filter(offHere).length,
+    exceptions: rows.filter((r) => r.beatenBy && !r.offBy).length,
+    warnings: rows.filter((r) => r.duplicateOf && !r.offBy).length,
   };
   const shown = rows.filter((r) => {
     if (query && !r.entry.term.toLowerCase().includes(query.toLowerCase())) return false;
     if (filter === "added") return isOwn(r);
-    if (filter === "removed") return removedHere(r);
-    if (filter === "exceptions") return r.beatenBy && !r.removedBy;
-    if (filter === "warnings") return r.duplicateOf && !r.removedBy;
-    return !r.removedBy || removedHere(r);
+    if (filter === "removed") return offHere(r);
+    if (filter === "exceptions") return r.beatenBy && !r.offBy;
+    if (filter === "warnings") return r.duplicateOf && !r.offBy;
+    return true;
   });
-  const exists = (term: string) => rows.some((r) => !r.removedBy && r.entry.term.toLowerCase() === term.trim().toLowerCase());
+  const exists = (term: string) => rows.some((r) => !r.offBy && r.entry.term.toLowerCase() === term.trim().toLowerCase());
 
   const addTerms = (terms: string[], matchCase: boolean, plurals: boolean): Promise<boolean> =>
-    save(...terms.map((term): Entity => ({ kind: "dnt", value: { id: newId(), scope: view, term, matchCase, plurals, action: "add" } })));
-
-  const removeHere = (entry: DntEntry) =>
-    save({ kind: "dnt", value: { id: newId(), scope: view, term: entry.term, matchCase: false, action: "remove" } });
+    save(...terms.map((term): Entity => ({ kind: "dnt", value: { id: newId(), scope: view, term, matchCase, plurals } })));
 
   const importFile = async (input: HTMLInputElement) => {
     const parsed = await readPickedJson(input, setError);
@@ -94,7 +81,7 @@ export function DoNotTranslate() {
         title={`Do not translate · ${label}`}
         sub={
           view.locale === ALL_LOCALES
-            ? "Terms the model keeps in English. Locale and project layers can add or remove terms."
+            ? "Terms the model keeps in English. Locale and project layers can add terms, or turn inherited ones off."
             : "Everything that applies here. A preferred translation in Terminology wins over this list."
         }
         actions={
@@ -112,7 +99,7 @@ export function DoNotTranslate() {
                   new Blob(
                     [
                       JSON.stringify(
-                        rows.filter((r) => !r.removedBy && !r.beatenBy).map((r) => r.entry.term),
+                        rows.filter((r) => !r.offBy && !r.beatenBy).map((r) => r.entry.term),
                         null,
                         2,
                       ),
@@ -147,7 +134,7 @@ export function DoNotTranslate() {
             [
               ["all", "All"],
               ["added", "Added here"],
-              ["removed", "Removed here"],
+              ["removed", "Turned off here"],
               ["exceptions", "Won by Terminology"],
               ["warnings", "Warnings"],
             ] as const
@@ -188,12 +175,13 @@ export function DoNotTranslate() {
             {shown.map((r) => (
               <Table.Row key={r.entry.id}>
                 <Table.Cell>
-                  <span className={`font-medium ${r.removedBy ? "text-kumo-subtle line-through" : ""}`}>{r.entry.term}</span>
+                  <span className={`font-medium ${r.offBy ? "text-kumo-subtle line-through" : ""}`}>{r.entry.term}</span>
                   <div className="mt-1 flex flex-wrap gap-1">
                     {r.beatenBy ? <Badge variant="info">Terminology wins: “{r.beatenBy.translation}”</Badge> : null}
                     {r.duplicateOf ? <Badge variant="warning">Same as “{r.duplicateOf}” apart from case</Badge> : null}
-                    {r.removedBy ? <Badge variant="neutral">Removed for {label}</Badge> : null}
+                    {r.offBy ? <Badge variant="neutral">{offText(r.offBy, draft.projects)}</Badge> : null}
                   </div>
+                  <ReviewNote flagRef={refHere("dnt", r, view)} />
                 </Table.Cell>
                 <Table.Cell>
                   {isOwn(r) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={r.entry.scope} />}
@@ -219,21 +207,10 @@ export function DoNotTranslate() {
                 <Table.Cell className="text-right">
                   {isOwn(r) ? (
                     <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => remove(dntRef(r.entry))}>
-                      Delete
-                    </Button>
-                  ) : r.removedBy ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon={<ArrowCounterClockwiseIcon />}
-                      onClick={() => r.removedBy && remove(dntRef(r.removedBy))}
-                    >
-                      Undo
+                      {r.replaces.length > 0 ? "Reset" : "Delete"}
                     </Button>
                   ) : (
-                    <Button size="xs" variant="ghost" icon={<MinusCircleIcon />} onClick={() => removeHere(r.entry)}>
-                      Remove for {label}
-                    </Button>
+                    <EntryStateButton list="dnt" row={r} />
                   )}
                 </Table.Cell>
               </Table.Row>
@@ -242,23 +219,7 @@ export function DoNotTranslate() {
         </Table>
         {shown.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No terms match.</p> : null}
       </div>
-      {(filter === "all" || filter === "removed") && unmatchedRemovals.length > 0 ? (
-        <div className="mt-4 border-t border-kumo-hairline pt-3">
-          <p className="text-sm font-medium">
-            Removed here <span className="font-normal text-kumo-subtle">· nothing inherited matches these right now</span>
-          </p>
-          <ul className="mt-1 flex flex-col">
-            {unmatchedRemovals.map((d) => (
-              <li key={d.id} className="flex items-center gap-2 py-1 text-sm">
-                <span className="flex-1 text-kumo-subtle line-through">{d.term}</span>
-                <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => remove(dntRef(d))}>
-                  Delete
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      {filter === "all" || filter === "removed" ? <UnmatchedMarkers list="dnt" rows={rows} /> : null}
     </Card>
   );
 }

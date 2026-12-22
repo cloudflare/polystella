@@ -10,6 +10,7 @@ import {
   recordChange,
   toEntities,
 } from "../changes.js";
+import { type ReviewFlag, raisedReviews } from "../reviews.js";
 import { type GlossaryFormat, builtInFormats } from "../formats.js";
 import {
   ALL_LOCALES,
@@ -29,10 +30,13 @@ import {
   type Workspace,
   accountCan,
   canPublish,
+  isDeletedProject,
+  sameScope,
   scopeKey,
   serviceAccountLabel,
   serviceAccountRef,
 } from "../model.js";
+import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
@@ -42,6 +46,7 @@ import type { Identity, SnapshotStore } from "./ports.js";
 import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
   type StoredRelease,
+  clearReview,
   insertEvent,
   insertPublish,
   insertRelease,
@@ -56,10 +61,12 @@ import {
   loadReleases,
   loadRequests,
   loadRetiredSources,
+  loadReviews,
   loadServiceAccount,
   loadServiceAccounts,
   loadWorkspace,
   publishEntity,
+  raiseReview,
   replaceServiceAccountToken,
   retireSource,
   saveDraft,
@@ -94,6 +101,8 @@ export interface ConstellationState {
   delivery: ProjectDelivery[];
   /** Deleted source ids, which their projects can't use again. */
   retiredSources: RetiredSource[];
+  /** Published entries whose parent changed since they were published. */
+  reviews: ReviewFlag[];
   requests: ApprovalRequest[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
@@ -106,7 +115,7 @@ export interface Constellation {
 
 const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
-// Delivery is project-wide. ALL_SOURCES layers name no source, so deleted sources can't matter here.
+// Delivery is project-wide, so deleted sources can't matter, and a deleted project has no delivery left to change.
 const canManage = (me: Person, project: string): boolean =>
   canPublish(me.grants, { project, source: ALL_SOURCES, locale: ALL_LOCALES }, []);
 
@@ -131,7 +140,9 @@ function missingScope(ws: Workspace, scope: Scope): string | null {
   return null;
 }
 
-const reusedSource = (project: Project, retired: RetiredSource[]): string | null => {
+/** Why a saved project reuses a deleted id: the whole project's, or one of its sources'. */
+const reusedId = (project: Project, retired: RetiredSource[]): string | null => {
+  if (isDeletedProject(project.id, retired)) return `The project id ${project.id} was deleted and can't be used again`;
   const reused = project.sources.find((s) => retired.some((r) => r.project === project.id && r.source === s.id));
   return reused ? `The source id ${reused.id} was deleted from ${project.name} and can't be used again` : null;
 };
@@ -218,7 +229,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, serviceAccounts, delivery, retiredSources, requests, events] = await Promise.all([
+    const [workspace, drafts, releases, people, serviceAccounts, delivery, retiredSources, reviews, requests, events] = await Promise.all([
       loadWorkspace(db),
       loadDrafts(db),
       loadReleases(db),
@@ -226,6 +237,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       loadServiceAccounts(db),
       loadDelivery(db),
       loadRetiredSources(db),
+      loadReviews(db),
       loadRequests(db),
       loadEvents(db),
     ]);
@@ -239,6 +251,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       serviceAccounts,
       delivery,
       retiredSources,
+      reviews,
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
@@ -286,7 +299,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const edited = applyChanges(published, changes);
     const publishedRefs = new Set(toEntities(published).map(entityRef));
     const problemWith = ({ ref, before, after }: Change): string | null => {
-      if (after) return after.kind === "project" ? reusedSource(after.value, retired) : missingScope(edited, after.value.scope);
+      if (after) return after.kind === "project" ? reusedId(after.value, retired) : missingScope(edited, after.value.scope);
       // Deleting a published entry is always fine, even one a deleted project left behind.
       // One already deleted with its source gets this clearer message rather than a conflict.
       if (before && before.kind !== "project" && !publishedRefs.has(ref)) return missingScope(published, before.value.scope);
@@ -335,14 +348,21 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       stored.length > 0
         ? stored.map((r) => `${after.projects[r.project]?.name ?? r.project} ${r.number}`).join(", ")
         : plural(changes.length, "change");
-    // A deleted project's pin and fetch record go with it; its bundle is refused because the project is gone.
+    // A deleted project's pin and fetch record go with it, and its id is retired with all its sources so grants for it cover nothing.
     const deletedProjects = changes
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
+    const at = now();
     await commit([
       insertPublish(sequence + 1),
       ...written.map(publishEntity),
+      // Publishing an edit or reset of a flagged entry settles its review; entries whose parent changed get one.
+      ...written.map((c) => clearReview(c.ref)),
+      ...raisedReviews(published, after).map((r) => raiseReview({ ...r, at })),
       ...removed.map(retireSource),
+      ...deletedProjects.flatMap((project) =>
+        (published.projects[project]?.sources ?? []).map((s) => retireSource({ project, source: s.id })),
+      ),
       ...stored.map(insertRelease),
       ...stored
         .filter((r) => movePins.has(r.project))
@@ -379,8 +399,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
     const view = applyChanges(published, pending);
     for (const { after } of items) {
-      const problem = !after ? null : after.kind === "project" ? reusedSource(after.value, retired) : missingScope(view, after.value.scope);
+      const problem = !after ? null : after.kind === "project" ? reusedId(after.value, retired) : missingScope(view, after.value.scope);
       if (problem) throw new HttpError(400, problem);
+      // Two markers for one entry in one layer would leave its state up to list order.
+      const marker = after?.kind === "marker" ? after.value : null;
+      if (
+        marker &&
+        view.markers.some((m) => m.id !== marker.id && m.list === marker.list && sameScope(m.scope, marker.scope) && sameEntry(m, marker))
+      )
+        throw new HttpError(400, "This layer already turns that entry on or off. Reset it there first.");
     }
     return pending;
   }
@@ -618,6 +645,35 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
+  /** Keeps flagged entries as they are. Changes no bundle, so it applies at once for people who can publish the entry's layer. */
+  async function keepRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    const items: unknown[] = Array.isArray(body.flags) ? body.flags : [];
+    if (items.length === 0 || items.length > 5000) throw new HttpError(400, "Send between 1 and 5000 flags");
+    const [flags, published, retired] = await Promise.all([loadReviews(db), loadWorkspace(db), loadRetiredSources(db)]);
+    const entities = new Map(toEntities(published).map((e) => [entityRef(e), e]));
+    const byRef = new Map(
+      items.map((item, i) => {
+        const f = object(item, `flags[${i}]`);
+        return [string(f.ref, `flags[${i}].ref`, 300), string(f.at, `flags[${i}].at`, 100)] as const;
+      }),
+    );
+    const kept = [...byRef].map(([ref, at]) => {
+      const entity = entities.get(ref);
+      // A flag raised again after it was shown needs a fresh look.
+      if (!entity || !flags.some((flag) => flag.ref === ref && flag.at === at)) {
+        throw new HttpError(409, "This review changed since you looked. Reload and check it again.");
+      }
+      return { ref, at, scope: entityScope(entity) };
+    });
+    const denied = [...new Set(kept.filter((k) => !canPublish(me.grants, k.scope, retired)).map((k) => scopeKey(k.scope)))];
+    if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}, so you can't keep these entries.`);
+    await commit([
+      ...kept.map((k) => ({ sql: "DELETE FROM reviews WHERE ref = ? AND at = ?", params: [k.ref, k.at] })),
+      event(me, "publish", `${me.name} kept ${kept.length === 1 ? "1 entry" : `${kept.length} entries`} after a parent change`),
+    ]);
+    return json(await state(me));
+  }
+
   async function pinRoute(me: Person, project: string, body: Record<string, unknown>): Promise<Response> {
     if (!canManage(me, project)) throw new HttpError(403, `You can't change how ${project} is delivered`);
     const config = (await loadWorkspace(db)).projects[project];
@@ -778,6 +834,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/publish") return publishRoute(me, body);
     if (pathname === "/api/requests") return requestRoute(me, body);
     if (pathname === "/api/people") return peopleRoute(me, body);
+    if (pathname === "/api/reviews/keep") return keepRoute(me, body);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
     const account = ACCOUNT_PATH.exec(pathname);
     if (account?.[1]) return account[2] ? accountTokenRoute(me, account[1]) : updateAccountRoute(me, account[1], body);

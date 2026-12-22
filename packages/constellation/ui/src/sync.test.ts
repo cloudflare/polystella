@@ -23,6 +23,7 @@ const state = (...drafts: string[]): ConstellationState => ({
   serviceAccounts: [],
   delivery: [],
   retiredSources: [],
+  reviews: [],
   requests: [],
   events: [],
   formats: [],

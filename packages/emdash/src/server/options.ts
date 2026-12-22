@@ -20,9 +20,23 @@ import {
   type LocaleTags,
   type MessageSyntax,
 } from "@cloudflare/polystella-core/catalog";
+import { modelAcceptsTemperature } from "@cloudflare/polystella-core/providers";
 import { workersAIParamsForLocale, workersAIParamsProblem, workersAIRequestParams } from "@cloudflare/polystella-core/providers/workers-ai";
 
-import { EMDASH_LOCALE_PATTERN, MAX_LOCALE_LENGTH, USE_CODE_DEFAULT_MODEL } from "../contracts.js";
+import {
+  DEFAULT_FIRST_TOKEN_TIMEOUT_MS,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_MAX_TOKENS,
+  DEFAULT_TIMEOUT_MS,
+  EMDASH_LOCALE_PATTERN,
+  MAX_LOCALE_LENGTH,
+  MAX_MAX_TOKENS,
+  MAX_TEMPERATURE,
+  MAX_TIMEOUT_MS,
+  MIN_MAX_TOKENS,
+  MIN_TIMEOUT_MS,
+  USE_CODE_DEFAULT_MODEL,
+} from "../contracts.js";
 
 // Same ceiling as the glossary file loader. Prompts carry only the terms a batch uses, so this is only a sanity bound.
 const MAX_GLOSSARY_DEFAULT_CHARACTERS = 1_000_000;
@@ -43,7 +57,25 @@ export interface EmDashWorkersAIStreaming {
   idleTimeoutMs?: number | undefined;
 }
 
+/** The highest value an administrator or a job may set. Each defaults to PolyStella's ceiling; see the EmDash configuration docs. */
+export interface EmDashModelLimits {
+  maxTokens?: number | undefined;
+  /** Highest sampling temperature. */
+  temperature?: number | undefined;
+  timeoutMs?: number | undefined;
+  firstTokenTimeoutMs?: number | undefined;
+  idleTimeoutMs?: number | undefined;
+}
+
+interface EmDashModelSettings {
+  /** Sampling temperature for every translation until an administrator or a job sets one. Default: not sent, so the model uses its own. */
+  temperature?: number | undefined;
+  /** Upper bounds for what administrators and jobs may set in Translation settings or a run. */
+  limits?: EmDashModelLimits | undefined;
+}
+
 export type EmDashWorkersAIProvider = EmDashWorkersAIStreaming &
+  EmDashModelSettings &
   (
     | {
         kind: "workers-ai-binding";
@@ -185,6 +217,15 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
   if (allowedModels.includes(USE_CODE_DEFAULT_MODEL)) {
     fail(`options.models.allowed cannot contain reserved value ${JSON.stringify(USE_CODE_DEFAULT_MODEL)}`);
   }
+  const deploymentTemperature = readRecord(options.provider, "options.provider").temperature;
+  if (deploymentTemperature !== undefined) {
+    const refused = allowedModels.find((model) => !modelAcceptsTemperature(model));
+    if (refused !== undefined) {
+      fail(
+        `options.provider.temperature: model "${refused}" in options.models.allowed does not accept a temperature; remove temperature or the model`,
+      );
+    }
+  }
   const defaultModels = models.defaults === undefined ? undefined : readModelSpec(models.defaults, "options.models.defaults");
   const configuredLocales = new Set(Object.keys(locales));
   const modelParams = models.params === undefined ? {} : readRecord(models.params, "options.models.params");
@@ -283,11 +324,13 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
 }
 
 export function serializeOptions(options: PolystellaEmdashOptions): SerializedPolystellaEmdashOptions {
-  const { stream, firstTokenTimeoutMs, idleTimeoutMs } = options.provider;
-  const streaming: EmDashWorkersAIStreaming = {
+  const { stream, firstTokenTimeoutMs, idleTimeoutMs, temperature, limits } = options.provider;
+  const streaming: EmDashWorkersAIStreaming & EmDashModelSettings = {
     ...(stream === undefined ? {} : { stream }),
     ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+    ...(temperature === undefined ? {} : { temperature }),
+    ...(limits === undefined ? {} : { limits: { ...limits } }),
   };
   const normalized: PolystellaEmdashOptions = {
     provider:
@@ -456,7 +499,8 @@ function validateProvider(value: unknown): void {
     }
   }
   if (provider.stream !== undefined && typeof provider.stream !== "boolean") fail("options.provider.stream must be true or false");
-  const streamingKeys = ["stream", "firstTokenTimeoutMs", "idleTimeoutMs"];
+  validateModelSettings(provider);
+  const streamingKeys = ["stream", "firstTokenTimeoutMs", "idleTimeoutMs", "temperature", "limits"];
   if (provider.kind === "workers-ai-binding") {
     rejectUnknownKeys(provider, ["kind", "binding", "maxTokens", "timeoutMs", ...streamingKeys], "options.provider");
     readEnvironmentName(provider.binding, "options.provider.binding");
@@ -481,6 +525,54 @@ function validateProvider(value: unknown): void {
     return;
   }
   fail('options.provider.kind must be "workers-ai-binding" or "workers-ai-http"');
+}
+
+/** `provider.temperature` and `provider.limits`, and that no default is above its limit. */
+function validateModelSettings(provider: Record<string, unknown>): void {
+  if (provider.temperature !== undefined) readTemperature(provider.temperature, "options.provider.temperature", MAX_TEMPERATURE);
+  if (provider.limits === undefined) return;
+  const limits = readRecord(provider.limits, "options.provider.limits");
+  rejectUnknownKeys(limits, ["maxTokens", "temperature", "timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"], "options.provider.limits");
+  if (limits.maxTokens !== undefined)
+    readBoundedInteger(limits.maxTokens, "options.provider.limits.maxTokens", MIN_MAX_TOKENS, MAX_MAX_TOKENS);
+  for (const key of ["timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"]) {
+    if (limits[key] !== undefined) readBoundedInteger(limits[key], `options.provider.limits.${key}`, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
+  }
+  if (limits.temperature !== undefined) readTemperature(limits.temperature, "options.provider.limits.temperature", MAX_TEMPERATURE);
+  const defaults = {
+    maxTokens: DEFAULT_MAX_TOKENS,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    firstTokenTimeoutMs: DEFAULT_FIRST_TOKEN_TIMEOUT_MS,
+    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+  };
+  for (const key of ["maxTokens", "temperature", "timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"] as const) {
+    const limit = limits[key];
+    const set = provider[key];
+    if (typeof limit !== "number") continue;
+    if (typeof set === "number" && set > limit) {
+      fail(`options.provider.${key} cannot be above options.provider.limits.${key} (${limit})`);
+    }
+    const builtIn = key === "temperature" ? undefined : defaults[key];
+    if (set === undefined && builtIn !== undefined && builtIn > limit) {
+      fail(
+        `options.provider.limits.${key} (${limit}) is below PolyStella's default of ${builtIn}; set options.provider.${key} to a value within it`,
+      );
+    }
+  }
+}
+
+function readTemperature(value: unknown, label: string, maximum: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > maximum) {
+    fail(`${label} must be a number from 0 to ${maximum}`);
+  }
+  return value;
+}
+
+function readBoundedInteger(value: unknown, label: string, minimum: number, maximum: number): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < minimum || value > maximum) {
+    fail(`${label} must be an integer from ${minimum} to ${maximum}`);
+  }
+  return value;
 }
 
 const RENAMED_KEYS = new Map([

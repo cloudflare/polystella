@@ -17,6 +17,7 @@ import {
   accountGrantProblem,
   allLocales,
   canPublish,
+  isDeletedProject,
   latestRelease,
   localeVersion,
 } from "../../../src/index.js";
@@ -102,7 +103,7 @@ export function Projects() {
 }
 
 function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: string) => void }) {
-  const { draft, save } = useStore();
+  const { server, draft, save } = useStore();
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [localesText, setLocalesText] = useState("");
@@ -117,7 +118,9 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
           ? `“${SHARED}” is reserved for the shared layers.`
           : draft.projects[id]
             ? "A project with this id already exists."
-            : undefined;
+            : isDeletedProject(id, server.retiredSources)
+              ? "A deleted project used this id, so it can't be used again."
+              : undefined;
   const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError;
 
   return (
@@ -604,7 +607,7 @@ function deleteSummary(published: number, drafts: number): string {
   const entries =
     published === 0
       ? "It has no published entries. "
-      : `${published === 1 ? "Its published entry" : `Its ${published} published entries`} (rules, terms and notes) ${published === 1 ? "is" : "are"} deleted when this is published. `;
+      : `${published === 1 ? "Its published entry" : `Its ${published} published entries`} (rules, terms, notes and entries turned on or off) ${published === 1 ? "is" : "are"} deleted when this is published. `;
   const pending =
     drafts === 0
       ? ""

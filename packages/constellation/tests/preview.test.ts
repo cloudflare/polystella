@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { type Change, type Entity, entityRef, entityScope, previewChanges, previewDigest } from "../src/index.js";
-import { BLOG_DE, GLOBAL, SHARED_DE, at, dnt, project, rule, term, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, project, rule, term, workspace } from "./fixtures.js";
 
 const SOURCES = [
   { id: "default", name: "Help center" },
@@ -49,6 +49,15 @@ describe("previewChanges", () => {
       "www:default:de-DE",
     ]);
     expect(diffs[0]).toMatchObject({ removed: [], added: [{ list: "doNotTranslate", entry: { term: "Workers", ignoreCase: true } }] });
+  });
+
+  it("shows an off marker hiding an inherited entry, so its digest differs from no change", async () => {
+    const withShared = { ...published, dnt: [dnt("d", SHARED_DE, "Workers")] };
+    const off = [add({ kind: "marker", value: marker("m", BLOG, "dnt", "Workers", "off") })];
+    const diffs = previewChanges(withShared, off);
+    expect(diffs.map((d) => `${d.project}:${d.source}:${d.locale}`)).toEqual(["blog:default:de-DE", "blog:mobile:de-DE"]);
+    expect(diffs[0]).toMatchObject({ added: [], removed: [{ list: "doNotTranslate", entry: { term: "Workers" } }] });
+    expect(await previewDigest(withShared, off)).not.toBe(await previewDigest(withShared, []));
   });
 
   it("lists a global rule once per source locale", () => {

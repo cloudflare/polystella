@@ -19,7 +19,7 @@ export const plainTextDoNotTranslate: GlossaryFormat = {
   },
   import({ content, target, workspace }) {
     // Matching existing entries makes a re-import update them, keeping their settings, instead of adding duplicates.
-    const existing = workspace.dnt.filter((entry) => sameScope(entry.scope, target) && entry.action === "add");
+    const existing = workspace.dnt.filter((entry) => sameScope(entry.scope, target));
     const terms = new Set(
       content
         .split(/\r?\n/)
@@ -28,7 +28,7 @@ export const plainTextDoNotTranslate: GlossaryFormat = {
     );
     return [...terms].map((term): Entity => {
       const match = existing.find((entry) => entry.term.toLowerCase() === term.toLowerCase());
-      return { kind: "dnt", value: { id: crypto.randomUUID(), matchCase: false, ...match, scope: target, term, action: "add" } };
+      return { kind: "dnt", value: { id: crypto.randomUUID(), matchCase: false, ...match, scope: target, term } };
     });
   },
 };

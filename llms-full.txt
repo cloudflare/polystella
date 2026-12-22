@@ -591,7 +591,8 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 
 - Root, `/server` and `/cloudflare` use Web APIs only; Node imports belong under `src/node/` ([boundary test](../../tests/boundaries/reusable-packages.test.ts), [workerd test](../../tests/workerd/portability.test.ts)).
 - A publish cuts one numbered release per affected project, and a release's snapshot key is never reused: `publish` writes a fresh key.
-- Layers are `{project, source, locale}`, six per source view (`layersFor`); the project's bundle is its `default` source's view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
+- Layers are `{project, source, locale}`, six per source view (`layersFor`); the project's bundle is its `default` source's view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; deleting a project records all its sources, so its id can't come back and `isDeletedProject` (a retired `default`) is the one check `canPublish`, the re-add refusal and the UI share; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
+- Entry states: an on or off `marker` stores only its link and state, never a copy; effective functions hide off rows unless asked for `includeOff`. Review flags (`reviews` table) are raised inside `publish`, from [`raisedReviews`](./src/reviews.ts), and cleared there when the entry is edited or reset; `POST /api/reviews/keep` is the only other way to clear one: it needs a grant on the entry's layer and deletes only the flag the client saw.
 - The bundle maps the editor's `matchCase` and `plurals` (`pluralsOn`) to PolyStella's `ignoreCase` and `inflections`, using the object form only when a flag differs from PolyStella's defaults; keep drafts, merge and bundle in agreement.
 - Service accounts reach only `/glossaries/*` and `/api/v1/*`, which check the Bearer token before anything else and never answer with `state()`; workspace routes never read a Bearer token. A `glossary:draft` request never reads or writes `drafts`, and checks grants before any other check so refusals reveal nothing.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
@@ -675,6 +676,8 @@ A **translation catalog** maps message keys to text. A **JSON document** can als
 - **Do-not-translate term (DNT)** — a name or expression to preserve, such as the bookshop’s brand name.
 - **Style rule** — an instruction about how to write, such as “Address readers informally.”
 - **Effective glossary** — the rules that apply after shared, project, content-source and locale-specific choices have been combined.
+- <a id="entry-state"></a>**Entry state** — whether an inherited glossary entry is on or off in a layer. Turning it off or back on stores only the link and the state, never a copy, so an entry turned on keeps following edits below it. The bookshop can turn off a shared rule for the whole project, and its mobile app can turn that one rule back on.
+- <a id="review-flag"></a>**Review flag** — a mark the server puts on an edited entry, or on one turned off, when what it builds on changes. Someone who can publish that layer either keeps their version or takes the parent's.
 - <a id="applicable-glossary"></a>**Applicable glossary** — the subset of the effective glossary selected for one message or group, including any unconditional guidance. A checkout label might need the rule for “basket” but not the rule for “author”. It depends only on that unit's source text, the document context and the entries they use, never on the batch it is sent in.
 - <a id="group"></a><a id="batch"></a>**Group** — related segments kept together for context, such as a heading and the paragraphs below it. **Batch** — what fits in one model request. One group can span several batches; one batch can contain several groups. Group boundaries, not batch boundaries, determine section reuse.
 - **Translation cache** — temporary copies of validated results that avoid repeating identical work. If the bookshop sends the same checkout label with the same key, context and rules, the cache can return the earlier translation. Clearing it must not erase editorial decisions.
@@ -1432,6 +1435,23 @@ that locale only.
 too low for multi-segment JSON responses. Our schema defaults `maxTokens` to
 `8192`; lowering it truncates multi-segment translations into invalid JSON.
 
+<a id="host-model-settings"></a>
+
+**Model settings in the hosts.** Astro (`provider`), the CLI config
+(`polystella.config.mjs` `provider`) and EmDash (`provider`) each take
+`temperature`, `timeoutMs`, `firstTokenTimeoutMs` and `idleTimeoutMs`
+beside `maxTokens`, and pass them to the Core factories only when set, so
+unset keeps today's requests. Each host refuses a temperature for a model
+`modelAcceptsTemperature` rejects when its configuration loads (Astro
+`resolveOptions`, CLI `resolveCatalogConfig`, EmDash options and
+settings validation), naming the model, before any translation. None of
+them is in the [cache key](#cache-key). EmDash layers them: a run's
+settings, then the administrator's Translation settings, then `provider`.
+`provider.limits` (`maxTokens`, `temperature` and the three timeouts) are
+upper bounds checked server-side when settings are saved or a run starts;
+a stored value, or a queued job's, that a later limit excludes is ignored. Without a limit, a
+ceiling in `contracts.ts` applies.
+
 ---
 
 ## Translation batching
@@ -2018,6 +2038,11 @@ their arguments:
 - The `confirm` value guards against mistakes, not a hostile agent: the same
   caller can ask for its own plan. The switches and the destructive tool flag
   are the controls. Per-call human approval is not built.
+- A batch job's `settings` in the listing (also an MCP output) stays
+  `model`, `reasoning`, `maxTokens` and `instructions`. A job's temperature
+  and timeouts are accepted over REST (`batch/start`, `batch/retry`,
+  `translate-content`) and stored on the job, but not listed, so no MCP tool
+  definition changes. MCP tools cannot start a job with settings at all.
 - MCP tools cannot change settings, collection policy, the model allowlist,
   providers or locales. `collection_policy` reads whether a collection is
   enabled, its translatable fields and target locales. `translate_text` can

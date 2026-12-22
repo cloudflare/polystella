@@ -216,11 +216,22 @@ export function readBatchMessage(value: unknown): BatchMessage | null {
 /** Stored settings were checked when the job started; this only drops malformed values. */
 export function readJobSettings(value: unknown): BatchJobSettings | null {
   if (!isRecord(value)) return null;
-  const { model, reasoning, maxTokens, instructions } = value;
+  const { model, reasoning, maxTokens, temperature, timeoutMs, firstTokenTimeoutMs, idleTimeoutMs, instructions } = value;
+  const positiveInteger = (setting: unknown) =>
+    typeof setting === "number" && Number.isSafeInteger(setting) && setting > 0 ? setting : null;
+  const temperatureValue = typeof temperature === "number" && Number.isFinite(temperature) && temperature >= 0 ? temperature : null;
+  // Only a setting the job changes is kept, so jobs that never set these store exactly what they always did.
+  const optional = Object.entries({
+    temperature: temperatureValue,
+    timeoutMs: positiveInteger(timeoutMs),
+    firstTokenTimeoutMs: positiveInteger(firstTokenTimeoutMs),
+    idleTimeoutMs: positiveInteger(idleTimeoutMs),
+  }).filter(([, setting]) => setting !== null);
   return {
     model: isNonEmptyString(model) ? model : null,
     reasoning: isNonEmptyString(model) && isNonEmptyString(reasoning) ? reasoning : null,
-    maxTokens: typeof maxTokens === "number" && Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : null,
+    maxTokens: positiveInteger(maxTokens),
+    ...Object.fromEntries(optional),
     instructions: typeof instructions === "string" ? instructions : "",
   };
 }

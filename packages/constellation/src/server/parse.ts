@@ -152,7 +152,6 @@ export function parseEntity(value: unknown): Entity {
         send,
         terms: strings(v.terms, "rule.terms"),
         pattern: string(v.pattern, "rule.pattern", 1000),
-        review: optional(v.review, "rule.review"),
       };
       if (send === "contains" && rule.terms.length === 0) fail("A rule sent when the text contains terms needs at least one term");
       if (send === "matches" && !rulePattern(rule.pattern)) fail(`rule.pattern is not a valid regular expression: ${rule.pattern}`);
@@ -167,9 +166,26 @@ export function parseEntity(value: unknown): Entity {
           term: nonEmpty(v.term, "dnt.term", 500),
           matchCase: boolean(v.matchCase, "dnt.matchCase"),
           plurals: optionalBoolean(v.plurals, "dnt.plurals"),
-          action: v.action === "remove" ? "remove" : v.action === "add" ? "add" : fail("dnt.action must be add or remove"),
         },
       };
+    case "marker": {
+      const list = LISTS.find((l) => l === v.list) ?? fail(`marker.list must be one of ${LISTS.join(", ")}`);
+      const markerScope = scope(v.scope, "marker.scope");
+      if (markerScope.project === SHARED && markerScope.locale === ALL_LOCALES) fail("Nothing is inherited below Global to turn on or off");
+      if (list === "terms" && markerScope.locale === ALL_LOCALES) fail("A preferred translation marker needs a locale");
+      // Only the link and the state: an on marker follows the version below it and never keeps a copy.
+      return {
+        kind: "marker",
+        value: {
+          id: id(v.id, "marker.id"),
+          scope: markerScope,
+          list,
+          key: list === "rules" ? id(v.key, "marker.key") : nonEmpty(v.key, "marker.key", 500),
+          matchCase: list === "rules" ? undefined : boolean(v.matchCase, "marker.matchCase"),
+          state: v.state === "on" ? "on" : v.state === "off" ? "off" : fail("marker.state must be on or off"),
+        },
+      };
+    }
     case "term": {
       const termScope = scope(v.scope, "term.scope");
       if (termScope.locale === ALL_LOCALES) fail("A term needs a locale");
@@ -208,6 +224,6 @@ export function parseEntity(value: unknown): Entity {
       };
     }
     default:
-      return fail("entity.kind must be rule, dnt, term, readme or project");
+      return fail("entity.kind must be rule, dnt, term, readme, marker or project");
   }
 }
