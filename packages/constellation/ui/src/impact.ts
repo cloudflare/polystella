@@ -135,11 +135,15 @@ export function impactLines(state: ConstellationState, changes: Change[], impact
     );
   }
   if (grants.length > 0) {
-    const locales = grants.some((g) => g.grant.locale !== "*");
+    // A deleted project's or source's id never comes back, so only grants a locale removal stopped can work again.
+    const reusable = grants.some(
+      ({ grant: g }) =>
+        !impact.removed.some((r) => r.locale === "*" && r.project === g.project && (r.source === "*" || r.source === g.source)),
+    );
     lines.push(
       line(
         "neutral",
-        `${count(grants.length, "grant")} ${grants.length === 1 ? "covers" : "cover"} nothing once this is published. ${grants.length === 1 ? "It stays" : "They stay"} stored${locales ? "; a locale's grants work again if it's added back" : ""}.`,
+        `${count(grants.length, "grant")} ${grants.length === 1 ? "covers" : "cover"} nothing once this is published. ${grants.length === 1 ? "It stays" : "They stay"} stored${reusable ? "; a locale's grants work again if it's added back" : ""}.`,
         grants.map((g) => `${personName(state, g.holder)}: ${grantLabel(g.grant, projects)}`),
       ),
     );

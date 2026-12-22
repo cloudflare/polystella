@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { type ApprovalRequest, type Change, type Entity, type Project, deletionImpact, entityRef, entityScope } from "../../src/index.js";
+import {
+  type ApprovalRequest,
+  type Change,
+  type Entity,
+  type Project,
+  type PublishGrant,
+  deletionImpact,
+  entityRef,
+  entityScope,
+} from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { SHARED_DE, at, project, term, workspace } from "../../tests/fixtures.js";
 import { discardedBy, impactLines, proposedRemoval, publishPlan, removalTitle, whoCanPublish } from "./impact";
@@ -247,6 +256,23 @@ describe("impactLines", () => {
       "Model settings for Shared · de-DE stay stored, but apply nowhere while no project uses that locale",
       "Removing de-DE from Shop keeps release history, shared de-DE entries and other projects; adding de-DE back later starts empty.",
     ]);
+  });
+
+  it("says a locale's grants work again only when the removal keeps their project and source", () => {
+    const grantsLine = (after: Project | null, grants: PublishGrant[]) => {
+      const change = draftOf({ kind: "project", value: shop() }, after && { kind: "project", value: after });
+      const s = state({ drafts: [change], people: [ADMIN, { ...ADA, grants }] });
+      const impact = deletionImpact(s, [change]);
+      if (!impact) throw new Error("no impact");
+      return impactLines(s, [change], impact).find((l) => l.text.includes("covers nothing"))?.text;
+    };
+    const mobileDe = { project: "shop", source: "mobile", locale: "de-DE" };
+    const stays = "1 grant covers nothing once this is published. It stays stored.";
+    expect(grantsLine(shop({ sources: [DEFAULT] }), [mobileDe])).toBe(stays);
+    expect(grantsLine(null, [{ project: "shop", source: "*", locale: "de-DE" }])).toBe(stays);
+    expect(grantsLine(shop({ locales: ["ja-JP"] }), [mobileDe])).toBe(
+      `${stays.slice(0, -1)}; a locale's grants work again if it's added back.`,
+    );
   });
 });
 

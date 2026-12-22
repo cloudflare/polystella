@@ -7,6 +7,10 @@
 rules:
   dangerous-triggers:
     ignore:
+      # Runs only for Dependabot's own same-repository PRs. Checks out main's
+      # script and reads PR manifests as JSON through the GitHub API; does not
+      # checkout or execute PR code.
+      - dependabot-changeset.yml
       # Metadata-only PR policy check. Does not checkout or execute PR code.
       - pr-compliance.yml
       # Metadata-only labeler. Reads PR file metadata through the GitHub API;

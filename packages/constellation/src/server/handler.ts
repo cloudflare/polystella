@@ -488,12 +488,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (check.requested !== undefined || impact) {
       // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
       const current = await previewDigest(published, changes, impact);
-      if (current !== (check.confirmed ?? check.requested))
+      const confirmed = check.confirmed ?? check.requested;
+      if (current !== confirmed)
         throw new HttpError(
           409,
-          impact
-            ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
-            : "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
+          confirmed === undefined
+            ? "This removes things, so it needs a confirmation of its preview first. Review what this removes and confirm it."
+            : impact
+              ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
+              : "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
         );
     }
     const removed = removedSources(published, edited);
