@@ -816,13 +816,14 @@ const PROJECTS: Project[] = [
 ];
 
 export const PEOPLE: Person[] = [
-  { email: "inger@example.com", name: "Inger", grants: [{ project: "*", locale: "*" }] },
+  { email: "inger@example.com", name: "Inger", grants: [{ project: "*", source: "*", locale: "*" }] },
   {
     email: "roberta@example.com",
     name: "Roberta",
     grants: [
-      { project: SHARED, locale: "de-DE" },
-      { project: "blog", locale: "*" },
+      { project: SHARED, source: "*", locale: "de-DE" },
+      { project: "blog", source: "*", locale: "*" },
+      { project: "www", source: "app", locale: "ja-JP" },
     ],
   },
 ];
