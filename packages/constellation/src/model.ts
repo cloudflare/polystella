@@ -240,6 +240,17 @@ export const canPublish = (grants: PublishGrant[], scope: Scope, retired: Retire
       (g.locale === "*" || g.locale === scope.locale),
   );
 
+/**
+ * Whether a grant covers a source's delivery (its pin, or the project's token with source ALL_SOURCES). Delivery
+ * is not a locale layer, so only a grant for every locale counts, not one for the All-locales layer.
+ */
+export const canDeliver = (grants: PublishGrant[], project: string, source: string, retired: RetiredSource[]): boolean =>
+  canPublish(
+    grants.filter((g) => g.locale === "*"),
+    { project, source, locale: ALL_LOCALES },
+    retired,
+  );
+
 export type ActivityType = "publish" | "request" | "delivery" | "people";
 
 export interface ActivityEvent {
