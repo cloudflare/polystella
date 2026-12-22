@@ -93,7 +93,7 @@ describe("acceptance scenario", () => {
     expect(rulesIn(after, "default")).toEqual([]);
     expect(changed).toEqual([{ project: "bookshop", source: "mobile", locales: ["fr-FR"] }]);
     // Only the source whose output changed gets a release; the help center's bundle is untouched.
-    expect(releases).toEqual([{ project: "bookshop", source: "mobile", locales: ["fr-FR"] }]);
+    expect(releases).toEqual([{ project: "bookshop", source: "mobile", locales: ["fr-FR"], dropped: [] }]);
     // The project's off is flagged; the source's on follows the edit, so it never is.
     expect(reviews).toEqual([{ ref: "marker:project-off", reason: "changed" }]);
   });

@@ -119,7 +119,8 @@ export function findConflicts(published: Workspace, changes: Change[]): Change[]
   return changes.filter((c) => !sameEntity(entities.get(c.ref) ?? null, c.before));
 }
 
-export type RequestStatus = "pending" | "approved" | "changes" | "withdrawn";
+/** "closed": a publish removed everything the request changed; `comment` says why. */
+export type RequestStatus = "pending" | "approved" | "changes" | "withdrawn" | "closed";
 
 /** Changes someone without publish rights asked a publisher to publish. They leave the draft while pending. */
 export interface ApprovalRequest {
@@ -132,7 +133,7 @@ export interface ApprovalRequest {
   status: RequestStatus;
   settledBy: string | null;
   settledAt: string | null;
-  /** The publisher's reply when asking for changes. */
+  /** The publisher's reply when asking for changes, or why a publish closed the request. */
   comment: string;
   /** `previewDigest` when the request was made. Approving needs a fresh confirmation once it no longer matches. */
   preview: string;

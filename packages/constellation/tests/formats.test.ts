@@ -13,7 +13,7 @@ const ws = workspace({
   dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "null", { ignoreCase: true })],
   terms: [term("t1", SHARED_DE, "yes", "ja"), term("t2", BLOG_DE, "data center", "Rechenzentrum", { warning: "Not RZ" })],
 });
-const releases = [{ project: "blog", source: "default", number: 4, locales: ["de-DE", "ja-JP"], note: "", by: "", at: "" }];
+const releases = [{ project: "blog", source: "default", number: 4, locales: ["de-DE", "ja-JP"], dropped: [], note: "", by: "", at: "" }];
 
 describe("polystellaYaml", () => {
   it("writes YAML that parses back to the exact glossary, YAML keywords included", () => {
@@ -29,6 +29,7 @@ describe("polystellaYaml", () => {
       source: "default",
       number,
       locales: ["de-DE"],
+      dropped: [],
       note: "",
       by: "",
       at: "",

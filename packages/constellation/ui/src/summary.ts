@@ -5,9 +5,9 @@ import {
   type Workspace,
   applyChanges,
   latestRelease,
+  localeVersion,
   planReleases,
   previewChanges,
-  sourceLocales,
 } from "../../src/index.js";
 
 /** What publishing does to one content source. */
@@ -62,7 +62,7 @@ export function summarizeSources(published: Workspace, changes: Change[], releas
             ? {
                 number: latestRelease(releases, id, source.id) + 1,
                 locales: plan.locales,
-                dropped: before ? sourceLocales(before, source.id).filter((l) => !sourceLocales(now, source.id).includes(l)) : [],
+                dropped: plan.dropped,
               }
             : null,
         deleted: !now?.sources.some((s) => s.id === source.id),
@@ -78,11 +78,17 @@ export function outcome(row: SourceRow): string {
   const locales = row.diffs.map((d) => d.locale);
   if (row.release) {
     const { locales: moved, dropped } = row.release;
-    const what = [
-      ...(moved.length > 0 ? [`${moved.join(", ")} change`] : []),
-      ...(dropped.length > 0 ? [`drops ${dropped.join(", ")}`] : []),
-    ];
+    const what = [...(moved.length > 0 ? [`${moved.join(", ")} change`] : []), ...(dropped.length > 0 ? [dropsText(dropped)] : [])];
     return `Gets release ${row.release.number}: ${what.length > 0 ? what.join("; ") : "README only"}`;
   }
   return locales.length === 0 ? "Unchanged" : `${locales.join(", ")} change`;
+}
+
+const dropsText = (dropped: string[]): string => `drops ${dropped.join(", ")}`;
+
+/** The release list's Languages lines: each changed locale's new version, then what it dropped, as the publish dialog says it. */
+export function releaseLanguages(releases: Release[], r: Release): string[] {
+  const lines = r.locales.map((l) => `${l} → v${localeVersion(releases, r.project, r.source, l, r.number)}`);
+  if (r.dropped.length > 0) lines.push(dropsText(r.dropped));
+  return lines.length > 0 ? lines : ["None (README only)"];
 }

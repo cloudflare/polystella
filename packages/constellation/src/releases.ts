@@ -119,6 +119,8 @@ export interface Release {
   number: number;
   /** Locales whose glossary changed. Empty when only READMEs changed. */
   locales: string[];
+  /** Locales the source stopped serving in this release. Empty for releases published before this was recorded. */
+  dropped: string[];
   note: string;
   by: string;
   /** ISO 8601. */
@@ -231,6 +233,7 @@ export interface ReleasePlan {
   project: string;
   source: string;
   locales: string[];
+  dropped: string[];
 }
 
 const usedLocales = (ws: Workspace, project: string, source: string): string[] => {
@@ -248,7 +251,7 @@ export function planReleases(before: Workspace, after: Workspace, changes: Chang
     project.sources.flatMap(({ id: source }): ReleasePlan[] => {
       const current = usedLocales(after, project.id, source);
       const previous = usedLocales(before, project.id, source);
-      // A locale the source drops moves no version; `localeRemoved` releases it.
+      // A locale the source drops moves no version; `dropped` releases it.
       const locales = (changed.find((c) => c.project === project.id && c.source === source)?.locales ?? []).filter((l) =>
         current.includes(l),
       );
@@ -259,8 +262,8 @@ export function planReleases(before: Workspace, after: Workspace, changes: Chang
           (c.scope.source === ALL_SOURCES || c.scope.source === source) &&
           (c.scope.locale === ALL_LOCALES || current.includes(c.scope.locale)),
       );
-      const localeRemoved = previous.some((l) => !current.includes(l));
-      return locales.length > 0 || readmeChanged || localeRemoved ? [{ project: project.id, source, locales }] : [];
+      const dropped = previous.filter((l) => !current.includes(l));
+      return locales.length > 0 || readmeChanged || dropped.length > 0 ? [{ project: project.id, source, locales, dropped }] : [];
     }),
   );
 }
@@ -271,5 +274,6 @@ export const nextReleases = (releases: Release[], plans: ReleasePlan[], meta: Pi
     source: p.source,
     number: latestRelease(releases, p.project, p.source) + 1,
     locales: p.locales,
+    dropped: p.dropped,
     ...meta,
   }));

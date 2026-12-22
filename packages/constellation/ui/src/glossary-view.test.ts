@@ -420,6 +420,19 @@ describe("endsUp", () => {
       expect(endsUpSummary(endsUp(open(ws, BLOG, "tone"), BLOG, ws))).toBe("3 sources: 2 use this, 1 differs by language");
     });
 
+    it("leaves out a language a draft removes from the project or its source, while its entries are still stored", () => {
+      const offInGerman = { rules: [rule("r", "tone", GLOBAL, "x")], markers: [marker("m", DEFAULT_DE, "rules", "tone", "off")] };
+      const before = workspace({ projects: { blog: wide }, ...offInGerman });
+      expect(kinds(before, open(before, BLOG, "tone"))).toEqual([["Bookshop", "mixed", "Uses this, off in de-DE"]]);
+      const dropped = workspace({ projects: { blog: { ...wide, locales: ["fr-FR", "ja-JP"] } }, ...offInGerman });
+      expect(kinds(dropped, open(dropped, BLOG, "tone"))).toEqual([["Bookshop", "uses", ""]]);
+      const narrowed = workspace({
+        projects: { blog: { ...wide, sources: [{ ...(SOURCES[0] as (typeof SOURCES)[number]), locales: ["fr-FR", "ja-JP"] }] } },
+        ...offInGerman,
+      });
+      expect(kinds(narrowed, open(narrowed, BLOG, "tone"))).toEqual([["Bookshop", "uses", ""]]);
+    });
+
     it("doesn't call a rule off when a source turns it back on in one language", () => {
       const ws = workspace({
         projects: { blog: wide },

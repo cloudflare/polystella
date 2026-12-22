@@ -3,7 +3,7 @@ import { type Change, type Entity, type Release, entityRef, entityScope } from "
 import { BLOG_DE, GLOBAL, at, inflection, project, term, workspace } from "../../tests/fixtures.js";
 import { glossaryDiff, glossaryLineText } from "./describe";
 import { deadGrant, grantSources } from "./sources";
-import { outcome, summarizeSources } from "./summary";
+import { outcome, releaseLanguages, summarizeSources } from "./summary";
 
 const SOURCES = [
   { id: "default", name: "Help center" },
@@ -22,6 +22,7 @@ const release = (project: string, source: string, number: number): Release => ({
   source,
   number,
   locales: ["de-DE"],
+  dropped: [],
   note: "",
   by: "",
   at: "",
@@ -69,6 +70,29 @@ describe("summarizeSources", () => {
       ["Bookshop · Help center", false],
       ["Bookshop · Mobile app", true],
     ]);
+  });
+});
+
+describe("releaseLanguages", () => {
+  it("names the locales a release dropped, next to the ones it changed, and README only when it did neither", () => {
+    const history: Release[] = [
+      { ...release("blog", "default", 1), locales: ["de-DE", "ja-JP"] },
+      { ...release("blog", "default", 2), locales: [], dropped: ["ja-JP"] },
+      { ...release("blog", "default", 3), locales: ["de-DE"], dropped: ["fr-FR", "pt-PT"] },
+      { ...release("blog", "default", 4), locales: [] },
+    ];
+    expect(history.map((r) => releaseLanguages(history, r))).toEqual([
+      ["de-DE → v1", "ja-JP → v1"],
+      ["drops ja-JP"],
+      ["de-DE → v2", "drops fr-FR, pt-PT"],
+      ["None (README only)"],
+    ]);
+  });
+
+  it("reads the same dropped locales the publish dialog shows", () => {
+    const withoutJa = project("blog", ["de-DE"], { name: "Bookshop", sources: SOURCES });
+    const [row] = summarizeSources(published, [add({ kind: "project", value: withoutJa })], releases).rows;
+    expect(row?.release?.dropped).toEqual(["ja-JP"]);
   });
 });
 

@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { type DeploymentModels, type Entity, type ModelSettings, type Scope, resolveModelSettings } from "../src/index.js";
+import {
+  type DeploymentModels,
+  type Entity,
+  type ModelSettings,
+  type Scope,
+  deletionImpact,
+  modelSettingsKey,
+  previewDigest,
+  resolveModelSettings,
+} from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import {
   type ConstellationState,
@@ -11,6 +20,8 @@ import {
   memorySnapshots,
 } from "../src/server/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, inflection, project, rule, term } from "./fixtures.js";
+import { migrate } from "../src/server/sql.js";
+import { loadModelSettings, saveModelSettings } from "../src/server/store.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -63,7 +74,16 @@ async function call(method: string, path: string, body?: unknown) {
 
 const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
 const draft = (after: Entity) => call("POST", "/api/drafts", { items: [{ after }] });
-const publishAll = async () => call("POST", "/api/publish", { refs: (await stateOf()).drafts.map((d) => d.ref), note: "" });
+/** What the publish dialog shows for every draft, and the digest it sends to confirm what that removes. */
+async function preview() {
+  const state = await stateOf();
+  const impact = deletionImpact(state, state.drafts);
+  return { refs: state.drafts.map((d) => d.ref), impact, confirm: await previewDigest(state.workspace, state.drafts, impact) };
+}
+const publishAll = async (confirm?: string) => {
+  const seen = await preview();
+  return call("POST", "/api/publish", { refs: seen.refs, note: "", confirm: confirm ?? seen.confirm });
+};
 const revisionAt = async (scope: Scope) =>
   (await stateOf()).modelSettings.find((r) => JSON.stringify(r.scope) === JSON.stringify(scope))?.revision ?? 0;
 const setModels = async (scope: Scope, settings: ModelSettings | null, revision?: number) =>
@@ -331,23 +351,98 @@ describe("model settings routes", () => {
     expect(resolve).toThrow(`Model "gpt" in the chain set on blog isn't allowed for source "default" in project "blog"`);
   });
 
-  it("keeps a removed locale's rows, which can only be reset, with the publish grant", async () => {
+  it("deletes a removed locale's rows in the publish that removes it, counted in its preview", async () => {
     await seed();
-    await setModels(BLOG_DE, { maxTokens: 1024 });
-    await setModels(MOBILE_DE, { maxTokens: 2048 });
-    await draft({ kind: "project", value: project("blog", ["ja-JP"], { sources: SOURCES }) });
+    const BLOG_JA = at("blog", "ja-JP");
+    const MOBILE_JA = at("blog", "ja-JP", "mobile");
+    for (const scope of [BLOG_DE, MOBILE_DE, BLOG_JA, MOBILE_JA, SHARED_DE, at("www", "de-DE")])
+      expect((await setModels(scope, { maxTokens: 1024 })).status).toBe(200);
+    // Only Mobile app drops de-DE: the project's de-DE row stays.
+    await draft({
+      kind: "project",
+      value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!, { ...SOURCES[1]!, locales: ["ja-JP"] }] }),
+    });
+    expect((await preview()).impact?.modelSettings.map((r) => r.scope)).toEqual([MOBILE_DE]);
     expect((await publishAll()).status).toBe(200);
-    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([BLOG_DE, MOBILE_DE]);
-    expect((await setModels(BLOG_DE, { maxTokens: 512 })).status).toBe(400);
-    await setGrants([{ project: "blog", source: "mobile", locale: "de-DE" }]);
-    user = EDITOR;
-    expect((await setModels(BLOG_DE, null)).status).toBe(403);
-    expect((await setModels(MOBILE_DE, null)).status).toBe(200);
-    user = ADMIN;
-    expect((await setModels(BLOG_DE, null)).status).toBe(200);
-    expect((await stateOf()).modelSettings).toEqual([]);
-    // A layer that was never stored still needs to be live.
+    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([BLOG_DE, BLOG_JA, MOBILE_JA, SHARED_DE, at("www", "de-DE")]);
+    // The project drops ja-JP: its rows go from every source.
+    await draft({ kind: "project", value: project("blog", ["de-DE"], { sources: SOURCES }) });
+    expect((await preview()).impact?.modelSettings.map((r) => r.scope)).toEqual([BLOG_JA, MOBILE_JA]);
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([BLOG_DE, SHARED_DE, at("www", "de-DE")]);
+    // Re-added, the locale starts with no settings, and a layer that was never stored still needs to be live.
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES }) });
+    expect((await publishAll()).status).toBe(200);
+    expect(await revisionAt(BLOG_JA)).toBe(0);
     expect((await setModels(at("blog", "fr-FR"), null)).status).toBe(400);
+  });
+
+  it("keeps a shared locale's settings when no project uses it any more, which can then only be reset", async () => {
+    await seed();
+    const SHARED_JA = at("shared", "ja-JP");
+    await setModels(SHARED_JA, { maxTokens: 1024 });
+    await draft({ kind: "project", value: project("blog", ["de-DE"], { sources: SOURCES }) });
+    expect((await preview()).impact?.modelSettings).toEqual([]);
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([SHARED_JA]);
+    expect((await setModels(SHARED_JA, { maxTokens: 512 })).status).toBe(400);
+    user = EDITOR;
+    expect((await setModels(SHARED_JA, null)).status).toBe(403);
+    user = ADMIN;
+    expect((await setModels(SHARED_JA, null)).status).toBe(200);
+    expect((await stateOf()).modelSettings).toEqual([]);
+  });
+
+  it("asks again when model settings in a removal change after its preview, and deletes nothing unseen", async () => {
+    await seed();
+    await setModels(MOBILE_DE, { maxTokens: 1024 });
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!] }) });
+    const seen = await preview();
+    expect(seen.impact?.modelSettings.map((r) => r.scope)).toEqual([MOBILE_DE]);
+    const edits: [Scope, ModelSettings][] = [
+      [MOBILE_DE, { maxTokens: 2048 }],
+      [MOBILE, { chain: ["gpt"] }],
+    ];
+    for (const [scope, settings] of edits) {
+      expect((await setModels(scope, settings)).status).toBe(200);
+      const stale = await publishAll(seen.confirm);
+      expect(stale.status).toBe(409);
+      expect(stale.body.error).toMatch(/What this removes changed/);
+    }
+    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([MOBILE_DE, MOBILE]);
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).modelSettings).toEqual([]);
+  });
+
+  it("writes nothing when a model setting in a removal changes while it publishes", async () => {
+    await seed();
+    await setModels(MOBILE_DE, { maxTokens: 1024 });
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!] }) });
+    const { refs, confirm } = await preview();
+    // The settings change lands after the publish read the settings, before it writes.
+    let raced = false;
+    const racing: SqlDatabase = {
+      all: async (sql, params) => {
+        const rows = await db.all(sql, params);
+        if (!raced && sql.includes("FROM model_settings")) {
+          raced = true;
+          start(db);
+          expect((await setModels(MOBILE_DE, { maxTokens: 2048 })).status).toBe(200);
+          start(racing);
+        }
+        return rows;
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    start(racing);
+    const refused = await call("POST", "/api/publish", { refs, note: "", confirm });
+    expect(raced).toBe(true);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toMatch(/changed while this was being published/);
+    start();
+    const state = await stateOf();
+    expect(state.modelSettings).toEqual([{ scope: MOBILE_DE, settings: { maxTokens: 2048 }, revision: 2 }]);
+    expect(state.workspace.projects.blog?.sources).toEqual(SOURCES);
   });
 
   it("never lets a service account's key or machine identity change model settings, whatever its grants", async () => {
@@ -497,5 +592,100 @@ describe("model settings routes", () => {
     user = EDITOR;
     expect((await setModels(BLOG, { maxTokens: 1024 })).status).toBe(403);
     expect((await setModels(at("shared", "fr-FR"), { maxTokens: 1024 })).status).toBe(403);
+  });
+});
+
+describe("model settings in a removal", () => {
+  const dropMobileDe = () =>
+    draft({
+      kind: "project",
+      value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!, { ...SOURCES[1]!, locales: ["ja-JP"] }] }),
+    });
+
+  it("needs a new confirmation to approve a removal request once a model setting inside it changed", async () => {
+    await seed();
+    await setModels(MOBILE_DE, { maxTokens: 1024 });
+    await dropMobileDe();
+    user = EDITOR;
+    const asked = (
+      (await call("POST", "/api/requests", { refs: ["project:blog"], note: "Drop de-DE" })).body as unknown as ConstellationState
+    ).requests.find((r) => r.status === "pending");
+    user = ADMIN;
+    await setModels(MOBILE_DE, { maxTokens: 2048 });
+
+    const stale = await call("POST", `/api/requests/${asked?.id}/approve`, { confirm: asked?.preview });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toMatch(/What this removes changed/);
+    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([MOBILE_DE]);
+
+    const state = await stateOf();
+    const changes = asked?.changes ?? [];
+    const confirm = await previewDigest(state.workspace, changes, deletionImpact(state, changes, asked?.id));
+    expect(confirm).not.toBe(asked?.preview);
+    expect((await call("POST", `/api/requests/${asked?.id}/approve`, { confirm })).status).toBe(200);
+    expect((await stateOf()).modelSettings).toEqual([]);
+  });
+
+  it("needs publish rights on a model settings layer inside the removal, even with no entries there", async () => {
+    await seed();
+    await setModels(MOBILE_DE, { maxTokens: 1024 });
+    await dropMobileDe();
+    const { impact, confirm, refs } = await preview();
+    expect(impact?.entries).toEqual([]);
+    expect(impact?.requires).toEqual([MOBILE_DE]);
+
+    // Enough for the project's own settings, but not for Mobile app's de-DE layer.
+    await setGrants([{ project: "blog", source: "*", locale: "global" }]);
+    user = EDITOR;
+    const refused = await call("POST", "/api/publish", { refs, note: "", confirm });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toMatch(/blog:mobile:de-DE/);
+    user = ADMIN;
+    expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([MOBILE_DE]);
+
+    await setGrants([
+      { project: "blog", source: "*", locale: "global" },
+      { project: "blog", source: "mobile", locale: "de-DE" },
+    ]);
+    // The grant now lies inside the removal, so the preview lists it and its digest moves.
+    const regranted = await preview();
+    expect(regranted.confirm).not.toBe(confirm);
+    user = EDITOR;
+    expect((await call("POST", "/api/publish", { refs, note: "", confirm: regranted.confirm })).status).toBe(200);
+    user = ADMIN;
+    expect((await stateOf()).modelSettings).toEqual([]);
+  });
+
+  it("confirms a removal whose model settings are on revision 10, where a text key would sort 10 beside 1", async () => {
+    await seed();
+    for (let i = 0; i < 10; i++) await setModels(MOBILE_DE, { maxTokens: 1000 + i });
+    expect(await revisionAt(MOBILE_DE)).toBe(10);
+    await dropMobileDe();
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).modelSettings).toEqual([]);
+  });
+});
+
+describe("the removal guard's keys and scopes in SQL", () => {
+  it("builds the same model settings key as modelSettingsKey, for every revision length", async () => {
+    const rows = [1, 2, 9, 10, 11, 100, 12345].map((revision, i) => ({
+      scope: at(`p${i}`, i % 3 ? "de-DE" : "global", i % 2 ? "mobile" : "all"),
+      settings: { maxTokens: 1024 },
+      revision,
+    }));
+    rows.push({ scope: at("blog", "ja-JP"), settings: { maxTokens: 512 }, revision: 1 });
+    await migrate(db);
+    await db.batch(rows.map(saveModelSettings));
+    const keyed = await db.all(
+      "SELECT m.project, m.source, m.locale, m.project || char(10) || m.source || char(10) || m.locale || char(10) || m.revision AS k FROM model_settings AS m",
+    );
+    const stored = await loadModelSettings(db);
+    expect(keyed).toHaveLength(rows.length);
+    for (const row of stored) {
+      const sqlKey = keyed.find(
+        (k) => k.project === row.scope.project && k.source === row.scope.source && k.locale === row.scope.locale,
+      )?.k;
+      expect(sqlKey).toBe(modelSettingsKey(row));
+    }
   });
 });

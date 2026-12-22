@@ -38,7 +38,18 @@ import {
   scopeKey,
   serviceAccountLabel,
   serviceAccountRef,
+  sourceLocales,
 } from "../model.js";
+import {
+  type DeletionImpact,
+  deletionImpact,
+  draftKey,
+  inRemoved,
+  modelSettingsKey,
+  rebaseOnto,
+  removalLabel,
+  removedScopes,
+} from "../deletions.js";
 import {
   type DeploymentModels,
   type LayerModelSettings,
@@ -70,13 +81,13 @@ import {
   string,
 } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
+import { removalStatements } from "./removal.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
   type StoredRelease,
   clearReview,
   deleteModelSettings,
-  deleteModelSettingsOf,
   insertCredential,
   insertEvent,
   insertModelSettingChange,
@@ -101,6 +112,7 @@ import {
   loadServiceAccounts,
   loadSourceDelivery,
   loadWorkspace,
+  noPublishSince,
   publishEntity,
   raiseReview,
   retireSource,
@@ -173,17 +185,28 @@ const refsOf = (body: Record<string, unknown>): Set<string> =>
 const noteOf = (body: Record<string, unknown>, field = "note"): string =>
   body[field] === undefined ? "" : string(body[field], field, 2000);
 
+/** The preview digest someone confirmed: `previewDigest` of what they saw. */
+const confirmOf = (body: Record<string, unknown>): string | undefined =>
+  body.confirm === undefined ? undefined : string(body.confirm, "confirm", 100);
+
 const pinKey = ({ project, source }: { project: string; source: string }): string => `${project}/${source}`;
+
+/** Why a draft or request save failed when a publish landed between its reads and its write. */
+const RACED_SAVE = "Someone published while this was being saved. Reload and try again.";
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** Why an entry can't live in `scope`, or null when its project and source exist in `ws`. */
+/** Why an entry can't live in `scope`, or null when its project and source exist in `ws` and use its locale. */
 function missingScope(ws: Workspace, scope: Scope): string | null {
   if (scope.project === SHARED) return null;
   const project = ws.projects[scope.project];
   if (!project) return `There's no project ${scope.project}`;
-  if (scope.source !== ALL_SOURCES && !project.sources.some((s) => s.id === scope.source)) {
-    return `${project.name} has no source ${scope.source}`;
+  const source = project.sources.find((s) => s.id === scope.source);
+  if (scope.source !== ALL_SOURCES && !source) return `${project.name} has no source ${scope.source}`;
+  // So a removed locale starts empty when it's added back.
+  const used = source ? sourceLocales(project, source.id) : project.locales;
+  if (scope.locale !== ALL_LOCALES && !used.includes(scope.locale)) {
+    return `${source ? `${project.name} · ${source.name}` : project.name} doesn't use ${scope.locale}`;
   }
   return null;
 }
@@ -296,6 +319,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return account ? serviceAccountLabel(account) : by;
   }
 
+  /** Names of the requests' authors, one lookup per author however many requests a removal touches. */
+  const authorsOf = async (requests: ApprovalRequest[]): Promise<Map<string, string>> =>
+    new Map(await Promise.all([...new Set(requests.map((r) => r.by))].map(async (by) => [by, await nameOf(by)] as const)));
+
   const event = (me: Actor, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId, credential: me.credential ?? null });
 
@@ -348,7 +375,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Runs a write batch, turning the database's race guards into 409s. */
-  async function commit(statements: SqlStatement[]): Promise<void> {
+  async function commit(
+    statements: SqlStatement[],
+    raced = "Something changed while this was being published. Reload and try again.",
+  ): Promise<void> {
     try {
       await db.batch(statements);
     } catch (error) {
@@ -358,21 +388,64 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       if (message.includes(TOO_MANY_REQUESTS)) {
         throw new HttpError(429, "This service account has 20 requests that are pending or less than an hour old. Try again later.");
       }
-      if (message.includes("UNIQUE")) throw new HttpError(409, "Someone else published at the same time. Reload and try again.");
+      if (message.includes("UNIQUE")) throw new HttpError(409, raced);
       throw error;
     }
   }
 
-  function assertCanPublish(me: Person, changes: Change[], retired: RetiredSource[]): void {
-    const uncovered = changes.flatMap(changeScopes).filter((s) => !canPublish(me.grants, s, retired));
+  const assertCanPublish = (me: Person, changes: Change[], retired: RetiredSource[]): void =>
+    assertCovers(me, changes.flatMap(changeScopes), retired);
+
+  function assertCovers(me: Person, scopes: Scope[], retired: RetiredSource[]): void {
+    const uncovered = scopes.filter((s) => !canPublish(me.grants, s, retired));
     const denied = [...new Set(uncovered.map(scopeKey))];
     if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}. Request approval instead.`);
   }
 
+  /** What publishing `changes` removes, or null; it only loads drafts, requests and grants for a removal. */
+  async function impactOf(published: Workspace, changes: Change[], approving?: string): Promise<DeletionImpact | null> {
+    if (removedScopes(published, applyChanges(published, changes)).length === 0) return null;
+    const [drafts, requests, reviews, sourceDelivery, people, serviceAccounts, modelSettingRows] = await Promise.all([
+      loadDrafts(db),
+      loadRequests(db),
+      loadReviews(db),
+      loadSourceDelivery(db),
+      loadPeople(db),
+      loadServiceAccounts(db),
+      loadModelSettings(db),
+    ]);
+    const everyone = people.map((p) => ({ ...p, admin: admins.has(p.email) }));
+    return deletionImpact(
+      {
+        workspace: published,
+        drafts,
+        requests,
+        reviews,
+        sourceDelivery,
+        people: everyone,
+        serviceAccounts,
+        modelSettings: modelSettingRows,
+      },
+      changes,
+      approving,
+    );
+  }
+
+  async function blockedBy(requests: ApprovalRequest[]): Promise<string> {
+    const authors = await authorsOf(requests);
+    const named = requests.map(
+      (r) => `${authors.get(r.by) ?? r.by}'s request${r.note ? ` “${r.note}”` : ""} from ${r.at.slice(0, 10)} (${r.id})`,
+    );
+    const one = requests.length === 1;
+    return `This would remove part of ${named.join(", ")}, which also ${one ? "changes" : "change"} things outside what's removed. Withdraw ${one ? "it" : "them"}, or ask for changes, first.`;
+  }
+
   /**
    * Writes `changes`, cuts one release per affected content source and stores their bundles, all or nothing.
-   * Deleting a source deletes its published entries in the same write and retires its id.
-   * `approval` holds a request's preview digest and the one its approver confirmed, if any; the confirmed one wins.
+   * Removing a project, source or locale also deletes its entries and drafts and closes the requests inside it in the
+   * same write ([`deletionImpact`](../deletions.ts)); a deleted source's id is retired.
+   * `check.confirmed` is the preview digest the publisher saw: needed for a removal, and winning over an approved
+   * request's own (`requested`). `requestId` is the request being approved.
    */
   async function publish(
     me: Person,
@@ -380,7 +453,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     note: string,
     movePins: Set<string>,
     extra: (titles: string) => SqlStatement[],
-    approval?: { requested: string; confirmed: string | undefined },
+    check: { confirmed: string | undefined; requested?: string | undefined; requestId?: string | undefined },
   ) {
     // Read before the state, so any publish that lands in between takes this number first and this one fails.
     const sequence = await lastPublish(db);
@@ -406,19 +479,29 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (changes.some((c) => c.after?.kind === "marker" && duplicateMarker(edited, c.after.value))) {
       throw new HttpError(409, "Another entry already turns that entry on or off in the same layer. Reset one of them first.");
     }
-    if (approval) {
+    const impact = await impactOf(published, changes, check.requestId);
+    if (impact) {
+      // The removed entries, and the requests it closes: closing one is like sending it back, which needs grants for it too.
+      assertCovers(me, impact.requires, retired);
+      if (impact.blocks.length > 0) throw new HttpError(409, await blockedBy(impact.blocks));
+    }
+    if (check.requested !== undefined || impact) {
       // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
-      const current = await previewDigest(published, changes);
-      if (current !== (approval.confirmed ?? approval.requested))
+      const current = await previewDigest(published, changes, impact);
+      const confirmed = check.confirmed ?? check.requested;
+      if (current !== confirmed)
         throw new HttpError(
           409,
-          "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
+          confirmed === undefined
+            ? "This removes things, so it needs a confirmation of its preview first. Review what this removes and confirm it."
+            : impact
+              ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
+              : "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
         );
     }
     const removed = removedSources(published, edited);
-    const inRemoved = (scope: Scope) => removed.some((r) => r.project === scope.project && r.source === scope.source);
     const cleanup = toEntities(edited)
-      .filter((e) => e.kind !== "project" && inRemoved(entityScope(e)))
+      .filter((e) => e.kind !== "project" && impact !== null && inRemoved(impact.removed, entityScope(e)))
       .map((e): Change => ({
         id: crypto.randomUUID(),
         ref: entityRef(e),
@@ -428,8 +511,6 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         by: me.email,
         at: now(),
       }));
-    // Deleting a source deletes its locale entries too, so the publisher needs those layers as well.
-    assertCanPublish(me, cleanup, retired);
     const written = [...changes, ...cleanup];
     const after = applyChanges(edited, cleanup);
     const created = nextReleases(releases, planReleases(published, after, written), { note, by: me.email, at: now() });
@@ -449,11 +530,36 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
     const at = now();
+    const authors = await authorsOf(impact?.closes ?? []);
+    const removal = impact && {
+      removed: impact.removed,
+      sequence: sequence + 1,
+      // shortcut: one JSON parameter, so past about 15,000 drafts in the removed part it passes D1's 2 MB; batch it then.
+      readDrafts: impact.drafts.map(draftKey),
+      readRequests: impact.closes.map((r) => r.id),
+      readModelSettings: impact.modelSettings.map(modelSettingsKey),
+      closes: impact.closes.map((request) => ({
+        request,
+        event: {
+          id: crypto.randomUUID(),
+          at,
+          by: me.email,
+          type: "request" as const,
+          title: `${me.name} closed ${authors.get(request.by) ?? request.by}'s request`,
+          detail: `Everything it asked to change was inside ${impact.removed.map((r) => removalLabel(published, r)).join(", ")}, which this publish removed.`,
+          requestId: request.id,
+          credential: null,
+        },
+      })),
+      by: me.email,
+      at,
+    };
     await commit([
       insertPublish(sequence + 1),
-      ...written.map(publishEntity),
+      // The removed scope's own entries are deleted by `removalStatements`, in one statement however many there are.
+      ...changes.map(publishEntity),
       // Publishing an edit or reset of a flagged entry settles its review; entries whose parent changed get one.
-      ...written.map((c) => clearReview(c.ref)),
+      ...changes.map((c) => clearReview(c.ref)),
       ...raisedReviews(published, after).map((r) => raiseReview({ ...r, at })),
       ...removed.map(retireSource),
       ...deletedProjects.flatMap((project) =>
@@ -468,9 +574,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         })),
       ...removed.map((r) => ({ sql: "DELETE FROM source_delivery WHERE project = ? AND source = ?", params: [r.project, r.source] })),
       ...deletedProjects.map((project) => ({ sql: "DELETE FROM source_delivery WHERE project = ?", params: [project] })),
-      ...deletedProjects.map((project) => deleteModelSettingsOf(project)),
-      ...removed.map((r) => deleteModelSettingsOf(r.project, r.source)),
       ...extra(names),
+      ...(removal ? removalStatements(removal) : []),
     ]);
   }
 
@@ -512,14 +617,20 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /** Adds edits to the shared draft. */
   async function draft(me: Person, items: DraftItem[]): Promise<void> {
+    // Read first, so a publish landing before this write, one removing a locale say, makes it fail.
+    const sequence = await lastPublish(db);
     const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
     const pending = recordItems(published, retired, drafts, me.email, items);
     const refs = new Set(items.map((i) => i.ref));
     await commit(
-      [...refs].map((ref) => {
-        const change = pending.find((d) => d.ref === ref);
-        return change ? saveDraft(change) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [ref] };
-      }),
+      [
+        ...[...refs].map((ref) => {
+          const change = pending.find((d) => d.ref === ref);
+          return change ? saveDraft(change) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [ref] };
+        }),
+        noPublishSince(sequence),
+      ],
+      RACED_SAVE,
     );
   }
 
@@ -609,10 +720,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     const changes = await pickDrafts(body);
     const note = noteOf(body);
-    await publish(me, changes, note, await movePinsOf(me, body), (names) => [
-      ...removeDrafts(changes),
-      event(me, "publish", `${me.name} published ${names}`, note),
-    ]);
+    await publish(
+      me,
+      changes,
+      note,
+      await movePinsOf(me, body),
+      (names) => [...removeDrafts(changes), event(me, "publish", `${me.name} published ${names}`, note)],
+      { confirmed: confirmOf(body) },
+    );
     return json(await state(me));
   }
 
@@ -632,19 +747,23 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       settledBy: null,
       settledAt: null,
       comment: "",
-      preview: await previewDigest(published, changes),
+      preview: await previewDigest(published, changes, await impactOf(published, changes)),
     };
-    await commit([
-      saveRequest(request),
-      ...extra,
-      event(by, "request", `${by.name} asked to publish ${plural(changes.length, "change")}`, note, request.id),
-    ]);
+    await commit(
+      [
+        saveRequest(request),
+        ...extra,
+        event(by, "request", `${by.name} asked to publish ${plural(changes.length, "change")}`, note, request.id),
+      ],
+      RACED_SAVE,
+    );
     return request.id;
   }
 
   async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    const sequence = await lastPublish(db);
     const [changes, published] = await Promise.all([pickDrafts(body), loadWorkspace(db)]);
-    await submitRequest(me, published, changes, noteOf(body), removeDrafts(changes));
+    await submitRequest(me, published, changes, noteOf(body), [...removeDrafts(changes), noPublishSince(sequence)]);
     return json(await state(me));
   }
 
@@ -653,6 +772,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const { account } = caller;
     const items = itemsOf(body);
     const note = noteOf(body);
+    const sequence = await lastPublish(db);
     const [published, retired] = await Promise.all([loadWorkspace(db), loadRetiredSources(db)]);
     const actor = actorOf(caller);
     const changes = recordItems(published, retired, [], actor.email, items, (ref, change) => {
@@ -662,7 +782,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       }
     });
     if (changes.length === 0) throw new HttpError(400, "Nothing to request: every item matches what's published");
-    const id = await submitRequest(actor, published, changes, note, []);
+    const id = await submitRequest(actor, published, changes, note, [noPublishSince(sequence)]);
     return json({ id, status: "pending" });
   }
 
@@ -720,7 +840,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return json(await state(me));
     }
     const note = noteOf(body) || request.note;
-    const confirmed = body.confirm === undefined ? undefined : string(body.confirm, "confirm", 100);
+    const confirmed = confirmOf(body);
     // Drafts made while the request waited were based on the old published entry; rebase them onto what this publishes.
     // A person's request took its drafts out, but a service account's left older ones, which must conflict instead.
     const drafts = await loadDrafts(db);
@@ -729,7 +849,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const newer = drafts.find((d) => d.ref === change.ref);
       // A draft of the same id in another layer stays unrebased, so publishing it conflicts instead of moving the entry.
       if (!newer || !waited(newer) || scopeKey(newer.scope) !== scopeKey(change.scope)) return [];
-      const [kept] = recordChange([], { ...newer, before: change.after });
+      const [kept] = recordChange([], rebaseOnto(newer, change));
       return [kept ? saveDraft(kept) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [change.ref] }];
     });
     await publish(
@@ -748,7 +868,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
           request.id,
         ),
       ],
-      { requested: request.preview, confirmed },
+      { requested: request.preview, confirmed, requestId: request.id },
     );
     return json(await state(me));
   }
@@ -838,12 +958,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!canPublish(me.grants, target, retired))
       throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
     const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
-    // A stored row for a locale the publish removed stays resettable.
+    // A stored row stays resettable where it applies nowhere, a shared locale no project uses say.
     const missing =
-      missingScope(published, target) ??
-      (liveLayer(published, target) || (!settings && current)
+      !settings && current
         ? null
-        : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`);
+        : (missingScope(published, target) ??
+          (liveLayer(published, target)
+            ? null
+            : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`));
     if (missing) throw new HttpError(400, missing);
     if ((current?.revision ?? 0) !== revision)
       throw new HttpError(409, `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`);
@@ -911,12 +1033,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function createAccountRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     assertAdmin(me);
     const account: ServiceAccount = { id: crypto.randomUUID(), ...accountFields(body), disabled: false };
+    // Timed before the key's event, so activity never lists the key as added before the account existed.
+    const created = event(me, "people", `${me.name} created ${serviceAccountLabel(account)}`);
     const key = body.key === undefined ? null : await addKey(me, account, body.key, "key.");
-    await commit([
-      insertServiceAccount(account),
-      event(me, "people", `${me.name} created ${serviceAccountLabel(account)}`),
-      ...(key?.writes ?? []),
-    ]);
+    await commit([insertServiceAccount(account), created, ...(key?.writes ?? [])]);
     return json({ id: account.id, ...(key ? { key: { id: key.id, secret: key.secret } } : {}) });
   }
 

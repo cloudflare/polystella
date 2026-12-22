@@ -1,5 +1,6 @@
 import type { DoNotTranslateEntry, PreferredTranslation } from "@cloudflare/polystella-core";
 import { type Change, applyChanges, changeScopes } from "./changes.js";
+import { type DeletionImpact, impactKey } from "./deletions.js";
 import { SHARED, type Workspace, sourceLocales } from "./model.js";
 import { type BundleStyleRule, type InflectionLine, type LocaleGlossary, matchingRuleLines, localeGlossary } from "./releases.js";
 import { sha256 } from "./sha256.js";
@@ -75,13 +76,14 @@ export function previewChanges(published: Workspace, changes: Change[]): SourceL
 }
 
 /**
- * A fingerprint of `previewChanges`, so an approval can tell whether what it publishes changed since the request.
- * Sorted by code unit, not `localeCompare`, so a browser in any language computes the server's value.
+ * A fingerprint of `previewChanges` and of what a removal deletes, closes and stops (`deletionImpact`), so a publish
+ * or an approval can tell whether that changed since someone confirmed it. Without an impact it's the glossary
+ * part alone. Sorted by code unit, not `localeCompare`, so a browser in any language computes the server's value.
  */
-export function previewDigest(published: Workspace, changes: Change[]): Promise<string> {
+export function previewDigest(published: Workspace, changes: Change[], impact: DeletionImpact | null = null): Promise<string> {
   const lines = (list: GlossaryLine[]) => list.map((l) => JSON.stringify(l)).sort();
   const canonical = previewChanges(published, changes)
     .map((d) => JSON.stringify([d.project, d.source, d.locale, lines(d.removed), lines(d.added)]))
     .sort();
-  return sha256(JSON.stringify(canonical));
+  return sha256(JSON.stringify(impact ? [canonical, impactKey(impact)] : canonical));
 }

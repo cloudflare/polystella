@@ -31,7 +31,6 @@ import {
   bundleReaders,
   credentialStatus,
   draftsIn,
-  entriesIn,
   deadGrant,
   expiryOf,
   grantSources,
@@ -39,7 +38,9 @@ import {
   sourceIdError,
   trimSources,
 } from "../sources";
+import { useSaveProject } from "../RemovalImpact";
 import { personName, useStore } from "../state";
+import { releaseLanguages } from "../summary";
 import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink, plural } from "../ui";
 
 /** Canonical tags (de-de becomes de-DE), as the server stores them, and the first one that isn't a tag. */
@@ -211,13 +212,14 @@ const SET_SOURCE_LOCALE_FIRST = "Set and save the project's source locale first.
 
 function ProjectSettings({ project }: { project: Project }) {
   const { server, save, setView, setTab } = useStore();
+  const { saveProject, dialog } = useSaveProject(project.id);
   const [name, setName] = useState(project.name);
   const [localesText, setLocalesText] = useState(project.locales.join(", "));
   const [sourceText, setSourceText] = useState(project.sourceLocale ?? "");
   const { locales, localeError } = parseLocales(localesText);
   const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const dropped = localeError ? [] : project.locales.filter((l) => !locales.includes(l));
-  const narrowedDropped = project.sources.filter((src) => src.locales?.some((l) => dropped.includes(l)));
+  const deleting = dropped.filter((l) => server.workspace.projects[project.id]?.locales.includes(l));
   const emptied = trimSources(project.sources, locales).filter((src) => src.locales?.length === 0);
   const dirty =
     name.trim() !== project.name || locales.join() !== project.locales.join() || sourceLocale !== (project.sourceLocale ?? null);
@@ -287,10 +289,10 @@ function ProjectSettings({ project }: { project: Project }) {
           {...(localeError ? { error: localeError } : {})}
         />
       </div>
-      {dropped.length > 0 ? (
+      {deleting.length > 0 ? (
         <p className="mt-2 text-xs text-kumo-warning">
-          {project.name}'s rules and terms for {dropped.join(", ")} stay, but {project.name} no longer gets them once this is published.
-          {narrowedDropped.length > 0 ? ` ${narrowedDropped.map((src) => src.name).join(", ")} stop using them too.` : ""}
+          Publishing this deletes {project.name}'s entries for {deleting.join(", ")} in every source. Saving shows everything it removes
+          first.
         </p>
       ) : null}
       {emptied.length > 0 ? (
@@ -318,10 +320,7 @@ function ProjectSettings({ project }: { project: Project }) {
           disabled={!dirty || name.trim() === "" || Boolean(localeError) || sourceLocale === null || emptied.length > 0}
           onClick={() =>
             sourceLocale &&
-            save({
-              kind: "project",
-              value: { ...project, name: name.trim(), locales, sourceLocale, sources: trimSources(project.sources, locales) },
-            })
+            void saveProject({ ...project, name: name.trim(), locales, sourceLocale, sources: trimSources(project.sources, locales) })
           }
         >
           Save to draft
@@ -379,9 +378,13 @@ function ProjectSettings({ project }: { project: Project }) {
           description={`${project.name} uses nothing shared. Only its own layers reach the model.`}
         />
       ) : null}
-      <p className="mt-3 border-t border-kumo-hairline pt-2 text-xs text-kumo-subtle">
-        Everything in this card goes into the next release.
-      </p>
+      <div className="mt-3 flex items-center gap-2 border-t border-kumo-hairline pt-2">
+        <p className="flex-1 text-xs text-kumo-subtle">Everything in this card goes into the next release.</p>
+        <Button size="xs" variant="ghost" icon={<TrashIcon />} onClick={() => void saveProject(null)}>
+          Delete project
+        </Button>
+      </div>
+      {dialog}
     </Card>
   );
 }
@@ -597,7 +600,7 @@ function SourceLocales({
 }
 
 function Sources({ project }: { project: Project }) {
-  const { server, save } = useStore();
+  const { server } = useStore();
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [locales, setLocales] = useState<string[] | undefined>(undefined);
@@ -605,7 +608,8 @@ function Sources({ project }: { project: Project }) {
   const retired = server.retiredSources.filter((r) => r.project === project.id).map((r) => r.source);
   const published = server.workspace.projects[project.id]?.sources ?? [];
   const idError = sourceIdError(id, project, retired);
-  const saveSources = (sources: ContentSource[]) => save({ kind: "project", value: { ...project, sources } });
+  const { saveProject, dialog } = useSaveProject(project.id);
+  const saveSources = (sources: ContentSource[]) => saveProject({ ...project, sources });
   const needsSourceLocale = !project.sourceLocale;
 
   return (
@@ -624,7 +628,12 @@ function Sources({ project }: { project: Project }) {
               project={project}
               unpublished={!published.some((s) => s.id === source.id)}
               onSave={(next) => saveSources(project.sources.map((s) => (s.id === source.id ? next : s)))}
-              onDelete={() => setDeleting(source)}
+              // A published source shows what deleting it removes instead.
+              onDelete={() =>
+                published.some((s) => s.id === source.id)
+                  ? void saveSources(project.sources.filter((s) => s.id !== source.id))
+                  : setDeleting(source)
+              }
             />
           ))}
         </ul>
@@ -670,10 +679,7 @@ function Sources({ project }: { project: Project }) {
         <Dialog className="p-6" size="lg">
           <Dialog.Title className="text-lg font-semibold">Delete {deleting?.name}?</Dialog.Title>
           <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
-            {deleting
-              ? deleteSummary(entriesIn(server.workspace, project.id, deleting.id), draftsIn(server.drafts, project.id, deleting.id))
-              : ""}
-            {deleting && published.some((s) => s.id === deleting.id) ? `The id ${deleting.id} can't be used again in ${project.name}.` : ""}
+            {deleting ? deleteSummary(draftsIn(server.drafts, project.id, deleting.id)) : ""}
           </Dialog.Description>
           <div className="mt-6 flex flex-wrap justify-end gap-2">
             <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
@@ -690,20 +696,18 @@ function Sources({ project }: { project: Project }) {
           </div>
         </Dialog>
       </Dialog.Root>
+      {dialog}
     </Card>
   );
 }
 
-function deleteSummary(published: number, drafts: number): string {
-  const entries =
-    published === 0
-      ? "It has no published entries. "
-      : `${published === 1 ? "Its published entry" : `Its ${published} published entries`} (rules, terms, notes and entries turned on or off) ${published === 1 ? "is" : "are"} deleted when this is published. `;
+/** What deleting a source that was never published does: only the draft changes. */
+function deleteSummary(drafts: number): string {
   const pending =
     drafts === 0
       ? ""
-      : `${plural(drafts, "unpublished change")} in it can't be published after that; discard ${drafts === 1 ? "it" : "them"}. `;
-  return entries + pending;
+      : `${plural(drafts, "unpublished change")} in it can't be published after that; discard ${drafts === 1 ? "it" : "them"}.`;
+  return `It was never published, so this only changes the draft. ${pending}`;
 }
 
 function SourceRow({
@@ -823,15 +827,11 @@ function Releases({ project }: { project: Project }) {
                   </Table.Cell>
                   <Table.Cell>{r.note || <span className="text-kumo-subtle">No note</span>}</Table.Cell>
                   <Table.Cell className="text-sm whitespace-nowrap tabular-nums">
-                    {r.locales.length === 0 ? (
-                      <span className="text-kumo-subtle">None (README only)</span>
-                    ) : (
-                      r.locales.map((l) => (
-                        <span key={l} className="block">
-                          {l} → v{localeVersion(server.releases, project.id, r.source, l, r.number)}
-                        </span>
-                      ))
-                    )}
+                    {releaseLanguages(server.releases, r).map((line) => (
+                      <span key={line} className={r.locales.length + r.dropped.length === 0 ? "block text-kumo-subtle" : "block"}>
+                        {line}
+                      </span>
+                    ))}
                   </Table.Cell>
                   <Table.Cell>
                     {deleted(r.source) ? (

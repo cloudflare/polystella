@@ -14,6 +14,7 @@ import {
   sameScope,
   scopeKey,
   sourceLabel,
+  sourceLocales,
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
@@ -70,7 +71,10 @@ export function App() {
   const sourcePicker = project !== undefined && showsSources(draft, project);
   // A view left on a source with the picker hidden couldn't get back to the project's layers.
   const staleSource = view.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === view.source) || !sourcePicker);
-  const staleLocale = view.locale !== ALL_LOCALES && !locales.includes(view.locale);
+  // Only the locales the server takes edits in, so a draft removing one from the project or source leaves the view too.
+  const used = !project ? locales : staleSource || view.source === ALL_SOURCES ? project.locales : sourceLocales(project, view.source);
+  const viewLocales = locales.filter((l) => used.includes(l));
+  const staleLocale = view.locale !== ALL_LOCALES && !viewLocales.includes(view.locale);
   useEffect(() => {
     if (staleProject || staleSource || staleLocale)
       setView({
@@ -128,7 +132,7 @@ export function App() {
               aria-label="Locale"
               size="sm"
               className="w-44"
-              items={{ [ALL_LOCALES]: "All locales", ...Object.fromEntries(locales.map((l) => [l, languageName(l)])) }}
+              items={{ [ALL_LOCALES]: "All locales", ...Object.fromEntries(viewLocales.map((l) => [l, languageName(l)])) }}
               value={view.locale}
               onValueChange={(v) => v && setView({ ...view, locale: v })}
             />

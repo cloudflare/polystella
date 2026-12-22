@@ -3,7 +3,19 @@ import { describe, expect, it } from "vitest";
 import type { ApprovalRequest } from "../src/changes.js";
 import { sqlite } from "../src/node/index.js";
 import { TOO_MANY_REQUESTS, migrate } from "../src/server/sql.js";
-import { insertModelSettingChange, loadModelSettings, loadRequests, saveModelSettings, saveRequest } from "../src/server/store.js";
+import {
+  insertModelSettingChange,
+  insertRelease,
+  loadModelSettings,
+  loadReleases,
+  loadRequests,
+  saveModelSettings,
+  saveRequest,
+} from "../src/server/store.js";
+
+/** `tables` as they read after the upgrade: releases gain an empty `dropped`, since nothing older recorded it. */
+const withDropped = (tables: Record<string, unknown>[][]) =>
+  tables.map((rows) => rows.map((row) => ("snapshot" in row ? { ...row, dropped: "[]" } : row)));
 
 describe("migrate", () => {
   it("renames the columns of a pre-rename schema", async () => {
@@ -26,7 +38,7 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, source, number FROM releases")).toEqual([{ project: "blog", source: "default", number: 1 }]);
     expect(await db.all("SELECT project, source, pin FROM source_delivery")).toEqual([{ project: "blog", source: "default", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 12 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
   });
 
   it("gives existing releases, pins and fetches to the default source and drops project tokens", async () => {
@@ -96,8 +108,8 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 12 }]);
-    expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(before);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(withDropped(before));
     expect(await loadRequests(db)).toEqual([request]);
     await expect(db.all("SELECT * FROM delivery")).rejects.toThrow(/no such table/);
     expect(await db.all("SELECT * FROM service_accounts")).toEqual([]);
@@ -149,8 +161,8 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 12 }]);
-    expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(before);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(withDropped(before));
     await expect(db.all("SELECT token_hash FROM service_accounts")).rejects.toThrow(/token_hash/);
     expect(await db.all("SELECT * FROM credentials")).toEqual([]);
     expect(await db.all("SELECT id, credential FROM events")).toEqual([{ id: "e", credential: null }]);
@@ -159,6 +171,31 @@ describe("migrate", () => {
     await db.batch([insertModelSettingChange(1, 2), saveModelSettings({ scope, settings: { maxTokens: 1024 }, revision: 1 })]);
     await expect(db.batch([insertModelSettingChange(2, 1)])).rejects.toThrow(/model_setting_changes.publish/);
     expect(await loadModelSettings(db)).toEqual([{ scope, settings: { maxTokens: 1024 }, revision: 1 }]);
+  });
+
+  it("reads releases from before `dropped` as dropping nothing, and stores it for new ones", async () => {
+    const db = sqlite();
+    const behind: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      batch: (statements) =>
+        statements.some((s) => s.sql.includes("ADD COLUMN dropped")) ? Promise.reject(new Error("not yet")) : db.batch(statements),
+    };
+    await expect(migrate(behind)).rejects.toThrow("not yet");
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 12 }]);
+    await db.batch([
+      {
+        sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES ('blog', 'default', 1, '[\"de-DE\"]', '', 'a', 't', 'k1')",
+      },
+    ]);
+
+    await migrate(db);
+
+    const meta = { project: "blog", source: "default", locales: [], note: "", by: "a", at: "t" };
+    await db.batch([insertRelease({ ...meta, number: 2, dropped: ["ja-JP"], snapshot: "k2" })]);
+    expect((await loadReleases(db)).map((r) => [r.number, r.locales, r.dropped])).toEqual([
+      [1, ["de-DE"], []],
+      [2, [], ["ja-JP"]],
+    ]);
   });
 
   it("creates project columns on a fresh database and can run twice", async () => {
@@ -222,7 +259,7 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 12 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
   });
 
   it("keeps releases as they are when another isolate already moved them to sources", async () => {
@@ -259,7 +296,7 @@ describe("migrate", () => {
       { project: "blog", source: "default", number: 1 },
       { project: "blog", source: "mobile", number: 1 },
     ]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 12 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
   });
 
   it("keeps the winner's service accounts when another isolate already dropped project tokens", async () => {
@@ -288,7 +325,7 @@ describe("migrate", () => {
 
     expect(raced).toBe(true);
     expect(await db.all("SELECT id, name FROM service_accounts")).toEqual([{ id: "a", name: "CI" }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 12 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {

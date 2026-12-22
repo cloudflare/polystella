@@ -118,6 +118,8 @@ const MIGRATIONS: string[][] = [
     `DROP TABLE service_accounts`,
     `ALTER TABLE service_accounts_next RENAME TO service_accounts`,
   ],
+  // Locales a release stopped serving; older releases have none recorded.
+  [`ALTER TABLE releases ADD COLUMN dropped TEXT NOT NULL DEFAULT '[]'`],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

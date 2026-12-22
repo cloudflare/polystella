@@ -7,9 +7,12 @@ import {
   type RequestStatus,
   SERVICE_ACCOUNT_PREFIX,
   canPublishChange,
+  deletionImpact,
   findConflicts,
   previewDigest,
 } from "../../../src/index.js";
+import { requestLabel, uncoveredLayers } from "../impact";
+import { RemovalImpact } from "../RemovalImpact";
 import { describeChange, formatTime } from "../describe";
 import { Expander, SourceSummary } from "../SourceSummary";
 import { credentialNote } from "../sources";
@@ -30,6 +33,7 @@ const STATUS: Record<RequestStatus, [string, "info" | "success" | "warning" | "n
   approved: ["Approved", "success"],
   changes: ["Changes requested", "warning"],
   withdrawn: ["Withdrawn", "neutral"],
+  closed: ["Closed", "neutral"],
 };
 
 type Filter = "all" | ActivityType;
@@ -123,6 +127,15 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
   const mine = request.by === me.email;
   const retired = server.retiredSources;
   const canApprove = !mine && request.changes.every((c) => canPublishChange(me.grants, c, retired));
+  // What approving removes, as the server will see it: this request never blocks or is closed by itself.
+  const impact = useMemo(() => deletionImpact(server, request.changes, request.id), [server, request]);
+  const uncovered = impact ? uncoveredLayers(server, me.grants, impact.requires) : [];
+  const cantApprove =
+    impact && impact.blocks.length > 0
+      ? `Approving it would remove part of ${impact.blocks.map((r) => requestLabel(server, r)).join(", ")}. Withdraw or send back ${impact.blocks.length === 1 ? "that request" : "those requests"} first.`
+      : uncovered.length > 0
+        ? `You can't publish ${uncovered.join(", ")}, which approving this removes.`
+        : null;
   const blocked = [
     ...new Set(request.changes.filter((c) => !canPublishChange(author?.grants ?? [], c, retired)).map((c) => label(c.scope))),
   ];
@@ -136,7 +149,7 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
   const [previewError, setPreviewError] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
-    previewDigest(server.workspace, request.changes).then(
+    previewDigest(server.workspace, request.changes, impact).then(
       (digest) => {
         if (!current) return;
         setPreview(digest);
@@ -147,7 +160,7 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
     return () => {
       current = false;
     };
-  }, [server.workspace, request.changes]);
+  }, [server.workspace, request.changes, impact]);
   const moved = preview !== null && preview !== request.preview;
   const settle = async (action: string, body: object = {}) => {
     setBusy(true);
@@ -181,12 +194,21 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
           variant="alert"
           icon={<WarningCircleIcon />}
           title="This now publishes something else"
-          description={`Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`}
+          description={
+            impact
+              ? `What this removes changed since ${mine ? "you" : authorName} asked. The edits are the same; check what approving it now removes below.`
+              : `Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`
+          }
         />
       ) : null}
       <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">
         {/* Remounted for every recomputed preview, so a moved diff shows open and confirming means having seen it. */}
         <SourceSummary key={preview ?? "checking"} summary={summary} open={moved} />
+        {impact ? (
+          <div className="mt-2 border-t border-kumo-hairline pt-2">
+            <RemovalImpact changes={request.changes} impact={impact} />
+          </div>
+        ) : null}
       </div>
       {previewError ? (
         <p className="mt-2 text-xs text-kumo-danger">
@@ -236,6 +258,7 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
           {authorName} can't publish {blocked.join(", ")} themselves, so this needs a publisher who can.
         </p>
       ) : null}
+      {canApprove && cantApprove ? <p className="mt-2 text-xs text-kumo-danger">{cantApprove}</p> : null}
       {asking ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Input
@@ -276,7 +299,7 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
               <Button
                 size="sm"
                 variant="primary"
-                disabled={busy || conflicts.length > 0 || preview === null}
+                disabled={busy || conflicts.length > 0 || preview === null || cantApprove !== null}
                 loading={busy}
                 onClick={() => void settle("approve", moved ? { confirm: preview } : {})}
               >

@@ -10,6 +10,7 @@ import type {
   SourceDelivery,
   Workspace,
 } from "../model.js";
+import type { RemovedScope } from "../deletions.js";
 import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
@@ -82,6 +83,7 @@ export async function loadReleases(db: SqlDatabase, source?: { project: string; 
     source: text(r.source),
     number: Number(r.number),
     locales: json<string[]>(r.locales),
+    dropped: json<string[]>(r.dropped),
     note: text(r.note),
     by: text(r.by),
     at: text(r.at),
@@ -90,8 +92,8 @@ export async function loadReleases(db: SqlDatabase, source?: { project: string; 
 }
 
 export const insertRelease = (r: StoredRelease): SqlStatement => ({
-  sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  params: [r.project, r.source, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
+  sql: "INSERT INTO releases (project, source, number, locales, dropped, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  params: [r.project, r.source, r.number, JSON.stringify(r.locales), JSON.stringify(r.dropped), r.note, r.by, r.at, r.snapshot],
 });
 
 const toPerson = (r: SqlRow): Person => ({ email: text(r.email), name: text(r.name), grants: json(r.grants) });
@@ -215,6 +217,12 @@ export async function lastPublish(db: SqlDatabase): Promise<number> {
 
 export const insertPublish = (number: number): SqlStatement => ({ sql: "INSERT INTO publishes (number) VALUES (?)", params: [number] });
 
+/** Fails the write, on `publishes` UNIQUE, when a publish landed after `number` was read, so checks made against what was published still hold. */
+export const noPublishSince = (number: number): SqlStatement => ({
+  sql: "INSERT INTO publishes (number) SELECT MAX(number) FROM publishes HAVING MAX(number) > ?",
+  params: [number],
+});
+
 export const loadReviews = async (db: SqlDatabase): Promise<ReviewFlag[]> =>
   (await db.all("SELECT * FROM reviews ORDER BY at, ref")).map((r) => ({
     ref: text(r.ref),
@@ -303,8 +311,16 @@ export const deleteModelSettings = (s: Scope): SqlStatement => ({
   params: [s.project, s.source, s.locale],
 });
 
-/** Drops the settings of a deleted project, or of one deleted source, so settings never outlive what a publish deleted. */
-export const deleteModelSettingsOf = (project: string, source?: string): SqlStatement =>
-  source === undefined
-    ? { sql: "DELETE FROM model_settings WHERE project = ?", params: [project] }
-    : { sql: "DELETE FROM model_settings WHERE project = ? AND source = ?", params: [project, source] };
+/**
+ * SQL that's true when the layer named by three SQL expressions lies in a removed scope, matching `inRemoved`. The
+ * scopes go in as one JSON parameter, so a statement stays far below D1's 100 parameters however much it removes.
+ */
+export const withinRemoved = (project: string, source: string, locale: string): string =>
+  `EXISTS (SELECT 1 FROM json_each(?) AS r WHERE json_extract(r.value, '$.project') = ${project}
+    AND json_extract(r.value, '$.source') IN ('*', ${source}) AND json_extract(r.value, '$.locale') IN ('*', ${locale}))`;
+
+/** Drops the settings stored inside what a publish removes, so settings never outlive the project, source or locale they're for. */
+export const deleteModelSettingsOf = (removed: RemovedScope[]): SqlStatement => ({
+  sql: `DELETE FROM model_settings WHERE ${withinRemoved("project", "source", "locale")}`,
+  params: [JSON.stringify(removed)],
+});

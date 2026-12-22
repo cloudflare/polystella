@@ -4,14 +4,16 @@ import { type ReactNode, useMemo, useState } from "react";
 import {
   applyChanges,
   canDeliver,
-  canPublishChange,
   findConflicts,
   latestRelease,
   planReleases,
+  previewDigest,
   releaseLabel,
   sourceLabel,
 } from "../../src/index.js";
 import { describeChange } from "./describe";
+import { layersOf, publishPlan, uncoveredLayers } from "./impact";
+import { RemovalImpact } from "./RemovalImpact";
 import { Expander, SourceSummary } from "./SourceSummary";
 import { personName, useStore } from "./state";
 import { summarizeSources } from "./summary";
@@ -32,7 +34,7 @@ export function PublishDialog() {
 const NOTE_LIMIT = 2000;
 
 function PublishBody({ onClose }: { onClose: () => void }) {
-  const { server, draft, act, setTab, label, error, setError } = useStore();
+  const { server, draft, act, setTab, error, setError } = useStore();
   const me = server.me;
   const published = server.workspace;
   const [selected, setSelected] = useState(() => new Set(server.drafts.map((c) => c.ref)));
@@ -43,21 +45,21 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
 
   const summaries = useMemo(() => new Map(server.drafts.map((c) => [c.ref, describeChange(c, draft)])), [server.drafts, draft]);
-  const chosen = useMemo(() => server.drafts.filter((c) => selected.has(c.ref)), [server.drafts, selected]);
   const retired = server.retiredSources;
-  const mayPublish = (c: (typeof chosen)[number]) => canPublishChange(me.grants, c, retired);
-  const { direct, needsApproval, plans, summary, conflicts } = useMemo(() => {
-    const mine = chosen.filter((c) => canPublishChange(me.grants, c, retired));
+  const { chosen, direct, needsApproval, discarded, impact, requestImpact } = useMemo(
+    () => publishPlan(server, selected),
+    [server, selected],
+  );
+  const { plans, summary, conflicts } = useMemo(() => {
     // What publishing now releases; when everything needs approval, what the approval would release.
-    const previewed = mine.length > 0 ? mine : chosen;
+    const previewed = direct.length > 0 ? direct : chosen;
     return {
-      direct: mine,
-      needsApproval: chosen.filter((c) => !canPublishChange(me.grants, c, retired)),
       plans: planReleases(published, applyChanges(published, previewed), previewed),
       summary: summarizeSources(published, previewed, server.releases),
       conflicts: findConflicts(published, chosen),
     };
-  }, [chosen, me.grants, published, retired, server.releases]);
+  }, [chosen, direct, published, server.releases]);
+  const blocked = (impact?.blocks.length ?? 0) > 0;
   const titles = chosen.map((c) => summaries.get(c.ref)?.title ?? c.ref);
   const defaultNote = titles.length > 5 ? `${titles.slice(0, 5).join(", ")} and ${titles.length - 5} more` : titles.join(", ");
   const releaseNote = note ?? defaultNote.slice(0, NOTE_LIMIT);
@@ -107,7 +109,15 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         .map((p) => releaseLabel(draft, { ...p, number: latestRelease(server.releases, p.project, p.source) + 1 }))
         .join(" and ");
       const movePins = plans.filter((p) => moveSources.includes(keyOf(p))).map(({ project, source }) => ({ project, source }));
-      if (!(await act("/api/publish", { refs: direct.map((c) => c.ref), note: releaseNote, movePins }))) return setBusy(false);
+      // Confirms the removal shown above; the server refuses it if that changed meanwhile.
+      let confirm: string | undefined;
+      try {
+        confirm = impact ? await previewDigest(published, direct, impact) : undefined;
+      } catch (e) {
+        setError(`Couldn't check what this removes: ${e instanceof Error ? e.message : String(e)}`);
+        return setBusy(false);
+      }
+      if (!(await act("/api/publish", { refs: direct.map((c) => c.ref), note: releaseNote, movePins, confirm }))) return setBusy(false);
       outcomes.push(names ? `Published ${names}` : "Published");
     }
     if (needsApproval.length > 0) {
@@ -172,6 +182,17 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         </p>
       </Section>
 
+      {impact ? (
+        <Section title="What this removes">
+          <RemovalImpact changes={direct} impact={impact} />
+        </Section>
+      ) : null}
+      {requestImpact ? (
+        <Section title="What this removes once approved">
+          <RemovalImpact changes={needsApproval} impact={requestImpact} />
+        </Section>
+      ) : null}
+
       <Section title="Changes">
         {conflicts.length > 0 ? (
           <Banner
@@ -185,11 +206,14 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         ) : null}
         {server.drafts.map((c) => {
           const summary = summaries.get(c.ref);
+          const discardedBy = discarded.get(c.ref);
+          const ticked = selected.has(c.ref) && !discardedBy;
           return (
             <div key={c.ref} className="flex items-start gap-3 border-t border-kumo-hairline py-2 first:border-t-0">
               <Checkbox
                 aria-label={`Include ${summary?.title ?? c.ref}`}
-                checked={selected.has(c.ref)}
+                checked={ticked}
+                disabled={discardedBy !== undefined}
                 onCheckedChange={(on) =>
                   setSelected((prev) => {
                     const next = new Set(prev);
@@ -199,12 +223,13 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                   })
                 }
               />
-              <div className={`min-w-0 flex-1 ${selected.has(c.ref) ? "" : "opacity-50"}`}>
+              <div className={`min-w-0 flex-1 ${ticked ? "" : "opacity-50"}`}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-medium">{summary?.title}</span>
                   <Badge variant="neutral">{summary?.kind}</Badge>
                   <ScopeBadge scope={c.scope} />
-                  {!mayPublish(c) ? <Badge variant="purple">Needs a publisher</Badge> : null}
+                  {needsApproval.includes(c) ? <Badge variant="purple">Needs a publisher</Badge> : null}
+                  {discardedBy ? <Badge variant="warning">{discardedBy}</Badge> : null}
                   {conflicts.includes(c) ? <Badge variant="warning">Published over</Badge> : null}
                   <span className="flex-1" />
                   <span className="text-xs text-kumo-subtle">{personName(server, c.by)}</span>
@@ -239,7 +264,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
             size="sm"
             icon={<InfoIcon />}
             title={direct.length > 0 ? "Some of these need a publisher" : "This needs a publisher"}
-            description={`You can't publish ${[...new Set(needsApproval.map((c) => label(c.scope)))].join(", ")}. ${
+            description={`You can't publish ${uncoveredLayers(server, me.grants, layersOf(needsApproval, requestImpact)).join(", ")}. ${
               direct.length > 0
                 ? "Those changes go to a publisher for approval with the same note; the rest publish now."
                 : "Sending asks a publisher to approve all ticked changes."
@@ -259,16 +284,18 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         </span>
         <span className="flex-1" />
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={chosen.length === 0 || busy} loading={busy} onClick={() => void submit()}>
+        <Button variant="primary" disabled={chosen.length === 0 || busy || blocked} loading={busy} onClick={() => void submit()}>
           {chosen.length === 0
             ? "Nothing ticked"
-            : direct.length === 0
-              ? "Request approval"
-              : needsApproval.length > 0
-                ? `Publish ${direct.length}, request ${needsApproval.length}`
-                : plans.length > 0
-                  ? `Publish ${plural(plans.length, "release")}`
-                  : "Publish"}
+            : blocked
+              ? "Blocked by a pending request"
+              : direct.length === 0
+                ? "Request approval"
+                : needsApproval.length > 0
+                  ? `Publish ${direct.length}, request ${needsApproval.length}`
+                  : plans.length > 0
+                    ? `Publish ${plural(plans.length, "release")}`
+                    : "Publish"}
         </Button>
       </div>
     </>
