@@ -175,7 +175,8 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 
 - The deployment's `models` option owns the models people may choose and the
   limits (output tokens, temperature, timeouts); a bad option stops the app at
-  startup. No route accepts a model the deployment doesn't offer, a provider
+  startup. No route adds a model the deployment doesn't offer (one a layer
+  already stores may stay, but requests using it fail) or accepts a provider
   or a credential, and no setting or request passes a limit.
 - Changing a layer's model settings needs the same publish grant as
   publishing to that layer, including retired sources covering nothing, and a

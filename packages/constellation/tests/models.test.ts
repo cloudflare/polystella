@@ -20,6 +20,7 @@ import {
   modelSettingsBreaks,
   modelSettingsSummary,
   resolveModelSettings,
+  shownBreaks,
 } from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, project, workspace } from "./fixtures.js";
 
@@ -522,6 +523,55 @@ describe("checkModelSettingsEdit edge cases", () => {
     const gone = checkModelSettingsEdit(catalog, ws, [row(BLOG, { allowed: ["gpt"] }), row(GLOBAL, { chain: ["gpt"] })], BLOG, null);
     expect(gone.breaks).toEqual([]);
     expect(gone.rows.map((r) => r.scope)).toEqual([GLOBAL]);
+    // Resetting Blog lets Global's temperature reach a chain that refuses it.
+    const refusing = [
+      row(GLOBAL, { temperature: 0.2, allowed: ["claude-opus-4-7"] }),
+      row(BLOG, { chain: ["claude-opus-4-7"], temperature: null }),
+    ];
+    const reset = checkModelSettingsEdit(catalog, ws, refusing, BLOG, null);
+    expect(reset.breaks.length).toBeGreaterThan(0);
+    expect(reset.breaks.every((b) => b.view.project === "blog" && b.problem === "temperature")).toBe(true);
+    expect(reset.rows.map((r) => r.scope)).toEqual([GLOBAL]);
+  });
+
+  it("refuses a save that leaves a view with no allowed model even when its chain was already failing", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "llama" }] });
+    const rows = [row(BLOG, { chain: ["gpt"] }), row(MOBILE, { allowed: ["deepseek"] })];
+    expect(
+      modelSettingsBreaks(dropped, ws, rows)
+        .filter((b) => b.view.source === "mobile")
+        .map((b) => b.problem),
+    ).toEqual(["unavailable", "unavailable"]);
+    const breaks = checkModelSettingsEdit(dropped, ws, rows, BLOG, { chain: ["gpt"], allowed: ["llama"] }).breaks;
+    expect(breaks.filter((b) => b.problem === "no-models").map((b) => b.view)).toEqual([MOBILE_DE, at("blog", "ja-JP", "mobile")]);
+  });
+
+  it("still refuses a temperature reaching a view that has no allowed model", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "claude-opus-4-7" }] });
+    const rows = [row(MOBILE, { allowed: ["llama"], chain: ["claude-opus-4-7"] })];
+    const breaks = checkModelSettingsEdit(dropped, ws, rows, GLOBAL, { temperature: 0.3 }).breaks;
+    expect(breaks.map((b) => [b.view.source, b.problem])).toEqual([
+      ["mobile", "temperature"],
+      ["mobile", "temperature"],
+    ]);
+  });
+
+  it("tells about a view with no allowed model once, not also about its chain", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }] });
+    const all = modelSettingsBreaks(dropped, ws, [row(MOBILE, { allowed: ["llama"], chain: ["gpt"] })]);
+    expect(all.map((b) => b.problem)).toEqual(["no-models", "not-allowed", "no-models", "not-allowed"]);
+    expect(shownBreaks(all).map((b) => b.problem)).toEqual(["no-models", "no-models"]);
+  });
+
+  it("lets an unrelated edit save once a lower layer stops excluding a stored chain model the layer had already narrowed away", () => {
+    const rows = [
+      row(BLOG, { allowed: ["gpt"], chain: ["deepseek", "gpt"] }),
+      row(at("blog", ALL_LOCALES, "default"), { chain: ["gpt"] }),
+      row(MOBILE, { chain: ["gpt"] }),
+    ];
+    expect(
+      checkModelSettingsEdit(catalog, ws, rows, BLOG, { allowed: ["gpt"], chain: ["deepseek", "gpt"], maxTokens: 1024 }).problems,
+    ).toEqual([]);
   });
 
   it("refuses an empty chain or empty allowed list, and an unoffered model in either", () => {

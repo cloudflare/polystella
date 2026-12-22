@@ -18,15 +18,16 @@ export interface ExampleRules {
 
 const BUILT_IN_ONLY: ExampleRules = { sourceLocale: EXAMPLE_SOURCE_LOCALE, inflectionRules: {} };
 
-/** The view's project's source locale (in shared layers, the one every project shares, else English) and `ws`'s rules. */
+/** The view's project's source language (in shared layers, the one every project shares, else English) and `ws`'s rules. */
 export function exampleRules(ws: Workspace, view: Pick<Scope, "project">): ExampleRules {
-  const locales =
+  // Rules belong to a language, so pt-BR and pt-PT projects share Portuguese examples.
+  const languages =
     view.project === SHARED
-      ? [...new Set(Object.values(ws.projects).map((p) => p.sourceLocale))]
-      : [ws.projects[view.project]?.sourceLocale];
-  const [only] = locales;
+      ? [...new Set(Object.values(ws.projects).map((p) => languageOf(p.sourceLocale)))]
+      : [languageOf(ws.projects[view.project]?.sourceLocale)];
+  const [only] = languages;
   return {
-    sourceLocale: locales.length === 1 && only ? only : EXAMPLE_SOURCE_LOCALE,
+    sourceLocale: languages.length === 1 && only ? only : EXAMPLE_SOURCE_LOCALE,
     inflectionRules: glossaryInflectionRules(ws.inflections),
   };
 }

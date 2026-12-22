@@ -78,7 +78,9 @@ function matchingLanguages(ws: Workspace, project: string, locale: string, sourc
 
 /**
  * The inflection rules that can change how `glossary` matches, one line each: none unless an entry has inflections on,
- * since only those entries use the rules. Releases and previews compare these lines.
+ * since only those entries use the rules. Releases and previews compare these lines between two workspaces, passing
+ * `ruled` from both: a language without stored rules on either side matches with PolyStella's built-in ones whatever
+ * the bundle says, so it adds no lines.
  */
 export function matchingRuleLines(
   ws: Workspace,
@@ -86,12 +88,14 @@ export function matchingRuleLines(
   locale: string,
   source: string,
   glossary: LocaleGlossary,
+  ruled: ReadonlySet<string>,
 ): InflectionLine[] {
   const inflected =
     glossary.doNotTranslate.some((e) => entryFlag(e, "inflections")) ||
     Object.values(glossary.preferredTranslations).some((e) => entryFlag(e, "inflections"));
   if (!inflected) return [];
-  const lines = matchingLanguages(ws, project, locale, source).flatMap((language): InflectionLine[] => {
+  const languages = matchingLanguages(ws, project, locale, source).filter((language) => ruled.has(language));
+  const lines = languages.flatMap((language): InflectionLine[] => {
     const rules = ws.inflections.find((r) => r.language === language);
     // The built-in lists count as rules too, so replacing one shows (and moves) exactly what changes.
     const builtIn = Object.hasOwn(DEFAULT_GLOSSARY_INFLECTION_RULES, language) ? DEFAULT_GLOSSARY_INFLECTION_RULES[language] : undefined;
@@ -186,6 +190,7 @@ export interface SourceChange {
  * including sources and projects that are deleted. `only` limits it to one source id.
  */
 export function changedSources(before: Workspace, after: Workspace, only?: string | undefined): SourceChange[] {
+  const ruled = new Set([...before.inflections, ...after.inflections].map((r) => r.language));
   const projects = [...new Set([...Object.keys(before.projects), ...Object.keys(after.projects)])];
   return projects.flatMap((project) => {
     const used = (ws: Workspace, source: string): string[] => {
@@ -198,7 +203,7 @@ export function changedSources(before: Workspace, after: Workspace, only?: strin
       const [previous, current] = [used(before, source), used(after, source)];
       const glossary = (ws: Workspace, locale: string) => {
         const terms = localeGlossary(ws, project, locale, source);
-        return JSON.stringify([terms, matchingRuleLines(ws, project, locale, source, terms)]);
+        return JSON.stringify([terms, matchingRuleLines(ws, project, locale, source, terms, ruled)]);
       };
       const locales = [...new Set([...current, ...previous])].filter(
         (locale) => !previous.includes(locale) || !current.includes(locale) || glossary(before, locale) !== glossary(after, locale),

@@ -289,7 +289,9 @@ export interface ChangeSummary {
 export function describeChange(change: Change, ws: Workspace): ChangeSummary {
   const subject = change.after ?? change.before;
   if (!subject) return { kind: "Change", title: change.ref, diff: [] };
-  const diff = lineDiff(change.before ? linesOf(change.before) : [], change.after ? linesOf(change.after) : []);
+  // Without stored rules a language uses PolyStella's built-in ones, so adding or removing rules diffs against those.
+  const absent = subject.kind === "inflection" ? inflectionLines({ ...subject.value, suffixes: undefined, words: undefined }) : [];
+  const diff = lineDiff(change.before ? linesOf(change.before) : absent, change.after ? linesOf(change.after) : absent);
   if (subject.kind === "marker") {
     const m = subject.value;
     // Rule markers link by id, so they read better under the rule's name.

@@ -44,6 +44,15 @@ describe("inflection rule lists", () => {
     ).toEqual({
       error: "“child” is in more than one whole-word rule; put all its forms on one line.",
     });
+    // The server's size limits, so a save it would refuse keeps what was typed.
+    const nine = Array.from({ length: 9 }, (_, i) => `w${"x".repeat(i)}`);
+    expect(inflectionEntity("en", undefined, [nine])).toEqual({
+      error: expect.stringMatching(/^Whole-word rules, rule 1: must be a list of at most 8/),
+    });
+    const many = Array.from({ length: 61 }, (_, i): [string, string] => [`e${"x".repeat(i)}`.slice(0, 30), "s"]);
+    expect(inflectionEntity("en", many, undefined)).toEqual({
+      error: expect.stringMatching(/^Suffix rules: must be a list of at most 60/),
+    });
     expect(inflectionEntity("en", undefined, parseWords("child, child"))).toEqual({
       error: expect.stringMatching(/^Whole-word rules, rule 1: must list at least two/),
     });

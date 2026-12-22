@@ -998,6 +998,21 @@ describe("inflection rules in releases and bundles: edge cases", () => {
     expect(publish(germanOnly, edit(germanOnly, [en], { words: [] }))).toEqual([]);
   });
 
+  it("moves nothing when a project first sets a source locale whose language has only built-in rules", () => {
+    const stored = project("blog", ["de-DE"], { sourceLocale: undefined });
+    const base = workspace({
+      projects: { blog: stored },
+      terms: [term("de", BLOG_DE, "child", "Kind", { inflections: true })],
+      inflections: [de],
+    });
+    const setSource = [change({ kind: "project", value: stored }, { kind: "project", value: { ...stored, sourceLocale: "en-US" } })];
+    expect(publish(base, setSource)).toEqual([]);
+    expect(previewChanges(base, setSource)).toEqual([]);
+    // Stored English rules start to ship with it, so that moves the inflected locale.
+    const withEnglish = { ...base, inflections: [de, en] };
+    expect(publish(withEnglish, setSource)).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+  });
+
   it("moves nothing when rules are only reordered", () => {
     const pairs: [string, string][] = [
       ["", "s"],

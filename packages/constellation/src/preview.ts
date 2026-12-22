@@ -27,11 +27,11 @@ const linesOf = (g: LocaleGlossary, rules: InflectionLine[]): GlossaryLine[] => 
   ...rules.map((rule): GlossaryLine => ({ list: "inflectionRules", rule })),
 ];
 
-function glossaryLines(ws: Workspace, project: string, source: string, locale: string): GlossaryLine[] {
+function glossaryLines(ws: Workspace, project: string, source: string, locale: string, ruled: ReadonlySet<string>): GlossaryLine[] {
   const config = ws.projects[project];
   if (!config || !sourceLocales(config, source).includes(locale)) return [];
   const glossary = localeGlossary(ws, project, locale, source);
-  return linesOf(glossary, matchingRuleLines(ws, project, locale, source, glossary));
+  return linesOf(glossary, matchingRuleLines(ws, project, locale, source, glossary, ruled));
 }
 
 const byView = (a: SourceLocaleDiff, b: SourceLocaleDiff): number =>
@@ -60,10 +60,11 @@ export function previewChanges(published: Workspace, changes: Change[]): SourceL
       }
     }
   }
+  const ruled = new Set([...published.inflections, ...after.inflections].map((r) => r.language));
   const diffs: SourceLocaleDiff[] = [];
   for (const { project, source, locale } of views.values()) {
-    const before = glossaryLines(published, project, source, locale);
-    const now = glossaryLines(after, project, source, locale);
+    const before = glossaryLines(published, project, source, locale, ruled);
+    const now = glossaryLines(after, project, source, locale, ruled);
     const beforeKeys = new Set(before.map((l) => JSON.stringify(l)));
     const nowKeys = new Set(now.map((l) => JSON.stringify(l)));
     const removed = before.filter((l) => !nowKeys.has(JSON.stringify(l)));
