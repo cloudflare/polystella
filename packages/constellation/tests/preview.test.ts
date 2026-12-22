@@ -139,7 +139,6 @@ describe("previewChanges", () => {
     expect(await digestOf({ ignoreCase: true })).not.toBe(await digestOf({ inflections: true }));
     expect(await digestOf({ warnOnly: true })).not.toBe(await digestOf({ inflections: true }));
     expect(await digestOf({ otherTranslations: ["Wagen"] })).not.toBe(await digestOf({ otherTranslations: ["Korb"] }));
-    expect(await digestOf({ ignoreCase: true, inflections: true })).toBe(await digestOf({ inflections: true, ignoreCase: true }));
     const reordered = { id: "p-cart", scope: BLOG_DE, otherTranslations: ["Korb"], translation: "Warenkorb", source: "cart" };
     expect(await previewDigest(base, [add({ kind: "term", value: { ...reordered, inflections: true, ignoreCase: true } })])).toBe(
       await digestOf({ ignoreCase: true, inflections: true }),
