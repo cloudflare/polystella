@@ -420,6 +420,7 @@ describe("constellation in workerd", () => {
       dnt: [],
       terms: [],
       readmes: [],
+      markers: [],
     };
     const settings = [{ scope: { project: "shared", source: "all", locale: "global" }, settings: { temperature: 0.2 }, revision: 1 }];
     const view = { catalog, settings, workspace, project: "blog", source: "default", locale: "de-DE" };

@@ -9,20 +9,13 @@ import {
   type Release,
   applyChanges,
   buildBundle,
-  entityRef,
-  entityScope,
+  changedSources,
   localeGlossary,
   localeVersion,
   nextReleases,
   planReleases,
 } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, rule, project, term, workspace } from "./fixtures.js";
-
-const change = (before: Entity | null, after: Entity | null): Change => {
-  const subject = after ?? before;
-  if (!subject) throw new Error("change needs an entity");
-  return { id: entityRef(subject), ref: entityRef(subject), scope: entityScope(subject), before, after, by: "inger", at: "" };
-};
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, change, dnt, marker, rule, project, term, workspace } from "./fixtures.js";
 
 const publish = (before: ReturnType<typeof workspace>, changes: Change[]) => planReleases(before, applyChanges(before, changes), changes);
 
@@ -41,7 +34,7 @@ describe("planReleases", () => {
         blog: project("blog", ["de-DE"]),
         www: project("www", ["de-DE"], { useShared: { rules: true, dnt: false, terms: true } }),
       },
-      dnt: [dnt("b1", BLOG_DE, "Workers", { action: "remove" })],
+      markers: [marker("b1", BLOG_DE, "dnt", "Workers", "off")],
     });
     expect(publish(base, [change(null, { kind: "dnt", value: dnt("g1", GLOBAL, "Workers") })])).toEqual([]);
   });
@@ -149,9 +142,10 @@ describe("content sources in the project bundle", () => {
     expect(Object.keys(buildBundle(ws, [], "blog", 1).locales)).toEqual(["ja-JP"]);
   });
 
-  it("applies a source's DNT removals and preferred translations to that source only", () => {
+  it("applies a source's DNT off markers and preferred translations to that source only", () => {
     const ws = twoSources({
-      dnt: [dnt("d", BLOG, "Workers"), dnt("rm", at("blog", "de-DE", "mobile"), "Workers", { action: "remove" }), dnt("k", BLOG, "Pages")],
+      dnt: [dnt("d", BLOG, "Workers"), dnt("k", BLOG, "Pages")],
+      markers: [marker("rm", at("blog", "de-DE", "mobile"), "dnt", "Workers", "off")],
       terms: [term("t", at("blog", "de-DE", "default"), "Pages", "Seiten")],
     });
     const view = (source: string) => {
@@ -167,7 +161,8 @@ describe("content sources in the project bundle", () => {
   it("gives a one-source project the same bundle as its project-wide view", () => {
     const ws = workspace({
       rules: [rule("g", "voice", GLOBAL, "Be friendly."), rule("b", "voice", BLOG, "Be casual.")],
-      dnt: [dnt("d", GLOBAL, "Workers"), dnt("rm", BLOG_DE, "Workers", { action: "remove" })],
+      dnt: [dnt("d", GLOBAL, "Workers")],
+      markers: [marker("rm", BLOG_DE, "dnt", "Workers", "off")],
       terms: [term("t", BLOG_DE, "edge", "Rand")],
     });
     for (const locale of ["de-DE", "ja-JP"]) {
@@ -183,6 +178,37 @@ describe("content sources in the project bundle", () => {
     expect(publish(base, [change(null, helpRule)])).toEqual([{ project: "blog", locales: ["de-DE", "ja-JP"] }]);
     const mobileReadme: Entity = { kind: "readme", value: { scope: at("blog", "global", "mobile"), body: "Notes" } };
     expect(publish(base, [change(null, mobileReadme)])).toEqual([]);
+  });
+
+  it("changedSources reports each source whose output changes, with its locales", () => {
+    const base = twoSources();
+    const changed = (entity: Entity) => changedSources(base, applyChanges(base, [change(null, entity)]));
+    expect(changed({ kind: "rule", value: rule("m", "voice", at("blog", "de-DE", "mobile"), "Be brief.") })).toEqual([
+      { project: "blog", source: "mobile", locales: ["de-DE"] },
+    ]);
+    expect(changed({ kind: "rule", value: rule("p", "voice", BLOG, "Be casual.") })).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE", "ja-JP"] },
+      { project: "blog", source: "mobile", locales: ["de-DE"] },
+    ]);
+    const casual = applyChanges(base, [change(null, { kind: "rule", value: rule("p", "voice", BLOG, "Be casual.") })]);
+    expect(changedSources(base, casual, "mobile")).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+    // A locale the source starts using counts as changed.
+    const wider = [
+      { id: "default", name: "Help center" },
+      { id: "mobile", name: "Mobile app", locales: ["de-DE", "ja-JP"] },
+    ];
+    expect(changed({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: wider }) })).toEqual([
+      { project: "blog", source: "mobile", locales: ["ja-JP"] },
+    ]);
+    // So do a locale it stops using and a deleted source; the default source's release is unaffected.
+    const wide = workspace({ ...base, projects: { ...base.projects, blog: project("blog", ["de-DE", "ja-JP"], { sources: wider }) } });
+    const narrowed = applyChanges(wide, [change(null, { kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources }) })]);
+    expect(changedSources(wide, narrowed)).toEqual([{ project: "blog", source: "mobile", locales: ["ja-JP"] }]);
+    const deleted = applyChanges(wide, [
+      change(null, { kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [{ id: "default", name: "Help center" }] }) }),
+    ]);
+    expect(changedSources(wide, deleted)).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE", "ja-JP"] }]);
+    expect(planReleases(wide, deleted, [])).toEqual([]);
   });
 
   it("keeps two projects with the same source ids and names apart", () => {
@@ -446,15 +472,12 @@ describe("plurals and match case in releases", () => {
     });
   });
 
-  it("ignores plurals on a Do not translate entry that removes an inherited one", () => {
-    const withRemove = (plurals?: boolean) =>
-      buildBundle(
-        workspace({ dnt: [dnt("g", GLOBAL, "Worker", { plurals: true }), dnt("r", BLOG, "Worker", { action: "remove", plurals })] }),
-        [],
-        "blog",
-        1,
-      ).locales["de-DE"]?.doNotTranslate;
-    for (const plurals of [undefined, true, false]) expect(withRemove(plurals)).toEqual([]);
+  it("an off marker hides an inherited Do not translate entry whatever its flags", () => {
+    const ws = workspace({
+      dnt: [dnt("g", GLOBAL, "Worker", { plurals: true, matchCase: true })],
+      markers: [marker("r", BLOG, "dnt", "worker", "off")],
+    });
+    expect(buildBundle(ws, [], "blog", 1).locales["de-DE"]?.doNotTranslate).toEqual([]);
   });
 
   it("keeps today's case and plural matching in PolyStella, from the bundle as it is sent", () => {

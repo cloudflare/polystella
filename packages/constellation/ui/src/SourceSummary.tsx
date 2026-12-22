@@ -1,18 +1,8 @@
 import { Badge, Collapsible } from "@cloudflare/kumo";
 import type { ReactNode } from "react";
 import { glossaryDiff } from "./describe";
-import type { PublishSummary, SourceRow } from "./summary";
+import { type PublishSummary, outcome } from "./summary";
 import { Diff, plural } from "./ui";
-
-function outcome(row: SourceRow): string {
-  if (row.deleted) return "Deleted, with its entries";
-  const locales = row.diffs.map((d) => d.locale);
-  if (row.release) {
-    const what = row.release.locales.length === 0 ? "README only" : `${row.release.locales.join(", ")} change`;
-    return `Gets release ${row.release.number}: ${what}`;
-  }
-  return locales.length === 0 ? "Unchanged" : `${locales.join(", ")} change`;
-}
 
 /** Leads publish and approval screens: one line per content source, with its entry changes behind an expander. */
 export function SourceSummary({ summary, open = false }: { summary: PublishSummary; open?: boolean }) {

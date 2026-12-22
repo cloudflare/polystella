@@ -57,6 +57,10 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE IF NOT EXISTS publishes (number INTEGER PRIMARY KEY)`,
   ],
   [
+    // Review flags on edited entries and off markers whose parent changed. Raised by publishes, never by drafts.
+    `CREATE TABLE IF NOT EXISTS reviews (ref TEXT PRIMARY KEY, reason TEXT NOT NULL, at TEXT NOT NULL)`,
+  ],
+  [
     // What a request would publish when it was made, so approving can tell when inherited entries moved under it.
     `ALTER TABLE requests ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
   ],

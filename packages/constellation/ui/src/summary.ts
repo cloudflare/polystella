@@ -9,6 +9,7 @@ import {
   planReleases,
   previewChanges,
 } from "../../src/index.js";
+import { bundleLocales } from "./sources";
 
 /** What publishing does to one content source. */
 export interface SourceRow {
@@ -18,8 +19,8 @@ export interface SourceRow {
   name: string;
   /** Locales whose effective glossary changes, with what each gains and loses. */
   diffs: SourceLocaleDiff[];
-  /** The bundle release this cuts. Only the default source has a bundle. */
-  release: { number: number; locales: string[] } | null;
+  /** The bundle release this cuts: locales whose version moves, and locales the bundle stops carrying. Only the default source has a bundle. */
+  release: { number: number; locales: string[]; dropped: string[] } | null;
   /** The publish deletes this source, or its whole project. */
   deleted: boolean;
 }
@@ -57,10 +58,32 @@ export function summarizeSources(published: Workspace, changes: Change[], releas
         source: source.id,
         name: sources.length > 1 ? `${config.name} · ${source.name}` : config.name,
         diffs: diffs.filter((d) => d.project === id && d.source === source.id),
-        release: plan && source.id === DEFAULT_SOURCE ? { number: latestRelease(releases, id) + 1, locales: plan.locales } : null,
+        release:
+          plan && source.id === DEFAULT_SOURCE && now
+            ? {
+                number: latestRelease(releases, id) + 1,
+                locales: plan.locales,
+                dropped: before ? bundleLocales(before).filter((l) => !bundleLocales(now).includes(l)) : [],
+              }
+            : null,
         deleted: !now?.sources.some((s) => s.id === source.id),
       });
     }
   }
   return { rows, unchanged };
+}
+
+/** The one-line outcome a source row leads with. */
+export function outcome(row: SourceRow): string {
+  if (row.deleted) return "Deleted, with its entries";
+  const locales = row.diffs.map((d) => d.locale);
+  if (row.release) {
+    const { locales: moved, dropped } = row.release;
+    const what = [
+      ...(moved.length > 0 ? [`${moved.join(", ")} change`] : []),
+      ...(dropped.length > 0 ? [`drops ${dropped.join(", ")}`] : []),
+    ];
+    return `Gets release ${row.release.number}: ${what.length > 0 ? what.join("; ") : "README only"}`;
+  }
+  return locales.length === 0 ? "Unchanged" : `${locales.join(", ")} change`;
 }

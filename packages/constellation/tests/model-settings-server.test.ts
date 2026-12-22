@@ -214,9 +214,12 @@ describe("model settings routes", () => {
     expect((await stateOf()).modelSettings).toEqual([]);
   });
 
-  it("never writes settings for a project a publish deleted after the change was checked", async () => {
+  it.each([
+    ["project", at("www", "global"), () => call("POST", "/api/drafts", { items: [{ ref: "project:www", after: null }] })],
+    ["source", MOBILE, () => draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!] }) })],
+  ] as const)("never writes settings for a %s a publish deleted after the change was checked", async (_, target, deletion) => {
     await seed();
-    // The publish deleting www lands after the settings change read the publish number and the workspace.
+    // The publish deleting it lands after the settings change read the publish number and the workspace.
     let raced = false;
     const racing: SqlDatabase = {
       all: async (sql, params) => {
@@ -224,7 +227,7 @@ describe("model settings routes", () => {
         if (!raced && sql.includes("FROM retired_sources")) {
           raced = true;
           start(db);
-          await call("POST", "/api/drafts", { items: [{ ref: "project:www", after: null }] });
+          await deletion();
           expect((await publishAll()).status).toBe(200);
           start(racing);
         }
@@ -233,18 +236,28 @@ describe("model settings routes", () => {
       batch: (statements) => db.batch(statements),
     };
     start(racing);
-    const refused = await setModels(at("www", "global"), { chain: ["gpt"] }, 0);
+    const refused = await setModels(target, { chain: ["gpt"] }, 0);
     expect(refused.status).toBe(409);
     expect(refused.body.error).toMatch(/same time/);
     expect(raced).toBe(true);
     start();
-    const state = await stateOf();
-    expect(state.workspace.projects.www).toBeUndefined();
-    expect(state.modelSettings).toEqual([]);
-    // A new project with the same id starts clean.
-    await draft({ kind: "project", value: project("www", ["de-DE"]) });
-    await publishAll();
     expect((await stateOf()).modelSettings).toEqual([]);
+  });
+
+  it("gives grants for a deleted project or source no say over model settings", async () => {
+    await seed();
+    await setGrants([
+      { project: "www", source: "*", locale: "*" },
+      { project: "blog", source: "mobile", locale: "*" },
+    ]);
+    await call("POST", "/api/drafts", { items: [{ ref: "project:www", after: null }] });
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!] }) });
+    expect((await publishAll()).status).toBe(200);
+    user = EDITOR;
+    for (const target of [at("www", "global"), at("www", "de-DE"), MOBILE, MOBILE_DE]) {
+      expect((await setModels(target, { maxTokens: 1024 }, 0)).status).toBe(403);
+      expect((await setModels(target, null, 0)).status).toBe(403);
+    }
   });
 
   it("drops the settings of a deleted project or source in the publish that deletes it", async () => {

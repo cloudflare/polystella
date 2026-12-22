@@ -4,4 +4,5 @@ export * from "./model.js";
 export * from "./models.js";
 export * from "./releases.js";
 export * from "./preview.js";
+export * from "./reviews.js";
 export * from "./formats.js";

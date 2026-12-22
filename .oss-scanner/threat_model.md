@@ -134,13 +134,21 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   source needs a specific project. Deleting a source deletes its entries in
   the same publish, which needs grants for those entries too, and the server
   keeps its id retired so a later source can't reuse it; grants naming it stay
-  stored but cover nothing. A request stores a fingerprint of what it would
-  publish. Approval recomputes it against the current published state, and if
-  inherited entries changed the outcome, it writes nothing until the approver
-  confirms the new fingerprint; a confirmation must match the current one.
+  stored but cover nothing. Deleting a whole project retires all its sources
+  in the same publish, and its id can't be used for a project again, so no
+  stored grant for it, source or project-wide, covers anything afterwards; only
+  all-project grants still reach the entries it left behind. A request stores
+  a fingerprint of what it would publish. Approval recomputes it against the
+  current published state, and if inherited entries changed the outcome, it
+  writes nothing until the approver confirms the new fingerprint; a
+  confirmation must match the current one.
   The requested edits are never rewritten, and a draft of the same entry in
   another layer is left as it was, so it conflicts instead of moving the
   approved entry.
+  Review flags are written only by the server, inside a publish. Keeping a
+  flagged entry changes no bundle, so it applies at once, but only for people
+  whose grants cover that entry's layer (project, source and locale, with
+  retired sources covering nothing), and only for the flag they were shown.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
@@ -162,9 +170,9 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   another project, source or locale with a chain outside its allowed list, no
   model, or a temperature its model refuses is rejected with what breaks.
 - A settings write is checked against the last publish and the last settings
-  change it read; if either moved, it writes nothing, so a project a publish
-  deleted (whose id can be created again) never gets settings back. A publish
-  deleting a project or source deletes its settings in the same write.
+  change it read; if either moved, it writes nothing, so settings never
+  outlive the project or source a publish deleted. A publish deleting a
+  project or source deletes its settings in the same write.
 - The resolver never substitutes a model: an explicit model outside the
   effective list, a chain model the deployment no longer offers, or a
   temperature for a model that refuses it is an error. A stored value above

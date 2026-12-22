@@ -6,6 +6,9 @@ import {
   type DntEntry,
   type Entity,
   type GlossaryLine,
+  type ListKind,
+  type Marker,
+  type OffReason,
   type PublishGrant,
   type Rule,
   SHARED,
@@ -13,7 +16,9 @@ import {
   type SourceLocaleDiff,
   type Project,
   type Term,
+  type Version,
   type Workspace,
+  entryKey,
   layersFor,
   pluralsOn,
   sameScope,
@@ -131,8 +136,9 @@ export const sourceLocalesText = (source: ContentSource): string =>
 
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
-  if (e.kind === "dnt") return [e.value.action === "remove" ? `“${e.value.term}” is translated here` : caseText(e.value)];
+  if (e.kind === "dnt") return [caseText(e.value)];
   if (e.kind === "term") return [termText(e.value)];
+  if (e.kind === "marker") return [`Turned ${e.value.state} here`];
   if (e.kind === "readme") return e.value.body.split("\n");
   const s = e.value;
   return [
@@ -154,9 +160,53 @@ const titleOf = (e: Entity): string =>
         ? e.value.source
         : e.kind === "readme"
           ? readmeFile(e.value.scope)
-          : e.value.name;
+          : e.kind === "marker"
+            ? e.value.key
+            : e.value.name;
 
-const NOUN: Record<Entity["kind"], string> = { rule: "rule", dnt: "term", term: "term", readme: "README", project: "project" };
+const NOUN: Record<Entity["kind"], string> = {
+  rule: "rule",
+  dnt: "term",
+  term: "term",
+  readme: "README",
+  project: "project",
+  marker: "marker",
+};
+
+const LIST_NAME: Record<ListKind, string> = { rules: "Rule", dnt: "Do not translate", terms: "Preferred translation" };
+
+/** What a row can do in `view`: reset this layer's marker, or turn an inherited entry off or on. Own versions have their own buttons. */
+export type EntryStateAction = { kind: "reset"; marker: Marker } | { kind: "off" | "on" };
+
+export function entryStateAction(
+  row: { entry: Version; markers: Marker[]; offBy?: OffReason | undefined },
+  view: Scope,
+): EntryStateAction | null {
+  if (sameScope(row.entry.scope, view)) return null;
+  const here = row.markers.find((m) => sameScope(m.scope, view));
+  if (here) return { kind: "reset", marker: here };
+  return { kind: row.offBy ? "on" : "off" };
+}
+
+/** The ref of what `view`'s layer holds for a row, which is what a review flag names: its own version, or its marker. */
+export function refHere(kind: "rule" | "term" | "dnt", row: { entry: Version; markers: Marker[] }, view: Scope): string | undefined {
+  if (sameScope(row.entry.scope, view)) return `${kind}:${row.entry.id}`;
+  const here = row.markers.find((m) => sameScope(m.scope, view));
+  return here && `marker:${here.id}`;
+}
+
+/** A marker that turns `entry` on or off in `view`, linked by its rule id, or by its text and Match case. */
+export const markerFor = (id: string, list: ListKind, entry: Version, view: Scope, state: Marker["state"]): Marker => ({
+  id,
+  scope: view,
+  list,
+  key: entryKey(entry),
+  matchCase: "ruleId" in entry ? undefined : entry.matchCase,
+  state,
+});
+
+export const offText = (offBy: OffReason, projects: Projects): string =>
+  offBy === "useShared" ? "Off: this project doesn't use the shared list" : `Turned off in ${scopeLabel(offBy.scope, projects)}`;
 
 /** True when a lower layer has the same rule or term, so the new entity overrides it. */
 function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
@@ -186,11 +236,11 @@ export function describeChange(change: Change, ws: Workspace): ChangeSummary {
   const subject = change.after ?? change.before;
   if (!subject) return { kind: "Change", title: change.ref, diff: [] };
   const diff = lineDiff(change.before ? linesOf(change.before) : [], change.after ? linesOf(change.after) : []);
-  // A removal takes an inherited term off Do not translate, so the term gets translated on this layer.
-  if (subject.kind === "dnt" && subject.value.action === "remove") {
-    return change.after
-      ? { kind: change.before ? "Edited removal" : "New removal", title: `Translate “${subject.value.term}” here`, diff }
-      : { kind: "Removed removal", title: `Keep “${subject.value.term}” untranslated again`, diff };
+  if (subject.kind === "marker") {
+    const m = subject.value;
+    // Rule markers link by id, so they read better under the rule's name.
+    const name = m.list === "rules" ? (ws.rules.find((r) => r.ruleId === m.key)?.category ?? m.key) : m.key;
+    return { kind: change.after ? `Turned ${m.state}` : "Reset", title: `${LIST_NAME[m.list]}: ${name}`, diff };
   }
   if (subject.kind === "project" && change.before && change.after) return { kind: "Project setting", title: subject.value.name, diff };
   const noun = NOUN[subject.kind];

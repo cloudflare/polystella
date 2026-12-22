@@ -98,7 +98,7 @@ describe("helpers", () => {
 describe("ignored-value warnings", () => {
   it("warns about values above the limit in the setting's units, but not on layers no longer live", () => {
     const catalog = modelCatalog({ available: [{ id: "a" }], limits: { timeoutMs: 60_000 } });
-    const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [] };
+    const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [], markers: [] };
     const at = (locale: string) => ({ project: SHARED, locale, source: ALL_SOURCES });
     const rows = [
       { scope: at(ALL_LOCALES), settings: { timeoutMs: 90_000 }, revision: 1 },
