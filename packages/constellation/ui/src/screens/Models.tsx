@@ -22,17 +22,19 @@ import {
   modelLabel,
   modelSettingsBreaks,
   modelSettingsIndex,
+  modelSettingsSummary,
   modelViews,
   sameScope,
+  scopeKey,
   settingText,
 } from "../../../src/index.js";
 import { languageName } from "../describe";
-import { type ModelSettingsForm, formOf, ignoredWarnings, move, priceText, settingsOf } from "../models";
+import { type ModelSettingsForm, formOf, ignoredWarnings, move, priceText, settingsOf, unpickableRows } from "../models";
 import { useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
 
 export function Models() {
-  const { server, view } = useStore();
+  const { server, draft, view, act } = useStore();
   const catalog = server.models;
   const [details, setDetails] = useState(false);
   if (!catalog) return null;
@@ -41,6 +43,7 @@ export function Models() {
   const breaks = modelSettingsBreaks(catalog, ws, rows);
   const index = modelSettingsIndex(rows);
   const ignored = ignoredWarnings(catalog, ws, rows);
+  const unpickable = unpickableRows(draft, rows);
   const views = modelViews(ws).filter(
     (v) =>
       (view.project === SHARED || v.project === view.project) &&
@@ -126,6 +129,29 @@ export function Models() {
           {views.length === 0 ? <p className="text-sm text-kumo-subtle">No published project uses this selection yet.</p> : null}
         </div>
       </Card>
+      {unpickable.length > 0 ? (
+        <Card>
+          <SectionHeader
+            title="Other stored settings"
+            sub="These layers can't be picked above, but their settings stay stored. Reset them here."
+          />
+          <div className="mt-2 flex flex-col">
+            {unpickable.map((r) => (
+              <div key={scopeKey(r.scope)} className="flex items-center gap-2 border-t border-kumo-hairline py-2 text-sm first:border-t-0">
+                <span className="font-medium">{layerName(ws, r.scope)}:</span>
+                <span className="flex-1">{modelSettingsSummary(catalog, r.settings) || "Inherits everything"}</span>
+                <Button
+                  size="sm"
+                  disabled={!canPublish(server.me.grants, r.scope, server.retiredSources)}
+                  onClick={() => void act("/api/model-settings", { scope: r.scope, settings: null, revision: r.revision })}
+                >
+                  Reset to inherited
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
       <LayerSettings
         key={`${view.project}:${view.source}:${view.locale}:${rows.find((r) => sameScope(r.scope, view))?.revision ?? 0}`}
         catalog={catalog}

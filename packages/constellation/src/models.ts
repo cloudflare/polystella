@@ -344,9 +344,14 @@ export function checkModelSettingsEdit(
         `${refusing.map(label).join(", ")} doesn't accept a temperature. Remove the temperature, or that model from the chain.`,
       );
   }
-  // Partly repairing or reordering a failing chain isn't a new break, so fixes can go one step at a time.
+  // Partly repairing or reordering a failing chain isn't a new break, so fixes can go one step at a time. A view with
+  // no allowed model fails whatever its chain, so it stays an old break while the edit leaves it with none.
   const before = modelSettingsBreaks(catalog, ws, rows);
-  const breaks = modelSettingsBreaks(catalog, ws, next).filter((b) => !alreadyBroken(before, b));
+  const [indexBefore, indexAfter] = [modelSettingsIndex(rows), modelSettingsIndex(next)];
+  const noModels = (index: ModelSettingsIndex, view: Scope) => effectiveModelSettings(catalog, index, view).allowed.length === 0;
+  const breaks = modelSettingsBreaks(catalog, ws, next).filter(
+    (b) => !alreadyBroken(before, b) && !(noModels(indexBefore, b.view) && noModels(indexAfter, b.view)),
+  );
   return { problems, breaks, rows: next };
 }
 

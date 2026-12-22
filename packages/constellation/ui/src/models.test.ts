@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ALL_LOCALES, ALL_SOURCES, SHARED, type Workspace, modelCatalog } from "../../src/index.js";
-import { formOf, ignoredWarnings, move, priceText, settingsOf } from "./models";
+import { formOf, ignoredWarnings, move, priceText, settingsOf, unpickableRows } from "./models";
 
 const { limits } = modelCatalog({ available: [{ id: "a" }], limits: { maxTokens: 8192, temperature: 1 } });
 
@@ -107,5 +107,39 @@ describe("ignored-value warnings", () => {
     expect(ignoredWarnings(catalog, ws, rows)).toEqual([
       "Global: Total timeout 90 s is above this installation's limit of 60 s, so the next layer's value applies.",
     ]);
+  });
+});
+
+describe("stored settings the pickers can't select", () => {
+  it("lists a removed locale's rows and a lone default source's, not pickable ones", () => {
+    const project = (id: string, locales: string[], sources: string[]) => ({
+      id,
+      name: id,
+      locales,
+      useShared: { rules: true, dnt: true, terms: true },
+      sources: sources.map((s) => ({ id: s, name: s })),
+    });
+    const draft: Workspace = {
+      projects: { blog: project("blog", ["de-DE"], ["default"]), www: project("www", ["de-DE"], ["default", "app"]) },
+      rules: [],
+      dnt: [],
+      terms: [],
+      readmes: [],
+      markers: [],
+    };
+    const row = (project: string, locale: string, source: string = ALL_SOURCES) => ({
+      scope: { project, locale, source },
+      settings: {},
+      revision: 1,
+    });
+    const rows = [
+      row(SHARED, ALL_LOCALES),
+      row(SHARED, "fr-FR"),
+      row("blog", "de-DE"),
+      row("blog", ALL_LOCALES, "default"),
+      row("www", "de-DE", "app"),
+      row("www", "fr-FR"),
+    ];
+    expect(unpickableRows(draft, rows).map((r) => r.scope)).toEqual([rows[1]!.scope, rows[3]!.scope, rows[5]!.scope]);
   });
 });

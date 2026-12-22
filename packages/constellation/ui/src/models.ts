@@ -1,5 +1,7 @@
 import type { ModelPrice } from "@cloudflare/polystella-core";
 import {
+  ALL_LOCALES,
+  ALL_SOURCES,
   type LayerModelSettings,
   MIN_MAX_TOKENS,
   MIN_TIMEOUT_MS,
@@ -8,7 +10,9 @@ import {
   type ModelCatalog,
   type ModelLimits,
   type ModelSettings,
+  SHARED,
   type Workspace,
+  allLocales,
   ignoredSettings,
   isTimeout,
   layerName,
@@ -16,6 +20,7 @@ import {
   settingText,
   withinLimit,
 } from "../../src/index.js";
+import { showsSources } from "./sources";
 
 // Cents always show; smaller fractions only when the price has them.
 const usd = (n: number): string => `$${Number.isInteger(Math.round(n * 1e6) / 1e4) ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
@@ -34,6 +39,17 @@ export const ignoredWarnings = (catalog: ModelCatalog, ws: Workspace, rows: Laye
           `${layerName(ws, r.scope)}: ${MODEL_SETTING_NAMES[key]} ${settingText(key, r.settings[key] ?? null)} is above this installation's limit of ${settingText(key, catalog.limits[key])}, so the next layer's value applies.`,
       ),
     );
+
+/** Stored rows the pickers can't select in `draft`, such as a removed locale's or a lone default source's. */
+export function unpickableRows(draft: Workspace, rows: LayerModelSettings[]): LayerModelSettings[] {
+  const locales = allLocales(draft);
+  return rows.filter(({ scope }) => {
+    const project = draft.projects[scope.project];
+    if (scope.project !== SHARED && !project) return true;
+    if (scope.locale !== ALL_LOCALES && !locales.includes(scope.locale)) return true;
+    return scope.source !== ALL_SOURCES && (!project || !showsSources(draft, project));
+  });
+}
 
 const TIMEOUTS = ["timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"] as const;
 
