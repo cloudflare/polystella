@@ -97,6 +97,47 @@ const PROJECT_VIEWS: Scope[] = [
   at("www", "de-DE"),
 ];
 
+const PHRASES = { uses: "uses this", edited: "edited", instead: "uses a preferred translation instead", off: "off" } as const;
+
+/** The most common result first, then the others by where they differ; ties go in the order uses, edited, instead, off. */
+function expectedMixedDetail(own: { kind: EndsUpRow["kind"]; locale: string }[]): string {
+  const groups = (Object.keys(PHRASES) as (keyof typeof PHRASES)[])
+    .map((kind) => ({ kind, locales: own.filter((x) => x.kind === kind).map((x) => x.locale) }))
+    .filter((g) => g.locales.length > 0)
+    .sort((a, b) => b.locales.length - a.locales.length);
+  const [common, ...others] = groups;
+  if (!common) throw new Error("No results");
+  const where = (locales: string[]) => (locales.length > 3 ? `${locales.length} locales` : locales.join("/"));
+  const first = PHRASES[common.kind];
+  return [`${first.charAt(0).toUpperCase()}${first.slice(1)}`, ...others.map((g) => `${PHRASES[g.kind]} in ${where(g.locales)}`)].join(
+    ", ",
+  );
+}
+
+/** At all locales a source ends up with what it ends up with in each language it uses: equal results stay one, different ones become "mixed". */
+function expectAcrossLocales(row: EntryRow, view: Scope, ws: Workspace, actual: EndsUpRow[]): void {
+  const locales = [...new Set(Object.values(ws.projects).flatMap((p) => p.sources.flatMap((s) => sourceLocales(p, s.id))))];
+  const perLocale = locales.flatMap((locale) => reference(row, { ...view, locale }, ws).map((r) => ({ ...r, locale })));
+  const sourceKey = (r: EndsUpRow) => `${r.project}:${r.source}`;
+  expect(actual.map(sourceKey).sort()).toEqual([...new Set(perLocale.map(sourceKey))].sort());
+  for (const r of actual) {
+    const project = ws.projects[r.project];
+    if (!project) throw new Error(`No project ${r.project}`);
+    const published = sourceLocales(project, r.source);
+    const own = perLocale
+      .filter((x) => sourceKey(x) === sourceKey(r))
+      .sort((a, b) => published.indexOf(a.locale) - published.indexOf(b.locale));
+    const kinds = new Set(own.map((x) => x.kind));
+    if (kinds.size === 1) {
+      expect(r.kind).toBe(own[0]?.kind);
+      expect(r.detail.split("; ").sort()).toEqual([...new Set(own.map((x) => x.detail))].sort());
+    } else {
+      expect(r.kind).toBe("mixed");
+      expect(r.detail).toBe(expectedMixedDetail(own));
+    }
+  }
+}
+
 /** Every row of every list, in every project or shared view: `endsUp` must equal the unfiltered reference. */
 function compareAll(ws: Workspace): { rows: number; kinds: Set<string> } {
   let rows = 0;
@@ -105,7 +146,8 @@ function compareAll(ws: Workspace): { rows: number; kinds: Set<string> } {
     for (const view of PROJECT_VIEWS) {
       for (const row of rowsOf(list, ws, view)) {
         const actual = endsUp(row, view, ws);
-        expect(actual).toEqual(reference(row, view, ws));
+        if (view.locale === ALL_LOCALES) expectAcrossLocales(row, view, ws, actual);
+        else expect(actual).toEqual(reference(row, view, ws));
         rows += 1;
         for (const r of actual) kinds.add(r.kind);
       }
@@ -190,7 +232,7 @@ describe("endsUp matches resolving the whole workspace for every source", () => 
     });
     const { rows, kinds } = compareAll(ws);
     expect(rows).toBeGreaterThan(10);
-    expect([...kinds].sort()).toEqual(["edited", "instead", "off", "uses"]);
+    expect([...kinds].sort()).toEqual(["edited", "instead", "mixed", "off", "uses"]);
   });
 
   it("on 200 seeded random workspaces, for rules, Do not translate and preferred translations", () => {
@@ -208,7 +250,7 @@ describe("endsUp matches resolving the whole workspace for every source", () => 
     }
     // Guard against a generator that never produces the interesting results.
     expect(rows).toBeGreaterThan(1000);
-    expect([...kinds].sort()).toEqual(["edited", "instead", "off", "uses"]);
+    expect([...kinds].sort()).toEqual(["edited", "instead", "mixed", "off", "uses"]);
   });
 });
 
@@ -222,7 +264,7 @@ describe("states with markers and switches", () => {
     });
     const row = find(rulesIn(ws, APP_DE), "voice");
     expect(entryState(row, APP_DE)).toEqual({ kind: "off-here" });
-    expect(layerStack(row, APP_DE).map((l) => l.role)).toEqual(["off", "empty", "empty", "on", "empty", "unused"]);
+    expect(layerStack(row, APP_DE, ws.markers).map((l) => l.role)).toEqual(["off", "empty", "empty", "on", "empty", "unused"]);
     expect(visibleRows([row], APP_DE, pending(), { showDetails: false })).toEqual([]);
   });
 
@@ -236,7 +278,7 @@ describe("states with markers and switches", () => {
     expect(entryState(row, APP_DE)).toEqual({ kind: "on", follows: GLOBAL });
     expect(stateText(entryState(row, APP_DE), ws.projects)).toBe("On here (follows Global)");
     expect(stackSummary(row, APP_DE, ws.projects)).toBe("Turned on here, follows Global");
-    expect(layerStack(row, APP_DE)[0]?.role).toBe("on");
+    expect(layerStack(row, APP_DE, ws.markers)[0]?.role).toBe("on");
     expect(visibleRows([row], APP_DE, pending(), { showDetails: false })).toEqual([row]);
   });
 
@@ -271,6 +313,48 @@ describe("states with markers and switches", () => {
     expect(visibleRows(rows, APP_DE, pending(), { showDetails: false, selected: "API" }).map(rowKey).sort()).toEqual(["API", "api"]);
   });
 
+  it("keeps two identical Do not translate entries in one layer apart", () => {
+    const ws = workspaceWith({ dnt: [dnt("d1", GLOBAL, "API"), dnt("d2", GLOBAL, "API")] });
+    const rows = dntIn(ws, APP_DE);
+    expect(rows.map((r) => r.entry.id)).toEqual(["d1", "d2"]);
+    expect(new Set(rows.map(rowKey)).size).toBe(2);
+    for (const row of rows) expect(rows.find((r) => rowKey(r) === rowKey(row))).toBe(row);
+    // The first keeps the plain key, so a row that was alone stays selected when an identical one is added.
+    expect(rows.map(rowKey)[0]).toBe("API");
+    // A version in a higher layer replaces both, and then is the only row.
+    const replaced = workspaceWith({ dnt: [dnt("d1", GLOBAL, "API"), dnt("d2", GLOBAL, "API"), dnt("d3", BLOG, "API")] });
+    expect(dntIn(replaced, APP_DE).map(rowKey)).toEqual(["API"]);
+  });
+
+  it("numbers three identical Do not translate entries in order, and leaves other terms and layers alone", () => {
+    const ws = workspaceWith({
+      dnt: [
+        dnt("d1", GLOBAL, "API"),
+        dnt("d2", GLOBAL, "API"),
+        dnt("d3", GLOBAL, "API"),
+        dnt("d4", GLOBAL, "cart"),
+        dnt("d5", BLOG, "other"),
+        dnt("d6", BLOG, "other", { ignoreCase: true }),
+      ],
+    });
+    const keys = dntIn(ws, APP_DE).map((r): [string, string] => [r.entry.id ?? "", rowKey(r)]);
+    expect(keys.filter(([id]) => ["d1", "d2", "d3", "d4"].includes(id))).toEqual([
+      ["d1", "API"],
+      ["d2", "API\u001f1"],
+      ["d3", "API\u001f2"],
+      ["d4", "cart"],
+    ]);
+    expect(new Set(keys.map(([, key]) => key)).size).toBe(keys.length);
+  });
+
+  it("keeps twins that differ only in Ignore capitalisation apart", () => {
+    const ws = workspaceWith({ dnt: [dnt("d1", GLOBAL, "API", { ignoreCase: true }), dnt("d2", GLOBAL, "API")] });
+    const rows = dntIn(ws, APP_DE);
+    expect(rows.map((r) => r.entry.id)).toEqual(["d1", "d2"]);
+    expect(new Set(rows.map(rowKey)).size).toBe(2);
+    expect(rows.map((r) => find(rows, rowKey(r)))).toEqual(rows);
+  });
+
   it("a winner in a lower layer lists every version it replaces, highest first", () => {
     const ws = workspaceWith({
       rules: [rule("r1", "voice", GLOBAL, "one"), rule("r2", "voice", SHARED_DE, "two"), rule("r3", "voice", BLOG, "three")],
@@ -280,7 +364,7 @@ describe("states with markers and switches", () => {
     expect(row.replaces.map((r) => r.id)).toEqual(["r2", "r1"]);
     expect(entryState(row, APP_DE)).toEqual({ kind: "from", from: BLOG });
     expect(stackSummary(row, APP_DE, ws.projects)).toBe("From Bookshop · all locales, replaces Shared · de-DE");
-    expect(layerStack(row, APP_DE).map((l) => [l.role, l.value])).toEqual([
+    expect(layerStack(row, APP_DE, ws.markers).map((l) => [l.role, l.value])).toEqual([
       ["empty", undefined],
       ["empty", undefined],
       ["empty", undefined],
@@ -300,7 +384,7 @@ describe("states with markers and switches", () => {
     expect(visibleRows(termRowsAtGlobal, GLOBAL, pending(), { showDetails: true })).toEqual([]);
     expect(find(dntIn(ws, GLOBAL), "API").beatenBy).toBeUndefined();
     expect(find(dntIn(ws, SHARED_DE), "API").beatenBy?.id).toBe("t-de");
-    expect(layerStack(find(termsIn(ws, SHARED_DE), "API"), SHARED_DE).map((l) => l.scope)).toEqual([SHARED_DE]);
+    expect(layerStack(find(termsIn(ws, SHARED_DE), "API"), SHARED_DE, ws.markers).map((l) => l.scope)).toEqual([SHARED_DE]);
   });
 });
 
