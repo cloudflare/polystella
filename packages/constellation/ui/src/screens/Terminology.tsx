@@ -230,7 +230,8 @@ function LocaleTerms() {
               const { term: t, replaces, offBy } = r;
               const row = { entry: t, markers: r.markers, offBy };
               return (
-                <Table.Row key={t.id}>
+                // Keyed by source, so an override's optimistic row keeps its dialog (and typed values) if the save fails.
+                <Table.Row key={t.source}>
                   <Table.Cell className={`font-medium ${offBy ? "text-kumo-subtle line-through" : ""}`}>{t.source}</Table.Cell>
                   <Table.Cell>
                     <span className={offBy ? "text-kumo-subtle line-through" : ""}>{translationsOf(t).join(" · ")}</span>
