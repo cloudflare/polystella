@@ -8,6 +8,7 @@ interface Env {
   DB: D1Database;
   SNAPSHOTS: R2Bucket;
   ACCESS_TEAM_DOMAIN: string;
+  /** Comma-separated AUD tags: the app's Access application, plus the machine paths' one if they have their own. */
   ACCESS_AUD: string;
   /** Comma-separated emails that publish everywhere and manage people. */
   ADMINS: string;
@@ -16,7 +17,10 @@ interface Env {
 }
 
 function identity(env: Env): Identity {
-  const signedIn = access({ teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD });
+  const audience = env.ACCESS_AUD.split(",")
+    .map((aud) => aud.trim())
+    .filter(Boolean);
+  const signedIn = access({ teamDomain: env.ACCESS_TEAM_DOMAIN, audience });
   if (!env.DEV_EMAIL) return signedIn;
   const developer = devIdentity({ email: env.DEV_EMAIL });
   // Only localhost skips Access, so a DEV_EMAIL that reaches production signs nobody in. Locally it trusts anyone who can

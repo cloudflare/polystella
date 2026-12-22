@@ -114,6 +114,22 @@ export function accountGrant(value: unknown, at: string): AccountGrant {
   return problem ? fail(`${at}: ${problem}`) : parsed;
 }
 
+/** A key's or identity's name, and an optional expiry in the future (`now` in ms), normalized to ISO. `prefix` names nested fields. */
+export function credentialFields(value: unknown, prefix: string, now: number): { name: string; expiresAt: string | null } {
+  const v = object(value, prefix.replace(/\.$/, "") || "body");
+  const name = nonEmpty(v.name, `${prefix}name`, 100).trim();
+  if (v.expiresAt === undefined || v.expiresAt === null) return { name, expiresAt: null };
+  const expires = Date.parse(string(v.expiresAt, `${prefix}expiresAt`, 40));
+  if (!Number.isFinite(expires) || expires <= now) fail(`${prefix}expiresAt must be a date and time in the future`);
+  return { name, expiresAt: new Date(expires).toISOString() };
+}
+
+/** A machine identity as a deployment's verifier reports it, such as an Access service token's Client ID. */
+export const machineSubject = (value: unknown, at: string): string => {
+  const s = string(value, at, 200).trim();
+  return /^[\x21-\x7e]+$/.test(s) ? s : fail(`${at} must be a Client ID like 0123abcd.access, without spaces`);
+};
+
 export function scope(value: unknown, at: string): Scope {
   const v = object(value, at);
   const project = v.project === SHARED ? SHARED : id(v.project, `${at}.project`);

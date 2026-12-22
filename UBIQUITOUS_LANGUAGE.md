@@ -95,7 +95,9 @@ For example, the bookshop can keep the original article in its repository and se
 
 - **User** — a person who signs in to work on a project.
 - **Service account** — a named identity for an automated consumer, such as the bookshop’s build process. It belongs to no project and can have different permissions in different projects. It can be disabled but is never deleted, so its history keeps its name. A **read token** is a service account that can only download one content source’s glossary.
-- **Credential** — proof of identity, such as an API key. Replacing a credential does not replace the service account.
+- **Credential** — proof that a caller is a service account: an API key or a linked machine identity. A service account can hold several; they are revoked, never deleted, and replacing one does not replace the service account.
+- **API key** — a secret a service account sends with each call, shown once when it is made. Keys have names and optional expiry dates, so the bookshop can add a new key before revoking the old one.
+- **Machine identity** — a machine that the deployment has already verified, such as a Cloudflare Access service token. An admin links it to one service account, which it then acts as.
 - **Permission** — an action a service account may take within a scope: `translate`, `glossary:read` (download glossaries), `glossary:draft` (ask to publish glossary changes) or `usage:read`. Permission to request a translation does not imply permission to download a glossary, and no permission publishes or approves a release.
 - **Grant** — the scope where a user may publish and approve: a project, a content source and a locale, each of which can be “every”. A grant for the bookshop’s mobile app covers only that source’s own rules, not the bookshop’s project-wide ones or the help center’s. A service account’s grant uses the same scope and lists its permissions there.
 

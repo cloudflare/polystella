@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_SOURCES,
   type Change,
+  type Credential,
   type DntEntry,
   type Entity,
   type Permission,
@@ -28,7 +29,19 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { bundleReaders, draftsIn, entriesIn, readTokenAccount, showsSources, sourceIdError, trimSources, usesLocale } from "./sources";
+import {
+  bundleReaders,
+  credentialNote,
+  credentialStatus,
+  draftsIn,
+  entriesIn,
+  expiryOf,
+  readTokenAccount,
+  showsSources,
+  sourceIdError,
+  trimSources,
+  usesLocale,
+} from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -493,6 +506,43 @@ describe("other labels", () => {
     expect(sameYear).toMatch(/3/);
     expect(sameYear).not.toMatch(/2026/);
     expect(formatTime(new Date(2025, 2, 3, 9, 5).toISOString(), now)).toMatch(/2025/);
+  });
+});
+
+describe("service account credentials", () => {
+  const key: Credential = {
+    id: "k",
+    account: "a",
+    kind: "key",
+    name: "CI 2027",
+    subject: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    createdBy: "inger@example.com",
+    lastUsedAt: null,
+    expiresAt: null,
+    revokedAt: null,
+  };
+  const identity: Credential = { ...key, id: "i", kind: "identity", name: "Deploy", subject: "abc.access" };
+  const NOW = "2026-06-01T00:00:00.000Z";
+
+  it("tells active, expired and revoked apart, revoked first", () => {
+    expect(credentialStatus(key, NOW)).toBe("active");
+    expect(credentialStatus({ ...key, expiresAt: "2026-07-01T00:00:00.000Z" }, NOW)).toBe("active");
+    expect(credentialStatus({ ...key, expiresAt: NOW }, NOW)).toBe("expired");
+    expect(credentialStatus({ ...key, expiresAt: "2026-05-01T00:00:00.000Z", revokedAt: "2026-04-01T00:00:00.000Z" }, NOW)).toBe("revoked");
+  });
+
+  it("notes which key or identity an event came through, and nothing for people or unknown ids", () => {
+    expect(credentialNote([key, identity], "k")).toBe("With the key “CI 2027”");
+    expect(credentialNote([key, identity], "i")).toBe("As the linked identity “Deploy”");
+    expect(credentialNote([key, identity], null)).toBeNull();
+    expect(credentialNote([key], "gone")).toBeNull();
+  });
+
+  it("turns a picked day into the end of that local day, and no day into no expiry", () => {
+    expect(expiryOf("")).toBeUndefined();
+    const end = new Date(expiryOf("2027-03-14") ?? "");
+    expect([end.getFullYear(), end.getMonth(), end.getDate(), end.getHours(), end.getMinutes()]).toEqual([2027, 2, 14, 23, 59]);
   });
 });
 

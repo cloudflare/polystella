@@ -12,6 +12,7 @@ import {
 } from "../../../src/index.js";
 import { describeChange, formatTime } from "../describe";
 import { Expander, SourceSummary } from "../SourceSummary";
+import { credentialNote } from "../sources";
 import { personName, useStore } from "../state";
 import { summarizeSources } from "../summary";
 import { Avatar, Card, Diff, ScopeBadge, SectionHeader, plural } from "../ui";
@@ -81,6 +82,7 @@ export function Activity() {
           .map((e) => {
             const request = e.requestId ? server.requests.find((r) => r.id === e.requestId) : undefined;
             const status = request ? STATUS[request.status] : e.type === "publish" ? (["Published", "success"] as const) : undefined;
+            const through = credentialNote(server.credentials, e.credential);
             return (
               <li
                 key={e.id}
@@ -95,6 +97,7 @@ export function Activity() {
                     {e.title} <ServiceAccountBadge by={e.by} />
                   </div>
                   {e.detail ? <div className="text-sm text-kumo-subtle">{e.detail}</div> : null}
+                  {through ? <div className="text-xs text-kumo-subtle">{through}</div> : null}
                 </div>
                 <div className="flex flex-col items-start gap-1 sm:items-end">
                   {status ? <Badge variant={status[1]}>{status[0]}</Badge> : null}

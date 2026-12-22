@@ -46,7 +46,8 @@ describe("access", () => {
     expect(await identity(request(await jwt(valid())))).toEqual({ email: "inger@example.com" });
     expect(await identity(request(await jwt(valid())))).toEqual({ email: "inger@example.com" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(`https://${TEAM}/cdn-cgi/access/certs`);
+    // With a timeout, so a slow key endpoint can't hold requests open.
+    expect(fetchMock).toHaveBeenCalledWith(`https://${TEAM}/cdn-cgi/access/certs`, { signal: expect.any(AbortSignal) as AbortSignal });
   });
 
   it("rejects wrong audience, issuer, expiry, signature and garbage", async () => {
@@ -61,6 +62,98 @@ describe("access", () => {
     expect(await identity(request(await jwt({ ...valid(), email: undefined })))).toBeNull();
     expect(await identity(request(await jwt(valid(), { alg: "HS256" })))).toBeNull();
     expect(await identity(request(await jwt({ ...valid(), nbf: Math.floor(Date.now() / 1000) + 600 })))).toBeNull();
+  });
+
+  describe("service tokens", () => {
+    const CLIENT_ID = "e367826f93b8d71185e03fe518aff3b4.access";
+    // The shape Access signs for a service token: no email, an empty sub and the Client ID as common_name.
+    const machine = () => ({
+      type: "app",
+      iss: `https://${TEAM}`,
+      aud: [AUD],
+      exp: Math.floor(Date.now() / 1000) + 60,
+      common_name: CLIENT_ID,
+      sub: "",
+    });
+
+    it("returns a machine identity for a verified service-token JWT", async () => {
+      stubCerts();
+      expect(await access({ teamDomain: TEAM, audience: AUD })(request(await jwt(machine())))).toEqual({ machine: CLIENT_ID });
+    });
+
+    it("rejects forged, wrong-audience, wrong-issuer, expired and not-yet-valid service-token JWTs", async () => {
+      stubCerts();
+      const identity = access({ teamDomain: TEAM, audience: AUD });
+      for (const token of [
+        await jwt(machine(), { signer: otherKeys.privateKey }),
+        `${(await jwt(machine())).split(".").slice(0, 2).join(".")}.${(await jwt({ ...machine(), common_name: "x.access" })).split(".")[2] ?? ""}`,
+        await jwt({ ...machine(), aud: ["other"] }),
+        await jwt({ ...machine(), iss: "https://evil.cloudflareaccess.com" }),
+        await jwt({ ...machine(), exp: Math.floor(Date.now() / 1000) - 1 }),
+        await jwt({ ...machine(), nbf: Math.floor(Date.now() / 1000) + 600 }),
+        await jwt(machine(), { alg: "none" }),
+      ]) {
+        expect(await identity(request(token))).toBeNull();
+      }
+    });
+
+    it("never turns a person's JWT into a machine, and needs an empty sub and a Client ID", async () => {
+      stubCerts();
+      const identity = access({ teamDomain: TEAM, audience: AUD });
+      const person = { ...valid(), sub: "7335d417-61da-459d-899c-0a01c76a2bbe" };
+      expect(await identity(request(await jwt({ ...person, common_name: CLIENT_ID })))).toEqual({ email: "inger@example.com" });
+      for (const claims of [
+        { ...machine(), sub: "7335d417-61da-459d-899c-0a01c76a2bbe" },
+        { ...machine(), sub: undefined },
+        { ...machine(), common_name: "" },
+        { ...machine(), common_name: 42 },
+        { ...machine(), common_name: undefined },
+        // Only a service token Client ID, never another certificate name such as one from a client certificate.
+        { ...machine(), common_name: "build.example.com" },
+        { ...machine(), common_name: "x.access" },
+        { ...machine(), common_name: CLIENT_ID.toUpperCase() },
+        { ...machine(), common_name: `${CLIENT_ID} ` },
+        { ...person, email: "" },
+      ]) {
+        expect(await identity(request(await jwt(claims))), JSON.stringify(claims)).toBeNull();
+      }
+    });
+
+    it("ignores raw service-token headers without a verified JWT", async () => {
+      const fetchMock = stubCerts();
+      const identity = access({ teamDomain: TEAM, audience: AUD });
+      const raw = new Request("https://app.test/api/v1/requests", {
+        headers: {
+          "cf-access-client-id": CLIENT_ID,
+          "cf-access-client-secret": "secret",
+          "cf-access-authenticated-user-email": "inger@example.com",
+        },
+      });
+      expect(await identity(raw)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("accepts any of several audiences and nothing else", async () => {
+      stubCerts();
+      const identity = access({ teamDomain: TEAM, audience: [AUD, "machine-aud"] });
+      expect(await identity(request(await jwt({ ...machine(), aud: ["machine-aud"] })))).toEqual({ machine: CLIENT_ID });
+      expect(await identity(request(await jwt({ ...valid(), aud: AUD })))).toEqual({ email: "inger@example.com" });
+      expect(await identity(request(await jwt({ ...machine(), aud: ["third-aud"] })))).toBeNull();
+      expect(await access({ teamDomain: TEAM, audience: [] })(request(await jwt(machine())))).toBeNull();
+    });
+  });
+
+  it("takes the audience as a string or a list, and never matches an empty one", async () => {
+    stubCerts();
+    const asString = access({ teamDomain: TEAM, audience: AUD });
+    expect(await asString(request(await jwt({ ...valid(), aud: AUD })))).toEqual({ email: "inger@example.com" });
+    expect(await asString(request(await jwt({ ...valid(), aud: [AUD] })))).toEqual({ email: "inger@example.com" });
+    const withEmpty = access({ teamDomain: TEAM, audience: ["", AUD] });
+    expect(await withEmpty(request(await jwt(valid())))).toEqual({ email: "inger@example.com" });
+    for (const aud of ["", [""], undefined]) {
+      expect(await withEmpty(request(await jwt({ ...valid(), aud }))), JSON.stringify(aud)).toBeNull();
+    }
+    expect(await access({ teamDomain: TEAM, audience: "" })(request(await jwt({ ...valid(), aud: "" })))).toBeNull();
   });
 
   it("refetches keys for an unknown kid at most once a minute", async () => {

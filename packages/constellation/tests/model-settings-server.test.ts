@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { type DeploymentModels, type Entity, type ModelSettings, type Scope, resolveModelSettings } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
+import {
+  type ConstellationState,
+  type MachineIdentity,
+  type SignedInUser,
+  type SqlDatabase,
+  createConstellation,
+  memorySnapshots,
+} from "../src/server/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, inflection, project, rule, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
@@ -23,7 +30,7 @@ const SOURCES = [
 const MOBILE = at("blog", "global", "mobile");
 const MOBILE_DE = at("blog", "de-DE", "mobile");
 
-let user: SignedInUser | null;
+let user: SignedInUser | MachineIdentity | null;
 let db: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
 
@@ -97,11 +104,13 @@ describe("model settings routes", () => {
     const { body: account } = await call("POST", "/api/service-accounts", {
       name: "Build",
       grants: [{ project: "blog", source: "*", locale: "*", permissions: ["glossary:read"] }],
+      key: { name: "Build key" },
     });
+    const { secret } = account.key as { secret: string };
     const bundle = async () => {
       const response = await app.fetch(
         new Request("https://constellation.test/glossaries/blog/default.json", {
-          headers: { authorization: `Bearer ${String(account.token)}` },
+          headers: { authorization: `Bearer ${secret}` },
         }),
       );
       expect(response.status).toBe(200);
@@ -341,27 +350,38 @@ describe("model settings routes", () => {
     expect((await setModels(at("blog", "fr-FR"), null)).status).toBe(400);
   });
 
-  it("never lets a service account change model settings, whatever its grants", async () => {
+  it("never lets a service account's key or machine identity change model settings, whatever its grants", async () => {
     await seed();
     const created = await call("POST", "/api/service-accounts", {
       name: "CI",
       grants: [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read", "glossary:draft", "usage:read"] }],
+      key: { name: "CI key" },
     });
     expect(created.status).toBe(200);
-    const token = String(created.body.token);
-    const asAccount = async (path: string) => {
+    const machine: MachineIdentity = { machine: "e367826f93b8d71185e03fe518aff3b4.access" };
+    const linked = await call("POST", `/api/service-accounts/${String(created.body.id)}/identities`, {
+      name: "Deploy",
+      subject: machine.machine,
+    });
+    expect(linked.status).toBe(200);
+    const asAccount = async (path: string, headers: Record<string, string>) => {
       const response = await app.fetch(
         new Request(`https://constellation.test${path}`, {
           method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          headers: { "content-type": "application/json", ...headers },
           body: JSON.stringify({ scope: GLOBAL, settings: { maxTokens: 1024 }, revision: 0 }),
         }),
       );
       return response.status;
     };
+    // 404 on the machine path shows the credential was accepted; the people's path refuses it.
     user = null;
-    expect(await asAccount("/api/model-settings")).toBe(401);
-    expect(await asAccount("/api/v1/model-settings")).toBe(404);
+    const key = { authorization: `Bearer ${(created.body.key as { secret: string }).secret}` };
+    expect(await asAccount("/api/model-settings", key)).toBe(401);
+    expect(await asAccount("/api/v1/model-settings", key)).toBe(404);
+    user = machine;
+    expect(await asAccount("/api/model-settings", {})).toBe(401);
+    expect(await asAccount("/api/v1/model-settings", {})).toBe(404);
     user = ADMIN;
     expect((await stateOf()).modelSettings).toEqual([]);
     expect((await stateOf()).events.some((e) => e.type === "models")).toBe(false);

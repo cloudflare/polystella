@@ -4,6 +4,7 @@ import {
   type AccountGrant,
   type Change,
   type ContentSource,
+  type Credential,
   type Project,
   type PublishGrant,
   type RetiredSource,
@@ -12,6 +13,7 @@ import {
   type Workspace,
   accountCan,
   canPublish,
+  credentialActive,
   currentEntity,
   entityScope,
   isDeletedProject,
@@ -68,6 +70,20 @@ export function readTokenAccount(project: Project, source: string): { name: stri
     grants: [{ project: project.id, source, locale: "*", permissions: ["glossary:read"] }],
   };
 }
+
+/** Whether a key or linked identity still lets its account in at `at`, or why not. */
+export const credentialStatus = (c: Credential, at: string): "active" | "expired" | "revoked" =>
+  c.revokedAt !== null ? "revoked" : credentialActive(c, at) ? "active" : "expired";
+
+/** Which of a service account's keys or identities an activity event came through, or null for people. */
+export function credentialNote(credentials: Credential[], id: string | null): string | null {
+  const c = credentials.find((x) => x.id === id);
+  if (!c) return null;
+  return c.kind === "key" ? `With the key “${c.name}”` : `As the linked identity “${c.name}”`;
+}
+
+/** The end of a picked day (YYYY-MM-DD) in local time, as the ISO expiry the server takes; undefined for none. */
+export const expiryOf = (day: string): string | undefined => (day === "" ? undefined : new Date(`${day}T23:59:59.999`).toISOString());
 
 /** Why a stored grant covers nothing: it names a deleted project or source, or has no valid source. */
 export function deadGrant(g: PublishGrant, retired: RetiredSource[]): string | null {

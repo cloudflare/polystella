@@ -3,8 +3,16 @@ export interface SignedInUser {
   name?: string | undefined;
 }
 
-/** Reads who sent the request, or null when nobody is signed in. Roles live in the database, not here. */
-export type Identity = (request: Request) => Promise<SignedInUser | null>;
+/** A machine the deployment verified, such as an Access service token. Admins link `machine` to a service account. */
+export interface MachineIdentity {
+  machine: string;
+}
+
+/**
+ * Reads who sent the request, or null when nobody is signed in. Roles live in the database, not here. Return a machine only
+ * for one you verified: Constellation lets it act as the service account an admin linked it to.
+ */
+export type Identity = (request: Request) => Promise<SignedInUser | MachineIdentity | null>;
 
 /** Where release bundles live. Keys are never overwritten once a release points at them. */
 export interface SnapshotStore {

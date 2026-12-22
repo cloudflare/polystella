@@ -6,6 +6,7 @@ import {
   ALL_SOURCES,
   type AccountGrant,
   type ContentSource,
+  type Credential,
   DEFAULT_SOURCE,
   PERMISSIONS,
   type Permission,
@@ -26,7 +27,18 @@ import {
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { formatTime, grantLabel, sourceLocalesText } from "../describe";
-import { bundleReaders, draftsIn, entriesIn, deadGrant, grantSources, readTokenAccount, sourceIdError, trimSources } from "../sources";
+import {
+  bundleReaders,
+  credentialStatus,
+  draftsIn,
+  entriesIn,
+  deadGrant,
+  expiryOf,
+  grantSources,
+  readTokenAccount,
+  sourceIdError,
+  trimSources,
+} from "../sources";
 import { personName, useStore } from "../state";
 import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink, plural } from "../ui";
 
@@ -406,17 +418,19 @@ function Delivery({ project }: { project: Project }) {
   );
 }
 
-type ShownToken = { name: string; token: string };
+const FIRST_KEY = "First key";
 
-/** A service account token, shown once right after it's made. */
-function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () => void }) {
-  if (!token) return null;
+/** A service account key, shown once right after it's made. */
+type ShownKey = { name: string; key: string };
+
+function KeyOnce({ shown, onClose }: { shown: ShownKey | null; onClose: () => void }) {
+  if (!shown) return null;
   return (
     <div className="mt-4 flex flex-col gap-2 rounded-lg bg-kumo-warning-tint p-3">
-      <p className="text-sm font-medium text-kumo-warning">Copy {token.name}'s new token now. It isn't shown again.</p>
-      <ClipboardText size="sm" text={token.token} />
+      <p className="text-sm font-medium text-kumo-warning">Copy {shown.name}'s new key now. It isn't shown again.</p>
+      <ClipboardText size="sm" text={shown.key} />
       <p className="text-xs text-kumo-subtle">Callers send it in this header:</p>
-      <ClipboardText size="sm" text={`Authorization: Bearer ${token.token}`} />
+      <ClipboardText size="sm" text={`Authorization: Bearer ${shown.key}`} />
       <Button className="self-end" size="xs" variant="ghost" icon={<XIcon />} onClick={onClose}>
         I've saved it
       </Button>
@@ -427,7 +441,7 @@ function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () =
 /** One content source's release, pin, bundle URL, read access and last fetch. */
 function SourceDelivery({ project, source, canDeliver }: { project: Project; source: ContentSource; canDeliver: boolean }) {
   const { server, act, post } = useStore();
-  const [token, setToken] = useState<ShownToken | null>(null);
+  const [shown, setShown] = useState<ShownKey | null>(null);
   const [busy, setBusy] = useState(false);
   const delivery = server.sourceDelivery.find((d) => d.project === project.id && d.source === source.id);
   const pin = delivery?.pin ?? null;
@@ -443,9 +457,9 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
   const createReadToken = async () => {
     const account = readTokenAccount(project, source.id);
     setBusy(true);
-    const answer = await post<{ token: string }>("/api/service-accounts", account);
+    const answer = await post<{ key: { secret: string } }>("/api/service-accounts", { ...account, key: { name: FIRST_KEY } });
     setBusy(false);
-    if (answer) setToken({ name: account.name, token: answer.token });
+    if (answer) setShown({ name: account.name, key: answer.key.secret });
   };
 
   return (
@@ -502,9 +516,9 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
       <p className="mt-1 text-xs text-kumo-subtle">
         Add <code>@12</code> before <code>.json</code> for an exact release.
       </p>
-      <TokenOnce token={token} onClose={() => setToken(null)} />
+      <KeyOnce shown={shown} onClose={() => setShown(null)} />
       <p className="mt-3 mb-1.5 text-sm font-medium">Fetch from a build</p>
-      <pre className="overflow-x-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed">{`curl -H "Authorization: Bearer $CONSTELLATION_TOKEN" \\
+      <pre className="overflow-x-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed">{`curl -H "Authorization: Bearer $CONSTELLATION_KEY" \\
   ${url}`}</pre>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
         <dt className="text-kumo-subtle">Read access</dt>
@@ -516,7 +530,15 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
             </Badge>
           ))}
           {server.me.admin ? (
-            <Button size="xs" variant="ghost" icon={<PlusIcon />} disabled={busy} loading={busy} onClick={() => void createReadToken()}>
+            // Stays off while the new key shows, so a double click slower than the request still makes one key.
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={<PlusIcon />}
+              disabled={busy || shown !== null}
+              loading={busy}
+              onClick={() => void createReadToken()}
+            >
               Create read token
             </Button>
           ) : (
@@ -1067,14 +1089,18 @@ const PERMISSION_LABEL: Record<Permission, string> = {
 function ServiceAccounts() {
   const { server, post } = useStore();
   const [name, setName] = useState("");
-  const [token, setToken] = useState<ShownToken | null>(null);
+  const [shown, setShown] = useState<ShownKey | null>(null);
   const [busy, setBusy] = useState(false);
   const create = async () => {
     setBusy(true);
-    const answer = await post<{ token: string }>("/api/service-accounts", { name: name.trim(), grants: [] });
+    const answer = await post<{ key: { secret: string } }>("/api/service-accounts", {
+      name: name.trim(),
+      grants: [],
+      key: { name: FIRST_KEY },
+    });
     setBusy(false);
     if (!answer) return;
-    setToken({ name: name.trim(), token: answer.token });
+    setShown({ name: name.trim(), key: answer.key.secret });
     setName("");
   };
 
@@ -1082,7 +1108,7 @@ function ServiceAccounts() {
     <Card>
       <SectionHeader
         title="Service accounts"
-        sub="Builds, CI and other machines. Each has its own token and permissions per project, source and locale. Disable one to stop it; its history stays."
+        sub="Builds, CI and other machines. Each has its own keys or linked machine identities, and permissions per project, source and locale. Disable one to stop it; its history stays."
       />
       <form
         className="mt-3 flex flex-wrap items-end gap-2"
@@ -1104,36 +1130,32 @@ function ServiceAccounts() {
           Create
         </Button>
       </form>
-      <TokenOnce token={token} onClose={() => setToken(null)} />
+      <KeyOnce shown={shown} onClose={() => setShown(null)} />
       <ul className="mt-2 flex flex-col divide-y divide-kumo-hairline">
         {server.serviceAccounts.map((a) => (
-          <ServiceAccountRow key={JSON.stringify(a)} account={a} onToken={setToken} />
+          <ServiceAccountRow key={JSON.stringify(a)} account={a} onKey={setShown} />
         ))}
       </ul>
       {server.serviceAccounts.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No service accounts yet.</p> : null}
       <p className="mt-3 border-t border-kumo-hairline pt-3 text-xs text-kumo-subtle">
         Downloading glossaries and seeing usage need every locale, because a bundle holds them all. Asking to publish only creates approval
-        requests; publishing and approving stay with people. Translating never downloads glossaries.
+        requests; publishing and approving stay with people. Translating never downloads glossaries. To replace a key without downtime, add
+        a new one, move callers to it, wait until the old one's last use stops changing, then revoke it.
       </p>
     </Card>
   );
 }
 
-function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onToken: (token: ShownToken) => void }) {
-  const { server, draft, act, post } = useStore();
+function ServiceAccountRow({ account, onKey }: { account: ServiceAccount; onKey: (shown: ShownKey) => void }) {
+  const { server, draft, act } = useStore();
   const [name, setName] = useState(account.name);
   const [grants, setGrants] = useState(account.grants);
   const [scope, setScope] = useState<PublishGrant>(EVERY_SCOPE);
   const [permissions, setPermissions] = useState<Permission[]>([]);
-  const [askReplace, setAskReplace] = useState(false);
   const candidate: AccountGrant = { ...scope, permissions };
   const problem = permissions.length === 0 ? null : accountGrantProblem(candidate);
   const dirty = name.trim() !== account.name || JSON.stringify(grants) !== JSON.stringify(account.grants);
   const update = (fields: Pick<ServiceAccount, "name" | "grants" | "disabled">) => void act(`/api/service-accounts/${account.id}`, fields);
-  const replaceToken = async () => {
-    const answer = await post<{ token: string }>(`/api/service-accounts/${account.id}/token`, {});
-    if (answer) onToken({ name: account.name, token: answer.token });
-  };
 
   return (
     <li className="py-3">
@@ -1142,9 +1164,6 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
         <Input size="sm" className="w-48" aria-label={`Name of ${account.name}`} value={name} onChange={(e) => setName(e.target.value)} />
         {account.disabled ? <Badge variant="warning">Disabled</Badge> : null}
         <span className="flex-1" />
-        <Button size="xs" variant="ghost" onClick={() => setAskReplace(true)}>
-          Replace token
-        </Button>
         {/* Leaves unsaved edits out, so enabling never puts a grant live that wasn't saved. */}
         <Button
           size="xs"
@@ -1162,26 +1181,7 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
           Save
         </Button>
       </div>
-      <Dialog.Root open={askReplace} onOpenChange={setAskReplace}>
-        <Dialog className="p-6" size="lg">
-          <Dialog.Title className="text-lg font-semibold">Replace {account.name}'s token?</Dialog.Title>
-          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
-            Callers using the current token stop working right away, until they get the new one.
-          </Dialog.Description>
-          <div className="mt-6 flex flex-wrap justify-end gap-2">
-            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
-            <Button
-              variant="destructive"
-              onClick={() => {
-                setAskReplace(false);
-                void replaceToken();
-              }}
-            >
-              Replace token
-            </Button>
-          </div>
-        </Dialog>
-      </Dialog.Root>
+      <AccountCredentials account={account} onKey={onKey} />
       <div className="mt-2 flex flex-wrap items-center gap-1 pl-9 text-xs">
         {grants.length === 0 ? <span className="text-kumo-subtle">No permissions yet</span> : null}
         {grants.map((g, i) => (
@@ -1233,5 +1233,155 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
         {problem ? <span className="text-kumo-warning">{problem}</span> : null}
       </div>
     </li>
+  );
+}
+
+/** An account's keys and linked machine identities, with what each was last used for. Revoked and expired ones are folded away. */
+function AccountCredentials({ account, onKey }: { account: ServiceAccount; onKey: (shown: ShownKey) => void }) {
+  const { server, act, post } = useStore();
+  const [adding, setAdding] = useState<Credential["kind"] | null>(null);
+  const [name, setName] = useState("");
+  const [subject, setSubject] = useState("");
+  const [expires, setExpires] = useState("");
+  const [showOld, setShowOld] = useState(false);
+  const [revoking, setRevoking] = useState<Credential | null>(null);
+  const [busy, setBusy] = useState(false);
+  const at = new Date().toISOString();
+  const mine = server.credentials.filter((c) => c.account === account.id);
+  const current = mine.filter((c) => credentialStatus(c, at) === "active");
+  const old = mine.filter((c) => credentialStatus(c, at) !== "active");
+  const base = `/api/service-accounts/${account.id}`;
+  const close = () => {
+    setAdding(null);
+    setName("");
+    setSubject("");
+    setExpires("");
+  };
+  const add = async () => {
+    const fields = { name: name.trim(), expiresAt: expiryOf(expires) };
+    setBusy(true);
+    let added: object | null;
+    if (adding === "key") {
+      const answer = await post<{ secret: string }>(`${base}/keys`, fields);
+      if (answer) onKey({ name: `${account.name} (${fields.name})`, key: answer.secret });
+      added = answer;
+    } else added = await act(`${base}/identities`, { ...fields, subject: subject.trim() });
+    setBusy(false);
+    if (added) close();
+  };
+
+  return (
+    <div className="mt-2 pl-9 text-xs">
+      {current.length === 0 ? <p className="text-kumo-warning">No keys or linked identities, so it can't call Constellation.</p> : null}
+      <ul className="flex flex-col gap-1">
+        {[...current, ...(showOld ? old : [])].map((c) => {
+          const status = credentialStatus(c, at);
+          return (
+            <li key={c.id} className="flex flex-wrap items-center gap-2">
+              <Badge variant="neutral">{c.kind === "key" ? "Key" : "Machine identity"}</Badge>
+              <span className="font-medium">{c.name}</span>
+              {c.subject ? <code className="font-mono">{c.subject}</code> : null}
+              <span className="text-kumo-subtle">
+                Added {formatTime(c.createdAt)} by {personName(server, c.createdBy)} ·{" "}
+                {c.lastUsedAt ? `last used ${formatTime(c.lastUsedAt)}` : "never used"}
+                {c.expiresAt ? ` · ${status === "expired" ? "expired" : "expires"} ${formatTime(c.expiresAt)}` : ""}
+              </span>
+              {status === "revoked" ? <Badge variant="warning">Revoked</Badge> : null}
+              {status === "expired" ? <Badge variant="warning">Expired</Badge> : null}
+              {/* An expired identity still holds its Client ID until revoked. */}
+              {status !== "revoked" ? (
+                <Button size="xs" variant="ghost" onClick={() => setRevoking(c)}>
+                  Revoke
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {old.length > 0 ? (
+        <button type="button" className="mt-1 cursor-pointer text-kumo-subtle underline" onClick={() => setShowOld(!showOld)}>
+          {showOld ? "Hide" : "Show"} {old.length} revoked or expired
+        </button>
+      ) : null}
+      {adding ? (
+        <form
+          className="mt-2 flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy) void add();
+          }}
+        >
+          <Input
+            size="sm"
+            className="w-40"
+            required
+            label={adding === "key" ? "Key name" : "Name"}
+            placeholder={adding === "key" ? "CI 2027" : "Deploy pipeline"}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          {adding === "identity" ? (
+            <Input
+              size="sm"
+              className="w-72"
+              required
+              label="Access service token Client ID"
+              placeholder="0123abcd.access"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+            />
+          ) : null}
+          <Input
+            size="sm"
+            className="w-40"
+            type="date"
+            label="Expires (optional)"
+            value={expires}
+            onChange={(e) => setExpires(e.target.value)}
+          />
+          <Button
+            type="submit"
+            size="sm"
+            disabled={name.trim() === "" || (adding === "identity" && subject.trim() === "") || busy}
+            loading={busy}
+          >
+            {adding === "key" ? "Add key" : "Link"}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+        </form>
+      ) : (
+        <div className="mt-1 flex flex-wrap gap-1">
+          <Button size="xs" variant="ghost" icon={<PlusIcon />} onClick={() => setAdding("key")}>
+            Add key
+          </Button>
+          <Button size="xs" variant="ghost" icon={<LinkIcon />} onClick={() => setAdding("identity")}>
+            Link machine identity
+          </Button>
+        </div>
+      )}
+      <Dialog.Root open={revoking !== null} onOpenChange={(open) => (open ? null : setRevoking(null))}>
+        <Dialog className="p-6" size="lg">
+          <Dialog.Title className="text-lg font-semibold">Revoke “{revoking?.name}”?</Dialog.Title>
+          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
+            Callers using it stop working right away. Its history stays, under {account.name}.
+          </Dialog.Description>
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const credential = revoking;
+                setRevoking(null);
+                if (credential) void act(`${base}/credentials/${credential.id}/revoke`);
+              }}
+            >
+              Revoke
+            </Button>
+          </div>
+        </Dialog>
+      </Dialog.Root>
+    </div>
   );
 }
