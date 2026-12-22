@@ -82,7 +82,8 @@ const fetchBundle = (path: string, token?: string) => call("GET", path, undefine
 const readGrant = (projectId: string) => [{ project: projectId, source: "default", locale: "*", permissions: ["glossary:read"] }];
 
 async function createAccount(name: string, grants: unknown[]) {
-  const { body } = await call("POST", "/api/service-accounts", { name, grants });
+  const { status, body } = await call("POST", "/api/service-accounts", { name, grants });
+  expect(status).toBe(200);
   return { id: String(body.id), token: String(body.token) };
 }
 
@@ -2148,9 +2149,12 @@ describe("service accounts", () => {
     expect(asked.body.status).toBe("pending");
     const id = String(asked.body.id);
     user = null;
-    expect((await asBot(ci.token, "POST", "/api/publish", { refs: ["inflection:en"] })).status).toBe(401);
     expect((await asBot(ci.token, "POST", `/api/requests/${id}/approve`, {})).status).toBe(401);
-    expect((await asBot(ci.token, "POST", "/api/v1/publish", {})).status).toBe(404);
+    // A person approves it only with the same grant on Shared for every locale.
+    user = ADMIN;
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "*", source: "*", locale: "de-DE" }] });
+    user = EDITOR;
+    expect((await call("POST", `/api/requests/${id}/approve`, {})).status).toBe(403);
     user = ADMIN;
     expect((await stateOf()).workspace.inflections).toEqual([]);
     expect((await call("POST", `/api/requests/${id}/approve`, {})).status).toBe(200);

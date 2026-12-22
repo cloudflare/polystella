@@ -50,7 +50,7 @@ function UsedBy({ language }: { language: string }) {
   const sources = projects.filter((p) => languageOf(p.sourceLocale) === language).map((p) => p.name);
   const parts = [
     targets.length > 0 ? `Checks translations into ${targets.join(", ")}.` : "",
-    sources.length > 0 ? `Finds terms in the source text of ${sources.join(", ")}.` : "",
+    sources.length > 0 ? `Finds entries in the source text of ${sources.join(", ")}.` : "",
   ].filter(Boolean);
   return <p className="mt-2 text-sm text-kumo-subtle">{parts.join(" ") || "No project uses this language yet."}</p>;
 }
