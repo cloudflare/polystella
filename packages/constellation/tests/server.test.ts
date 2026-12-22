@@ -1394,6 +1394,7 @@ describe("source grants", () => {
     user = EDITOR;
     const moved = await call("POST", "/api/publish", { refs: ["rule:d"], movePins: [{ project: "blog", source: "mobile" }] });
     expect(moved.status).toBe(403);
+    expect(moved.body.error).toContain("move the pin of blog/mobile");
 
     user = ADMIN;
     await call("POST", "/api/drafts/discard", { refs: ["rule:d"] });
