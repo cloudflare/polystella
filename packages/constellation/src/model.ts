@@ -184,11 +184,18 @@ const coversSource = (g: PublishGrant, scope: Scope, retired: RetiredSource[]): 
     g.source === scope.source &&
     !retired.some((r) => r.project === scope.project && r.source === scope.source));
 
-/** Whether a grant covers `scope`. `retired` are the deleted sources, whose grants stay stored but cover nothing. */
+/** Whether `project` was deleted: every project keeps its default source, so only deleting the project retires it. */
+export const isDeletedProject = (project: string, retired: RetiredSource[]): boolean =>
+  retired.some((r) => r.project === project && r.source === DEFAULT_SOURCE);
+
+/**
+ * Whether a grant covers `scope`. `retired` are the deleted sources: grants naming one of them, or a deleted
+ * project, stay stored but cover nothing.
+ */
 export const canPublish = (grants: PublishGrant[], scope: Scope, retired: RetiredSource[]): boolean =>
   grants.some(
     (g) =>
-      (g.project === "*" || g.project === scope.project) &&
+      (g.project === "*" || (g.project === scope.project && !isDeletedProject(g.project, retired))) &&
       coversSource(g, scope, retired) &&
       (g.locale === "*" || g.locale === scope.locale),
   );

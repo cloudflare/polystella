@@ -134,10 +134,14 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   source needs a specific project. Deleting a source deletes its entries in
   the same publish, which needs grants for those entries too, and the server
   keeps its id retired so a later source can't reuse it; grants naming it stay
-  stored but cover nothing. A request stores a fingerprint of what it would
-  publish. Approval recomputes it against the current published state, and if
-  inherited entries changed the outcome, it writes nothing until the approver
-  confirms the new fingerprint; a confirmation must match the current one.
+  stored but cover nothing. Deleting a whole project retires all its sources
+  in the same publish, and its id can't be used for a project again, so no
+  stored grant for it, source or project-wide, covers anything afterwards; only
+  all-project grants still reach the entries it left behind. A request stores
+  a fingerprint of what it would publish. Approval recomputes it against the
+  current published state, and if inherited entries changed the outcome, it
+  writes nothing until the approver confirms the new fingerprint; a
+  confirmation must match the current one.
   The requested edits are never rewritten, and a draft of the same entry in
   another layer is left as it was, so it conflicts instead of moving the
   approved entry.

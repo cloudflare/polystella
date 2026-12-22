@@ -677,13 +677,11 @@ describe("content sources", () => {
     expect([...ws.rules, ...ws.terms]).toEqual([]);
   });
 
-  it("still deletes entries a deleted project left in a source it no longer has", async () => {
+  it("still deletes entries a deleted project left behind", async () => {
     await draft(blog([DEFAULT, MOBILE]));
     await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
     await publishAll();
     await remove("project:blog");
-    await publishAll();
-    await draft(blog([DEFAULT]));
     await publishAll();
     expect((await stateOf()).workspace.rules).toHaveLength(1);
     await remove("rule:m");
@@ -1462,6 +1460,104 @@ describe("source grants", () => {
     expect((ok.body as unknown as ConstellationState).people.find((p) => p.email === EDITOR.email)?.grants).toEqual([
       { project: "blog", source: "mobile", locale: "de-DE" },
     ]);
+  });
+
+  describe("deleted projects", () => {
+    const BOB = { email: "bob@example.com", name: "Bob" };
+    const CAROL = { email: "carol@example.com", name: "Carol" };
+    const renamed = (name: string) =>
+      ({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { name, sources: SOURCES }) }) as const;
+    const deleted = /The project id blog was deleted and can't be used again/;
+
+    it("retires a deleted project's id, even for a draft or request made before the deletion was published", async () => {
+      await seed();
+      await setGrants([{ project: "*", source: "*", locale: "*" }], APPROVER.email);
+      user = EDITOR;
+      await remove("project:blog");
+      const deletion = ((await call("POST", "/api/requests", { refs: ["project:blog"] })).body as unknown as ConstellationState)
+        .requests[0];
+      user = BOB;
+      await draft(renamed("Books"));
+      const edit = ((await call("POST", "/api/requests", { refs: ["project:blog"] })).body as unknown as ConstellationState).requests.find(
+        (r) => r.by === BOB.email,
+      );
+      user = CAROL;
+      await draft(renamed("Bookshop"));
+
+      user = APPROVER;
+      expect((await call("POST", `/api/requests/${deletion?.id}/approve`, {})).status).toBe(200);
+      const state = await stateOf();
+      expect(state.workspace.projects.blog).toBeUndefined();
+      expect(state.retiredSources).toEqual([
+        { project: "blog", source: "default" },
+        { project: "blog", source: "docs" },
+        { project: "blog", source: "mobile" },
+      ]);
+
+      const staleDraft = await call("POST", "/api/publish", { refs: ["project:blog"] });
+      expect(staleDraft.status).toBe(409);
+      expect(staleDraft.body.error).toMatch(deleted);
+      const staleRequest = await call("POST", `/api/requests/${edit?.id}/approve`, {});
+      expect(staleRequest.status).toBe(409);
+      expect(staleRequest.body.error).toMatch(deleted);
+      await call("POST", "/api/drafts/discard", { refs: ["project:blog"] });
+      const again = await draft({ kind: "project", value: project("blog", ["de-DE"]) });
+      expect(again.status).toBe(400);
+      expect(again.body.error).toMatch(deleted);
+      expect((await stateOf()).workspace.projects.blog).toBeUndefined();
+      // Other projects keep working.
+      expect((await tryPublish(at("www", "de-DE"))).status).toBe(200);
+    });
+
+    it("lets stored source and project grants for a deleted project publish nothing", async () => {
+      await seed();
+      await draft({ kind: "rule", value: rule("m-left", "voice", MOBILE_DE, "Be brief.") });
+      await publishAll();
+      await remove("project:blog");
+      await publishAll();
+      await setGrants([
+        { project: "blog", source: "mobile", locale: "*" },
+        { project: "blog", source: "*", locale: "*" },
+      ]);
+      user = EDITOR;
+      // The entries the project left behind are still published, but these grants can't even delete them.
+      for (const ref of ["rule:m-left", "term:blog-cart"]) {
+        await remove(ref);
+        const refused = await call("POST", "/api/publish", { refs: [ref] });
+        expect(refused.status, ref).toBe(403);
+        await call("POST", "/api/drafts/discard", { refs: [ref] });
+      }
+      // Nothing new can land there either: the id can't come back, so neither can its layers.
+      expect((await draft({ kind: "project", value: project("blog", ["de-DE"]) })).status).toBe(400);
+      expect((await tryPublish(MOBILE_DE)).status).toBe(400);
+      user = ADMIN;
+      expect((await stateOf()).workspace.rules.map((r) => r.id)).toEqual(["m-left"]);
+    });
+
+    it("still lets one draft delete and add back a project before it's published", async () => {
+      await seed();
+      await remove("project:blog");
+      expect((await draft(renamed("Books"))).status).toBe(200);
+      expect((await publishAll()).status).toBe(200);
+      const state = await stateOf();
+      expect(state.workspace.projects.blog?.name).toBe("Books");
+      expect(state.retiredSources).toEqual([]);
+    });
+
+    it("still retires only the deleted source when the project stays", async () => {
+      await seed();
+      await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.slice(0, 2) }) });
+      expect((await publishAll()).status).toBe(200);
+      expect((await stateOf()).retiredSources).toEqual([{ project: "blog", source: "docs" }]);
+      await setGrants([{ project: "blog", source: "*", locale: "*" }]);
+      user = EDITOR;
+      expect((await tryPublish(BLOG_DE)).status).toBe(200);
+      expect(
+        (await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { name: "Renamed", sources: SOURCES.slice(0, 2) }) }))
+          .status,
+      ).toBe(200);
+      expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(200);
+    });
   });
 });
 

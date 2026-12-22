@@ -25,6 +25,7 @@ import {
   type ProjectDelivery,
   type Workspace,
   canPublish,
+  isDeletedProject,
   sameScope,
   scopeKey,
 } from "../model.js";
@@ -99,7 +100,7 @@ export interface Constellation {
 
 const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
-// Delivery is project-wide. ALL_SOURCES layers name no source, so deleted sources can't matter here.
+// Delivery is project-wide, so deleted sources can't matter, and a deleted project has no delivery left to change.
 const canManage = (me: Person, project: string): boolean =>
   canPublish(me.grants, { project, source: ALL_SOURCES, locale: ALL_LOCALES }, []);
 
@@ -124,7 +125,9 @@ function missingScope(ws: Workspace, scope: Scope): string | null {
   return null;
 }
 
-const reusedSource = (project: Project, retired: RetiredSource[]): string | null => {
+/** Why a saved project reuses a deleted id: the whole project's, or one of its sources'. */
+const reusedId = (project: Project, retired: RetiredSource[]): string | null => {
+  if (isDeletedProject(project.id, retired)) return `The project id ${project.id} was deleted and can't be used again`;
   const reused = project.sources.find((s) => retired.some((r) => r.project === project.id && r.source === s.id));
   return reused ? `The source id ${reused.id} was deleted from ${project.name} and can't be used again` : null;
 };
@@ -236,7 +239,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const edited = applyChanges(published, changes);
     const publishedRefs = new Set(toEntities(published).map(entityRef));
     const problemWith = ({ ref, before, after }: Change): string | null => {
-      if (after) return after.kind === "project" ? reusedSource(after.value, retired) : missingScope(edited, after.value.scope);
+      if (after) return after.kind === "project" ? reusedId(after.value, retired) : missingScope(edited, after.value.scope);
       // Deleting a published entry is always fine, even one a deleted project left behind.
       // One already deleted with its source gets this clearer message rather than a conflict.
       if (before && before.kind !== "project" && !publishedRefs.has(ref)) return missingScope(published, before.value.scope);
@@ -285,7 +288,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       stored.length > 0
         ? stored.map((r) => `${after.projects[r.project]?.name ?? r.project} ${r.number}`).join(", ")
         : plural(changes.length, "change");
-    // A deleted project's token must stop working: the project can't be managed anymore.
+    // A deleted project's token must stop working, and its id is retired with all its sources so grants for it cover nothing.
     const deletedProjects = changes
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
@@ -297,6 +300,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ...written.map((c) => clearReview(c.ref)),
       ...raisedReviews(published, after).map((r) => raiseReview({ ...r, at })),
       ...removed.map(retireSource),
+      ...deletedProjects.flatMap((project) =>
+        (published.projects[project]?.sources ?? []).map((s) => retireSource({ project, source: s.id })),
+      ),
       ...stored.map(insertRelease),
       ...stored
         .filter((r) => movePins.has(r.project))
@@ -323,7 +329,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
     const view = applyChanges(published, pending);
     for (const { after } of items) {
-      const problem = !after ? null : after.kind === "project" ? reusedSource(after.value, retired) : missingScope(view, after.value.scope);
+      const problem = !after ? null : after.kind === "project" ? reusedId(after.value, retired) : missingScope(view, after.value.scope);
       if (problem) throw new HttpError(400, problem);
       // Two markers for one entry in one layer would leave its state up to list order.
       const marker = after?.kind === "marker" ? after.value : null;

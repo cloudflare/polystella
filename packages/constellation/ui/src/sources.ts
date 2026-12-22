@@ -11,6 +11,7 @@ import {
   canPublish,
   currentEntity,
   entityScope,
+  isDeletedProject,
   sourceLocales,
 } from "../../src/index.js";
 import { ID } from "../../src/server/parse.js";
@@ -50,9 +51,10 @@ export const entriesIn = (ws: Workspace, project: string, source: string): numbe
 export const grantSources = (projects: Record<string, Project>, project: string): ContentSource[] =>
   project === "*" || project === SHARED ? [] : (projects[project]?.sources ?? []);
 
-/** Why a stored grant covers nothing: it names a deleted source, or has no valid source. */
+/** Why a stored grant covers nothing: it names a deleted project or source, or has no valid source. */
 export function deadGrant(g: PublishGrant, retired: RetiredSource[]): string | null {
   if (typeof g.source !== "string" || g.source === ALL_SOURCES) return "No valid source: covers nothing";
+  if (isDeletedProject(g.project, retired)) return "Deleted project: covers nothing";
   return g.source !== "*" && retired.some((r) => r.project === g.project && r.source === g.source)
     ? "Deleted source: covers nothing"
     : null;

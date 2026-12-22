@@ -130,6 +130,9 @@ describe("grant helpers", () => {
     expect(deadGrant({ project: "blog", source: "old", locale: "*" }, retired)).toBe("Deleted source: covers nothing");
     expect(deadGrant({ project: "www", source: "old", locale: "*" }, retired)).toBeNull();
     expect(deadGrant({ project: "blog", source: "*", locale: "*" }, retired)).toBeNull();
+    const deletedBlog = [{ project: "blog", source: "default" }];
+    expect(deadGrant({ project: "blog", source: "*", locale: "*" }, deletedBlog)).toBe("Deleted project: covers nothing");
+    expect(deadGrant({ project: "*", source: "*", locale: "*" }, deletedBlog)).toBeNull();
     const legacy = { project: "blog", locale: "*" } as unknown as Parameters<typeof deadGrant>[0];
     expect(deadGrant(legacy, [])).toBe("No valid source: covers nothing");
     expect(deadGrant({ project: "blog", source: "all", locale: "*" }, [])).toBe("No valid source: covers nothing");

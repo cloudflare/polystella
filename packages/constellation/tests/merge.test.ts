@@ -252,6 +252,17 @@ describe("canPublish", () => {
     expect(canPublish(legacy, BLOG_DE, [])).toBe(false);
     expect(canPublish(legacy, MOBILE_DE, [])).toBe(false);
   });
+
+  it("covers nothing in a deleted project, whose sources are all retired, except with an all-projects grant", () => {
+    const gone = [
+      { project: "blog", source: "default" },
+      { project: "blog", source: "mobile" },
+    ];
+    expect(canPublish(grant("blog", "*", "*"), BLOG_DE, gone)).toBe(false);
+    expect(canPublish(grant("blog", "*", "*"), MOBILE_DE, gone)).toBe(false);
+    expect(canPublish(grant("*", "*", "*"), BLOG_DE, gone)).toBe(true);
+    expect(canPublish(grant("www", "*", "*"), at("www", "de-DE"), gone)).toBe(true);
+  });
 });
 
 describe("effectiveRules with overrides on several layers", () => {
