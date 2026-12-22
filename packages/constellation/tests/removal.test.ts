@@ -707,20 +707,25 @@ describe("releases of a removal", () => {
 });
 
 describe("inflection rules", () => {
-  it("stay, with their drafts, when a removal takes the last project using their language", async () => {
+  it("stay, with their drafts and requests, when a removal takes the last project using their language", async () => {
     await seed({}, [{ kind: "inflection", value: inflection("ja", { suffixes: [["", "tachi"]] }) }]);
+    user = EDITOR;
+    await draft({ kind: "inflection", value: inflection("ja", { words: [["子供", "子供たち"]] }) });
+    const asked = await request(["inflection:ja"], "Japanese words");
+    user = ADMIN;
     await draft({ kind: "inflection", value: inflection("ja", { suffixes: [["", "ra"]] }) });
     await draft({ kind: "project", value: shop({ locales: ["de-DE"] }) });
     const { impact } = await preview(["project:shop"]);
     expect(impact?.removed).toEqual([{ project: "shop", source: "*", locale: "ja-JP" }]);
     expect(impact?.entries.map((e) => e.kind)).toEqual(["term", "term"]);
-    expect(impact?.drafts).toEqual([]);
+    expect([impact?.drafts, impact?.closes, impact?.blocks]).toEqual([[], [], []]);
     expect((await publish(["project:shop"])).status).toBe(200);
 
     const state = await stateOf();
     expect(state.workspace.inflections).toEqual([inflection("ja", { suffixes: [["", "tachi"]] })]);
     expect(state.drafts.map((d) => d.ref)).toEqual(["inflection:ja"]);
-    expect((await publish(["inflection:ja"])).status).toBe(200);
+    expect(state.requests.find((r) => r.id === asked?.id)?.status).toBe("pending");
+    expect((await approve(asked)).status).toBe(200);
   });
 });
 

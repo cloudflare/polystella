@@ -31,7 +31,6 @@ import {
   bundleReaders,
   credentialStatus,
   draftsIn,
-  entriesIn,
   deadGrant,
   expiryOf,
   grantSources,
