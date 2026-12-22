@@ -20,12 +20,13 @@ import {
   effectiveTerms,
   entryKey,
   layersFor,
+  sameEntry,
   sameScope,
   sourceLabel,
+  sourceLocales,
   translationsOf,
 } from "../../src/index.js";
 import { plural, refHere, scopeLabel } from "./describe";
-import { usesLocale } from "./sources";
 
 type Projects = Record<string, Project>;
 
@@ -40,6 +41,8 @@ export interface EntryRow<T extends Version = Version> {
   /** Do not translate only: the preferred translation that wins over the entry here. */
   beatenBy?: Term | undefined;
   duplicateOf?: string | undefined;
+  /** Do not translate only: which of several identical entries in one layer this is, 1 for the second. Unset for the first. */
+  copy?: number | undefined;
 }
 
 export const ruleRows = (rows: EffectiveRule[]): EntryRow<Rule>[] =>
@@ -48,11 +51,20 @@ export const ruleRows = (rows: EffectiveRule[]): EntryRow<Rule>[] =>
 export const termRows = (rows: EffectiveTerm[]): EntryRow<Term>[] =>
   rows.map(({ term, ...rest }): EntryRow<Term> => ({ list: "terms", entry: term, ...rest }));
 
-export const dntRows = (rows: EffectiveDnt[]): EntryRow<DntEntry>[] =>
-  rows.map(({ entry, ...rest }): EntryRow<DntEntry> => ({ list: "dnt", entry, ...rest }));
+export function dntRows(rows: EffectiveDnt[]): EntryRow<DntEntry>[] {
+  const seen = new Map<string, number>();
+  return rows.map(({ entry, ...rest }): EntryRow<DntEntry> => {
+    const copy = seen.get(entry.term) ?? 0;
+    seen.set(entry.term, copy + 1);
+    return { list: "dnt", entry, ...rest, copy: copy || undefined };
+  });
+}
 
-/** Stays the same when an edit replaces the winning version, so a selected row stays selected. */
-export const rowKey = (row: EntryRow): string => entryKey(row.entry);
+/**
+ * Stays the same when an edit replaces the winning version, so a selected row stays selected. Identical Do not
+ * translate entries in one layer are told apart by their order, which an edit keeps.
+ */
+export const rowKey = (row: EntryRow): string => (row.copy ? `${entryKey(row.entry)}\u001f${row.copy}` : entryKey(row.entry));
 
 export type EntryState =
   | { kind: "from"; from: Scope }
@@ -128,14 +140,18 @@ export interface StackLayer {
 
 const valueOf = (v: Version): string => ("ruleId" in v ? v.instruction : "translation" in v ? translationsOf(v).join(" · ") : v.term);
 
-/** Every layer that can hold the entry, highest first. Preferred translations belong to one locale, so all-locales layers can't. */
-export function layerStack(row: EntryRow, view: Scope): StackLayer[] {
+/**
+ * Every layer that can hold the entry, highest first. Preferred translations belong to one locale, so all-locales layers can't.
+ * `markers` are the workspace's: a marker below the winning version has no effect, so the row doesn't carry it.
+ */
+export function layerStack(row: EntryRow, view: Scope, markers: Marker[]): StackLayer[] {
+  const linked = markers.filter((m) => m.list === row.list && sameEntry(m, row.entry));
   return layersFor(view)
     .filter((scope) => row.list !== "terms" || scope.locale !== ALL_LOCALES)
     .map((scope): StackLayer => {
       const version = [row.entry, ...row.replaces].find((v) => sameScope(v.scope, scope));
       if (version) return { scope, role: version === row.entry ? (row.offBy ? "unused" : "used") : "replaced", value: valueOf(version) };
-      const marker = row.markers.find((m) => sameScope(m.scope, scope));
+      const marker = linked.find((m) => sameScope(m.scope, scope));
       return { scope, role: marker ? marker.state : "empty" };
     });
 }
@@ -205,9 +221,9 @@ export const selectionIn = (open: OpenRow | null, viewKey: string): string | nul
 /** Rows turned off, which only show with details on (or when they need action). */
 export const offCount = (rows: EntryRow[]): number => rows.filter((row) => row.offBy).length;
 
-export type EndsUpKind = "uses" | "edited" | "off" | "instead";
+export type EndsUpKind = "uses" | "edited" | "off" | "instead" | "mixed";
 
-/** One content source's result for an entry. `detail` says who edited it or turned it off, or which preferred translation wins. */
+/** One content source's result for an entry. `detail` says who edited it or turned it off, which preferred translation wins, or where languages differ. */
 export interface EndsUpRow {
   project: string;
   source: string;
@@ -245,37 +261,85 @@ function sourceRows(
   return dntRows(effectiveDnt(items.dnt, items.terms, view, projects, items.markers, options));
 }
 
+interface Outcome {
+  kind: Exclude<EndsUpKind, "mixed">;
+  detail: string;
+}
+
+/** The order that settles a tie between languages, so the wording doesn't depend on the order of the locales. */
+const OUTCOME_ORDER: Outcome["kind"][] = ["uses", "edited", "instead", "off"];
+const OUTCOME_PHRASE: Record<Outcome["kind"], string> = {
+  uses: "uses this",
+  edited: "edited",
+  instead: "uses a preferred translation instead",
+  off: "off",
+};
+
+/** One source's result in one language, read from the row `merge.ts` resolved for it. */
+function outcomeOf(found: EntryRow, open: EntryRow, projects: Projects): Outcome {
+  if (found.offBy)
+    return {
+      kind: "off",
+      detail:
+        found.offBy === "useShared"
+          ? "This project doesn't use the shared list"
+          : `Turned off in ${scopeLabel(found.offBy.scope, projects)}`,
+    };
+  if (found.beatenBy) return { kind: "instead", detail: `“${translationsOf(found.beatenBy).join(" · ")}” wins` };
+  if (found.entry.id !== open.entry.id) return { kind: "edited", detail: `Edited in ${scopeLabel(found.entry.scope, projects)}` };
+  return { kind: "uses", detail: "" };
+}
+
 /**
- * What each content source ends up with for the open entry in the open locale, for a project or shared view.
- * A source's result is its own effective row, so precedence is still `merge.ts`'s.
+ * A source's languages in one result. Languages that agree are that result. Otherwise the most common result comes
+ * first and the others say where they differ: "Uses this, off in de-DE".
+ */
+function acrossLocales(results: [locale: string, Outcome][]): Pick<EndsUpRow, "kind" | "detail"> | undefined {
+  const first = results[0];
+  if (!first) return undefined;
+  const groups = OUTCOME_ORDER.map((kind) => ({
+    kind,
+    locales: results.filter(([, o]) => o.kind === kind).map(([locale]) => locale),
+  })).filter((g) => g.locales.length > 0);
+  const [common, ...others] = groups.sort((a, b) => b.locales.length - a.locales.length);
+  if (!common) return undefined;
+  if (others.length === 0) {
+    const details = [...new Set(results.map(([, o]) => o.detail))];
+    const shown = details.slice(0, 3).join("; ");
+    return { kind: common.kind, detail: details.length > 3 ? `${shown}; and ${details.length - 3} more` : shown };
+  }
+  const where = (locales: string[]) => (locales.length > 3 ? plural(locales.length, "locale") : locales.join("/"));
+  const phrase = OUTCOME_PHRASE[common.kind];
+  return {
+    kind: "mixed",
+    detail: [
+      `${phrase.charAt(0).toUpperCase()}${phrase.slice(1)}`,
+      ...others.map((g) => `${OUTCOME_PHRASE[g.kind]} in ${where(g.locales)}`),
+    ].join(", "),
+  };
+}
+
+/**
+ * What each content source ends up with for the open entry, for a project or shared view. Each source is resolved
+ * in every language it publishes, so precedence is still `merge.ts`'s; all locales shows where languages differ.
  */
 export function endsUp(row: EntryRow, view: Scope, ws: Workspace): EndsUpRow[] {
-  if (view.source !== ALL_SOURCES) return [];
+  // Preferred translations belong to one locale, so there is no row for one at all locales.
+  if (view.source !== ALL_SOURCES || (row.list === "terms" && view.locale === ALL_LOCALES)) return [];
   const items = related(ws, row);
   const projects = view.project === SHARED ? Object.values(ws.projects) : [ws.projects[view.project]].flatMap((p) => (p ? [p] : []));
   return projects.flatMap((project) =>
     project.sources.flatMap((source): EndsUpRow[] => {
-      if (view.locale !== ALL_LOCALES && !usesLocale(project, source.id, view.locale)) return [];
-      const found = sourceRows(row.list, items, ws.projects, { project: project.id, source: source.id, locale: view.locale }).find((r) =>
-        [r.entry, ...r.replaces].some((v) => v.id === row.entry.id),
-      );
-      if (!found) return [];
-      const base = { project: project.id, source: source.id, label: sourceLabel(project, source.id) };
-      if (found.offBy)
-        return [
-          {
-            ...base,
-            kind: "off",
-            detail:
-              found.offBy === "useShared"
-                ? "This project doesn't use the shared list"
-                : `Turned off in ${scopeLabel(found.offBy.scope, ws.projects)}`,
-          },
-        ];
-      if (found.beatenBy) return [{ ...base, kind: "instead", detail: `“${translationsOf(found.beatenBy).join(" · ")}” wins` }];
-      if (found.entry.id !== row.entry.id)
-        return [{ ...base, kind: "edited", detail: `Edited in ${scopeLabel(found.entry.scope, ws.projects)}` }];
-      return [{ ...base, kind: "uses", detail: "" }];
+      const results = sourceLocales(project, source.id)
+        .filter((locale) => view.locale === ALL_LOCALES || locale === view.locale)
+        .flatMap((locale): [string, Outcome][] => {
+          const found = sourceRows(row.list, items, ws.projects, { project: project.id, source: source.id, locale }).find((r) =>
+            [r.entry, ...r.replaces].some((v) => v.id === row.entry.id),
+          );
+          return found ? [[locale, outcomeOf(found, row, ws.projects)]] : [];
+        });
+      const result = acrossLocales(results);
+      return result ? [{ project: project.id, source: source.id, label: sourceLabel(project, source.id), ...result }] : [];
     }),
   );
 }
@@ -286,11 +350,13 @@ export function endsUpSummary(rows: EndsUpRow[]): string {
   const count = (kind: EndsUpKind) => rows.filter((r) => r.kind === kind).length;
   const uses = count("uses");
   const instead = count("instead");
+  const mixed = count("mixed");
   const parts = [
     ...(uses > 0 ? [`${uses} ${uses === 1 ? "uses" : "use"} this`] : []),
     ...(count("edited") > 0 ? [`${count("edited")} edited`] : []),
     ...(count("off") > 0 ? [`${count("off")} off`] : []),
     ...(instead > 0 ? [`${instead} ${instead === 1 ? "uses" : "use"} a preferred translation instead`] : []),
+    ...(mixed > 0 ? [`${mixed} ${mixed === 1 ? "differs" : "differ"} by language`] : []),
   ];
   return `${plural(rows.length, "source")}: ${parts.join(", ")}`;
 }
