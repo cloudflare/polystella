@@ -14,6 +14,7 @@ import {
   type GlossaryInflectionRules,
   type PreferredTranslation,
 } from "../glossary.js";
+import { modelAcceptsTemperature } from "../providers/model-settings.js";
 import { workersAIParamsProblem } from "../providers/workers-ai.js";
 import type { ModelChoice, ModelChoiceSpec, ModelSpec } from "../translator.js";
 
@@ -32,6 +33,14 @@ export interface WorkersAiProviderConfig {
   /** Locale entries may be `{ model, enable_thinking }`. */
   model: ModelChoiceSpec;
   maxTokens: number;
+  /** Sampling temperature; `undefined` leaves it to the model. A model that rejects it fails config loading. */
+  temperature?: number | undefined;
+  /** Milliseconds to wait for one reply, `undefined` for the provider's default. */
+  timeoutMs?: number | undefined;
+  /** Milliseconds to wait for a streamed reply's first token, `undefined` for the provider's default. */
+  firstTokenTimeoutMs?: number | undefined;
+  /** Milliseconds allowed between a streamed reply's tokens, `undefined` for the provider's default. */
+  idleTimeoutMs?: number | undefined;
   batchInputTokenBudget: number;
   /** Extra Workers AI input per model id, as in the EmDash plugin's `models.params`. */
   params?: Record<string, Record<string, unknown>> | undefined;
@@ -44,6 +53,14 @@ export interface AnthropicProviderConfig {
   apiKey: string;
   model: ModelSpec;
   maxTokens: number;
+  /** Sampling temperature; `undefined` leaves it to the model. A model that rejects it fails config loading. */
+  temperature?: number | undefined;
+  /** Milliseconds to wait for one reply, `undefined` for the provider's default. */
+  timeoutMs?: number | undefined;
+  /** Milliseconds to wait for a streamed reply's first token, `undefined` for the provider's default. */
+  firstTokenTimeoutMs?: number | undefined;
+  /** Milliseconds allowed between a streamed reply's tokens, `undefined` for the provider's default. */
+  idleTimeoutMs?: number | undefined;
   batchInputTokenBudget: number;
   /** USD list prices per model id, for cost estimates. */
   prices?: Record<string, ModelPrice> | undefined;
@@ -261,6 +278,7 @@ function parseProvider(value: unknown): CatalogProviderConfig {
   if (provider.kind === "workers-ai") {
     const endpoint = optionalUrl(provider.endpoint, "provider.endpoint");
     const model = parseModel(provider.model, true);
+    const modelSettings = parseModelSettings(provider, model, Infinity);
     const params = parseWorkersAIParams(provider.params);
     for (const [locale, choice] of typeof model === "string" ? [] : Object.entries(model)) {
       if (typeof choice === "string" || choice.enable_thinking === undefined) continue;
@@ -275,21 +293,62 @@ function parseProvider(value: unknown): CatalogProviderConfig {
       model,
       maxTokens,
       batchInputTokenBudget,
+      ...modelSettings,
       ...(params === undefined ? {} : { params }),
       ...(prices === undefined ? {} : { prices }),
     };
   }
   if (provider.kind === "anthropic") {
+    const model = parseModel(provider.model, false) as ModelSpec;
+    const modelSettings = parseModelSettings(provider, model, 1);
     return {
       kind: "anthropic",
       apiKey: requireNonEmptyString(provider.apiKey, "provider.apiKey"),
-      model: parseModel(provider.model, false) as ModelSpec,
+      model,
       maxTokens,
       batchInputTokenBudget,
+      ...modelSettings,
       ...(prices === undefined ? {} : { prices }),
     };
   }
   throw configurationError("provider.kind", 'must be "workers-ai" or "anthropic"');
+}
+
+/** The temperature and deadlines set on `provider`; a temperature a configured model rejects fails here, before any translation. */
+function parseModelSettings(
+  provider: Record<string, unknown>,
+  model: ModelChoiceSpec,
+  maxTemperature: number,
+): Pick<WorkersAiProviderConfig, "temperature" | "timeoutMs" | "firstTokenTimeoutMs" | "idleTimeoutMs"> {
+  const { temperature } = provider;
+  if (temperature !== undefined) {
+    if (typeof temperature !== "number" || !Number.isFinite(temperature) || temperature < 0 || temperature > maxTemperature) {
+      throw configurationError(
+        "provider.temperature",
+        maxTemperature === Infinity ? "must be a number greater than or equal to 0" : `must be a number from 0 to ${maxTemperature}`,
+      );
+    }
+    for (const modelId of typeof model === "string"
+      ? [model]
+      : Object.values(model).map((choice) => (typeof choice === "string" ? choice : choice.model))) {
+      if (!modelAcceptsTemperature(modelId)) {
+        throw configurationError(
+          "provider.temperature",
+          `model "${modelId}" does not accept a temperature; remove temperature or choose another model`,
+        );
+      }
+    }
+  }
+  return {
+    ...(temperature === undefined ? {} : { temperature }),
+    ...optionalDeadline(provider, "timeoutMs"),
+    ...optionalDeadline(provider, "firstTokenTimeoutMs"),
+    ...optionalDeadline(provider, "idleTimeoutMs"),
+  };
+}
+
+function optionalDeadline(provider: Record<string, unknown>, name: "timeoutMs" | "firstTokenTimeoutMs" | "idleTimeoutMs") {
+  return provider[name] === undefined ? {} : { [name]: parseInteger(provider[name], `provider.${name}`, 0, 1) };
 }
 
 function parsePrices(value: unknown): Record<string, ModelPrice> | undefined {
