@@ -35,6 +35,7 @@ describe("migrate", () => {
     expect(await db.all("SELECT project FROM releases")).toEqual([{ project: "blog" }]);
     expect(await db.all("SELECT project, source FROM retired_sources")).toEqual([]);
     expect(await db.all("SELECT number FROM publishes")).toEqual([]);
+    expect(await db.all("SELECT ref FROM reviews")).toEqual([]);
     expect(await db.all("SELECT preview FROM requests")).toEqual([]);
   });
 
