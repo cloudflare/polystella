@@ -144,12 +144,16 @@ describe("removing a locale", () => {
     expect((await draft(termAt("again", SHOP_DE))).status).toBe(200);
   });
 
-  it("needs the digest of what it removes, and not for other publishes", async () => {
+  it("needs a confirmation of what it removes, and not for other publishes", async () => {
     await seed();
     await draft({ kind: "project", value: shop({ locales: ["ja-JP"] }) });
     const unconfirmed = await call("POST", "/api/publish", { refs: ["project:shop"] });
-    expect(unconfirmed.status).toBe(409);
-    expect(unconfirmed.body.error).toMatch(/What this removes changed since it was reviewed/);
+    expect(unconfirmed).toEqual({
+      status: 409,
+      body: {
+        error: "This removes things, so it needs a confirmation of its preview first. Review what this removes and confirm it.",
+      },
+    });
     expect(ids(await stateOf())).toContain("shop-de");
     await draft(termAt("plain", SHOP_JA));
     expect((await call("POST", "/api/publish", { refs: ["term:plain"] })).status).toBe(200);
@@ -372,8 +376,10 @@ describe("a removal that changes under its preview", () => {
     // Someone pins the source meanwhile.
     await call("POST", "/api/projects/shop/pin", { source: "mobile", release: 1 });
     const stale = await publish(["project:shop"], confirm);
-    expect(stale.status).toBe(409);
-    expect(stale.body.error).toMatch(/What this removes changed/);
+    expect(stale).toEqual({
+      status: 409,
+      body: { error: "What this removes changed since it was reviewed. Review the new preview and confirm again." },
+    });
     expect(ids(await stateOf())).toContain("mobile-de");
     expect((await publish(["project:shop"])).status).toBe(200);
     expect((await stateOf()).sourceDelivery).toEqual([]);
