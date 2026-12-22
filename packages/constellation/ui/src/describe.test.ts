@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALL_SOURCES,
   type Change,
+  type DntEntry,
   type Entity,
   type Permission,
   type Scope,
@@ -25,7 +27,7 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { bundleLocales, bundleReaders, draftsIn, entriesIn, readTokenAccount, showsSources, sourceIdError, trimSources } from "./sources";
+import { bundleReaders, draftsIn, entriesIn, readTokenAccount, showsSources, sourceIdError, trimSources, usesLocale } from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -42,7 +44,10 @@ describe("describeChange", () => {
     expect(fresh).toEqual({ kind: "New rule", title: "tone", diff: [{ sign: "+", text: "[tone] Short." }] });
     const override = describeChange(change(null, { kind: "rule", value: rule("b-voice", "voice", BLOG, "Plain.") }), ws);
     expect(override.kind).toBe("New override");
-    const termOverride = describeChange(change(null, { kind: "term", value: term("t-b", BLOG_DE, "Data Center", "RZ") }), ws);
+    const termOverride = describeChange(
+      change(null, { kind: "term", value: term("t-b", BLOG_DE, "Data Center", "RZ", { ignoreCase: true }) }),
+      ws,
+    );
     expect(termOverride.kind).toBe("New override");
   });
 
@@ -188,16 +193,27 @@ describe("content source helpers", () => {
     expect(showsSources(workspace({ markers: [marker("m", DEFAULT_DE, "dnt", "Acme", "off")] }), alone)).toBe(true);
   });
 
-  it("gives the bundle the default source's locales", () => {
-    expect(bundleLocales(blog)).toEqual(["de-DE", "ja-JP"]);
-    expect(bundleLocales({ ...blog, sources: [{ id: "default", name: "Default", locales: ["ja-JP"] }] })).toEqual(["ja-JP"]);
+  it("tells whether a source, or any source, publishes a locale", () => {
+    const narrowed = {
+      ...blog,
+      sources: [
+        { id: "default", name: "Default", locales: ["ja-JP"] },
+        { id: "mobile", name: "Mobile" },
+      ],
+    };
+    expect(usesLocale(narrowed, "default", "ja-JP")).toBe(true);
+    expect(usesLocale(narrowed, "default", "de-DE")).toBe(false);
+    expect(usesLocale(narrowed, "mobile", "de-DE")).toBe(true);
+    expect(usesLocale(narrowed, ALL_SOURCES, "de-DE")).toBe(true);
+    expect(usesLocale(narrowed, "ghost", "de-DE")).toBe(false);
   });
 
   it("makes a read token for one source that only downloads that source's bundle", () => {
     expect(readTokenAccount(blog, "default")).toEqual({
-      name: "blog read token",
+      name: "blog · Default read token",
       grants: [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }],
     });
+    expect(readTokenAccount(project("www", ["de-DE"]), "default").name).toBe("www read token");
     const mobile = readTokenAccount(blog, "mobile");
     expect(mobile.name).toBe("blog · Mobile read token");
     const account = { id: "m", ...mobile, disabled: false };
@@ -230,18 +246,18 @@ describe("content source helpers", () => {
 describe("describeChange for every entity kind", () => {
   it("labels new, edited and removed Do not translate entries", () => {
     const entry = dnt("d", BLOG, "Workers");
-    const matchCase = { ...entry, matchCase: true };
+    const ignoresCase = { ...entry, ignoreCase: true };
     expect(describeChange(change(null, { kind: "dnt", value: entry }), ws)).toEqual({
       kind: "New term",
       title: "Workers",
-      diff: [{ sign: "+", text: "Workers (any case)" }],
+      diff: [{ sign: "+", text: "Workers" }],
     });
-    expect(describeChange(change({ kind: "dnt", value: entry }, { kind: "dnt", value: matchCase }), ws)).toEqual({
+    expect(describeChange(change({ kind: "dnt", value: entry }, { kind: "dnt", value: ignoresCase }), ws)).toEqual({
       kind: "Edited term",
       title: "Workers",
       diff: [
-        { sign: "-", text: "Workers (any case)" },
-        { sign: "+", text: "Workers (match case)" },
+        { sign: "-", text: "Workers" },
+        { sign: "+", text: "Workers (ignore capitalisation)" },
       ],
     });
     expect(describeChange(change({ kind: "dnt", value: entry }, null), ws).kind).toBe("Removed term");
@@ -256,8 +272,10 @@ describe("describeChange for every entity kind", () => {
     expect(entryStateAction({ entry: g, markers: [lower], offBy: lower }, BLOG_DE)).toEqual({ kind: "on" });
     expect(entryStateAction({ entry: g, markers: [lower], offBy: lower }, BLOG)).toEqual({ kind: "reset", marker: lower });
     expect(markerFor("id", "rules", g, BLOG, "off")).toEqual(marker("id", BLOG, "rules", "voice", "off"));
-    const d = dnt("d", GLOBAL, "Workers", { matchCase: true });
-    expect(markerFor("id", "dnt", d, BLOG, "on")).toEqual(marker("id", BLOG, "dnt", "Workers", "on", { matchCase: true }));
+    const d = dnt("d", GLOBAL, "Workers", { ignoreCase: true });
+    expect(markerFor("id", "dnt", d, BLOG, "on")).toEqual(marker("id", BLOG, "dnt", "Workers", "on", { ignoreCase: true }));
+    const exact = dnt("e", GLOBAL, "Workers");
+    expect(markerFor("id", "dnt", exact, BLOG, "on")).toEqual(marker("id", BLOG, "dnt", "Workers", "on"));
     expect(offText("useShared", ws.projects)).toBe("Off: this project doesn't use the shared list");
     expect(offText(lower, ws.projects)).toBe("Turned off in blog · all locales");
     expect(refHere("rule", { entry: g, markers: [lower] }, GLOBAL)).toBe("rule:g");
@@ -265,33 +283,34 @@ describe("describeChange for every entity kind", () => {
     expect(refHere("rule", { entry: g, markers: [lower] }, BLOG_DE)).toBeUndefined();
   });
 
-  it("labels terms and shows the match-case flag", () => {
+  it("labels terms and shows the ignore-capitalisation flag", () => {
     const base = term("t", BLOG_DE, "edge", "Rand");
     expect(describeChange(change(null, { kind: "term", value: base }), ws)).toEqual({
       kind: "New term",
       title: "edge",
       diff: [{ sign: "+", text: "edge → Rand" }],
     });
-    const edited = describeChange(change({ kind: "term", value: base }, { kind: "term", value: { ...base, matchCase: true } }), ws);
+    const edited = describeChange(change({ kind: "term", value: base }, { kind: "term", value: { ...base, ignoreCase: true } }), ws);
     expect(edited.kind).toBe("Edited term");
     expect(edited.diff).toEqual([
       { sign: "-", text: "edge → Rand" },
-      { sign: "+", text: "edge → Rand (match case)" },
+      { sign: "+", text: "edge → Rand (ignore capitalisation)" },
     ]);
     expect(describeChange(change({ kind: "term", value: base }, null), ws).kind).toBe("Removed term");
   });
 
-  it("mentions plurals only when they differ from the default", () => {
+  it("mentions only the flags that differ from the defaults, and every translation", () => {
     const entry = dnt("d", BLOG, "Worker");
-    expect(describeChange(change(null, { kind: "dnt", value: { ...entry, plurals: true } }), ws).diff).toEqual([
-      { sign: "+", text: "Worker (any case, plurals)" },
-    ]);
-    expect(describeChange(change(null, { kind: "dnt", value: { ...entry, plurals: false } }), ws).diff).toEqual([
-      { sign: "+", text: "Worker (any case)" },
-    ]);
-    const base = term("t", BLOG_DE, "zone", "Zone", { matchCase: true, plurals: false });
+    const lines = (flags: Partial<DntEntry>) => describeChange(change(null, { kind: "dnt", value: { ...entry, ...flags } }), ws).diff;
+    expect(lines({ inflections: true })).toEqual([{ sign: "+", text: "Worker (other forms)" }]);
+    expect(lines({ inflections: false, ignoreCase: false })).toEqual([{ sign: "+", text: "Worker" }]);
+    // warnOnly follows inflections, so only a value that differs from that is worth mentioning.
+    expect(lines({ inflections: true, warnOnly: true })).toEqual([{ sign: "+", text: "Worker (other forms)" }]);
+    expect(lines({ inflections: true, warnOnly: false })).toEqual([{ sign: "+", text: "Worker (other forms, retries)" }]);
+    expect(lines({ warnOnly: true })).toEqual([{ sign: "+", text: "Worker (warn only)" }]);
+    const base = term("t", BLOG_DE, "zone", "Zone", { ignoreCase: true, otherTranslations: ["Gebiet", "Zone"] });
     expect(describeChange(change(null, { kind: "term", value: base }), ws).diff).toEqual([
-      { sign: "+", text: "zone → Zone (match case, no plurals)" },
+      { sign: "+", text: "zone → Zone / Gebiet (ignore capitalisation)" },
     ]);
   });
 
@@ -375,16 +394,16 @@ describe("New override versus New rule", () => {
     expect(kindOf({ kind: "rule", value: rule("n", "voice", BLOG, "x") }, same)).toBe("New rule");
   });
 
-  it("matches terms by overlap, so two match-case terms in different case are not overrides", () => {
-    const lower = workspace({ terms: [term("s", SHARED_DE, "API", "API", { matchCase: true })] });
-    const newTerm = (source: string, matchCase: boolean): Entity => ({
+  it("matches terms by overlap, so two exact-case terms in different case are not overrides", () => {
+    const lower = workspace({ terms: [term("s", SHARED_DE, "API", "API")] });
+    const newTerm = (source: string, ignoreCase: boolean): Entity => ({
       kind: "term",
-      value: term("n", BLOG_DE, source, "x", { matchCase }),
+      value: term("n", BLOG_DE, source, "x", { ignoreCase }),
     });
-    expect(kindOf(newTerm("API", true), lower)).toBe("New override");
-    expect(kindOf(newTerm("api", true), lower)).toBe("New term");
-    expect(kindOf(newTerm("api", false), lower)).toBe("New override");
-    expect(kindOf(newTerm("other", false), lower)).toBe("New term");
+    expect(kindOf(newTerm("API", false), lower)).toBe("New override");
+    expect(kindOf(newTerm("api", false), lower)).toBe("New term");
+    expect(kindOf(newTerm("api", true), lower)).toBe("New override");
+    expect(kindOf(newTerm("other", true), lower)).toBe("New term");
   });
 
   it("never treats Do not translate, READMEs or projects as overrides", () => {

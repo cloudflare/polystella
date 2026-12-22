@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import type { ApprovalRequest } from "../src/changes.js";
 import { sqlite } from "../src/node/index.js";
-import { migrate } from "../src/server/sql.js";
+import { TOO_MANY_REQUESTS, migrate } from "../src/server/sql.js";
+import { loadRequests, saveRequest } from "../src/server/store.js";
 
 describe("migrate", () => {
   it("renames the columns of a pre-rename schema", async () => {
@@ -11,17 +13,95 @@ describe("migrate", () => {
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
-      { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (site, number))" },
-      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER)" },
+      {
+        sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL DEFAULT '', PRIMARY KEY (site, number))",
+      },
+      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER, fetched_at TEXT, fetched_release INTEGER)" },
       { sql: "INSERT INTO releases (site, number) VALUES ('blog', 1)" },
       { sql: "INSERT INTO delivery (site, pin) VALUES ('blog', 1)" },
     ]);
 
     await migrate(db);
 
-    expect(await db.all("SELECT project, number FROM releases")).toEqual([{ project: "blog", number: 1 }]);
-    expect(await db.all("SELECT project, pin FROM delivery")).toEqual([{ project: "blog", pin: 1 }]);
+    expect(await db.all("SELECT project, source, number FROM releases")).toEqual([{ project: "blog", source: "default", number: 1 }]);
+    expect(await db.all("SELECT project, source, pin FROM source_delivery")).toEqual([{ project: "blog", source: "default", pin: 1 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 10 }]);
+  });
+
+  it("gives existing releases, pins and fetches to the default source and drops project tokens", async () => {
+    const db = sqlite();
+    await db.batch([
+      { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
+      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
+      {
+        sql: "CREATE TABLE releases (project TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, number))",
+      },
+      { sql: "CREATE TABLE delivery (project TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER, fetched_at TEXT, fetched_release INTEGER)" },
+      {
+        sql: "INSERT INTO releases VALUES ('blog', 1, '[\"de-DE\"]', 'n', 'a', 't', 'bundles/blog/1-x.json'), ('blog', 2, '[]', '', 'a', 't', 'bundles/blog/2-x.json')",
+      },
+      { sql: "INSERT INTO delivery VALUES ('blog', 'hash', 1, 'then', 2), ('www', 'other', NULL, NULL, NULL)" },
+    ]);
+
+    await migrate(db);
+
+    expect(await db.all("SELECT project, source, number, snapshot FROM releases ORDER BY number")).toEqual([
+      { project: "blog", source: "default", number: 1, snapshot: "bundles/blog/1-x.json" },
+      { project: "blog", source: "default", number: 2, snapshot: "bundles/blog/2-x.json" },
+    ]);
+    expect(await db.all("SELECT * FROM source_delivery")).toEqual([
+      { project: "blog", source: "default", pin: 1, fetched_at: "then", fetched_release: 2, highest_release: 2 },
+    ]);
+    await expect(db.all("SELECT * FROM delivery")).rejects.toThrow(/no such table/);
+  });
+
+  it("upgrades main's schema with real rows: project tokens go, everything else stays", async () => {
+    const db = sqlite();
+    // Every earlier migration, as main ran them.
+    const main: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      batch: (statements) =>
+        statements.some((s) => s.sql.includes("service_accounts")) ? Promise.reject(new Error("not yet")) : db.batch(statements),
+    };
+    await expect(migrate(main)).rejects.toThrow("not yet");
     expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 9 }]);
+    const request: ApprovalRequest = {
+      id: "r1",
+      by: "roberta@example.com",
+      at: "2026-01-01T00:00:00.000Z",
+      note: "Please",
+      changes: [],
+      status: "pending",
+      settledBy: null,
+      settledAt: null,
+      comment: "",
+      preview: "digest",
+    };
+    await db.batch([
+      { sql: "INSERT INTO delivery (project, token_hash) VALUES ('blog', 'hash'), ('www', NULL)" },
+      { sql: "INSERT INTO source_delivery VALUES ('blog', 'default', 1, 'then', 2, 2), ('blog', 'mobile', NULL, 'now', 1, 1)" },
+      {
+        sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES ('blog', 'default', 1, '[]', '', 'a', 't', 'k1'), ('blog', 'default', 2, '[]', '', 'a', 't', 'k2'), ('blog', 'mobile', 1, '[]', '', 'a', 't', 'm1')",
+      },
+      saveRequest(request),
+    ]);
+    const kept = ["SELECT * FROM source_delivery ORDER BY project, source", "SELECT * FROM releases ORDER BY project, source, number"];
+    const before = await Promise.all(kept.map((sql) => db.all(sql)));
+
+    await migrate(db);
+
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 10 }]);
+    expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(before);
+    expect(await loadRequests(db)).toEqual([request]);
+    await expect(db.all("SELECT * FROM delivery")).rejects.toThrow(/no such table/);
+    expect(await db.all("SELECT * FROM service_accounts")).toEqual([]);
+    // The request cap applies to service accounts only.
+    const by = (who: string, i: number) =>
+      saveRequest({ ...request, id: `${who}-${i}`, by: who, at: `2026-01-01T00:00:${String(i).padStart(2, "0")}.000Z` });
+    await db.batch(Array.from({ length: 20 }, (_, i) => by("service-account:ci", i)));
+    await expect(db.batch([by("service-account:ci", 20)])).rejects.toThrow(TOO_MANY_REQUESTS);
+    await db.batch(Array.from({ length: 21 }, (_, i) => by("roberta@example.com", i)));
   });
 
   it("creates project columns on a fresh database and can run twice", async () => {
@@ -29,16 +109,25 @@ describe("migrate", () => {
     await migrate(db);
     await migrate(db);
     await db.batch([
-      { sql: "INSERT INTO releases (project, number, snapshot, locales, note, by, at) VALUES ('blog', 1, '{}', '[]', '', 'a', 't')" },
+      {
+        sql: "INSERT INTO releases (project, source, number, snapshot, locales, note, by, at) VALUES ('blog', 'default', 1, '{}', '[]', '', 'a', 't')",
+      },
     ]);
-    expect(await db.all("SELECT project FROM delivery")).toEqual([]);
-    expect(await db.all("SELECT project FROM releases")).toEqual([{ project: "blog" }]);
+    expect(await db.all("SELECT project, source FROM source_delivery")).toEqual([]);
+    expect(await db.all("SELECT project, source FROM releases")).toEqual([{ project: "blog", source: "default" }]);
+    // Release numbers are per source, and two projects can share source ids.
+    const insert = (project: string, source: string) => ({
+      sql: "INSERT INTO releases (project, source, number, snapshot, locales, note, by, at) VALUES (?, ?, 1, '{}', '[]', '', 'a', 't')",
+      params: [project, source],
+    });
+    await db.batch([insert("blog", "mobile"), insert("www", "default")]);
+    await expect(db.batch([insert("blog", "mobile")])).rejects.toThrow();
     expect(await db.all("SELECT project, source FROM retired_sources")).toEqual([]);
     expect(await db.all("SELECT number FROM publishes")).toEqual([]);
     expect(await db.all("SELECT ref FROM reviews")).toEqual([]);
     expect(await db.all("SELECT preview FROM requests")).toEqual([]);
     expect(await db.all("SELECT id, name, grants, disabled, token_hash FROM service_accounts")).toEqual([]);
-    await expect(db.all("SELECT token_hash FROM delivery")).rejects.toThrow(/token_hash/);
+    await expect(db.all("SELECT * FROM delivery")).rejects.toThrow(/no such table/);
   });
 
   it("does not fail when another isolate applied the rename first", async () => {
@@ -48,8 +137,10 @@ describe("migrate", () => {
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
-      { sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL)" },
-      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT)" },
+      {
+        sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT, note TEXT, by TEXT, at TEXT, snapshot TEXT)",
+      },
+      { sql: "CREATE TABLE delivery (site TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER, fetched_at TEXT, fetched_release INTEGER)" },
     ]);
     let raced = false;
     const losing: typeof db = {
@@ -66,7 +157,43 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 9 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 10 }]);
+  });
+
+  it("keeps releases as they are when another isolate already moved them to sources", async () => {
+    const db = sqlite();
+    await db.batch([
+      { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
+      {
+        sql: "CREATE TABLE releases (project TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, number))",
+      },
+      { sql: "CREATE TABLE delivery (project TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER, fetched_at TEXT, fetched_release INTEGER)" },
+      { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
+      { sql: "INSERT INTO releases VALUES ('blog', 1, '[]', '', 'a', 't', 'k')" },
+    ]);
+    let raced = false;
+    const losing: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      async batch(statements) {
+        if (!raced && statements.some((s) => s.sql.includes("releases_by_source"))) {
+          raced = true;
+          await db.batch(statements);
+          // The winner's publish lands before the loser's batch runs.
+          await db.batch([{ sql: "INSERT INTO releases VALUES ('blog', 'mobile', 1, '[]', '', 'a', 't', 'm')" }]);
+        }
+        return db.batch(statements);
+      },
+    };
+
+    await expect(migrate(losing)).resolves.toBeUndefined();
+
+    expect(raced).toBe(true);
+    expect(await db.all("SELECT project, source, number FROM releases ORDER BY source")).toEqual([
+      { project: "blog", source: "default", number: 1 },
+      { project: "blog", source: "mobile", number: 1 },
+    ]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 10 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {

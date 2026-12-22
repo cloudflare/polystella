@@ -128,8 +128,8 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   writes, including its earlier entry's.
   Grants name a project, a content source and a locale, each allowing `*`.
   Only source `*` covers a project's own layers and the shared layers, so a
-  grant for one source can't publish a sibling source, its project's layers,
-  project settings or delivery. The grant `*` is never the same as the
+  grant for one source can't publish a sibling source, its project's layers
+  or project settings; it can pin and move the pin of its own source. The grant `*` is never the same as the
   project-wide source value `all`, which grants can't name, and a specific
   source needs a specific project. Deleting a source deletes its entries in
   the same publish, which needs grants for those entries too, and the server
@@ -188,13 +188,20 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   lists `translate`, `glossary:read`, `glossary:draft` or `usage:read`; a
   check counts only grants listing that permission, so `translate` never
   reads or drafts glossaries. `glossary:read` and `usage:read` need locale
-  `*`. A bundle needs `glossary:read` on the project's `default` source, and
-  a project the account can't read answers like one that doesn't exist.
+  `*`. A bundle needs `glossary:read` on exactly its project and source, and
+  a source the account can't read answers like one that doesn't exist.
   Grants naming a deleted project or a deleted source stay stored but cover
   nothing, for every permission, as for people; a deleted project's id can't
   be used again. Also as for people, only an all-projects `glossary:draft`
   grant still reaches the entries a deleted project left behind, and only to
   ask to delete them.
+- **Bundles** have exactly two path segments, `/glossaries/{project}/{source}`.
+  A deleted source answers 410 only to an account whose grants covered it
+  before it was deleted (checked as if nothing were deleted); everyone else
+  gets the 404 of a source that never existed, so a 410 tells nobody about a
+  source outside their grants. Releases, pins and snapshots are keyed by
+  project and source, so identically named sources in two projects never
+  share a release or a snapshot. Pins are set by people only.
 - **Passkeys:** a passkey response must match the configured origin (not
   cross-origin), the rpId hash, user presence and the stored public key
   (ES256 or RS256), and its counter must move forward. A new passkey's ID
@@ -276,7 +283,7 @@ Observed behaviour, not retention guarantees:
    always a deployment setting.
    - **Workers** ([template](../packages/constellation/template/workers/)):
      Cloudflare Access policy, the `/glossaries/*` and `/api/v1/*` bypasses
-     and the `DEV_EMAIL` localhost rule. Only those two paths bypass Access,
+     (they cover the two-segment bundle paths) and the `DEV_EMAIL` localhost rule. Only those two paths bypass Access,
      and the service account token is their only guard; every other `/api/*`
      path stays behind Access.
    - **Node** ([template](../packages/constellation/template/node/)):

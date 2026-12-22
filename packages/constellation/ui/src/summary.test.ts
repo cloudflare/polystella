@@ -17,7 +17,17 @@ const published = workspace({
   },
   terms: [term("p-cart", BLOG_DE, "cart", "Warenkorb")],
 });
-const releases: Release[] = [{ project: "blog", number: 4, locales: ["de-DE"], note: "", by: "", at: "" }];
+const release = (project: string, source: string, number: number): Release => ({
+  project,
+  source,
+  number,
+  locales: ["de-DE"],
+  note: "",
+  by: "",
+  at: "",
+});
+// Numbers count per source: the default source is at 4, mobile at 2.
+const releases: Release[] = [release("blog", "default", 4), release("blog", "mobile", 2)];
 const add = (after: Entity): Change => ({
   id: "c",
   ref: entityRef(after),
@@ -29,20 +39,20 @@ const add = (after: Entity): Change => ({
 });
 
 describe("summarizeSources", () => {
-  it("gives the default source the next release and a source-only edit no release", () => {
+  it("gives a source-only edit that source's own next release", () => {
     const summary = summarizeSources(published, [add({ kind: "term", value: term("m", MOBILE_DE, "cart", "Korb") })], releases);
     expect(summary.unchanged).toEqual(["Website"]);
     expect(summary.rows.map((r) => [r.name, r.release, r.diffs.map((d) => d.locale), r.deleted])).toEqual([
       ["Bookshop · Help center", null, [], false],
-      ["Bookshop · Mobile app", null, ["de-DE"], false],
+      ["Bookshop · Mobile app", { number: 3, locales: ["de-DE"], dropped: [] }, ["de-DE"], false],
     ]);
   });
 
-  it("shows a project edit reaching the default source's release and every source that inherits it", () => {
+  it("shows a project edit reaching every source that inherits it, each with its own release number", () => {
     const summary = summarizeSources(published, [add({ kind: "term", value: term("p-box", BLOG_DE, "box", "Karton") })], releases);
     expect(summary.rows.map((r) => [r.source, r.release, r.diffs.map((d) => d.locale)])).toEqual([
       ["default", { number: 5, locales: ["de-DE"], dropped: [] }, ["de-DE"]],
-      ["mobile", null, ["de-DE"]],
+      ["mobile", { number: 3, locales: ["de-DE"], dropped: [] }, ["de-DE"]],
     ]);
   });
 
@@ -50,7 +60,7 @@ describe("summarizeSources", () => {
     const global = summarizeSources(published, [add({ kind: "readme", value: { scope: GLOBAL, body: "Hi" } })], releases);
     expect(global.rows.map((r) => [r.name, r.release])).toEqual([
       ["Bookshop · Help center", { number: 5, locales: [], dropped: [] }],
-      ["Bookshop · Mobile app", null],
+      ["Bookshop · Mobile app", { number: 3, locales: [], dropped: [] }],
       ["Website", { number: 1, locales: [], dropped: [] }],
     ]);
     const withoutMobile = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: SOURCES.slice(0, 1) });
@@ -70,7 +80,30 @@ describe("outcome", () => {
     const both = [add({ kind: "project", value: withoutJa }), add({ kind: "term", value: term("p-box", BLOG_DE, "box", "Karton") })];
     expect(lines(both)[0]).toBe("Gets release 5: de-DE change; drops ja-JP");
     expect(lines([add({ kind: "readme", value: { scope: GLOBAL, body: "Hi" } })])[0]).toBe("Gets release 5: README only");
-    expect(lines([add({ kind: "term", value: term("m", MOBILE_DE, "cart", "Korb") })])).toEqual(["Unchanged", "de-DE change"]);
+    expect(lines([add({ kind: "term", value: term("m", MOBILE_DE, "cart", "Korb") })])).toEqual([
+      "Unchanged",
+      "Gets release 3: de-DE change",
+    ]);
+  });
+
+  it("gives each source its own dropped locales", () => {
+    const mobile = { id: "mobile", name: "Mobile app", locales: ["de-DE"] };
+    const wide = workspace({
+      ...published,
+      projects: {
+        ...published.projects,
+        blog: project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: [{ id: "default", name: "Help center" }, mobile] }),
+      },
+    });
+    const trimmed = project("blog", ["de-DE", "ja-JP"], {
+      name: "Bookshop",
+      sources: [{ id: "default", name: "Help center", locales: ["de-DE"] }, mobile],
+    });
+    const rows = summarizeSources(wide, [add({ kind: "project", value: trimmed })], releases).rows;
+    expect(rows.map((r) => [r.source, r.release?.number, r.release?.dropped])).toEqual([
+      ["default", 5, ["ja-JP"]],
+      ["mobile", undefined, undefined],
+    ]);
   });
 });
 
@@ -110,10 +143,21 @@ describe("summarizeSources with sources that change no glossary line", () => {
 describe("glossary lines", () => {
   it("reads like the entries people edit", () => {
     expect(glossaryLineText({ list: "doNotTranslate", entry: "Workers" })).toBe("Don't translate “Workers”");
-    expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", ignoreCase: true } })).toBe("Don't translate “KV” (any case)");
-    expect(glossaryLineText({ list: "preferredTranslations", source: "cart", entry: { translation: "Korb", inflections: true } })).toBe(
-      "“cart” → “Korb” (inflections)",
+    expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", ignoreCase: true } })).toBe(
+      "Don't translate “KV” (ignore capitalisation)",
     );
+    expect(glossaryLineText({ list: "preferredTranslations", source: "cart", entry: { translation: "Korb", inflections: true } })).toBe(
+      "“cart” → “Korb” (other forms)",
+    );
+    // Every approved translation and every flag that differs from its default is shown, not just the first.
+    expect(
+      glossaryLineText({
+        list: "preferredTranslations",
+        source: "cart",
+        entry: { translation: ["Korb", "Warenkorb"], ignoreCase: true, inflections: true, warnOnly: false },
+      }),
+    ).toBe("“cart” → “Korb / Warenkorb” (ignore capitalisation, other forms, retries)");
+    expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", warnOnly: true } })).toBe("Don't translate “KV” (warn only)");
     expect(glossaryLineText({ list: "styleRules", entry: { category: "tone", instruction: "Short.", when: { pattern: "^A" } } })).toBe(
       "[tone] Short. (when text matches /^A/)",
     );

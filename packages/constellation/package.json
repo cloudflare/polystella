@@ -62,7 +62,6 @@
   },
   "devDependencies": {
     "@cloudflare/kumo": "2.19.1",
-    "@cloudflare/polystella-core": "workspace:*",
     "@phosphor-icons/react": "^2.1.10",
     "@tailwindcss/vite": "^4.3.5",
     "@tiptap/core": "3.35.2",
@@ -84,6 +83,7 @@
     "yaml": "^2.9.1"
   },
   "dependencies": {
+    "@cloudflare/polystella-core": "workspace:^",
     "@oslojs/crypto": "^1.0.1",
     "@oslojs/encoding": "^1.1.0",
     "@oslojs/webauthn": "^1.0.0"

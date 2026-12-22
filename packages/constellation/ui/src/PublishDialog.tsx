@@ -3,13 +3,14 @@ import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-i
 import { type ReactNode, useMemo, useState } from "react";
 import {
   ALL_LOCALES,
-  ALL_SOURCES,
   applyChanges,
   canPublish,
   canPublishChange,
   findConflicts,
   latestRelease,
   planReleases,
+  releaseLabel,
+  sourceLabel,
 } from "../../src/index.js";
 import { describeChange } from "./describe";
 import { Expander, SourceSummary } from "./SourceSummary";
@@ -37,7 +38,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const published = server.workspace;
   const [selected, setSelected] = useState(() => new Set(server.drafts.map((c) => c.ref)));
   const [openDiff, setOpenDiff] = useState<string | null>(null);
-  const [moveProjects, setMoveProjects] = useState<string[]>([]);
+  const [moveSources, setMoveSources] = useState<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,10 +63,15 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const defaultNote = titles.length > 5 ? `${titles.slice(0, 5).join(", ")} and ${titles.length - 5} more` : titles.join(", ");
   const releaseNote = note ?? defaultNote.slice(0, NOTE_LIMIT);
   const authors = [...new Set(server.drafts.map((c) => personName(server, c.by)))].join(" and ");
-  const pinOf = (project: string) => server.delivery.find((d) => d.project === project)?.pin ?? null;
-  const canMove = (project: string) => canPublish(me.grants, { project, source: ALL_SOURCES, locale: ALL_LOCALES }, retired);
-  const projectName = (id: string) => draft.projects[id]?.name ?? published.projects[id]?.name ?? id;
-  const pinned = plans.filter((p) => pinOf(p.project) !== null);
+  const pinOf = (project: string, source: string) =>
+    server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
+  const canMove = (project: string, source: string) => canPublish(me.grants, { project, source, locale: ALL_LOCALES }, retired);
+  const keyOf = (p: { project: string; source: string }) => `${p.project}/${p.source}`;
+  const nameOf = (p: { project: string; source: string }) => {
+    const project = draft.projects[p.project] ?? published.projects[p.project];
+    return project ? sourceLabel(project, p.source) : keyOf(p);
+  };
+  const pinned = plans.filter((p) => pinOf(p.project, p.source) !== null);
 
   if (done) {
     return (
@@ -98,8 +104,10 @@ function PublishBody({ onClose }: { onClose: () => void }) {
     setError(null);
     const outcomes: string[] = [];
     if (direct.length > 0) {
-      const names = plans.map((p) => `${projectName(p.project)} ${latestRelease(server.releases, p.project) + 1}`).join(" and ");
-      const movePins = moveProjects.filter((s) => plans.some((p) => p.project === s));
+      const names = plans
+        .map((p) => releaseLabel(draft, { ...p, number: latestRelease(server.releases, p.project, p.source) + 1 }))
+        .join(" and ");
+      const movePins = plans.filter((p) => moveSources.includes(keyOf(p))).map(({ project, source }) => ({ project, source }));
       if (!(await act("/api/publish", { refs: direct.map((c) => c.ref), note: releaseNote, movePins }))) return setBusy(false);
       outcomes.push(names ? `Published ${names}` : "Published");
     }
@@ -132,22 +140,22 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         <SourceSummary summary={summary} />
         {pinned.length > 0 ? (
           <Expander
-            label={`${plural(pinned.length, "pinned project")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
+            label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
           >
             {pinned.map((p) => {
-              const next = latestRelease(server.releases, p.project) + 1;
+              const next = latestRelease(server.releases, p.project, p.source) + 1;
               return (
-                <div key={p.project} className="flex items-start gap-2 py-1 text-sm">
+                <div key={keyOf(p)} className="flex items-start gap-2 py-1 text-sm">
                   <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
                   <div>
-                    {projectName(p.project)} is pinned to {pinOf(p.project)}, so it won't get release {next} on its own.
-                    {canMove(p.project) && direct.length > 0 ? (
+                    {nameOf(p)} is pinned to {pinOf(p.project, p.source)}, so it won't get release {next} on its own.
+                    {canMove(p.project, p.source) && direct.length > 0 ? (
                       <div className="mt-1">
                         <Checkbox
-                          label={`Move ${projectName(p.project)} to ${next} after publishing`}
-                          checked={moveProjects.includes(p.project)}
+                          label={`Move ${nameOf(p)} to ${next} after publishing`}
+                          checked={moveSources.includes(keyOf(p))}
                           onCheckedChange={(on) =>
-                            setMoveProjects((prev) => (on ? [...prev, p.project] : prev.filter((s) => s !== p.project)))
+                            setMoveSources((prev) => (on ? [...prev, keyOf(p)] : prev.filter((s) => s !== keyOf(p))))
                           }
                         />
                       </div>
@@ -223,7 +231,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           value={releaseNote}
           onChange={(e) => setNote(e.target.value)}
         />
-        <p className="mt-1.5 text-xs text-kumo-subtle">Shown in each project's release history and in the README revision history.</p>
+        <p className="mt-1.5 text-xs text-kumo-subtle">Shown in each source's release history and in the README revision history.</p>
       </Section>
 
       {needsApproval.length > 0 ? (

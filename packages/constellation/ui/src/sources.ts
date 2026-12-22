@@ -4,7 +4,6 @@ import {
   type AccountGrant,
   type Change,
   type ContentSource,
-  DEFAULT_SOURCE,
   type Project,
   type PublishGrant,
   type RetiredSource,
@@ -16,6 +15,7 @@ import {
   currentEntity,
   entityScope,
   isDeletedProject,
+  sourceLabel,
   sourceLocales,
 } from "../../src/index.js";
 import { ID } from "../../src/server/parse.js";
@@ -30,8 +30,9 @@ export function sourceIdError(id: string, project: Project, retired: string[]): 
   return undefined;
 }
 
-/** The locales the project's bundle carries: its default source's. */
-export const bundleLocales = (project: Project): string[] => sourceLocales(project, DEFAULT_SOURCE);
+/** Whether a source, or any source for ALL_SOURCES, publishes a locale. */
+export const usesLocale = (project: Project, source: string, locale: string): boolean =>
+  project.sources.some((s) => (source === ALL_SOURCES || s.id === source) && sourceLocales(project, s.id).includes(locale));
 
 /** Sources with chosen locales keep only the ones the project still has. */
 export const trimSources = (sources: ContentSource[], locales: string[]): ContentSource[] =>
@@ -61,10 +62,9 @@ export const bundleReaders = (accounts: ServiceAccount[], project: string, sourc
 
 /** What "Create read token" makes for one source: an account that can only download that source's bundle. */
 export function readTokenAccount(project: Project, source: string): { name: string; grants: AccountGrant[] } {
-  const sourceName = source === DEFAULT_SOURCE ? "" : ` · ${project.sources.find((s) => s.id === source)?.name ?? source}`;
   // Account names stop at 200 characters, which a project or source name alone can reach.
   return {
-    name: `${`${project.name}${sourceName}`.slice(0, 200 - " read token".length)} read token`,
+    name: `${sourceLabel(project, source).slice(0, 200 - " read token".length)} read token`,
     grants: [{ project: project.id, source, locale: "*", permissions: ["glossary:read"] }],
   };
 }

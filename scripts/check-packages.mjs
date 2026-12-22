@@ -131,7 +131,7 @@ const packages = [
     directory: path.join(repositoryRoot, "packages", "constellation"),
     name: "@cloudflare/polystella-constellation",
     exports: [".", "./server", "./cloudflare", "./node"],
-    internalDependencies: [],
+    internalDependencies: ["@cloudflare/polystella-core"],
     allowedTopLevel: ["CHANGELOG.md", "LICENSE", "README.md", "dist", "package.json", "src", "template"],
     requiredFiles: [
       "LICENSE",

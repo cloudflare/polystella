@@ -1,5 +1,5 @@
 import type { Entity } from "./changes.js";
-import type { Scope, Workspace } from "./model.js";
+import { DEFAULT_SOURCE, type Scope, type Workspace } from "./model.js";
 import { type Release, buildBundle, latestRelease } from "./releases.js";
 
 export interface ExportFile {
@@ -12,7 +12,7 @@ export interface ExportFile {
 export interface GlossaryFormat {
   id: string;
   label: string;
-  /** One project and locale as published. */
+  /** One project's default source and locale as published. */
   export?: ((input: { workspace: Workspace; releases: Release[]; project: string; locale: string }) => ExportFile) | undefined;
   /**
    * Entities to add to the draft. `target` is the layer the user picked; formats that carry their own layers may ignore it.
@@ -45,8 +45,8 @@ export const polystellaYaml: GlossaryFormat = {
   id: "polystella-yaml",
   label: "PolyStella glossary (YAML)",
   export({ workspace, releases, project, locale }) {
-    const release = latestRelease(releases, project);
-    const glossary = buildBundle(workspace, releases, project, release).locales[locale];
+    const release = latestRelease(releases, project, DEFAULT_SOURCE);
+    const glossary = buildBundle(workspace, releases, project, DEFAULT_SOURCE, release).locales[locale];
     if (!glossary) throw new Error(`${project} doesn't use ${locale}`);
     return {
       name: `${project}-${locale}.yaml`,
