@@ -487,12 +487,19 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
       const without = await translate(await mobile(), "fr-FR", text, "Livres pour Enfant");
       expect(without.prompt).not.toContain("- Child -> Enfant");
 
-      const before = await state();
+      const [before, mobileBefore, helpBefore] = [await state(), await mobile(), await helpCenter()];
       await draft(ADMIN, { kind: "inflection", value: { language: "en", scope: SHARED(), words: [["child", "children"]] } });
       const current = await publishAll();
       expect(releasesOf(current, "mobile").length).toBe(releasesOf(before, "mobile").length + 1);
+      expect(releasesOf(current, "mobile").at(-1)?.[1]).toEqual(["fr-FR"]);
       expect(releasesOf(current, "default")).toEqual(releasesOf(before, "default"));
       const withRules = await mobile();
+      // The rules aren't hashed, so the French version moving is what makes hosts translate it again.
+      expect(Number(glossaryOf(withRules, "fr-FR").version)).toBe(Number(glossaryOf(mobileBefore, "fr-FR").version) + 1);
+      expect(fingerprintOf(withRules, "fr-FR")).not.toBe(fingerprintOf(mobileBefore, "fr-FR"));
+      expect(fingerprintOf(withRules, "pt-PT")).toBe(fingerprintOf(mobileBefore, "pt-PT"));
+      const helpAfter = await helpCenter();
+      for (const locale of LOCALES) expect(fingerprintOf(helpAfter, locale)).toBe(fingerprintOf(helpBefore, locale));
       expect(withRules.inflectionRules).toEqual({ en: { words: [["child", "children"]] } });
       expect((await translate(withRules, "fr-FR", text, "Livres pour Enfant")).prompt).toContain("- Child -> Enfant");
       // The help center keeps the bundle it had until a release of its own carries the rules.
