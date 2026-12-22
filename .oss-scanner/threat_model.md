@@ -141,6 +141,10 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   The requested edits are never rewritten, and a draft of the same entry in
   another layer is left as it was, so it conflicts instead of moving the
   approved entry.
+  Review flags are written only by the server, inside a publish. Keeping a
+  flagged entry changes no bundle, so it applies at once, but only for people
+  whose grants cover that entry's layer (project, source and locale, with
+  retired sources covering nothing), and only for the flag they were shown.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),

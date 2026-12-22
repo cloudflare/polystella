@@ -8,6 +8,9 @@ import {
   type RetiredSource,
   SHARED,
   type Workspace,
+  canPublish,
+  currentEntity,
+  entityScope,
   sourceLocales,
 } from "../../src/index.js";
 import { ID } from "../../src/server/parse.js";
@@ -37,9 +40,11 @@ export const draftsIn = (drafts: Change[], project: string, source: string): num
 export const showsSources = (ws: Workspace, project: Project): boolean =>
   project.sources.length > 1 || project.sources.some((s) => entriesIn(ws, project.id, s.id) > 0);
 
-/** How many rules, Do not translate entries, terms and READMEs live in one source's layers. */
+/** How many rules, Do not translate entries, terms, READMEs and on or off markers live in one source's layers. */
 export const entriesIn = (ws: Workspace, project: string, source: string): number =>
-  [...ws.rules, ...ws.dnt, ...ws.terms, ...ws.readmes].filter((e) => e.scope.project === project && e.scope.source === source).length;
+  [...ws.rules, ...ws.dnt, ...ws.terms, ...ws.readmes, ...ws.markers].filter(
+    (e) => e.scope.project === project && e.scope.source === source,
+  ).length;
 
 /** Sources a grant can name: only a specific project's, because all-project and shared grants take source "*". */
 export const grantSources = (projects: Record<string, Project>, project: string): ContentSource[] =>
@@ -51,4 +56,10 @@ export function deadGrant(g: PublishGrant, retired: RetiredSource[]): string | n
   return g.source !== "*" && retired.some((r) => r.project === g.project && r.source === g.source)
     ? "Deleted source: covers nothing"
     : null;
+}
+
+/** Whether "Keep mine" can clear a flag: it needs a grant on the flagged entry's published layer, like the server. */
+export function canKeep(published: Workspace, ref: string, grants: PublishGrant[], retired: RetiredSource[]): boolean {
+  const entity = currentEntity(published, ref);
+  return entity !== null && canPublish(grants, entityScope(entity), retired);
 }

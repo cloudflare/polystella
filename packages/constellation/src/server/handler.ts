@@ -10,6 +10,7 @@ import {
   recordChange,
   toEntities,
 } from "../changes.js";
+import { type ReviewFlag, raisedReviews } from "../reviews.js";
 import { type GlossaryFormat, builtInFormats } from "../formats.js";
 import {
   ALL_LOCALES,
@@ -24,8 +25,10 @@ import {
   type ProjectDelivery,
   type Workspace,
   canPublish,
+  sameScope,
   scopeKey,
 } from "../model.js";
+import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
@@ -35,6 +38,7 @@ import type { Identity, SnapshotStore } from "./ports.js";
 import { SETTLED, type SqlDatabase, type SqlStatement, migrate } from "./sql.js";
 import {
   type StoredRelease,
+  clearReview,
   insertEvent,
   insertPublish,
   insertRelease,
@@ -47,8 +51,10 @@ import {
   loadReleases,
   loadRequests,
   loadRetiredSources,
+  loadReviews,
   loadWorkspace,
   publishEntity,
+  raiseReview,
   retireSource,
   saveDraft,
   savePerson,
@@ -79,6 +85,8 @@ export interface ConstellationState {
   delivery: ProjectDelivery[];
   /** Deleted source ids, which their projects can't use again. */
   retiredSources: RetiredSource[];
+  /** Published entries whose parent changed since they were published. */
+  reviews: ReviewFlag[];
   requests: ApprovalRequest[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
@@ -163,13 +171,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, delivery, retiredSources, requests, events] = await Promise.all([
+    const [workspace, drafts, releases, people, delivery, retiredSources, reviews, requests, events] = await Promise.all([
       loadWorkspace(db),
       loadDrafts(db),
       loadReleases(db),
       loadPeople(db),
       loadDelivery(db),
       loadRetiredSources(db),
+      loadReviews(db),
       loadRequests(db),
       loadEvents(db),
     ]);
@@ -182,6 +191,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
       delivery: delivery.map(({ tokenHash: _tokenHash, ...d }) => d),
       retiredSources,
+      reviews,
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
@@ -279,9 +289,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const deletedProjects = changes
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
+    const at = now();
     await commit([
       insertPublish(sequence + 1),
       ...written.map(publishEntity),
+      // Publishing an edit or reset of a flagged entry settles its review; entries whose parent changed get one.
+      ...written.map((c) => clearReview(c.ref)),
+      ...raisedReviews(published, after).map((r) => raiseReview({ ...r, at })),
       ...removed.map(retireSource),
       ...stored.map(insertRelease),
       ...stored
@@ -311,6 +325,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     for (const { after } of items) {
       const problem = !after ? null : after.kind === "project" ? reusedSource(after.value, retired) : missingScope(view, after.value.scope);
       if (problem) throw new HttpError(400, problem);
+      // Two markers for one entry in one layer would leave its state up to list order.
+      const marker = after?.kind === "marker" ? after.value : null;
+      if (
+        marker &&
+        view.markers.some((m) => m.id !== marker.id && m.list === marker.list && sameScope(m.scope, marker.scope) && sameEntry(m, marker))
+      )
+        throw new HttpError(400, "This layer already turns that entry on or off. Reset it there first.");
     }
     const refs = new Set(items.map((i) => i.ref));
     await commit(
@@ -513,6 +534,35 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
+  /** Keeps flagged entries as they are. Changes no bundle, so it applies at once for people who can publish the entry's layer. */
+  async function keepRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    const items: unknown[] = Array.isArray(body.flags) ? body.flags : [];
+    if (items.length === 0 || items.length > 5000) throw new HttpError(400, "Send between 1 and 5000 flags");
+    const [flags, published, retired] = await Promise.all([loadReviews(db), loadWorkspace(db), loadRetiredSources(db)]);
+    const entities = new Map(toEntities(published).map((e) => [entityRef(e), e]));
+    const byRef = new Map(
+      items.map((item, i) => {
+        const f = object(item, `flags[${i}]`);
+        return [string(f.ref, `flags[${i}].ref`, 300), string(f.at, `flags[${i}].at`, 100)] as const;
+      }),
+    );
+    const kept = [...byRef].map(([ref, at]) => {
+      const entity = entities.get(ref);
+      // A flag raised again after it was shown needs a fresh look.
+      if (!entity || !flags.some((flag) => flag.ref === ref && flag.at === at)) {
+        throw new HttpError(409, "This review changed since you looked. Reload and check it again.");
+      }
+      return { ref, at, scope: entityScope(entity) };
+    });
+    const denied = [...new Set(kept.filter((k) => !canPublish(me.grants, k.scope, retired)).map((k) => scopeKey(k.scope)))];
+    if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}, so you can't keep these entries.`);
+    await commit([
+      ...kept.map((k) => ({ sql: "DELETE FROM reviews WHERE ref = ? AND at = ?", params: [k.ref, k.at] })),
+      event(me, "publish", `${me.name} kept ${kept.length === 1 ? "1 entry" : `${kept.length} entries`} after a parent change`),
+    ]);
+    return json(await state(me));
+  }
+
   async function projectRoute(me: Person, project: string, action: string, body: Record<string, unknown>): Promise<Response> {
     if (!canManage(me, project)) throw new HttpError(403, `You can't change how ${project} is delivered`);
     const config = (await loadWorkspace(db)).projects[project];
@@ -615,6 +665,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/publish") return publishRoute(me, body);
     if (pathname === "/api/requests") return requestRoute(me, body);
     if (pathname === "/api/people") return peopleRoute(me, body);
+    if (pathname === "/api/reviews/keep") return keepRoute(me, body);
     const settle = REQUEST_PATH.exec(pathname);
     if (settle?.[1] && settle[2]) return settleRoute(me, settle[1], settle[2], body);
     const project = PROJECT_PATH.exec(pathname);

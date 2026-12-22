@@ -3,6 +3,7 @@ import {
   ALL_SOURCES,
   type DntEntry,
   type Entity,
+  type Marker,
   type Person,
   type Readme,
   type Rule,
@@ -686,12 +687,11 @@ const READMES: Readme[] = [
 
 const slug = (s: string): string => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-const dnt = (term: string, scope: Scope = G, action: DntEntry["action"] = "add", matchCase = false): DntEntry => ({
-  id: `dnt-${scope.project}-${scope.locale}-${action}-${slug(term)}`,
+const dnt = (term: string, scope: Scope = G, matchCase = false): DntEntry => ({
+  id: `dnt-${scope.project}-${scope.locale}-${slug(term)}`,
   scope,
   term,
   matchCase,
-  action,
 });
 
 const DNT: DntEntry[] = [
@@ -723,13 +723,17 @@ const DNT: DntEntry[] = [
     "Email Security",
     "Load Balancing",
   ].map((t) => dnt(t)),
-  dnt("Asset Management", G, "add", true),
-  dnt("Tunnel", G, "add", true),
+  dnt("Asset Management", G, true),
+  dnt("Tunnel", G, true),
   dnt("Anycast", DE),
   dnt("Workers Launchpad", BLOG),
   dnt("Developer Week", BLOG),
   dnt("Birthday Week", BLOG),
-  dnt("Spectrum", BLOG, "remove"),
+];
+
+const MARKERS: Marker[] = [
+  { id: "marker-blog-spectrum", scope: BLOG, list: "dnt", key: "Spectrum", matchCase: false, state: "off" },
+  { id: "marker-app-voice", scope: WWW_APP, list: "rules", key: "voice", state: "off" },
 ];
 
 const term = (
@@ -858,4 +862,5 @@ export const PUBLISHED: Entity[] = [
   ...DNT.map((value): Entity => ({ kind: "dnt", value })),
   ...TERMS.map((value): Entity => ({ kind: "term", value })),
   ...READMES.map((value): Entity => ({ kind: "readme", value })),
+  ...MARKERS.map((value): Entity => ({ kind: "marker", value })),
 ];

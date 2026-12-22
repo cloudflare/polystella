@@ -21,7 +21,7 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, number FROM releases")).toEqual([{ project: "blog", number: 1 }]);
     expect(await db.all("SELECT project, pin FROM delivery")).toEqual([{ project: "blog", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 7 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 8 }]);
   });
 
   it("creates project columns on a fresh database and can run twice", async () => {
@@ -63,7 +63,7 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 7 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 8 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {
