@@ -29,6 +29,7 @@ import { formatTime, grantLabel, sourceLocalesText } from "../describe";
 import { bundleReaders, draftsIn, deadGrant, grantSources, readTokenAccount, sourceIdError, trimSources } from "../sources";
 import { useSaveProject } from "../RemovalImpact";
 import { personName, useStore } from "../state";
+import { releaseLanguages } from "../summary";
 import { Avatar, Card, ExportMenu, LISTS, LinkDialog, SectionHeader, type SignInLink, plural } from "../ui";
 
 /** Canonical tags (de-de becomes de-DE), as the server stores them, and the first one that isn't a tag. */
@@ -758,15 +759,11 @@ function Releases({ project }: { project: Project }) {
                   </Table.Cell>
                   <Table.Cell>{r.note || <span className="text-kumo-subtle">No note</span>}</Table.Cell>
                   <Table.Cell className="text-sm whitespace-nowrap tabular-nums">
-                    {r.locales.length === 0 ? (
-                      <span className="text-kumo-subtle">None (README only)</span>
-                    ) : (
-                      r.locales.map((l) => (
-                        <span key={l} className="block">
-                          {l} → v{localeVersion(server.releases, project.id, r.source, l, r.number)}
-                        </span>
-                      ))
-                    )}
+                    {releaseLanguages(server.releases, r).map((line) => (
+                      <span key={line} className={r.locales.length + r.dropped.length === 0 ? "block text-kumo-subtle" : "block"}>
+                        {line}
+                      </span>
+                    ))}
                   </Table.Cell>
                   <Table.Cell>
                     {deleted(r.source) ? (

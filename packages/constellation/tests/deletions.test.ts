@@ -66,6 +66,7 @@ const state = (extra: Partial<DeletionState> = {}): DeletionState => ({
   sourceDelivery: [],
   people: [],
   serviceAccounts: [],
+  modelSettings: [],
   ...extra,
 });
 const ids = (list: Entity[]) => list.map((e) => (e.kind === "readme" || e.kind === "project" ? entityRef(e) : e.value.id)).sort();

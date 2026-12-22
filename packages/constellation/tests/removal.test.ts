@@ -12,9 +12,8 @@ import {
   previewDigest,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import { withinRemoved } from "../src/server/removal.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { saveDraft, saveRequest } from "../src/server/store.js";
+import { saveDraft, saveRequest, withinRemoved } from "../src/server/store.js";
 import { GLOBAL, SHARED_DE, at, project, rule, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
@@ -121,6 +120,10 @@ describe("removing a locale", () => {
     const { impact } = await preview(["project:shop"]);
     expect(impact?.removed).toEqual([{ project: "shop", source: "mobile", locale: "de-DE" }]);
     expect((await publish(["project:shop"])).status).toBe(200);
+    expect((await stateOf()).releases.filter((r) => r.source === "mobile").map((r) => [r.number, r.locales, r.dropped])).toEqual([
+      [1, ["de-DE", "ja-JP"], []],
+      [2, [], ["de-DE"]],
+    ]);
     // Project-level de-DE entries stay; only Mobile app's own go.
     expect(ids(await stateOf())).toEqual(["default-de", "mobile-ja", "shared", "shared-de", "shop-de", "shop-ja", "www-de"]);
     expect((await draft(termAt("again", MOBILE_DE))).body.error).toMatch(/Shop · Mobile app doesn't use de-DE/);
@@ -642,6 +645,62 @@ describe("removal at scale", () => {
     expect(write.length).toBeLessThan(30);
     expect(Math.max(...write.map((s) => s.params?.length ?? 0))).toBeLessThanOrEqual(100);
     expect(ids(await stateOf())).toEqual(["default-de", "shared", "shared-de", "shop-de", "shop-ja", "www-de"]);
+  });
+});
+
+describe("a service account's request racing a removal", () => {
+  it("is refused and writes nothing when a removal publishes between its reads and its write", async () => {
+    await seed();
+    const { body } = await call("POST", "/api/service-accounts", {
+      name: "Translator bot",
+      grants: [{ project: "shop", source: "*", locale: "*", permissions: ["glossary:draft"] }],
+    });
+    const bearer = { authorization: `Bearer ${String(body.token)}` };
+    await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
+    const { confirm } = await preview(["project:shop"]);
+    const before = await stateOf();
+    let armed = true;
+    const racing: SqlDatabase = {
+      all: (sql, params) => db.all(sql, params),
+      batch: async (statements) => {
+        // The removal of the source it writes to lands after the request read everything, before it writes.
+        if (armed && statements.some((st) => st.sql.includes("INSERT INTO requests"))) {
+          armed = false;
+          app = appOn(db);
+          expect((await publish(["project:shop"], confirm)).status).toBe(200);
+        }
+        return db.batch(statements);
+      },
+    };
+    app = appOn(racing);
+    const raced = await call("POST", "/api/v1/requests", { items: [{ after: termAt("bot-mobile", MOBILE_DE) }], note: "Bot" }, bearer);
+    expect(armed).toBe(false);
+    expect(raced.status).toBe(409);
+    expect(raced.body.error).toMatch(/Someone published while this was being saved/);
+    app = appOn(db);
+    const after = await stateOf();
+    expect(after.requests).toEqual([]);
+    expect(after.events.filter((e) => e.type === "request")).toEqual([]);
+    expect(after.workspace.projects.shop?.sources).toEqual([DEFAULT]);
+    expect(before.requests).toEqual([]);
+  });
+});
+
+describe("releases of a removal", () => {
+  it("records the locales a publish changed and the ones it dropped from the same source", async () => {
+    await seed();
+    await draft(termAt("mobile-ja-new", MOBILE_JA), {
+      kind: "project",
+      value: shop({ sources: [DEFAULT, { ...MOBILE, locales: ["ja-JP"] }] }),
+    });
+    expect((await publish(["project:shop", "term:mobile-ja-new"])).status).toBe(200);
+    const releases = (await stateOf()).releases.filter((r) => r.source === "mobile");
+    expect(releases.map((r) => [r.number, r.locales, r.dropped])).toEqual([
+      [1, ["de-DE", "ja-JP"], []],
+      [2, ["ja-JP"], ["de-DE"]],
+    ]);
+    // The default source keeps both locales and has nothing new to release.
+    expect((await stateOf()).releases.filter((r) => r.project === "shop" && r.source === "default").map((r) => r.number)).toEqual([1]);
   });
 });
 

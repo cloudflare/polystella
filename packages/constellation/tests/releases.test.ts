@@ -27,8 +27,8 @@ describe("planReleases", () => {
   it("sends a global change to every project and locale", () => {
     const plans = publish(workspace(), [change(null, { kind: "rule", value: rule("r", "r", GLOBAL, "x") })]);
     expect(plans).toEqual([
-      { project: "blog", source: "default", locales: ["de-DE", "ja-JP"] },
-      { project: "www", source: "default", locales: ["de-DE"] },
+      { project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] },
+      { project: "www", source: "default", locales: ["de-DE"], dropped: [] },
     ]);
   });
 
@@ -46,8 +46,8 @@ describe("planReleases", () => {
   it("releases README-only changes without moving any language", () => {
     const plans = publish(workspace(), [change(null, { kind: "readme", value: { scope: SHARED_DE, body: "Hi" } })]);
     expect(plans).toEqual([
-      { project: "blog", source: "default", locales: [] },
-      { project: "www", source: "default", locales: [] },
+      { project: "blog", source: "default", locales: [], dropped: [] },
+      { project: "www", source: "default", locales: [], dropped: [] },
     ]);
   });
 
@@ -56,16 +56,25 @@ describe("planReleases", () => {
     const plans = publish(before, [
       change({ kind: "project", value: project("blog", ["de-DE"]) }, { kind: "project", value: project("blog", ["de-DE", "ja-JP"]) }),
     ]);
-    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
+    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"], dropped: [] }]);
   });
 });
 
 describe("versions and bundles", () => {
   const releases: Release[] = [
-    { project: "blog", source: "default", number: 1, locales: ["de-DE", "ja-JP"], note: "Initial import", by: "inger", at: "" },
-    { project: "blog", source: "default", number: 2, locales: [], note: "README", by: "inger", at: "" },
-    { project: "blog", source: "default", number: 3, locales: ["de-DE"], note: "", by: "roberta", at: "" },
-    { project: "www", source: "default", number: 1, locales: ["de-DE"], note: "", by: "inger", at: "" },
+    {
+      project: "blog",
+      source: "default",
+      number: 1,
+      locales: ["de-DE", "ja-JP"],
+      dropped: [],
+      note: "Initial import",
+      by: "inger",
+      at: "",
+    },
+    { project: "blog", source: "default", number: 2, locales: [], dropped: [], note: "README", by: "inger", at: "" },
+    { project: "blog", source: "default", number: 3, locales: ["de-DE"], dropped: [], note: "", by: "roberta", at: "" },
+    { project: "www", source: "default", number: 1, locales: ["de-DE"], dropped: [], note: "", by: "inger", at: "" },
   ];
 
   it("counts each language's own releases per source", () => {
@@ -73,7 +82,8 @@ describe("versions and bundles", () => {
     expect(localeVersion(releases, "blog", "default", "ja-JP")).toBe(1);
     expect(localeVersion(releases, "blog", "default", "de-DE", 2)).toBe(1);
     expect(
-      nextReleases(releases, [{ project: "blog", source: "default", locales: ["ja-JP"] }], { note: "n", by: "b", at: "t" })[0]?.number,
+      nextReleases(releases, [{ project: "blog", source: "default", locales: ["ja-JP"], dropped: [] }], { note: "n", by: "b", at: "t" })[0]
+        ?.number,
     ).toBe(4);
   });
 
@@ -182,11 +192,13 @@ describe("content sources in their bundles", () => {
   it("releases only the source whose output an edit changes", () => {
     const base = twoSources();
     const mobileRule: Entity = { kind: "rule", value: rule("m", "voice", at("blog", "de-DE", "mobile"), "Be brief.") };
-    expect(publish(base, [change(null, mobileRule)])).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+    expect(publish(base, [change(null, mobileRule)])).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] }]);
     const helpRule: Entity = { kind: "rule", value: rule("h", "voice", at("blog", "global", "default"), "Explain.") };
-    expect(publish(base, [change(null, helpRule)])).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"] }]);
+    expect(publish(base, [change(null, helpRule)])).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] },
+    ]);
     const mobileReadme: Entity = { kind: "readme", value: { scope: at("blog", "global", "mobile"), body: "Notes" } };
-    expect(publish(base, [change(null, mobileReadme)])).toEqual([{ project: "blog", source: "mobile", locales: [] }]);
+    expect(publish(base, [change(null, mobileReadme)])).toEqual([{ project: "blog", source: "mobile", locales: [], dropped: [] }]);
   });
 
   it("changedSources reports each source whose output changes, with its locales", () => {
@@ -225,12 +237,12 @@ describe("content sources in their bundles", () => {
     const first = nextReleases(
       [],
       [
-        { project: "blog", source: "default", locales: ["de-DE", "ja-JP"] },
-        { project: "blog", source: "mobile", locales: ["de-DE"] },
+        { project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] },
+        { project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] },
       ],
       meta,
     );
-    const second = nextReleases(first, [{ project: "blog", source: "mobile", locales: ["de-DE"] }], meta);
+    const second = nextReleases(first, [{ project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] }], meta);
     const all = [...first, ...second];
     expect(second.map((r) => [r.source, r.number])).toEqual([["mobile", 2]]);
     expect(latestRelease(all, "blog", "default")).toBe(1);
@@ -244,9 +256,9 @@ describe("content sources in their bundles", () => {
   it("builds each source's bundle with its own locales, versions and glossary", () => {
     const ws = twoSources({ terms: [term("m", at("blog", "de-DE", "mobile"), "basket", "Korb")] });
     const releases = [
-      { project: "blog", source: "default", number: 1, locales: ["de-DE", "ja-JP"], note: "", by: "", at: "" },
-      { project: "blog", source: "mobile", number: 1, locales: ["de-DE"], note: "", by: "", at: "" },
-      { project: "blog", source: "mobile", number: 2, locales: ["de-DE"], note: "", by: "", at: "" },
+      { project: "blog", source: "default", number: 1, locales: ["de-DE", "ja-JP"], dropped: [], note: "", by: "", at: "" },
+      { project: "blog", source: "mobile", number: 1, locales: ["de-DE"], dropped: [], note: "", by: "", at: "" },
+      { project: "blog", source: "mobile", number: 2, locales: ["de-DE"], dropped: [], note: "", by: "", at: "" },
     ];
     const mobile = buildBundle(ws, releases, "blog", "mobile", 2);
     expect(mobile).toMatchObject({ project: "blog", source: "mobile", release: 2 });
@@ -263,10 +275,10 @@ describe("content sources in their bundles", () => {
     const base = twoSources();
     const readme = (scope: typeof BLOG) => publish(base, [change(null, { kind: "readme", value: { scope, body: "Hi" } })]);
     expect(readme(BLOG)).toEqual([
-      { project: "blog", source: "default", locales: [] },
-      { project: "blog", source: "mobile", locales: [] },
+      { project: "blog", source: "default", locales: [], dropped: [] },
+      { project: "blog", source: "mobile", locales: [], dropped: [] },
     ]);
-    expect(readme(at("blog", "global", "default"))).toEqual([{ project: "blog", source: "default", locales: [] }]);
+    expect(readme(at("blog", "global", "default"))).toEqual([{ project: "blog", source: "default", locales: [], dropped: [] }]);
     // A locale the source doesn't use releases nothing there.
     expect(readme(at("blog", "ja-JP", "mobile"))).toEqual([]);
   });
@@ -274,7 +286,7 @@ describe("content sources in their bundles", () => {
   it("keeps two projects with the same source ids and names apart", () => {
     const base = twoSources();
     const wwwDefault: Entity = { kind: "rule", value: rule("w", "voice", at("www", "de-DE", "default"), "Be brief.") };
-    expect(publish(base, [change(null, wwwDefault)])).toEqual([{ project: "www", source: "default", locales: ["de-DE"] }]);
+    expect(publish(base, [change(null, wwwDefault)])).toEqual([{ project: "www", source: "default", locales: ["de-DE"], dropped: [] }]);
     const after = applyChanges(base, [change(null, wwwDefault)]);
     expect(buildBundle(after, [], "blog", "default", 1)).toEqual(buildBundle(base, [], "blog", "default", 1));
   });
@@ -310,7 +322,7 @@ describe("bundle loaded by PolyStella's glossary loader", () => {
       dnt: [dnt("d1", GLOBAL, "Workers")],
       terms: [term("t1", SHARED_DE, "edge", "Rand"), term("t2", BLOG_JA, "edge", "エッジ")],
     });
-    const first = nextReleases([], [{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"] }], meta);
+    const first = nextReleases([], [{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] }], meta);
     const initial = await loadFromBundle(before, first, 1);
     expect([...initial.loaded.keys()]).toEqual(["de-DE", "ja-JP"]);
     expect(initial.info).toHaveBeenCalledWith(expect.stringContaining("blog@1"));
@@ -319,7 +331,7 @@ describe("bundle loaded by PolyStella's glossary loader", () => {
     const changes = [change(null, { kind: "term", value: term("t3", BLOG_JA, "zone", "ゾーン") })];
     const after = applyChanges(before, changes);
     const plans = planReleases(before, after, changes);
-    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
+    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"], dropped: [] }]);
     const second = await loadFromBundle(after, [...first, ...nextReleases(first, plans, meta)], 2);
 
     expect(second.info).toHaveBeenCalledWith(expect.stringContaining("blog@2"));
@@ -348,7 +360,11 @@ describe("a non-default source's bundle loaded by PolyStella's glossary loader",
       },
       terms: [term("m", at("blog", "de-DE", "mobile"), "basket", "Korb")],
     });
-    const releases = nextReleases([], [{ project: "blog", source: "mobile", locales: ["de-DE"] }], { note: "", by: "", at: "" });
+    const releases = nextReleases([], [{ project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] }], {
+      note: "",
+      by: "",
+      at: "",
+    });
     const body = JSON.stringify(buildBundle(ws, releases, "blog", "mobile", 1));
     expect(parseGlossaryBundle(JSON.parse(body), "bundle")).toMatchObject({ project: "blog", source: "mobile", release: 1 });
     const loaded = await loadGlossaries({
@@ -370,25 +386,25 @@ describe("planReleases edge cases", () => {
     const voice = rule("g", "voice", GLOBAL, "Be friendly.");
     const before = workspace({ rules: [voice, rule("b", "voice", BLOG, "Be casual.")] });
     const plans = publish(before, [change(ruleEntity(voice), ruleEntity({ ...voice, instruction: "Be warm." }))]);
-    expect(plans).toEqual([{ project: "www", source: "default", locales: ["de-DE"] }]);
+    expect(plans).toEqual([{ project: "www", source: "default", locales: ["de-DE"], dropped: [] }]);
   });
 
   it("hides a Do not translate entry behind terminology only in the locales that have the term", () => {
     const before = workspace({ terms: [term("t", SHARED_DE, "workers", "Worker", { ignoreCase: true })] });
     const plans = publish(before, [change(null, { kind: "dnt", value: dnt("d", GLOBAL, "Workers") })]);
-    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
+    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"], dropped: [] }]);
   });
 
   it("sends a shared-locale change only to projects that use that locale", () => {
     const added = (scope: typeof SHARED_DE) =>
       publish(workspace(), [change(null, { kind: "term", value: term("t", scope, "edge", "Rand") })]);
     expect(added(SHARED_DE)).toEqual([
-      { project: "blog", source: "default", locales: ["de-DE"] },
-      { project: "www", source: "default", locales: ["de-DE"] },
+      { project: "blog", source: "default", locales: ["de-DE"], dropped: [] },
+      { project: "www", source: "default", locales: ["de-DE"], dropped: [] },
     ]);
-    expect(added(SHARED_JA)).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
+    expect(added(SHARED_JA)).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"], dropped: [] }]);
     expect(added({ project: "shared", source: "all", locale: "fr-FR" })).toEqual([]);
-    expect(added(BLOG_DE)).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+    expect(added(BLOG_DE)).toEqual([{ project: "blog", source: "default", locales: ["de-DE"], dropped: [] }]);
   });
 
   it("moves every locale of a project when it turns a shared list off, and none when the list was empty", () => {
@@ -399,10 +415,10 @@ describe("planReleases edge cases", () => {
 
     const before = workspace({ dnt: [dnt("d", GLOBAL, "Workers")] });
     const plans = switchOff(before, "dnt");
-    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"] }]);
+    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] }]);
     expect(switchOff(before, "rules")).toEqual([]);
 
-    const first = nextReleases([], [{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"] }], meta);
+    const first = nextReleases([], [{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] }], meta);
     const second = nextReleases(first, plans, meta);
     const all = [...first, ...second];
     expect(["de-DE", "ja-JP"].map((l) => localeVersion(all, "blog", "default", l))).toEqual([2, 2]);
@@ -413,8 +429,8 @@ describe("planReleases edge cases", () => {
     const b = rule("b", "b", GLOBAL, "B");
     const before = workspace({ rules: [a, b], dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "Pages")] });
     const everywhere = [
-      { project: "blog", source: "default", locales: ["de-DE", "ja-JP"] },
-      { project: "www", source: "default", locales: ["de-DE"] },
+      { project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] },
+      { project: "www", source: "default", locales: ["de-DE"], dropped: [] },
     ];
     expect(planReleases(before, { ...before, rules: [b, a] }, [])).toEqual(everywhere);
     expect(planReleases(before, { ...before, dnt: [...before.dnt].reverse() }, [])).toEqual(everywhere);
@@ -428,7 +444,7 @@ describe("planReleases edge cases", () => {
     const before = workspace();
     const docs = project("docs", ["de-DE", "fr-FR"]);
     expect(publish(before, [change(null, { kind: "project", value: docs })])).toEqual([
-      { project: "docs", source: "default", locales: ["de-DE", "fr-FR"] },
+      { project: "docs", source: "default", locales: ["de-DE", "fr-FR"], dropped: [] },
     ]);
     expect(publish(before, [change(null, { kind: "project", value: project("empty", []) })])).toEqual([]);
   });
@@ -441,12 +457,12 @@ describe("planReleases edge cases", () => {
   it("only releases READMEs to projects that use the README's locale or project", () => {
     const readme = (scope: typeof BLOG_DE): Entity => ({ kind: "readme", value: { scope, body: "Hi" } });
     expect(publish(workspace(), [change(null, readme({ project: "shared", source: "all", locale: "ja-JP" }))])).toEqual([
-      { project: "blog", source: "default", locales: [] },
+      { project: "blog", source: "default", locales: [], dropped: [] },
     ]);
     expect(publish(workspace(), [change(null, readme({ project: "www", source: "all", locale: "ja-JP" }))])).toEqual([]);
-    expect(publish(workspace(), [change(null, readme(BLOG))])).toEqual([{ project: "blog", source: "default", locales: [] }]);
+    expect(publish(workspace(), [change(null, readme(BLOG))])).toEqual([{ project: "blog", source: "default", locales: [], dropped: [] }]);
     const existing = workspace({ readmes: [{ scope: BLOG_DE, body: "Hi" }] });
-    expect(publish(existing, [change(readme(BLOG_DE), null)])).toEqual([{ project: "blog", source: "default", locales: [] }]);
+    expect(publish(existing, [change(readme(BLOG_DE), null)])).toEqual([{ project: "blog", source: "default", locales: [], dropped: [] }]);
   });
 
   it("combines a README change with a glossary change in one plan", () => {
@@ -454,15 +470,15 @@ describe("planReleases edge cases", () => {
       change(null, { kind: "readme", value: { scope: BLOG, body: "Hi" } }),
       change(null, { kind: "term", value: term("t", BLOG_DE, "edge", "Rand") }),
     ];
-    expect(publish(workspace(), changes)).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+    expect(publish(workspace(), changes)).toEqual([{ project: "blog", source: "default", locales: ["de-DE"], dropped: [] }]);
   });
 });
 
 describe("localeVersion edge cases", () => {
   const releases: Release[] = [
-    { project: "blog", source: "default", number: 1, locales: ["de-DE"], note: "", by: "", at: "" },
-    { project: "www", source: "default", number: 1, locales: ["de-DE"], note: "", by: "", at: "" },
-    { project: "blog", source: "default", number: 2, locales: ["de-DE"], note: "", by: "", at: "" },
+    { project: "blog", source: "default", number: 1, locales: ["de-DE"], dropped: [], note: "", by: "", at: "" },
+    { project: "www", source: "default", number: 1, locales: ["de-DE"], dropped: [], note: "", by: "", at: "" },
+    { project: "blog", source: "default", number: 2, locales: ["de-DE"], dropped: [], note: "", by: "", at: "" },
   ];
 
   it("is 0 for an unknown project, an unused locale or release 0, and ignores other projects", () => {
@@ -543,12 +559,12 @@ describe("localeVersion edge cases", () => {
 
 describe("matching flags in releases", () => {
   const everywhere = [
-    { project: "blog", source: "default", locales: ["de-DE", "ja-JP"] },
-    { project: "www", source: "default", locales: ["de-DE"] },
+    { project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] },
+    { project: "www", source: "default", locales: ["de-DE"], dropped: [] },
   ];
   const german = [
-    { project: "blog", source: "default", locales: ["de-DE"] },
-    { project: "www", source: "default", locales: ["de-DE"] },
+    { project: "blog", source: "default", locales: ["de-DE"], dropped: [] },
+    { project: "www", source: "default", locales: ["de-DE"], dropped: [] },
   ];
   const edit = (before: Entity, after: Entity) =>
     publish(
@@ -661,7 +677,14 @@ describe("source-level release edge cases", () => {
   const DEFAULT = { id: "default", name: "Help center" };
   const MOBILE = { id: "mobile", name: "Mobile app" };
   const meta = { note: "", by: "", at: "" };
-  const release = (source: string, number: number, locales: string[]) => ({ project: "blog", source, number, locales, ...meta });
+  const release = (source: string, number: number, locales: string[]) => ({
+    project: "blog",
+    source,
+    number,
+    locales,
+    dropped: [],
+    ...meta,
+  });
 
   it("plans a new source with the locales it uses, and nothing for the sources that stay the same", () => {
     const before = workspace({ projects: { blog: project("blog", ["de-DE", "ja-JP"], { sources: [DEFAULT] }) } });
@@ -669,8 +692,10 @@ describe("source-level release edge cases", () => {
       const entity: Entity = { kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources }) };
       return publish(before, [change({ kind: "project", value: before.projects.blog! }, entity)]);
     };
-    expect(plans([DEFAULT, MOBILE])).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE", "ja-JP"] }]);
-    expect(plans([DEFAULT, { ...MOBILE, locales: ["ja-JP"] }])).toEqual([{ project: "blog", source: "mobile", locales: ["ja-JP"] }]);
+    expect(plans([DEFAULT, MOBILE])).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE", "ja-JP"], dropped: [] }]);
+    expect(plans([DEFAULT, { ...MOBILE, locales: ["ja-JP"] }])).toEqual([
+      { project: "blog", source: "mobile", locales: ["ja-JP"], dropped: [] },
+    ]);
   });
 
   it("releases a narrowing source without moving a version, and a widening one only for the new locale", () => {
@@ -678,8 +703,8 @@ describe("source-level release edge cases", () => {
     const narrow = workspace({
       projects: { blog: project("blog", ["de-DE", "ja-JP"], { sources: [DEFAULT, { ...MOBILE, locales: ["de-DE"] }] }) },
     });
-    expect(planReleases(wide, narrow, [])).toEqual([{ project: "blog", source: "mobile", locales: [] }]);
-    expect(planReleases(narrow, wide, [])).toEqual([{ project: "blog", source: "mobile", locales: ["ja-JP"] }]);
+    expect(planReleases(wide, narrow, [])).toEqual([{ project: "blog", source: "mobile", locales: [], dropped: ["ja-JP"] }]);
+    expect(planReleases(narrow, wide, [])).toEqual([{ project: "blog", source: "mobile", locales: ["ja-JP"], dropped: [] }]);
   });
 
   it("moves only the sources a project-level edit reaches, not one whose own layer hides it", () => {
@@ -688,7 +713,7 @@ describe("source-level release edge cases", () => {
       rules: [rule("m", "voice", at("blog", "de-DE", "mobile"), "Be brief.")],
     });
     const edit: Entity = { kind: "rule", value: rule("p", "voice", BLOG, "Be casual.") };
-    expect(publish(base, [change(null, edit)])).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+    expect(publish(base, [change(null, edit)])).toEqual([{ project: "blog", source: "default", locales: ["de-DE"], dropped: [] }]);
   });
 
   it("plans nothing for a deleted project, whatever its sources", () => {
@@ -712,7 +737,7 @@ describe("source-level release edge cases", () => {
     expect(localeVersion(all, "blog", "default", "de-DE", 2)).toBe(1);
     expect(localeVersion(all, "blog", "mobile", "de-DE")).toBe(1);
     expect(localeVersion(all, "blog", "mobile", "ja-JP", 1)).toBe(0);
-    expect(nextReleases(all, [{ project: "blog", source: "mobile", locales: [] }], meta).map((r) => r.number)).toEqual([3]);
+    expect(nextReleases(all, [{ project: "blog", source: "mobile", locales: [], dropped: [] }], meta).map((r) => r.number)).toEqual([3]);
   });
 
   it("labels a release by project alone for one source, and with the source name for several", () => {
@@ -752,13 +777,19 @@ describe("flag and translation edits across sources", () => {
 
   it("releases only the sources whose output a flag or a second translation changes", () => {
     // The project's term is hidden in mobile by mobile's own term for the same text.
-    expect(edit(...termEdit(projectTerm, { ignoreCase: true }))).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
-    expect(edit(...termEdit(mobileTerm, { otherTranslations: ["Gebiet"] }))).toEqual([
-      { project: "blog", source: "mobile", locales: ["de-DE"] },
+    expect(edit(...termEdit(projectTerm, { ignoreCase: true }))).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE"], dropped: [] },
     ]);
-    expect(edit(...termEdit(mobileTerm, { warnOnly: true }))).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+    expect(edit(...termEdit(mobileTerm, { otherTranslations: ["Gebiet"] }))).toEqual([
+      { project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] },
+    ]);
+    expect(edit(...termEdit(mobileTerm, { warnOnly: true }))).toEqual([
+      { project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] },
+    ]);
     const flagged = { kind: "dnt", value: { ...dntInMobile, inflections: true } } as const;
-    expect(edit({ kind: "dnt", value: dntInMobile }, flagged)).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+    expect(edit({ kind: "dnt", value: dntInMobile }, flagged)).toEqual([
+      { project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] },
+    ]);
   });
 
   it("releases no source when the edit spells out the default or repeats a translation", () => {
@@ -775,8 +806,8 @@ describe("flag and translation edits across sources", () => {
     const releases = nextReleases(
       [],
       [
-        { project: "blog", source: "default", locales: ["de-DE"] },
-        { project: "blog", source: "mobile", locales: ["de-DE"] },
+        { project: "blog", source: "default", locales: ["de-DE"], dropped: [] },
+        { project: "blog", source: "mobile", locales: ["de-DE"], dropped: [] },
       ],
       { note: "", by: "", at: "" },
     );

@@ -20,6 +20,7 @@ import {
   serviceAccountRef,
   sourceLocales,
 } from "./model.js";
+import type { LayerModelSettings } from "./models.js";
 import type { ReviewFlag } from "./reviews.js";
 
 /** Part of a project a publish removes. `source` and `locale` are an id, or "*" for every source or locale. */
@@ -81,6 +82,7 @@ export interface DeletionState {
   /** Admins publish everywhere, so their stored grants are left out. */
   people: (Person & { admin?: boolean | undefined })[];
   serviceAccounts: ServiceAccount[];
+  modelSettings: LayerModelSettings[];
 }
 
 export interface DeletionImpact {
@@ -95,16 +97,22 @@ export interface DeletionImpact {
   blocks: ApprovalRequest[];
   /** Review flags on the removed entries. */
   reviews: ReviewFlag[];
+  /** Model settings stored for layers in the removed scope. The publish deletes them; shared layers' stay. */
+  modelSettings: LayerModelSettings[];
   /** Pins that go with a deleted source (`gone`), or that keep serving removed `locales` until someone moves them. */
   pins: { project: string; source: string; pin: number; gone: boolean; locales: string[] }[];
   /** Grants lying entirely inside the removed scope. They stay stored but cover nothing. `holder` is an email or a service account ref. */
   grants: { holder: string; grant: PublishGrant }[];
-  /** Layers the publisher needs besides the changes' own: the removed entries' and the closed requests' changes'. */
+  /** Layers the publisher needs besides the changes' own: the removed entries' and model settings', and the closed requests' changes'. */
   requires: Scope[];
 }
 
 /** One saved version of a draft: a draft keeps its id across edits and gets a new `at`, and a later draft of the same entry gets a new id. */
 export const draftKey = (c: Pick<Change, "ref" | "id" | "at">): string => `${c.ref}\n${c.id}\n${c.at}`;
+
+/** One saved version of a layer's model settings: every change gives the row a new revision. */
+export const modelSettingsKey = ({ scope, revision }: LayerModelSettings): string =>
+  `${scope.project}\n${scope.source}\n${scope.locale}\n${revision}`;
 
 /**
  * Everything publishing `changes` over `state.workspace` removes, or null when it removes nothing. `approving` is the
@@ -121,12 +129,15 @@ export function deletionImpact(state: DeletionState, changes: Change[], approvin
     (r) => r.status === "pending" && r.id !== approving && r.changes.some((c) => touchesRemoved(removed, c)),
   );
   const closes = pending.filter((r) => r.changes.every((c) => insideRemoved(removed, c)));
+  const modelSettings = state.modelSettings.filter((r) => inRemoved(removed, r.scope));
   const grantInside = (g: PublishGrant) =>
     removed.some(
       (r) => g.project === r.project && (r.source === "*" || g.source === r.source) && (r.locale === "*" || g.locale === r.locale),
     );
   const requires = new Map(
-    [...entries.map(entityScope), ...closes.flatMap((r) => r.changes.flatMap(changeScopes))].map((s) => [scopeKey(s), s]),
+    [...entries.map(entityScope), ...modelSettings.map((r) => r.scope), ...closes.flatMap((r) => r.changes.flatMap(changeScopes))].map(
+      (s) => [scopeKey(s), s],
+    ),
   );
   return {
     removed,
@@ -135,6 +146,7 @@ export function deletionImpact(state: DeletionState, changes: Change[], approvin
     closes,
     blocks: pending.filter((r) => !closes.includes(r)),
     reviews: state.reviews.filter((f) => refs.has(f.ref)),
+    modelSettings,
     pins: state.sourceDelivery.flatMap((d) => {
       if (d.pin === null) return [];
       const gone = removed.some((r) => r.project === d.project && r.locale === "*" && (r.source === "*" || r.source === d.source));
@@ -160,6 +172,7 @@ export const impactKey = (i: DeletionImpact): string[][] => [
   i.reviews.map((f) => `${f.ref}\n${f.at}`).sort(),
   i.pins.map((p) => JSON.stringify(p)).sort(),
   i.grants.map((g) => JSON.stringify([g.holder, g.grant])).sort(),
+  i.modelSettings.map(modelSettingsKey).sort(),
 ];
 
 /**

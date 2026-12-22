@@ -15,6 +15,7 @@ import {
   changeScopes,
   deletionImpact,
   entityScope,
+  modelSettingsSummary,
   projectRemovals,
   removalLabel,
   scopeKey,
@@ -73,7 +74,7 @@ export function impactLines(state: ConstellationState, changes: Change[], impact
   const published = state.workspace;
   const projects = published.projects;
   const lines: ImpactLine[] = [];
-  const { blocks, entries, drafts, closes, reviews, pins, grants } = impact;
+  const { blocks, entries, drafts, closes, reviews, modelSettings, pins, grants } = impact;
   if (blocks.length > 0) {
     const one = blocks.length === 1;
     lines.push(
@@ -110,6 +111,17 @@ export function impactLines(state: ConstellationState, changes: Change[], impact
     );
   }
   if (reviews.length > 0) lines.push(line("neutral", `Clears ${count(reviews.length, "review flag")}`));
+  if (modelSettings.length > 0) {
+    lines.push(
+      line(
+        "danger",
+        `Deletes the model settings of ${count(modelSettings.length, "layer")}`,
+        modelSettings.map(
+          (r) => `${scopeLabel(r.scope, projects)} · ${modelSettingsSummary(state.models, r.settings) || "Inherits everything"}`,
+        ),
+      ),
+    );
+  }
   for (const p of pins) {
     const project = projects[p.project];
     const name = project ? sourceLabel(project, p.source) : `${p.project}/${p.source}`;
@@ -145,6 +157,15 @@ export function impactLines(state: ConstellationState, changes: Change[], impact
       line(
         "neutral",
         `${count(hidden.length, "shared entry", "shared entries")} for ${unused.join(", ")} ${one ? "stays" : "stay"} stored, but the editor hides ${one ? "it" : "them"} while no project uses ${unused.length === 1 ? "that locale" : "those locales"}`,
+      ),
+    );
+  }
+  const sharedSettings = state.modelSettings.filter((r) => r.scope.project === SHARED && unused.includes(r.scope.locale));
+  if (sharedSettings.length > 0) {
+    lines.push(
+      line(
+        "neutral",
+        `Model settings for ${sharedSettings.map((r) => scopeLabel(r.scope, projects)).join(", ")} stay stored, but apply nowhere while no project uses ${unused.length === 1 ? "that locale" : "those locales"}`,
       ),
     );
   }

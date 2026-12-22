@@ -9,7 +9,7 @@ import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
 export { personName } from "./describe";
 
-export type Tab = "rules" | "humans" | "dnt" | "terms" | "projects" | "activity";
+export type Tab = "rules" | "humans" | "dnt" | "terms" | "models" | "projects" | "activity";
 
 interface Store {
   server: ConstellationState;

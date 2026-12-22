@@ -34,7 +34,7 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 **Review flags.** When a publish changes what an edited version or an off builds on, the server flags it for review in that same publish; an on just follows along and is never flagged. A flag says the parent changed, or that nothing below matches any more, for example after the parent's text changed. **Keep mine** clears the flag at once and needs a grant on the entry's layer, since it changes no bundle. **Use parent** deletes your version or off through the draft, like any other edit; publishing it, or a new edit of the entry, clears the flag.
 
-**Content sources.** Every project has a `default` source, which can't be deleted, so a project with one source never has to think about sources. A source has a permanent id (letters, digits, `-` and `_`, up to 100) and a name you can change. Its locales are a subset of the project's; a source that doesn't choose any uses all of them, including ones added later. Sources are part of the project's settings, so adding, renaming or deleting one goes through the draft and publish like any other edit. Deleting a source deletes its published entries in the same publish, and its id can never be used again in that project, though another project may have a source with the same id and name. Deleting a whole project deletes all its entries and retires all its sources, and its id can't be used for a project again; a draft or request that would bring it back is refused. Removing a locale from a project deletes the project's entries for it in every source; removing it from one source deletes only that source's own, and the project's stay. Each of these first shows what publishing it removes: published entries, drafts, pending requests, review flags, pins that keep serving a removed locale, grants that stop working, and who can publish it. Publishing discards the drafts in that part and closes the pending requests entirely inside it, saying why; a request that also changes something outside it blocks the publish until it's withdrawn or sent back. Release history, shared entries and other sources stay, and a removed locale starts empty if it's added back. Removing a source or locale that was never published only changes the draft. A source that picks its own locales picks at least one. Every source publishes its own bundle, with its own release numbers and pin (see [Bundles](#bundles)); deleting a source makes its bundle URLs answer `410 Gone` to the accounts that could read it, and its release history stays.
+**Content sources.** Every project has a `default` source, which can't be deleted, so a project with one source never has to think about sources. A source has a permanent id (letters, digits, `-` and `_`, up to 100) and a name you can change. Its locales are a subset of the project's; a source that doesn't choose any uses all of them, including ones added later. Sources are part of the project's settings, so adding, renaming or deleting one goes through the draft and publish like any other edit. Deleting a source deletes its published entries in the same publish, and its id can never be used again in that project, though another project may have a source with the same id and name. Deleting a whole project deletes all its entries and retires all its sources, and its id can't be used for a project again; a draft or request that would bring it back is refused. Removing a locale from a project deletes the project's entries for it in every source; removing it from one source deletes only that source's own, and the project's stay. Each of these first shows what publishing it removes: published entries, drafts, pending requests, review flags, [model settings](#model-settings), pins that keep serving a removed locale, grants that stop working, and who can publish it. Publishing discards the drafts in that part and closes the pending requests entirely inside it, saying why; a request that also changes something outside it blocks the publish until it's withdrawn or sent back. Release history, shared entries and other sources stay, and a removed locale starts empty if it's added back. Removing a source or locale that was never published only changes the draft. A source that picks its own locales picks at least one. Every source publishes its own bundle, with its own release numbers and pin (see [Bundles](#bundles)); deleting a source makes its bundle URLs answer `410 Gone` to the accounts that could read it, and its release history stays.
 
 Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest; approving needs the same grants as publishing. A grant names a project, a source and a locale, each of which can be `*`. Source `*` covers the project's own layers and every source in it; a grant for one source covers only that source's layers, never a sibling source's, the project's or the shared ones. A specific source needs a specific project, and the shared layers take only source `*`. Every change in a publish must be covered, including the entries a deletion removes and the requests it closes. A grant for a deleted source or project stays on the person's list but covers nothing; entries an earlier project deletion left behind can only be deleted with an all-projects grant. The publish and approval screens lead with what happens to each source; entry changes and pin warnings sit behind expanders. Approving recomputes that preview against what's published now: if inherited entries or what it removes changed, the approver sees the new result and confirms again (`confirm` on the approve route), and the requested edits stay as they were. A direct publish that removes anything sends the same `confirm`. Each publish cuts a release for every content source whose output changed, and for no other: a locale's glossary changed, a locale was added or removed, or a README that reaches the source changed (a README-only release moves no locale version). Release numbers count per source; each language also has its own version per source that only moves when that language changes, so unrelated edits don't re-translate a source.
 
@@ -49,7 +49,7 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 | `dist/ui`     | The prebuilt web app. Serve it as static files next to the handler.                                                                                        |
 | `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
 
-The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root entrypoint, which is also Web-API-only, for the matching flags, bundle shape and matcher.
+The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root and `/providers` entrypoints, which are also Web-API-only, for the matching flags, bundle shape and matcher, model setting types, list prices and which models take a temperature.
 
 ## Running it
 
@@ -65,7 +65,7 @@ npx @cloudflare/polystella-constellation init my-glossary --target node
 
 ### Before it's on npm
 
-The package isn't published yet, so `npx` and `npm install` can't fetch it. It also needs the `@cloudflare/polystella-core` in the same checkout, because the published one doesn't have the matching flags yet. Until both are published, build them from a PolyStella checkout and install both from tarballs:
+The package isn't published yet, so `npx` and `npm install` can't fetch it. It also needs the `@cloudflare/polystella-core` in the same checkout, because the published one doesn't have everything Constellation uses yet. Until both are published, build them from a PolyStella checkout and install both from tarballs:
 
 ```sh
 # In the PolyStella checkout: build Core first (Constellation builds against it), then pack both
@@ -92,6 +92,8 @@ To wire it up yourself, `createConstellation` needs four things:
 - `snapshots`: where release bundles are stored. Keys never change once a release points at them.
 - `identity`: who sent a request: an external sign-in, or `passkeys()` (see [Sign-in](#sign-in)). Constellation stores people and their publish grants itself.
 - `admins`: emails that can publish everywhere and manage people and service accounts.
+
+Optionally, `models` lists the models people may choose for translation and their limits; see [Model settings](#model-settings).
 
 ### On Cloudflare Workers
 
@@ -246,6 +248,43 @@ Send the token as `Authorization: Bearer <token>`. A missing, unknown or disable
 
 Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
 
+## Model settings
+
+The deployment decides which models exist; each layer decides which of them its translations use. Constellation stores and checks these settings now; the translation API that will use them is still to come.
+
+```ts
+createConstellation({
+  // …
+  models: {
+    available: [
+      { id: "@cf/deepseek-ai/deepseek-v3", label: "DeepSeek", price: { inputPerMillion: 0.27, outputPerMillion: 1.1 } },
+      { id: "@cf/openai/gpt-oss-120b", label: "GPT" },
+    ],
+    limits: { maxTokens: 8192, temperature: 1 },
+  },
+});
+```
+
+- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep it in `src/models.ts`; leave `models` out to turn model settings off.
+- **`limits`** caps output tokens, temperature and the three timeouts (total, first token, idle) for every setting and request. A limit left out takes PolyStella's ceiling, the same as EmDash's: output tokens from 256 to 131,072, temperature from 0 to 2, timeouts from 1 second to 10 minutes. Claude models before 4.7 take a temperature from 0 to 1 only, which PolyStella's provider enforces.
+
+Each of the six layers can set, on the **Models** screen or with `POST /api/model-settings`:
+
+| Setting                 | Inherits how                                                                                                                                                                               |
+| :---------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chain                   | The narrowest layer with a chain wins, replacing the whole chain below it. The first model translates; the others take over, in order, when it fails.                                      |
+| Allowed models          | Narrows what the layers below allow; the effective list is what every layer allows. A layer can only pick from what the layers below it allow, so a source can't widen its project's list. |
+| Output tokens, timeouts | Each from the narrowest layer that sets it, else PolyStella's default for the model.                                                                                                       |
+| Temperature             | The same, and a layer can choose to send none, so a model that refuses a temperature can sit below a layer that sets one. A temperature is refused for a model that doesn't accept one.    |
+
+The screen leads with the chain each language ends up with, such as “Português (Portugal): DeepSeek, then GPT”, with list prices; **Show details** adds which layer each value comes from.
+
+Changes apply at once, with no draft or approval, but need a person with a publish grant on that layer (service accounts can't change them), and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. Views already failing the same way, or left with no allowed model before and after, don't block a save, so a broken chain can be fixed one step at a time. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source, or removing a language from a project or source, deletes the settings stored for it; its preview lists them, and if they change before it's published it asks for confirmation again. Shared settings for a language no project uses any more stay stored, apply nowhere, and can only be reset. The Models screen lists stored settings its pickers can't select, with a Reset button.
+
+If the deployment later drops a model a chain names, requests for that chain fail clearly, naming the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
+
+For the coming translation API, `resolveModelSettings` (root export) already works out each request's settings: a request may name a model, which then runs alone unless it opts into falling back to the rest of the chain, and may override the limits within the deployment's. A model outside the effective list is an error naming the model and the source, never swapped for another; every fallback is checked the same way. Settings changes won't touch cached translations once the translation API caches them: the model is part of the cache key, so a different model simply misses the cache, while token limits, timeouts and temperature aren't, so earlier results stay valid. Cache bypass skips both reading and writing the cache: it gives a fresh answer for that one call, and the next normal call still gets the earlier cached one.
+
 ## Formats
 
 Formats export one project's default source and locale, or import entries into the draft. The built-in is `polystellaYaml` (export only). Add your own, for example to import from another tool, with the `formats` option:
@@ -283,6 +322,7 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/service-accounts/{id}`, `/api/service-accounts/{id}/token` | Set its name, grants and `disabled` flag; replace its token (admins).                                                                                                                                                |
 | `POST /api/people`                                                    | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                                                                 |
 | `POST /api/reviews/keep`                                              | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                                                                                                  |
+| `POST /api/model-settings`                                            | Set (`settings`) or reset (`settings: null`) one layer's model settings, with the `revision` you loaded (0 when unset). People only, with a publish grant on that layer.                                             |
 | `GET /api/export`, `POST /api/import`                                 | Run a format.                                                                                                                                                                                                        |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:

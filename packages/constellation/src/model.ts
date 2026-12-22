@@ -250,7 +250,7 @@ export const canDeliver = (grants: PublishGrant[], project: string, source: stri
     retired,
   );
 
-export type ActivityType = "publish" | "request" | "delivery" | "people";
+export type ActivityType = "publish" | "request" | "delivery" | "people" | "models";
 
 export interface ActivityEvent {
   id: string;

@@ -69,6 +69,8 @@ const state = (extra: Partial<ConstellationState> = {}): ConstellationState => (
   requests: [],
   events: [],
   formats: [],
+  models: null,
+  modelSettings: [],
   ...extra,
 });
 
@@ -155,6 +157,44 @@ describe("publishPlan with removals in two projects", () => {
   });
 });
 
+describe("publishPlan with removals that close a request together", () => {
+  const www = (extra: Partial<Project> = {}): Project => project("www", ["de-DE", "fr-FR"], { name: "Website", ...extra });
+  const WWW_FR = at("www", "fr-FR");
+  const dropFr = draftOf({ kind: "project", value: www() }, { kind: "project", value: www({ locales: ["de-DE"] }) }, { at: "4" });
+  // Inside Mobile app's de-DE and www's fr-FR: only both removals together close it.
+  const both = request("both", [draftOf(null, { kind: "term", value: t("a") }), draftOf(null, { kind: "term", value: t("b", WWW_FR) })]);
+  const s = (grants: { project: string; source: string; locale: string }[]) =>
+    state({
+      me: { ...ROBERTA, grants },
+      workspace: workspace({ projects: { shop: shop(), www: www() }, terms: [t("m1")] }),
+      drafts: [deleteMobile, dropFr],
+      requests: [both],
+    });
+  const ticked = new Set([deleteMobile.ref, dropFr.ref]);
+  const covered = [
+    { project: "shop", source: "*", locale: "*" },
+    { project: "www", source: "*", locale: "global" },
+  ];
+
+  it("sends both for approval when the publisher can't change what the closed request changes", () => {
+    const apart = (c: Change) => deletionImpact(s(covered), [c]);
+    expect(apart(deleteMobile)?.closes).toEqual([]);
+    expect(apart(dropFr)?.closes).toEqual([]);
+    expect(deletionImpact(s(covered), [deleteMobile, dropFr])?.closes).toEqual([both]);
+    const plan = publishPlan(s(covered), ticked);
+    expect(plan.direct).toEqual([]);
+    expect(plan.needsApproval).toEqual([deleteMobile, dropFr]);
+    expect(plan.requestImpact?.closes).toEqual([both]);
+  });
+
+  it("publishes both directly when the publisher's grants cover the closed request too", () => {
+    const plan = publishPlan(s([...covered, { project: "www", source: "*", locale: "fr-FR" }]), ticked);
+    expect(plan.direct).toEqual([deleteMobile, dropFr]);
+    expect(plan.needsApproval).toEqual([]);
+    expect(plan.impact?.closes).toEqual([both]);
+  });
+});
+
 describe("whoCanPublish", () => {
   it("names admins and people whose grants cover the removal, not those who only cover the project's settings", () => {
     const impact = deletionImpact(state(), [deleteMobile]);
@@ -184,15 +224,26 @@ describe("impactLines", () => {
       drafts: [dropDe],
       sourceDelivery: [{ project: "shop", source: "mobile", pin: 3, fetchedAt: null, fetchedRelease: null }],
       people: [ADMIN, { ...ADA, grants: [{ project: "shop", source: "*", locale: "de-DE" }] }],
+      modelSettings: [MOBILE_DE, at("shop", "de-DE"), at("shop", "ja-JP"), SHARED_DE].map((scope, i) => ({
+        scope,
+        settings: { maxTokens: 1024 },
+        revision: i + 1,
+      })),
     });
     const impact = deletionImpact(s, [dropDe]);
     if (!impact) throw new Error("no impact");
-    const texts = impactLines(s, [dropDe], impact).map((l) => l.text);
-    expect(texts).toEqual([
+    const lines = impactLines(s, [dropDe], impact);
+    expect(lines.find((l) => l.text.includes("model settings"))?.items).toEqual([
+      "Shop · Mobile app · de-DE · Max output tokens 1024",
+      "Shop · de-DE · Max output tokens 1024",
+    ]);
+    expect(lines.map((l) => l.text)).toEqual([
       "Deletes 3 published entries",
+      "Deletes the model settings of 2 layers",
       "Shop · Mobile app stays pinned to release 3, which keeps serving de-DE until someone moves the pin",
       "1 grant covers nothing once this is published. It stays stored; a locale's grants work again if it's added back.",
       "1 shared entry for de-DE stays stored, but the editor hides it while no project uses that locale",
+      "Model settings for Shared · de-DE stay stored, but apply nowhere while no project uses that locale",
       "Removing de-DE from Shop keeps release history, shared de-DE entries and other projects; adding de-DE back later starts empty.",
     ]);
   });

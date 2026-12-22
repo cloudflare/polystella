@@ -38,12 +38,32 @@ import {
   serviceAccountRef,
   sourceLocales,
 } from "../model.js";
-import { type DeletionImpact, deletionImpact, draftKey, inRemoved, rebaseOnto, removalLabel, removedScopes } from "../deletions.js";
+import {
+  type DeletionImpact,
+  deletionImpact,
+  draftKey,
+  inRemoved,
+  modelSettingsKey,
+  rebaseOnto,
+  removalLabel,
+  removedScopes,
+} from "../deletions.js";
+import {
+  type DeploymentModels,
+  type LayerModelSettings,
+  type ModelCatalog,
+  checkModelSettingsEdit,
+  describeBreak,
+  layerName,
+  liveLayer,
+  modelCatalog,
+  modelSettingsSummary,
+} from "../models.js";
 import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
-import { HttpError, accountGrant, id, locale, object, parseEntity, publishGrant, scope, string } from "./parse.js";
+import { HttpError, accountGrant, id, locale, modelSettings, object, parseEntity, publishGrant, scope, string } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { removalStatements } from "./removal.js";
 import type { Identity, SnapshotStore } from "./ports.js";
@@ -51,13 +71,17 @@ import { SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrat
 import {
   type StoredRelease,
   clearReview,
+  deleteModelSettings,
   insertEvent,
+  insertModelSettingChange,
   insertPublish,
   insertRelease,
   insertServiceAccount,
+  lastModelSettingChange,
   lastPublish,
   loadDrafts,
   loadEvents,
+  loadModelSettings,
   loadPeople,
   loadPerson,
   loadProject,
@@ -75,6 +99,7 @@ import {
   replaceServiceAccountToken,
   retireSource,
   saveDraft,
+  saveModelSettings,
   savePerson,
   saveRequest,
   updateServiceAccount,
@@ -89,6 +114,8 @@ export interface ConstellationOptions {
   admins: string[];
   /** Export and import formats. Defaults to the built-ins. */
   formats?: GlossaryFormat[] | undefined;
+  /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
+  models?: DeploymentModels | undefined;
 }
 
 /** What GET /api/state and every write route answer. `workspace` is the published state. */
@@ -112,6 +139,9 @@ export interface ConstellationState {
   requests: ApprovalRequest[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
+  /** The deployment's models and limits; null when it configures none. */
+  models: ModelCatalog | null;
+  modelSettings: LayerModelSettings[];
 }
 
 export interface Constellation {
@@ -224,6 +254,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const identity = typeof options.identity === "function" ? options.identity : sessionIdentity(db, options.identity);
   const formats = options.formats ?? builtInFormats;
   const admins = new Set(options.admins.map((email) => email.toLowerCase()));
+  const catalog = options.models === undefined ? null : modelCatalog(options.models);
   let ready: Promise<void> | undefined;
 
   async function signedIn(request: Request): Promise<Person> {
@@ -249,23 +280,39 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return account ? serviceAccountLabel(account) : by;
   }
 
+  /** Names of the requests' authors, one lookup per author however many requests a removal touches. */
+  const authorsOf = async (requests: ApprovalRequest[]): Promise<Map<string, string>> =>
+    new Map(await Promise.all([...new Set(requests.map((r) => r.by))].map(async (by) => [by, await nameOf(by)] as const)));
+
   const event = (me: Person, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, serviceAccounts, sourceDelivery, retiredSources, reviews, requests, events] =
-      await Promise.all([
-        loadWorkspace(db),
-        loadDrafts(db),
-        loadReleases(db),
-        loadPeople(db),
-        loadServiceAccounts(db),
-        loadSourceDelivery(db),
-        loadRetiredSources(db),
-        loadReviews(db),
-        loadRequests(db),
-        loadEvents(db),
-      ]);
+    const [
+      workspace,
+      drafts,
+      releases,
+      people,
+      serviceAccounts,
+      sourceDelivery,
+      retiredSources,
+      reviews,
+      requests,
+      events,
+      modelSettingRows,
+    ] = await Promise.all([
+      loadWorkspace(db),
+      loadDrafts(db),
+      loadReleases(db),
+      loadPeople(db),
+      loadServiceAccounts(db),
+      loadSourceDelivery(db),
+      loadRetiredSources(db),
+      loadReviews(db),
+      loadRequests(db),
+      loadEvents(db),
+      loadModelSettings(db),
+    ]);
     return {
       me: { ...me, admin: admins.has(me.email) },
       signIn: passkeys ? "passkeys" : "external",
@@ -280,6 +327,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
+      models: catalog,
+      modelSettings: modelSettingRows,
     };
   }
 
@@ -313,25 +362,36 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   /** What publishing `changes` removes, or null; it only loads drafts, requests and grants for a removal. */
   async function impactOf(published: Workspace, changes: Change[], approving?: string): Promise<DeletionImpact | null> {
     if (removedScopes(published, applyChanges(published, changes)).length === 0) return null;
-    const [drafts, requests, reviews, sourceDelivery, people, serviceAccounts] = await Promise.all([
+    const [drafts, requests, reviews, sourceDelivery, people, serviceAccounts, modelSettingRows] = await Promise.all([
       loadDrafts(db),
       loadRequests(db),
       loadReviews(db),
       loadSourceDelivery(db),
       loadPeople(db),
       loadServiceAccounts(db),
+      loadModelSettings(db),
     ]);
     const everyone = people.map((p) => ({ ...p, admin: admins.has(p.email) }));
     return deletionImpact(
-      { workspace: published, drafts, requests, reviews, sourceDelivery, people: everyone, serviceAccounts },
+      {
+        workspace: published,
+        drafts,
+        requests,
+        reviews,
+        sourceDelivery,
+        people: everyone,
+        serviceAccounts,
+        modelSettings: modelSettingRows,
+      },
       changes,
       approving,
     );
   }
 
   async function blockedBy(requests: ApprovalRequest[]): Promise<string> {
-    const named = await Promise.all(
-      requests.map(async (r) => `${await nameOf(r.by)}'s request${r.note ? ` “${r.note}”` : ""} from ${r.at.slice(0, 10)} (${r.id})`),
+    const authors = await authorsOf(requests);
+    const named = requests.map(
+      (r) => `${authors.get(r.by) ?? r.by}'s request${r.note ? ` “${r.note}”` : ""} from ${r.at.slice(0, 10)} (${r.id})`,
     );
     const one = requests.length === 1;
     return `This would remove part of ${named.join(", ")}, which also ${one ? "changes" : "change"} things outside what's removed. Withdraw ${one ? "it" : "them"}, or ask for changes, first.`;
@@ -424,26 +484,26 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
     const at = now();
+    const authors = await authorsOf(impact?.closes ?? []);
     const removal = impact && {
       removed: impact.removed,
       sequence: sequence + 1,
       // shortcut: one JSON parameter, so past about 15,000 drafts in the removed part it passes D1's 2 MB; batch it then.
       readDrafts: impact.drafts.map(draftKey),
       readRequests: impact.closes.map((r) => r.id),
-      closes: await Promise.all(
-        impact.closes.map(async (request) => ({
-          request,
-          event: {
-            id: crypto.randomUUID(),
-            at,
-            by: me.email,
-            type: "request" as const,
-            title: `${me.name} closed ${await nameOf(request.by)}'s request`,
-            detail: `Everything it asked to change was inside ${impact.removed.map((r) => removalLabel(published, r)).join(", ")}, which this publish removed.`,
-            requestId: request.id,
-          },
-        })),
-      ),
+      readModelSettings: impact.modelSettings.map(modelSettingsKey),
+      closes: impact.closes.map((request) => ({
+        request,
+        event: {
+          id: crypto.randomUUID(),
+          at,
+          by: me.email,
+          type: "request" as const,
+          title: `${me.name} closed ${authors.get(request.by) ?? request.by}'s request`,
+          detail: `Everything it asked to change was inside ${impact.removed.map((r) => removalLabel(published, r)).join(", ")}, which this publish removed.`,
+          requestId: request.id,
+        },
+      })),
       by: me.email,
       at,
     };
@@ -832,6 +892,63 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
+  /** Sets or resets one layer's model settings. They apply at once: no draft, no approval and no release. */
+  async function modelSettingsRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    if (!catalog) throw new HttpError(400, "This installation has no models configured");
+    const target = scope(body.scope, "scope");
+    const settings = body.settings === null ? null : modelSettings(body.settings, catalog);
+    const revision = body.revision ?? 0;
+    if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0)
+      throw new HttpError(400, "revision must be a whole number");
+    // Read before the state, so a publish or settings change landing after these reads makes this write fail.
+    const [publishNumber, changeNumber] = await Promise.all([lastPublish(db), lastModelSettingChange(db)]);
+    const [published, rows, retired] = await Promise.all([loadWorkspace(db), loadModelSettings(db), loadRetiredSources(db)]);
+    const name = layerName(published, target);
+    if (!canPublish(me.grants, target, retired))
+      throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
+    const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
+    // A stored row stays resettable where it applies nowhere, a shared locale no project uses say.
+    const missing =
+      !settings && current
+        ? null
+        : (missingScope(published, target) ??
+          (liveLayer(published, target)
+            ? null
+            : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`));
+    if (missing) throw new HttpError(400, missing);
+    if ((current?.revision ?? 0) !== revision)
+      throw new HttpError(409, `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`);
+    if (!settings && !current) return json(await state(me));
+    const edit = checkModelSettingsEdit(catalog, published, rows, target, settings);
+    if (edit.problems.length > 0) throw new HttpError(400, edit.problems.join(" "));
+    if (edit.breaks.length > 0) {
+      const messages = edit.breaks.map((b) => describeBreak(catalog, published, b, target));
+      return json({ error: `This change would break model settings elsewhere. ${messages.join(" ")}`, breaks: edit.breaks }, 409);
+    }
+    const before = current ? modelSettingsSummary(catalog, current.settings) : "";
+    const after = settings ? modelSettingsSummary(catalog, settings) : "";
+    const number = changeNumber + 1;
+    try {
+      await db.batch([
+        insertModelSettingChange(number, publishNumber),
+        settings ? saveModelSettings({ scope: target, settings, revision: number }) : deleteModelSettings(target),
+        event(
+          me,
+          "models",
+          `${me.name} ${settings ? "changed" : "reset"} the model settings for ${name}`,
+          [after || "Inherits everything", before && `was: ${before}`].filter(Boolean).join(" · "),
+        ),
+      ]);
+    } catch (error) {
+      const message = String(error);
+      // Only the change counter's guards: a duplicate number, or a NULL publish when another publish landed.
+      if (message.includes("model_setting_changes.number") || message.includes("model_setting_changes.publish"))
+        throw new HttpError(409, "Someone changed model settings or published at the same time. Reload and try again.");
+      throw error;
+    }
+    return json(await state(me));
+  }
+
   function assertAdmin(me: Person): void {
     if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage service accounts");
   }
@@ -979,6 +1096,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/requests") return requestRoute(me, body);
     if (pathname === "/api/people") return peopleRoute(me, body);
     if (pathname === "/api/reviews/keep") return keepRoute(me, body);
+    if (pathname === "/api/model-settings") return modelSettingsRoute(me, body);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
     const account = ACCOUNT_PATH.exec(pathname);
     if (account?.[1]) return account[2] ? accountTokenRoute(me, account[1]) : updateAccountRoute(me, account[1], body);

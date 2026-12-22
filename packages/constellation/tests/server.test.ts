@@ -2348,6 +2348,35 @@ describe("service accounts", () => {
     expect((await submit(everywhere.token, [add({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Korb") })])).status).toBe(400);
   });
 
+  it("reaches entries an earlier project deletion left behind only through all-projects grants", async () => {
+    await seed();
+    const everywhere = await createAccount("Everywhere", [grant("*", "*", "*", ["glossary:draft"])]);
+    const blogOnly = await createAccount("Blog only", [grant("blog", "*", "*", ["glossary:draft"])]);
+    await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: [{ project: "blog", source: "*", locale: "*" }] });
+    await remove("project:blog");
+    await publishAll();
+    // Deletions published before entries went with their project left them in place.
+    const leftover = { kind: "term", value: term("left", BLOG_DE, "basket", "Korb") };
+    await db.batch([
+      { sql: "INSERT INTO entities (ref, position, entity) VALUES ('term:left', 99, ?)", params: [JSON.stringify(leftover)] },
+    ]);
+    const deletion = { ref: "term:left", after: null };
+
+    user = EDITOR;
+    await remove("term:left");
+    const refused = await publishAll();
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toMatch(/blog:all:de-DE/);
+    user = ADMIN;
+    await call("POST", "/api/drafts/discard", { refs: ["term:left"] });
+    expect(await submit(blogOnly.token, [deletion])).toEqual({
+      status: 403,
+      body: { error: "This service account can't draft term:left" },
+    });
+    expect((await submit(everywhere.token, [deletion])).status).toBe(200);
+    expect((await stateOf()).requests.map((r) => r.changes.map((c) => c.ref))).toEqual([["term:left"]]);
+  });
+
   it("refuses a second marker for one entry in one layer, in a request, against what's published and when approving", async () => {
     await seed();
     const ci = await createAccount("CI", [grant("blog", "*", "*", ["glossary:draft"])]);
