@@ -16,7 +16,7 @@ import {
   type Project,
   accountGrantProblem,
   allLocales,
-  canPublish,
+  canDeliver,
   isDeletedProject,
   latestRelease,
   localeVersion,
@@ -354,7 +354,7 @@ function Delivery({ project }: { project: Project }) {
           key={source.id}
           project={published}
           source={source}
-          canDeliver={canPublish(server.me.grants, { project: project.id, source: source.id, locale: ALL_LOCALES }, server.retiredSources)}
+          canDeliver={canDeliver(server.me.grants, project.id, source.id, server.retiredSources)}
         />
       ))}
       <p className="mt-2 text-xs text-kumo-subtle">
@@ -702,8 +702,7 @@ function Releases({ project }: { project: Project }) {
   const several = new Set(releases.map((r) => r.source)).size > 1 || (publishedProject?.sources.length ?? 0) > 1;
   const locales = publishedProject ? sourceLocales(publishedProject, DEFAULT_SOURCE) : [];
   const [exportLocale, setExportLocale] = useState(locales[0] ?? "");
-  const canPin = (source: string) =>
-    canPublish(server.me.grants, { project: project.id, source, locale: ALL_LOCALES }, server.retiredSources);
+  const canPin = (source: string) => canDeliver(server.me.grants, project.id, source, server.retiredSources);
   const sourceName = (id: string) => project.sources.find((s) => s.id === id)?.name ?? id;
 
   return (
@@ -857,8 +856,8 @@ function People() {
         </p>
         <p>
           A change that touches several areas needs a publisher for all of them. A grant for one source covers only that source's own
-          layers, not the project's or shared ones, and lets them pin that source. Read tokens are service accounts, which admins manage
-          below.
+          layers, not the project's or shared ones. Pinning a source needs a grant for it with every locale, not the All-locales layer. Read
+          tokens are service accounts, which admins manage below.
         </p>
       </div>
     </Card>

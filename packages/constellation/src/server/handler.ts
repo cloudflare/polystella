@@ -29,6 +29,7 @@ import {
   type SourceDelivery,
   type Workspace,
   accountCan,
+  canDeliver,
   canPublish,
   isDeletedProject,
   sameScope,
@@ -118,7 +119,7 @@ const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
 // A pin is one source's: a grant naming a deleted source or project covers nothing.
 const canPin = (me: Person, { project, source }: { project: string; source: string }, retired: RetiredSource[]): boolean =>
-  canPublish(me.grants, { project, source, locale: ALL_LOCALES }, retired);
+  canDeliver(me.grants, project, source, retired);
 
 const now = (): string => new Date().toISOString();
 

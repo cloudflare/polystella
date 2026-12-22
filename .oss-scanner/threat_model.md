@@ -129,7 +129,9 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   Grants name a project, a content source and a locale, each allowing `*`.
   Only source `*` covers a project's own layers and the shared layers, so a
   grant for one source can't publish a sibling source, its project's layers
-  or project settings; it can pin and move the pin of its own source. The grant `*` is never the same as the
+  or project settings. Pinning a source, or moving its pin, needs a grant for
+  that source (or source `*`) with locale `*`; a grant for the All-locales
+  layer is not enough. The grant `*` is never the same as the
   project-wide source value `all`, which grants can't name, and a specific
   source needs a specific project. Deleting a source deletes its entries in
   the same publish, which needs grants for those entries too, and the server

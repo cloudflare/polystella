@@ -239,6 +239,17 @@ export const accountCan = (account: ServiceAccount, permission: Permission, scop
     retired,
   );
 
+/**
+ * Whether a grant covers a source's pin. A pin is not a locale layer, so only a grant for every locale counts, not one
+ * for the All-locales layer.
+ */
+export const canDeliver = (grants: PublishGrant[], project: string, source: string, retired: RetiredSource[]): boolean =>
+  canPublish(
+    grants.filter((g) => g.locale === "*"),
+    { project, source, locale: ALL_LOCALES },
+    retired,
+  );
+
 export type ActivityType = "publish" | "request" | "delivery" | "people";
 
 export interface ActivityEvent {
