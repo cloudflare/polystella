@@ -611,6 +611,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - Fast loop: `pnpm verify constellation` (formatting, lint, generated context, Core and library builds, tests, typecheck).
 - One test file: build once with `pnpm build:internal && pnpm --filter @cloudflare/polystella-constellation build:lib`, then `pnpm --filter @cloudflare/polystella-constellation exec vitest run tests/releases.test.ts`. UI tests live under `ui/src/` and run with the same command.
 - Portable code: `pnpm test:boundaries` and `pnpm test:workerd`.
+- How the pieces meet: [`tests/scenarios/two-sources.ts`](./tests/scenarios/two-sources.ts), one bookshop project with two content sources, runs from [`tests/two-sources.test.ts`](./tests/two-sources.test.ts) (Node, SQLite) and [`tests/workerd/two-sources.test.ts`](../../tests/workerd/two-sources.test.ts) (D1 and R2). It uses only `createConstellation` and HTTP requests, never the tables. Change it on purpose when a step's behaviour changes.
 - Template, init or exports: `pnpm check:packages` (builds first, then installs the packed packages in a temporary consumer, so it needs registry access; use `--skip-build` only right after a full `pnpm build`).
 - Before pushing: `pnpm verify`.
 
@@ -3179,6 +3180,7 @@ if (typeof data !== "object" || data === null) throw new Error(`unexpected: ${x}
 - For tests that exercise R2: follow the inline in-memory client in `packages/astro/tests/storage/cache.test.ts`.
 - For tests that exercise the translator: pass `translatorOverrides` to `runTranslationPass` with a fake `Translator`.
 - For a change to the translation engine (batching, retries, corrective resends, the fallback chain, outcomes or usage): the workflows in `packages/core/tests/fixtures/engine/workflow.ts` run on Node (`packages/core/tests/engine-workflow.test.ts`) and in workerd (`tests/workerd/engine-workflow.test.ts`) against the same traces in `workflow-expected.ts`. Change a trace on purpose when the behaviour changes.
+- For a change to how Constellation's pieces fit together (layers, entry states, a release per content source, access, model settings, inflection rules): the bookshop scenario in `packages/constellation/tests/scenarios/two-sources.ts` runs one project with two content sources from editing to a fake-provider translation, on Node with SQLite (`packages/constellation/tests/two-sources.test.ts`) and in workerd with D1 and R2 (`tests/workerd/two-sources.test.ts`). Its steps share state, so a failing step can fail the ones after it.
 - For smoke tests: drive `polystella(options)` with stubbed Astro context against a real temp project. `packages/astro/tests/smoke.test.ts` is the template.
 - For the doc-claims test (`packages/astro/tests/docs.test.ts`): pins file paths, links, anchors, and command names referenced in `AGENTS.md` / `ARCHITECTURE.md`. If you move a file or rename a subcommand, update both the docs AND this test.
 

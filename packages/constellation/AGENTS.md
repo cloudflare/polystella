@@ -43,5 +43,6 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - Fast loop: `pnpm verify constellation` (formatting, lint, generated context, Core and library builds, tests, typecheck).
 - One test file: build once with `pnpm build:internal && pnpm --filter @cloudflare/polystella-constellation build:lib`, then `pnpm --filter @cloudflare/polystella-constellation exec vitest run tests/releases.test.ts`. UI tests live under `ui/src/` and run with the same command.
 - Portable code: `pnpm test:boundaries` and `pnpm test:workerd`.
+- How the pieces meet: [`tests/scenarios/two-sources.ts`](./tests/scenarios/two-sources.ts), one bookshop project with two content sources, runs from [`tests/two-sources.test.ts`](./tests/two-sources.test.ts) (Node, SQLite) and [`tests/workerd/two-sources.test.ts`](../../tests/workerd/two-sources.test.ts) (D1 and R2). It uses only `createConstellation` and HTTP requests, never the tables. Change it on purpose when a step's behaviour changes.
 - Template, init or exports: `pnpm check:packages` (builds first, then installs the packed packages in a temporary consumer, so it needs registry access; use `--skip-build` only right after a full `pnpm build`).
 - Before pushing: `pnpm verify`.
