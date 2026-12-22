@@ -94,7 +94,8 @@ export function Avatar({ email, name }: { email: string; name: string }) {
 }
 
 /** Downloads the published glossary of one project (or the shared layers) and locale in each export format. */
-export function ExportMenu({ project, locale }: { project: string; locale: string }) {
+/** Exports serve a project's default source; `source` names it in the menu when the project has several. */
+export function ExportMenu({ project, locale, source }: { project: string; locale: string; source?: string | undefined }) {
   const { server, download } = useStore();
   const formats = server.formats.filter((f) => f.export);
   if (formats.length === 0) return null;
@@ -109,7 +110,10 @@ export function ExportMenu({ project, locale }: { project: string; locale: strin
       />
       <DropdownMenu.Content>
         <DropdownMenu.Group>
-          <DropdownMenu.Label>What's published · {locale}</DropdownMenu.Label>
+          <DropdownMenu.Label>
+            What's published · {source ? `${source} · ` : ""}
+            {locale}
+          </DropdownMenu.Label>
           {formats.map((f) => (
             <DropdownMenu.Item
               key={f.id}

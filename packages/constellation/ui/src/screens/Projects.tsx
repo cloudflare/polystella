@@ -718,7 +718,7 @@ function Releases({ project }: { project: Project }) {
     <Card>
       <SectionHeader
         title={`${project.name} releases`}
-        sub={`Numbered per source, and each language inside counts its own changes. One publish makes at most one release for each source of ${project.name} whose glossary changes, and a release never changes.`}
+        sub={`Numbered per source, and each language inside counts its own changes. One publish makes at most one release for each source of ${project.name} whose output changes (a glossary, a locale added or removed, or a README), and a release never changes.`}
         actions={
           locales.length > 0 ? (
             <>
@@ -730,7 +730,7 @@ function Releases({ project }: { project: Project }) {
                 value={exportLocale}
                 onValueChange={(v) => v && setExportLocale(v)}
               />
-              <ExportMenu project={project.id} locale={exportLocale} />
+              <ExportMenu project={project.id} locale={exportLocale} source={several ? sourceName(DEFAULT_SOURCE) : undefined} />
             </>
           ) : null
         }
