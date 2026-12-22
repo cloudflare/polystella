@@ -522,6 +522,38 @@ describe("checkModelSettingsEdit edge cases", () => {
     const gone = checkModelSettingsEdit(catalog, ws, [row(BLOG, { allowed: ["gpt"] }), row(GLOBAL, { chain: ["gpt"] })], BLOG, null);
     expect(gone.breaks).toEqual([]);
     expect(gone.rows.map((r) => r.scope)).toEqual([GLOBAL]);
+    // Resetting Blog lets Global's temperature reach a chain that refuses it.
+    const refusing = [
+      row(GLOBAL, { temperature: 0.2, allowed: ["claude-opus-4-7"] }),
+      row(BLOG, { chain: ["claude-opus-4-7"], temperature: null }),
+    ];
+    const reset = checkModelSettingsEdit(catalog, ws, refusing, BLOG, null);
+    expect(reset.breaks.length).toBeGreaterThan(0);
+    expect(reset.breaks.every((b) => b.view.project === "blog" && b.problem === "temperature")).toBe(true);
+    expect(reset.rows.map((r) => r.scope)).toEqual([GLOBAL]);
+  });
+
+  it("refuses a save that leaves a view with no allowed model even when its chain was already failing", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "llama" }] });
+    const rows = [row(BLOG, { chain: ["gpt"] }), row(MOBILE, { allowed: ["deepseek"] })];
+    expect(
+      modelSettingsBreaks(dropped, ws, rows)
+        .filter((b) => b.view.source === "mobile")
+        .map((b) => b.problem),
+    ).toEqual(["unavailable", "unavailable"]);
+    const breaks = checkModelSettingsEdit(dropped, ws, rows, BLOG, { chain: ["gpt"], allowed: ["llama"] }).breaks;
+    expect(breaks.filter((b) => b.problem === "no-models").map((b) => b.view)).toEqual([MOBILE_DE, at("blog", "ja-JP", "mobile")]);
+  });
+
+  it("lets an unrelated edit save once a lower layer stops excluding a stored chain model the layer had already narrowed away", () => {
+    const rows = [
+      row(BLOG, { allowed: ["gpt"], chain: ["deepseek", "gpt"] }),
+      row(at("blog", ALL_LOCALES, "default"), { chain: ["gpt"] }),
+      row(MOBILE, { chain: ["gpt"] }),
+    ];
+    expect(
+      checkModelSettingsEdit(catalog, ws, rows, BLOG, { allowed: ["gpt"], chain: ["deepseek", "gpt"], maxTokens: 1024 }).problems,
+    ).toEqual([]);
   });
 
   it("refuses an empty chain or empty allowed list, and an unoffered model in either", () => {
