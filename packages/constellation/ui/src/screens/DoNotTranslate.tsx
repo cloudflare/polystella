@@ -256,8 +256,7 @@ function DntBody({
   const isOwn = sameScope(row.entry.scope, view);
   return (
     <>
-      <p className="text-lg font-medium">{row.entry.term}</p>
-      <p className="mt-1 text-sm text-kumo-subtle">
+      <p className="text-sm text-kumo-subtle">
         {flags.length > 0 ? flags.map((f) => f.label).join(", ") : "Exact capitalisation, no other forms"}
       </p>
       <div className="mt-2 flex flex-wrap gap-1 empty:hidden">

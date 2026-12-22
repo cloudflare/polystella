@@ -132,11 +132,12 @@ export function App() {
             <LanguageVersion />
           </>
         ) : null}
-        <span className="flex-1" />
-        {server.drafts.length > 0 ? <Badge variant="warning">{plural(server.drafts.length, "unpublished change")}</Badge> : null}
-        <Button variant="primary" size="sm" disabled={server.drafts.length === 0} onClick={() => setPublishOpen(true)}>
-          Review &amp; publish
-        </Button>
+        <div className="ml-auto flex items-center gap-2 whitespace-nowrap">
+          {server.drafts.length > 0 ? <Badge variant="warning">{plural(server.drafts.length, "unpublished change")}</Badge> : null}
+          <Button variant="primary" size="sm" disabled={server.drafts.length === 0} onClick={() => setPublishOpen(true)}>
+            Review &amp; publish
+          </Button>
+        </div>
       </div>
 
       <main className="flex-1">

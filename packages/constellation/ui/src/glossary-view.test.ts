@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { ALL_LOCALES, ALL_SOURCES, type Scope, type Workspace, effectiveDnt, effectiveRules, effectiveTerms } from "../../src/index.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  type Scope,
+  type Term,
+  type Workspace,
+  effectiveDnt,
+  effectiveRules,
+  effectiveTerms,
+} from "../../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, project, rule, term, workspace } from "../../tests/fixtures.js";
 import {
   type EntryRow,
@@ -14,7 +23,9 @@ import {
   rowMarkers,
   ruleRows,
   stackSummary,
+  sameAsSource,
   stateText,
+  termNeedsAttention,
   termRows,
   visibleRows,
   selectionIn,
@@ -360,5 +371,42 @@ describe("selectionIn", () => {
     expect(selectionIn(open, "a")).toBe("voice");
     expect(selectionIn(open, "b")).toBeNull();
     expect(selectionIn(null, "a")).toBeNull();
+  });
+});
+
+describe("termNeedsAttention", () => {
+  const ws = workspace({
+    projects: { blog: bookshop },
+    terms: [
+      term("t-ok", APP_DE, "account", "Konto"),
+      term("t-same", APP_DE, "Basket", "basket"),
+      term("t-warned", APP_DE, "checkout", "Kasse", { warning: "Check with the store team" }),
+      term("t-parent", SHARED_DE, "reader", "Leser"),
+      term("t-off", SHARED_DE, "wishlist", "same", { warning: "old" }),
+    ],
+    markers: [marker("m-off", APP_DE, "terms", "wishlist", "off")],
+  });
+  const rows = termsIn(ws, APP_DE);
+  const attention = (key: string, waiting = pending()) => termNeedsAttention(find(rows, key) as EntryRow<Term>, APP_DE, waiting);
+
+  it("flags a row that applies and has a wording problem", () => {
+    expect(attention("account")).toBe(false);
+    expect(attention("Basket")).toBe(true);
+    expect(attention("checkout")).toBe(true);
+    expect(sameAsSource(find(rows, "Basket").entry as Term)).toBe(true);
+  });
+
+  it("flags a row with a review flag even when its wording is fine", () => {
+    expect(attention("account", pending(["term:t-ok"]))).toBe(true);
+  });
+
+  it("ignores the wording of an off row, but not its review flag", () => {
+    expect(find(rows, "wishlist").offBy).toBeDefined();
+    expect(attention("wishlist")).toBe(false);
+    expect(attention("wishlist", pending(["marker:m-off"]))).toBe(true);
+  });
+
+  it("ignores a flag on a version another layer holds", () => {
+    expect(attention("reader", pending(["term:t-parent"]))).toBe(false);
   });
 });

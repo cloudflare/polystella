@@ -32,7 +32,7 @@ import {
   useShowDetails,
 } from "../EntryParts";
 import { differingFlags, languageName } from "../describe";
-import { type EntryRow, offCount, rowKey, termRows, visibleRows } from "../glossary-view";
+import { type EntryRow, offCount, rowKey, sameAsSource, termNeedsAttention, termRows, visibleRows } from "../glossary-view";
 import { MatchingSection } from "../MatchingControls";
 import { clashingTerm, editedTerm } from "../terms";
 import { newId, useStore } from "../state";
@@ -75,20 +75,21 @@ function LocaleTerms() {
   const importFormat = useRef("");
 
   const beatsDnt = (t: Term) => beatingDnt.has(t.id);
-  const same = (t: Term) => translationsOf(t).every((translation) => translation.toLowerCase() === t.source.toLowerCase());
-  const attention = (t: Term) => same(t) || t.warning !== undefined;
+  const same = sameAsSource;
   const own = (t: Term) => sameScope(t.scope, view);
-  // Off rows never count or need attention. They only show with details on, or when someone has to act on them.
+  // Off rows only show with details on, or when someone has to act on them. They count only when flagged for review.
   const applying = rows.filter((r) => !r.offBy);
+  const attention = (r: EntryRow<Term>) => termNeedsAttention(r, view, pending);
   const counts: Record<Filter, number> = {
     all: applying.length,
-    attention: applying.filter((r) => attention(r.entry)).length,
+    attention: rows.filter(attention).length,
     dnt: applying.filter((r) => beatsDnt(r.entry)).length,
     same: applying.filter((r) => same(r.entry)).length,
   };
-  const matchesFilter = ({ entry: t, offBy }: EntryRow<Term>) => {
+  const matchesFilter = (row: EntryRow<Term>) => {
+    const { entry: t, offBy } = row;
     if (query && !`${t.source} ${translationsOf(t).join(" ")}`.toLowerCase().includes(query.toLowerCase())) return false;
-    if (filter === "attention") return !offBy && attention(t);
+    if (filter === "attention") return attention(row);
     if (filter === "dnt") return beatsDnt(t);
     if (filter === "same") return !offBy && same(t);
     return true;

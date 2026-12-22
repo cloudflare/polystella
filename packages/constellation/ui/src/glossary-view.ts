@@ -163,6 +163,18 @@ export function rowMarkers(row: EntryRow, view: Scope, pending: Pending): RowMar
   };
 }
 
+/** The preferred translation is spelled like its source: nothing was translated. */
+export const sameAsSource = (t: Term): boolean =>
+  translationsOf(t).every((translation) => translation.toLowerCase() === t.source.toLowerCase());
+
+/**
+ * A preferred translation someone should look at: it carries a review flag, even when off, or it applies and its
+ * wording looks wrong. A turned-off row's wording is moot, but a flag still needs an answer.
+ */
+export function termNeedsAttention(row: EntryRow<Term>, view: Scope, pending: Pending): boolean {
+  return rowMarkers(row, view, pending).needsReview || (!row.offBy && (sameAsSource(row.entry) || row.entry.warning !== undefined));
+}
+
 /** An off row someone has to act on: it carries the layer's own flag or pending change, so it can't hide. */
 export function offNeedsAction(row: EntryRow, view: Scope, pending: Pending): boolean {
   const here = refHere(KIND[row.list], row, view);
