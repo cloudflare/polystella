@@ -120,7 +120,7 @@ describe("stored settings the pickers can't select", () => {
       sources: sources.map((s) => ({ id: s, name: s })),
     });
     const draft: Workspace = {
-      projects: { blog: project("blog", ["de-DE"], ["default"]), www: project("www", ["de-DE"], ["default", "app"]) },
+      projects: { blog: project("blog", ["de-DE"], ["default"]), www: project("www", ["de-DE"], ["default", "app", "docs"]) },
       rules: [],
       dnt: [],
       terms: [],
@@ -139,7 +139,8 @@ describe("stored settings the pickers can't select", () => {
       row("blog", ALL_LOCALES, "default"),
       row("www", "de-DE", "app"),
       row("www", "fr-FR"),
+      row("www", "de-DE", "removed"),
     ];
-    expect(unpickableRows(draft, rows).map((r) => r.scope)).toEqual([rows[1]!.scope, rows[3]!.scope, rows[5]!.scope]);
+    expect(unpickableRows(draft, rows).map((r) => r.scope)).toEqual([rows[1]!.scope, rows[3]!.scope, rows[5]!.scope, rows[6]!.scope]);
   });
 });

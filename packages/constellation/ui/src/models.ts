@@ -47,7 +47,8 @@ export function unpickableRows(draft: Workspace, rows: LayerModelSettings[]): La
     const project = draft.projects[scope.project];
     if (scope.project !== SHARED && !project) return true;
     if (scope.locale !== ALL_LOCALES && !locales.includes(scope.locale)) return true;
-    return scope.source !== ALL_SOURCES && (!project || !showsSources(draft, project));
+    // The same checks App uses to send a view back from a source the picker can't show.
+    return scope.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === scope.source) || !showsSources(draft, project));
   });
 }
 

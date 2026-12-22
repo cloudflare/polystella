@@ -336,12 +336,25 @@ describe("checkModelSettingsEdit", () => {
     expect(checkModelSettingsEdit(dropped, ws, rows, GLOBAL, { chain: ["gpt"] }).breaks).toEqual([]);
     const withChain = [...rows, row(GLOBAL, { chain: ["gpt"] })];
     expect(checkModelSettingsEdit(dropped, ws, withChain, GLOBAL, { chain: ["deepseek"] }).breaks).toEqual([]);
-    // Leaving a view with no allowed model is still new.
     expect(checkModelSettingsEdit(dropped, ws, [], BLOG, { allowed: ["llama"] }).problems).not.toEqual([]);
     expect(checkModelSettingsEdit(dropped, ws, [], MOBILE, { allowed: ["gpt"], chain: ["gpt"] }).breaks).toEqual([]);
+    // Leaving a view with no allowed model is still new.
     expect(checkModelSettingsEdit(dropped, ws, [row(MOBILE, { allowed: ["gpt"] })], BLOG, { allowed: ["deepseek"] }).breaks).not.toEqual(
       [],
     );
+  });
+
+  it("lets a view with no allowed model fix its list first, still failing until the chain is fixed too", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }] });
+    const rows = [row(MOBILE, { allowed: ["llama"] }), row(GLOBAL, { chain: ["gpt"] })];
+    const listOnly = checkModelSettingsEdit(dropped, ws, rows, MOBILE, { allowed: ["deepseek"] });
+    expect(listOnly).toMatchObject({ problems: [], breaks: [] });
+    expect(modelSettingsBreaks(dropped, ws, listOnly.rows).map((b) => [b.problem, b.models])).toEqual([
+      ["not-allowed", ["gpt"]],
+      ["not-allowed", ["gpt"]],
+    ]);
+    const both = checkModelSettingsEdit(dropped, ws, rows, MOBILE, { allowed: ["deepseek"], chain: ["deepseek"] });
+    expect(modelSettingsBreaks(dropped, ws, both.rows)).toEqual([]);
   });
 
   it("reports a view left with no models", () => {
