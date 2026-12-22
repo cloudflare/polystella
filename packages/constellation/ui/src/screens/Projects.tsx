@@ -387,6 +387,7 @@ function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () =
 function SourceDelivery({ project, source, canDeliver }: { project: Project; source: ContentSource; canDeliver: boolean }) {
   const { server, act, post } = useStore();
   const [token, setToken] = useState<ShownToken | null>(null);
+  const [busy, setBusy] = useState(false);
   const delivery = server.sourceDelivery.find((d) => d.project === project.id && d.source === source.id);
   const pin = delivery?.pin ?? null;
   const releases = server.releases.filter((r) => r.project === project.id && r.source === source.id);
@@ -400,7 +401,9 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
 
   const createReadToken = async () => {
     const account = readTokenAccount(project, source.id);
+    setBusy(true);
     const answer = await post<{ token: string }>("/api/service-accounts", account);
+    setBusy(false);
     if (answer) setToken({ name: account.name, token: answer.token });
   };
 
@@ -472,7 +475,7 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
             </Badge>
           ))}
           {server.me.admin ? (
-            <Button size="xs" variant="ghost" icon={<PlusIcon />} onClick={() => void createReadToken()}>
+            <Button size="xs" variant="ghost" icon={<PlusIcon />} disabled={busy} loading={busy} onClick={() => void createReadToken()}>
               Create read token
             </Button>
           ) : (
@@ -1020,8 +1023,11 @@ function ServiceAccounts() {
   const { server, post } = useStore();
   const [name, setName] = useState("");
   const [token, setToken] = useState<ShownToken | null>(null);
+  const [busy, setBusy] = useState(false);
   const create = async () => {
+    setBusy(true);
     const answer = await post<{ token: string }>("/api/service-accounts", { name: name.trim(), grants: [] });
+    setBusy(false);
     if (!answer) return;
     setToken({ name: name.trim(), token: answer.token });
     setName("");
@@ -1037,7 +1043,7 @@ function ServiceAccounts() {
         className="mt-3 flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim() !== "") void create();
+          if (name.trim() !== "" && !busy) void create();
         }}
       >
         <Input
@@ -1049,7 +1055,7 @@ function ServiceAccounts() {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <Button type="submit" size="sm" icon={<PlusIcon />} disabled={name.trim() === ""}>
+        <Button type="submit" size="sm" icon={<PlusIcon />} disabled={name.trim() === "" || busy} loading={busy}>
           Create
         </Button>
       </form>
