@@ -335,6 +335,21 @@ describe("deleting a source", () => {
     await publish(["project:shop"]);
     expect((await stateOf()).sourceDelivery).toMatchObject([{ project: "shop", source: "mobile", pin: 1 }]);
   });
+  it("leaves a pending request that edits the same project to the usual conflict, without closing or being blocked by it", async () => {
+    await seed();
+    await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
+    user = EDITOR;
+    const asked = await request(["project:shop"], "Drop mobile");
+    user = ADMIN;
+    await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
+    const { impact } = await preview(["project:shop"]);
+    expect(impact).toMatchObject({ closes: [], blocks: [] });
+    expect((await publish(["project:shop"])).status).toBe(200);
+    const stale = await approve(asked);
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toMatch(/Someone published over some of these changes/);
+    expect((await call("POST", `/api/requests/${asked?.id}/return`, { comment: "Already done" })).status).toBe(200);
+  });
 });
 
 describe("deleting a project", () => {
