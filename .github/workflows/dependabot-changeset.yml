@@ -1,0 +1,75 @@
+name: Dependabot Changeset
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  add-changeset:
+    name: Add missing changeset
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The default ref is main, never the pull request.
+      - name: Checkout trusted script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Plan changeset
+        id: plan
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { planChangeset } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/dependabot-changeset.mjs`);
+            const changeset = await planChangeset({ github, ...context.repo, pull: context.payload.pull_request });
+            if (!changeset) {
+              core.info("No changeset to add.");
+              return;
+            }
+            core.info(`${changeset.path}\n${changeset.content}`);
+            core.setOutput("path", changeset.path);
+            core.setOutput("content", changeset.content);
+
+      # Commits made with GITHUB_TOKEN do not start CI, so the App makes this one.
+      - name: Generate polystella-bot token
+        if: steps.plan.outputs.path != ''
+        id: polystellabot-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.POLYSTELLABOT_APP_ID }}
+          private-key: ${{ secrets.POLYSTELLABOT_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit changeset
+        if: steps.plan.outputs.path != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CHANGESET_PATH: ${{ steps.plan.outputs.path }}
+          CHANGESET_CONTENT: ${{ steps.plan.outputs.content }}
+        with:
+          github-token: ${{ steps.polystellabot-token.outputs.token }}
+          script: |
+            // shortcut: a force-push seconds before this commit can leave the older version in the changelog text; pin the head commit if that ever happens.
+            await github.rest.repos.createOrUpdateFileContents({
+              ...context.repo,
+              path: process.env.CHANGESET_PATH,
+              branch: context.payload.pull_request.head.ref,
+              // "[dependabot skip]" lets Dependabot keep rebasing over this commit.
+              message: "chore: add changeset for dependency updates [dependabot skip]",
+              content: Buffer.from(process.env.CHANGESET_CONTENT).toString("base64"),
+            });
