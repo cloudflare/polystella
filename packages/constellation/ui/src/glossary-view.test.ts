@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
@@ -30,6 +30,12 @@ import {
   visibleRows,
   selectionIn,
 } from "./glossary-view";
+
+// Counts what reaches `merge.ts` and still runs the real function.
+vi.mock("../../src/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/index.js")>();
+  return { ...actual, effectiveDnt: vi.fn(actual.effectiveDnt) };
+});
 
 const SOURCES = [
   { id: "default", name: "Help center" },
@@ -178,12 +184,12 @@ describe("layerStack and stackSummary", () => {
 
   it("hides layers that can't hold a preferred translation", () => {
     const row = find(termsIn(ws, APP_DE), "cart");
-    expect(layerStack(row, APP_DE).map((l) => [l.scope, l.role])).toEqual([
+    expect(layerStack(row, APP_DE, ws.markers).map((l) => [l.scope, l.role])).toEqual([
       [APP_DE, "empty"],
       [BLOG_DE, "used"],
       [SHARED_DE, "replaced"],
     ]);
-    expect(layerStack(find(rulesIn(ws, APP_DE), "voice"), APP_DE)).toHaveLength(6);
+    expect(layerStack(find(rulesIn(ws, APP_DE), "voice"), APP_DE, ws.markers)).toHaveLength(6);
   });
 
   it("marks winners, replaced versions and markers", () => {
@@ -192,9 +198,46 @@ describe("layerStack and stackSummary", () => {
       rules: [rule("r", "voice", GLOBAL, "Be friendly.")],
       markers: [marker("m", BLOG, "rules", "voice", "off"), marker("m2", APP_DE, "rules", "voice", "on")],
     });
-    const stack = layerStack(find(rulesIn(off, APP_DE), "voice"), APP_DE);
+    const stack = layerStack(find(rulesIn(off, APP_DE), "voice"), APP_DE, off.markers);
     expect(stack.map((l) => l.role)).toEqual(["on", "empty", "empty", "off", "empty", "used"]);
     expect(stack.at(-1)?.value).toBe("Be friendly.");
+  });
+
+  it("shows a marker that sits below the version that wins", () => {
+    const below = (state: "on" | "off") =>
+      workspace({
+        projects: { blog: bookshop },
+        rules: [rule("a", "voice", GLOBAL, "Be friendly."), rule("b", "voice", BLOG, "Be brief.")],
+        markers: [marker("m", SHARED_DE, "rules", "voice", state)],
+      });
+    for (const state of ["off", "on"] as const) {
+      const ws = below(state);
+      const row = find(rulesIn(ws, APP_DE), "voice");
+      expect(row.markers).toEqual([]);
+      expect(layerStack(row, APP_DE, ws.markers).map((l) => l.role)).toEqual(["empty", "empty", "empty", "used", state, "replaced"]);
+    }
+  });
+
+  it("doesn't link a marker below the winner that can't reach the entry, or one from another list", () => {
+    const ws = workspace({
+      projects: { blog: bookshop },
+      dnt: [dnt("d", BLOG, "API")],
+      rules: [rule("r", "API", BLOG, "Be brief.")],
+      markers: [
+        // Exact capitalisation on the entry, "api" can't be reached by it unless the marker ignores case.
+        marker("m-other-case", SHARED_DE, "dnt", "api", "off"),
+        marker("m-ignore-case", GLOBAL, "dnt", "api", "off", { ignoreCase: true }),
+        marker("m-other-list", SHARED_DE, "rules", "API", "off"),
+      ],
+    });
+    const roles = (list: "dnt" | "rules") => {
+      const row = find(list === "dnt" ? dntIn(ws, APP_DE) : rulesIn(ws, APP_DE), "API");
+      return layerStack(row, APP_DE, ws.markers).map((l) => l.role);
+    };
+    // Only the marker that ignores case reaches "API"; the rules marker in SHARED_DE shares its key but not its list.
+    expect(roles("dnt")).toEqual(["empty", "empty", "empty", "used", "empty", "off"]);
+    // The rules row sees only the rules marker, not the Do not translate ones.
+    expect(roles("rules")).toEqual(["empty", "empty", "empty", "used", "off", "empty"]);
   });
 
   it("sums up where the value comes from in one line", () => {
@@ -330,17 +373,203 @@ describe("endsUp", () => {
     expect(endsUpSummary([one("edited"), one("edited")])).toBe("2 sources: 2 edited");
   });
 
+  it("gives a preferred translation a result per source in a locale view", () => {
+    const ws = workspace({
+      projects: { blog: bookshop, www: { ...stationery, useShared: { rules: true, dnt: true, terms: false } } },
+      terms: [term("t-blog", BLOG_DE, "cart", "Warenkorb"), term("t-app", APP_DE, "cart", "Einkaufswagen")],
+      markers: [marker("m-kiosk", KIOSK_DE, "terms", "cart", "off")],
+    });
+    const result = endsUp(find(termsIn(ws, BLOG_DE), "cart"), BLOG_DE, ws);
+    expect(result.map((r) => [r.label, r.kind])).toEqual([
+      ["Bookshop · Help center", "uses"],
+      ["Bookshop · Mobile app", "edited"],
+      ["Bookshop · Kiosk", "off"],
+    ]);
+    const shared = workspace({ projects: ws.projects, terms: [term("t-shared", SHARED_DE, "cart", "Wagen")] });
+    expect(endsUp(find(termsIn(shared, SHARED_DE), "cart"), SHARED_DE, shared).map((r) => [r.label, r.kind])).toEqual([
+      ["Bookshop · Help center", "uses"],
+      ["Bookshop · Mobile app", "uses"],
+      ["Bookshop · Kiosk", "uses"],
+      ["Stationery", "off"],
+    ]);
+  });
+
   it("gives no preferred translation a result at all locales", () => {
     const ws = workspace({ projects, terms: [term("t", BLOG_DE, "cart", "Warenkorb")] });
     const row = find(termsIn(ws, BLOG_DE), "cart");
     expect(endsUp(row, { project: "blog", source: ALL_SOURCES, locale: ALL_LOCALES }, ws)).toEqual([]);
   });
+
+  describe("at all locales", () => {
+    const wide = project("blog", ["de-DE", "fr-FR", "ja-JP"], { name: "Bookshop", sources: [SOURCES[0] as (typeof SOURCES)[number]] });
+    const DEFAULT_DE = at("blog", "de-DE", "default");
+    const DEFAULT_FR = at("blog", "fr-FR", "default");
+    const kinds = (ws: Workspace, row: EntryRow) => endsUp(row, BLOG, ws).map((r) => [r.label, r.kind, r.detail]);
+
+    it("says so when a source turns a rule off in one language only", () => {
+      const ws = workspace({
+        projects: { blog: bookshop },
+        rules: [rule("r", "tone", GLOBAL, "Keep it warm.")],
+        markers: [marker("m", DEFAULT_DE, "rules", "tone", "off")],
+      });
+      expect(kinds(ws, open(ws, BLOG, "tone"))).toEqual([
+        ["Bookshop · Help center", "mixed", "Uses this, off in de-DE"],
+        ["Bookshop · Mobile app", "uses", ""],
+        ["Bookshop · Kiosk", "uses", ""],
+      ]);
+      expect(endsUpSummary(endsUp(open(ws, BLOG, "tone"), BLOG, ws))).toBe("3 sources: 2 use this, 1 differs by language");
+    });
+
+    it("leaves out a language a draft removes from the project or its source, while its entries are still stored", () => {
+      const offInGerman = { rules: [rule("r", "tone", GLOBAL, "x")], markers: [marker("m", DEFAULT_DE, "rules", "tone", "off")] };
+      const before = workspace({ projects: { blog: wide }, ...offInGerman });
+      expect(kinds(before, open(before, BLOG, "tone"))).toEqual([["Bookshop", "mixed", "Uses this, off in de-DE"]]);
+      const dropped = workspace({ projects: { blog: { ...wide, locales: ["fr-FR", "ja-JP"] } }, ...offInGerman });
+      expect(kinds(dropped, open(dropped, BLOG, "tone"))).toEqual([["Bookshop", "uses", ""]]);
+      const narrowed = workspace({
+        projects: { blog: { ...wide, sources: [{ ...(SOURCES[0] as (typeof SOURCES)[number]), locales: ["fr-FR", "ja-JP"] }] } },
+        ...offInGerman,
+      });
+      expect(kinds(narrowed, open(narrowed, BLOG, "tone"))).toEqual([["Bookshop", "uses", ""]]);
+    });
+
+    it("doesn't call a rule off when a source turns it back on in one language", () => {
+      const ws = workspace({
+        projects: { blog: wide },
+        rules: [rule("r", "tone", GLOBAL, "x")],
+        markers: [marker("m-off", BLOG, "rules", "tone", "off"), marker("m-on", DEFAULT_DE, "rules", "tone", "on")],
+      });
+      expect(kinds(ws, open(ws, BLOG, "tone"))).toEqual([["Bookshop", "mixed", "Off, uses this in de-DE"]]);
+    });
+
+    it("names every group of languages that differs, and counts them when there are many", () => {
+      const ws = workspace({
+        projects: { blog: wide },
+        rules: [rule("r1", "tone", GLOBAL, "x"), rule("r2", "tone", DEFAULT_FR, "y")],
+        markers: [marker("m", DEFAULT_DE, "rules", "tone", "off")],
+      });
+      expect(kinds(ws, open(ws, BLOG, "tone"))).toEqual([["Bookshop", "mixed", "Uses this, edited in fr-FR, off in de-DE"]]);
+      const many = project("blog", ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"], { name: "Bookshop" });
+      const crowd = workspace({
+        projects: { blog: many },
+        rules: [rule("r", "tone", GLOBAL, "x")],
+        markers: ["a1", "a2", "a3", "a4"].map((l) => marker(`m-${l}`, at("blog", l, "default"), "rules", "tone", "off")),
+      });
+      expect(kinds(crowd, open(crowd, BLOG, "tone"))).toEqual([["Bookshop", "mixed", "Uses this, off in 4 locales"]]);
+    });
+
+    it("sees a preferred translation that wins in one language only", () => {
+      const ws = workspace({
+        projects: { blog: wide },
+        dnt: [dnt("d", GLOBAL, "API")],
+        terms: [term("t", BLOG_DE, "API", "die API")],
+      });
+      expect(kinds(ws, find(dntIn(ws, BLOG), "API"))).toEqual([
+        ["Bookshop", "mixed", "Uses this, uses a preferred translation instead in de-DE"],
+      ]);
+    });
+
+    it("gives one plain result when every language agrees", () => {
+      const ws = workspace({
+        projects: { blog: wide },
+        rules: [rule("r", "tone", GLOBAL, "x")],
+        markers: [marker("m", BLOG, "rules", "tone", "off")],
+      });
+      expect(kinds(ws, open(ws, BLOG, "tone"))).toEqual([["Bookshop", "off", "Turned off in Bookshop · all locales"]]);
+    });
+
+    it("settles a tie between languages the same way whatever their order", () => {
+      const four = project("blog", ["de-DE", "fr-FR", "ja-JP", "ko-KR"], { name: "Bookshop" });
+      const ws = workspace({
+        projects: { blog: four },
+        rules: [rule("r", "tone", GLOBAL, "x")],
+        markers: ["de-DE", "fr-FR"].map((l) => marker(`m-${l}`, at("blog", l, "default"), "rules", "tone", "off")),
+      });
+      expect(kinds(ws, open(ws, BLOG, "tone"))).toEqual([["Bookshop", "mixed", "Uses this, off in de-DE/fr-FR"]]);
+    });
+
+    it("puts edited before a preferred translation before off when nothing is more common", () => {
+      const ws = workspace({
+        projects: { blog: wide },
+        dnt: [dnt("d", GLOBAL, "API"), dnt("d-ja", at("blog", "ja-JP"), "API")],
+        terms: [term("t", BLOG_DE, "API", "die API")],
+        markers: [marker("m", DEFAULT_FR, "dnt", "API", "off")],
+      });
+      expect(kinds(ws, find(dntIn(ws, BLOG), "API"))).toEqual([
+        ["Bookshop", "mixed", "Edited, uses a preferred translation instead in de-DE, off in fr-FR"],
+      ]);
+    });
+
+    it("joins different details of the same result, once each", () => {
+      const ws = workspace({
+        projects: { blog: project("blog", ["de-DE", "fr-FR", "ja-JP"], { name: "Bookshop" }) },
+        rules: [
+          rule("r", "tone", GLOBAL, "x"),
+          rule("r-de", "tone", DEFAULT_DE, "y"),
+          rule("r-fr", "tone", DEFAULT_FR, "z"),
+          rule("r-ja", "tone", at("blog", "ja-JP", "default"), "w"),
+        ],
+        markers: [marker("m", at("blog", "ja-JP"), "rules", "tone", "off")],
+      });
+      const [row] = endsUp(open(ws, BLOG, "tone"), BLOG, ws);
+      expect(row?.kind).toBe("edited");
+      expect(row?.detail).toBe(
+        "Edited in Bookshop · Default · de-DE; Edited in Bookshop · Default · fr-FR; Edited in Bookshop · Default · ja-JP",
+      );
+    });
+
+    it("counts the details past three instead of listing every language", () => {
+      const four = ["de-DE", "fr-FR", "ja-JP", "ko-KR"];
+      const ws = workspace({
+        projects: { blog: project("blog", four, { name: "Bookshop" }) },
+        rules: [rule("r", "tone", GLOBAL, "x"), ...four.map((l) => rule(`r-${l}`, "tone", at("blog", l, "default"), l))],
+      });
+      const [row] = endsUp(open(ws, BLOG, "tone"), BLOG, ws);
+      expect(row?.kind).toBe("edited");
+      expect(row?.detail).toBe(
+        "Edited in Bookshop · Default · de-DE; Edited in Bookshop · Default · fr-FR; Edited in Bookshop · Default · ja-JP; and 1 more",
+      );
+    });
+
+    it("tells a project that doesn't use the shared list in one language from one that never does", () => {
+      const noShared = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", useShared: { rules: false, dnt: true, terms: true } });
+      const ws = workspace({ projects: { blog: noShared }, rules: [rule("r", "tone", GLOBAL, "x")] });
+      expect(kinds(ws, open(ws, GLOBAL, "tone"))).toEqual([["Bookshop", "off", "This project doesn't use the shared list"]]);
+      const back = { ...ws, markers: [marker("m", BLOG_DE, "rules", "tone", "on")] };
+      expect(kinds(back, open(back, GLOBAL, "tone"))).toEqual([["Bookshop", "mixed", "Uses this, off in ja-JP"]]);
+    });
+
+    it("covers several projects with different languages from the shared view", () => {
+      const ws = workspace({
+        projects: { blog: project("blog", ["de-DE", "ja-JP"], { name: "Bookshop" }), www: stationery },
+        rules: [rule("r", "tone", GLOBAL, "x")],
+        markers: [
+          marker("m-blog", at("blog", "de-DE", "default"), "rules", "tone", "off"),
+          marker("m-www", WWW_DE, "rules", "tone", "off"),
+        ],
+      });
+      const result = endsUp(open(ws, GLOBAL, "tone"), GLOBAL, ws);
+      expect(result.map((r) => [r.label, r.kind, r.detail])).toEqual([
+        ["Bookshop", "mixed", "Uses this, off in de-DE"],
+        ["Stationery", "off", "Turned off in Stationery · de-DE"],
+      ]);
+      expect(endsUpSummary(result)).toBe("2 sources: 1 off, 1 differs by language");
+    });
+
+    it("leaves out a source that publishes no language", () => {
+      const none = project("blog", [], { name: "Bookshop" });
+      const ws = workspace({ projects: { blog: none }, rules: [rule("r", "tone", GLOBAL, "x")] });
+      expect(kinds(ws, open(ws, BLOG, "tone"))).toEqual([]);
+    });
+  });
 });
 
 describe("a source's result at scale", () => {
   const SOURCE_COUNT = 50;
+  const LOCALE_COUNT = 20;
   const ENTRIES = 2000;
-  const many = project("blog", ["de-DE"], {
+  const locales = ["de-DE", ...Array.from({ length: LOCALE_COUNT - 1 }, (_, i) => `l${i}`)];
+  const many = project("blog", locales, {
     name: "Bookshop",
     sources: Array.from({ length: SOURCE_COUNT }, (_, i) => ({ id: `s${i}`, name: `Source ${i}` })),
   });
@@ -353,15 +582,30 @@ describe("a source's result at scale", () => {
       marker(`m${i}`, at("blog", "de-DE", `s${i % SOURCE_COUNT}`), "dnt", `Term ${i}`, "off"),
     ),
   });
+  const row = find(dntIn(ws, GLOBAL), "Term 1");
 
-  it("resolves 50 sources against 2,000 entries per list well under the budget", () => {
-    const row = find(dntIn(ws, SHARED_DE), "Term 1");
-    const started = performance.now();
-    const result = endsUp(row, SHARED_DE, ws);
-    const elapsed = performance.now() - started;
-    console.info(`endsUp across ${SOURCE_COUNT} sources, ${ENTRIES} entries per list: ${elapsed.toFixed(1)} ms`);
+  // Counting what reaches `merge.ts` doesn't depend on how fast the machine is.
+  const resolved = (view: Scope) => {
+    vi.mocked(effectiveDnt).mockClear();
+    const result = endsUp(row, view, ws);
+    return { result, calls: vi.mocked(effectiveDnt).mock.calls };
+  };
+
+  it("resolves only the open entry's own items, once per source and language", () => {
+    const { result, calls } = resolved(GLOBAL);
     expect(result).toHaveLength(SOURCE_COUNT);
-    expect(elapsed).toBeLessThan(100);
+    expect(calls).toHaveLength(SOURCE_COUNT * LOCALE_COUNT);
+    for (const [dntItems, termItems, , , markerItems] of calls) {
+      expect(dntItems.map((d) => d.id)).toEqual(["d1"]);
+      expect(termItems.map((t) => t.id)).toEqual(["t1"]);
+      expect(markerItems.map((m) => m.id)).toEqual(["m1"]);
+    }
+  });
+
+  it("resolves one language per source when the view is one language", () => {
+    const { result, calls } = resolved(SHARED_DE);
+    expect(result).toHaveLength(SOURCE_COUNT);
+    expect(calls).toHaveLength(SOURCE_COUNT);
   });
 });
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ALL_LOCALES,
@@ -78,6 +78,21 @@ describe("service account keys and machine identities", () => {
       expect(visible).not.toContain(secret);
       expect(visible).not.toContain(await sha256(secret));
     }
+  });
+
+  it("lists an account's creation before its first key, even when the clock ticks between them", async () => {
+    let tick = Date.now() + 60_000;
+    const toISOString = Date.prototype.toISOString;
+    const clock = vi.spyOn(Date.prototype, "toISOString").mockImplementation(() => toISOString.call(new Date(tick++)));
+    try {
+      await createAccount("CI", readGrant("blog"));
+    } finally {
+      clock.mockRestore();
+    }
+    expect((await stateOf()).events.slice(0, 2).map((e) => e.title)).toEqual([
+      "Inger added the key “First key” to CI (service account)",
+      "Inger created CI (service account)",
+    ]);
   });
 
   it("creates an account without a key that can't call until it gets one", async () => {

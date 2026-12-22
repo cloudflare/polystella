@@ -244,7 +244,7 @@ const ROLE_TEXT: Record<LayerRole, string> = {
 
 function WhyThisValue({ row, view }: { row: EntryRow; view: Scope }) {
   const { draft } = useStore();
-  const layers = layerStack(row, view);
+  const layers = useMemo(() => layerStack(row, view, draft.markers), [row, view, draft.markers]);
   return (
     <Collapse title="Why this value?" summary={stackSummary(row, view, draft.projects)}>
       <p className="text-xs text-kumo-subtle">
@@ -271,6 +271,7 @@ const ENDS_UP_TEXT: Record<EndsUpKind, string> = {
   edited: "Edited",
   off: "Off",
   instead: "Uses a preferred translation instead",
+  mixed: "Differs by language",
 };
 
 function WhereThisEndsUp({ row, view }: { row: EntryRow; view: Scope }) {
