@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { matchingSwitches } from "./matching";
 
+const ENGLISH = { sourceLocale: "en", inflectionRules: {} };
+
 const switches = (term: string, flags: object, kind: "dnt" | "term" = "dnt") =>
-  Object.fromEntries(matchingSwitches(term, flags, kind).map((s) => [s.flag, s]));
+  Object.fromEntries(matchingSwitches(term, flags, kind, ENGLISH).map((s) => [s.flag, s]));
 
 describe("matchingSwitches", () => {
   it("has the three switches off by default, with examples from the entry", () => {
@@ -54,5 +56,26 @@ describe("matchingSwitches", () => {
     expect(switches("  Worker ", {}).ignoreCase?.example).toBe("“worker” doesn't count as “Worker”.");
     expect(switches("123", {}).ignoreCase?.example).toBe("There's no example for this term.");
     expect(switches("123", {}).inflections?.example).toBe("There's no example for this term.");
+  });
+});
+
+describe("matchingSwitches with inflection rules", () => {
+  const portuguese = { sourceLocale: "pt-BR", inflectionRules: { pt: { suffixes: [["", "s"]] as [string, string][] } } };
+  const inflections = (term: string, rules: typeof ENGLISH) =>
+    matchingSwitches(term, { inflections: true }, "dnt", rules).find((s) => s.flag === "inflections");
+
+  it("shows the source language's rules, as drafted, and names the language", () => {
+    expect(inflections("casa", portuguese)).toMatchObject({
+      example: "“casas” counts as “casa”.",
+      hint: "Uses the Portuguese inflection rules, which you can change under Inflection rules.",
+    });
+    expect(inflections("Worker", ENGLISH)?.hint).toBe("Uses the English inflection rules, which you can change under Inflection rules.");
+  });
+
+  it("says when the source language has no rules yet", () => {
+    expect(inflections("Haus", { sourceLocale: "de-DE", inflectionRules: {} })).toMatchObject({
+      example: "There's no example for this term.",
+      hint: "There are no German inflection rules yet; add them under Inflection rules.",
+    });
   });
 });

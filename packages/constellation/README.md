@@ -4,7 +4,7 @@ Constellation is a central place where teams manage the glossaries of many PolyS
 
 > **Status:** private and in development. Not published to npm yet.
 
-> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). The same goes for one that stored Do not translate removals: they are now off markers, and an old removal would load as an added term. It goes for the matching flags too: entries now store PolyStella's `ignoreCase`, `inflections` and `warnOnly`, and entries saved with the earlier switches are not converted. Project access tokens are gone too: builds need a service account's read token.
+> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). The same goes for one that stored Do not translate removals: they are now off markers, and an old removal would load as an added term. It goes for the matching flags too: entries now store PolyStella's `ignoreCase`, `inflections` and `warnOnly`, and entries saved with the earlier switches are not converted. Project access tokens and service accounts' single tokens are gone too: builds need a service account key.
 
 ## How it works
 
@@ -23,9 +23,13 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
 - **Do not translate** lists add up from Global upwards. A higher layer's entry replaces the inherited entries it overlaps, so adding a term again with other Matching settings changes them for that layer. Two entries in one layer both stay.
-- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate. An entry can hold several equally approved translations.
+- **Preferred translations** belong to a locale; a higher layer replaces a lower one, and a preferred translation beats Do not translate. An entry can hold several equally approved translations.
 
-**Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry. Capitalisation and other forms are off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). The first two switches show a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does; warn-only explains what it does for the entry instead. The examples use PolyStella's built-in English inflection rules.
+**Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry. Capitalisation and other forms are off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). The first two switches show a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does; warn-only explains what it does for the entry instead. The examples use the draft's inflection rules for the project's source locale; in shared layers, the source locale every project shares, or English.
+
+**Inflection rules.** The **Inflection rules** tab manages PolyStella's inflection rules per language (`en`, not `en-US`), in the shared layer only: **Suffix rules** replace a word ending, and **Whole-word rules** list forms of one word. A language starts from PolyStella's built-in rules; each list it sets replaces the built-in one, as in PolyStella's `inflectionRules` option, and turning **Use built-in** back on keeps the hidden list until you save. Publishing rules, or approving a request for them, needs a grant on Shared · all locales. The publish and approval screens list a rules change under each source and locale whose matching it changes. To keep matching fast, a language has at most 60 suffix rules and 1,000 groups of up to 8 words, each word in one group. Each ending, replacement and word has at most 30 characters, and one language's rules at most 100,000 characters in total, as stored. Every project sets its **source locale**, which picks the rules that find terms in its text. A project saved before source locales existed keeps releasing, but must set one before its other settings can change; until then a rules change to any language its bundle carries moves its inflected locales.
+
+**Reading a list.** Each list shows what applies in the chosen layer as plain rows, with **Needs review** and **Unpublished** markers where someone has to act. **Show details**, remembered per person in that browser, adds where each entry comes from, dimmed rows that are turned off, and small icons for matching switches that differ from the default. Opening an entry shows its value, state and actions first; **Why this value?** lists the layers behind it, and at project and shared level **Where this ends up** says what each content source gets in the chosen locale.
 
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A project can switch off any shared list and start from nothing. Its project and source layers can still turn single shared entries back on.
@@ -164,7 +168,7 @@ Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outsi
 | `identity`                           | Use it when                                                                                                                                  |
 | :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
 | `passkeys({ origin })`               | Nothing signs people in for you, such as on your own server. Constellation does it with passkeys.                                            |
-| `access({ teamDomain, audience })`   | The app is behind Cloudflare Access, on Workers or behind Cloudflare Tunnel. Checks Access's signed token.                                   |
+| `access({ teamDomain, audience })`   | The app is behind Cloudflare Access, on Workers or behind Cloudflare Tunnel. Checks Access's signed token, for people and service tokens.    |
 | `trustedHeader("x-forwarded-email")` | A sign-in proxy sets the header. Only safe when nothing can reach the app around the proxy, and the proxy replaces the header on every path. |
 
 ### Passkeys
@@ -181,6 +185,19 @@ Passkeys use the device's fingerprint, face or PIN, or a password manager. There
 
 Passkeys need HTTPS, except on `localhost`. Set `origin` to the exact address people open: a passkey made at one address doesn't work at another.
 
+### Access service tokens
+
+Behind Cloudflare Access, the generated apps let `/glossaries/*` and `/api/v1/*` past Access, so machines use a service account key there. To let a machine prove itself with an Access service token instead, Access has to check those paths without blocking keys:
+
+1. Put the app on a custom domain. A second Access application on a `workers.dev` hostname hasn't been tried; a custom domain works.
+2. Create a service token in **Zero Trust** → **Access controls** → **Service credentials**, and copy its Client ID and Client Secret.
+3. Add a second self-hosted Access application for the same domain with the paths `/glossaries/*` and `/api/v1/*`, and two policies: **Service Auth** including that service token, listed above **Bypass** including **Everyone**. Access checks Bypass and Service Auth policies in the order they're listed, so a valid service token gets a signed token from Access and everything else, keys included, goes through to the app.
+4. Remove `/glossaries/*` and `/api/v1/*` from the first application's public path overrides; the second application now covers them.
+5. Pass both applications' AUD tags to `access()` as `audience: [people, machines]` (in the generated apps, comma-separated in `ACCESS_AUD`).
+6. In the app, use **Link machine identity** on the service account with the service token's Client ID.
+
+The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. To keep every key request, log requests in front of the app. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
+
 ## Service accounts
 
 Builds, CI and other machines call Constellation as **service accounts**, which admins manage in **Projects** → **Service accounts**. An account isn't tied to a project: each grant names a project, a source and a locale (each can be `*`, with the same rules as people's grants) and lists what the account may do there:
@@ -192,12 +209,18 @@ Builds, CI and other machines call Constellation as **service accounts**, which 
 | `translate`      | Reserved for the translation API. It never lets an account download or draft glossaries.   |
 | `usage:read`     | Reserved for usage reports. Needs locale `*`.                                              |
 
-So one account can download Bookshop's glossary and ask for changes to Museum's German entries, and several accounts can share one project. **Create read token** on a source in a project's **How it connects** card makes an account that can only download that source's bundle.
+So one account can download Bookshop's glossary and ask for changes to Museum's German entries, and several accounts can share one project. **Create read token** on a source in a project's **How it connects** card makes an account that can only download that source's bundle, with its first key.
 
-- Each account has one token, shown once when the account is made or its token is replaced, and stored only as a hash. Replacing it stops the old one right away.
-- A token works only on `/glossaries/*` and `/api/v1/*`, and the workspace endpoints never accept one. A missing, unknown or disabled token gets the same 401.
-- Publishing and approving stay with people. An account withdraws only its own pending requests, and nothing goes back to the shared draft. When a publisher asks for changes, the request closes with the comment. The account can't read a request's status or comments, so tell whoever runs it, and it submits a new request.
-- Accounts can be disabled but are never deleted, so activity keeps showing what they did, as “by Mobile CI (service account)”. A disabled account can be enabled again; replace its token first if it leaked.
+An account proves itself with a **credential**: an API key or a linked machine identity.
+
+**API keys** are sent as `Authorization: Bearer <key>`. An admin adds one with a name and an optional expiry; it starts with `cst_`, is shown once and is stored only as a hash. An account can have several keys, so replacing one needs no downtime: add a new key, move callers to it, wait until the old key's last use stops changing, then revoke it.
+
+**Machine identities** are ones the deployment verified, such as an Access service token (see [Access service tokens](#access-service-tokens)), which an admin links to the account by its Client ID. A Client ID links to one account at a time; revoke the link to move it. A custom `identity` can return `{ machine }` the same way, only for machines it verified.
+
+- Credentials work only on `/glossaries/*` and `/api/v1/*`. The workspace endpoints never accept a key or a machine identity, and the machine endpoints never accept a person. A missing, unknown, expired or revoked credential, an unlinked identity and a disabled account all get the same 401.
+- Credentials are revoked, never deleted, and stay listed under the account. Last use updates at most once a minute, and activity shows which key or identity each action came through.
+- Publishing, approving and model settings stay with people, and only admins manage accounts and their credentials. An account withdraws only its own pending requests, and nothing goes back to the shared draft. When a publisher asks for changes, the request closes with the comment. The account can't read a request's status or comments, so tell whoever runs it, and it submits a new request.
+- Accounts can be disabled but are never deleted, so activity keeps showing what they did, as “by Mobile CI (service account)”. A disabled account can be enabled again; revoke a leaked key first.
 - Grants naming a deleted project or source stay stored but cover nothing, like people's grants, and the screen marks them. A deleted project's id can't be used again.
 
 Machine endpoints answer small JSON bodies, never the workspace state:
@@ -211,7 +234,7 @@ Machine endpoints answer small JSON bodies, never the workspace state:
 
 ## Bundles
 
-Builds fetch a content source's bundle with a service account token that has `glossary:read` on that source (a grant naming the source, or source `*` for every source of its project). Bundle URLs have exactly two path segments, the project id and the source id (a project with one source uses `default`):
+Builds fetch a content source's bundle with a service account key (or a linked machine identity) that has `glossary:read` on that source (a grant naming the source, or source `*` for every source of its project). Bundle URLs have exactly two path segments, the project id and the source id (a project with one source uses `default`):
 
 - `GET /glossaries/{project}/{source}.json`: the release the source is pinned to, or its latest.
 - `GET /glossaries/{project}/{source}@{release}.json`: an exact release of that source. Pinned and numbered reads keep working after later releases.
@@ -222,13 +245,22 @@ A source gets its first release when a publish first changes its output, so afte
 
 Each fetch updates the source's last-fetch time and release. Activity records a fetch, naming the account and the source, only when its release is higher than any fetched before from that source, so builds switching between a pin and the latest release stay quiet.
 
-Send the token as `Authorization: Bearer <token>`. A missing, unknown or disabled token gets 401 before anything else is checked. A source the account can't read and one that doesn't exist get the same 404, and only an account that can read a source learns whether it has a release yet. The response:
+Send the key as `Authorization: Bearer <key>`, or use a linked machine identity. A missing, unknown, expired or revoked credential, an unlinked identity and a disabled account get the same 401 before anything else is checked. A source the account can't read and one that doesn't exist get the same 404, and only an account that can read a source learns whether it has a release yet. The response:
 
 ```json
 {
   "project": "blog",
   "source": "default",
   "release": 12,
+  "inflectionRules": {
+    "de": {
+      "suffixes": [
+        ["", "e"],
+        ["", "en"]
+      ]
+    },
+    "en": { "words": [["child", "children"]] }
+  },
   "locales": {
     "de-DE": {
       "version": "3",
@@ -244,9 +276,11 @@ Send the token as `Authorization: Bearer <token>`. A missing, unknown or disable
 }
 ```
 
-**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a token: you should get Constellation's `401`, not a sign-in page. Let `/api/v1/*` past sign-in as well, so service accounts can send requests; every other `/api/*` path stays behind the normal sign-in.
+**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a key: you should get Constellation's `401`, not a sign-in page. Let `/api/v1/*` past sign-in as well, so service accounts can send requests; every other `/api/*` path stays behind the normal sign-in.
 
 Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
+
+`inflectionRules` carries the rules set on the **Inflection rules** tab for the project's source language and the languages of the source's locales, and is left out when there are none; a list a language doesn't set keeps PolyStella's built-in one. A site's own `inflectionRules` replaces them list by list. PolyStella leaves rules out of the cache key, so a rules change moves the version of each locale whose matching it can change: one with an entry that has inflections on, when the change is to the project's source language or the locale's own. A source with no such locale gets no release, so its latest bundle keeps the old rules until its next one; terms an EmDash administrator adds on top of that bundle get the new rules only then. A pinned release keeps the rules it was released with.
 
 ## Model settings
 
@@ -306,24 +340,26 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account token instead of a sign-in.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in.
 
-The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with three exceptions: creating a service account answers `{ "id": "…", "token": "…" }` and replacing its token answers `{ "token": "…" }`, the only times a token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
+The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with these exceptions: creating a service account answers `{ "id" }`, plus `"key": { "id", "secret" }` when the body has a `key`, and adding a key answers `{ "id", "secret" }`, the only times a key is shown; import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
-| Endpoint                                                              | Does                                                                                                                                                                                                                 |
-| :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/state`                                                      | Everything the app shows: published entries, drafts, releases, people, service accounts (never their tokens), pins and fetches per source, deleted source ids, review flags, requests, activity, formats.            |
-| `POST /api/drafts`                                                    | Save or delete entries in the shared draft.                                                                                                                                                                          |
-| `POST /api/drafts/discard`                                            | Drop drafts.                                                                                                                                                                                                         |
-| `POST /api/publish`                                                   | Publish drafts in layers you have grants for. `movePins: [{ project, source }]` moves those pinned sources to the release this publish cuts for them, with the same grant as pinning.                                |
-| `POST /api/requests`, `/api/requests/{id}/{action}`                   | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                                                                   |
-| `POST /api/projects/{project}/pin`                                    | Pin one of its sources (`{ source, release }`) to a release, or follow latest (`release: null`); needs a grant covering that source with locale `*` (every locale; a grant for the All-locales layer is not enough). |
-| `POST /api/service-accounts`                                          | Create a service account from `{ name, grants }`, each grant `{ project, source, locale, permissions }` (admins).                                                                                                    |
-| `POST /api/service-accounts/{id}`, `/api/service-accounts/{id}/token` | Set its name, grants and `disabled` flag; replace its token (admins).                                                                                                                                                |
-| `POST /api/people`                                                    | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                                                                 |
-| `POST /api/reviews/keep`                                              | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                                                                                                  |
-| `POST /api/model-settings`                                            | Set (`settings`) or reset (`settings: null`) one layer's model settings, with the `revision` you loaded (0 when unset). People only, with a publish grant on that layer.                                             |
-| `GET /api/export`, `POST /api/import`                                 | Run a format.                                                                                                                                                                                                        |
+| Endpoint                                                          | Does                                                                                                                                                                                                                                 |
+| :---------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/state`                                                  | Everything the app shows: published entries, drafts, releases, people, service accounts and their credentials (never a key or its hash), pins and fetches per source, deleted source ids, review flags, requests, activity, formats. |
+| `POST /api/drafts`                                                | Save or delete entries in the shared draft.                                                                                                                                                                                          |
+| `POST /api/drafts/discard`                                        | Drop drafts.                                                                                                                                                                                                                         |
+| `POST /api/publish`                                               | Publish drafts in layers you have grants for. `movePins: [{ project, source }]` moves those pinned sources to the release this publish cuts for them, with the same grant as pinning.                                                |
+| `POST /api/requests`, `/api/requests/{id}/{action}`               | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                                                                                   |
+| `POST /api/projects/{project}/pin`                                | Pin one of its sources (`{ source, release }`) to a release, or follow latest (`release: null`); needs a grant covering that source with locale `*` (every locale; a grant for the All-locales layer is not enough).                 |
+| `POST /api/service-accounts`                                      | Create a service account from `{ name, grants, key? }`, each grant `{ project, source, locale, permissions }`, and `key` `{ name, expiresAt? }` (admins).                                                                            |
+| `POST /api/service-accounts/{id}`                                 | Set its name, grants and `disabled` flag (admins).                                                                                                                                                                                   |
+| `POST /api/service-accounts/{id}/keys`, `/identities`             | Add a key from `{ name, expiresAt? }`, or link a machine identity from `{ name, subject, expiresAt? }`, where `subject` is the Client ID (admins).                                                                                   |
+| `POST /api/service-accounts/{id}/credentials/{credential}/revoke` | Revoke a key or a linked identity (admins).                                                                                                                                                                                          |
+| `POST /api/people`                                                | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                                                                                 |
+| `POST /api/reviews/keep`                                          | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                                                                                                                  |
+| `POST /api/model-settings`                                        | Set (`settings`) or reset (`settings: null`) one layer's model settings, with the `revision` you loaded (0 when unset). People only, with a publish grant on that layer.                                                             |
+| `GET /api/export`, `POST /api/import`                             | Run a format.                                                                                                                                                                                                                        |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 

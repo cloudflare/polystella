@@ -14,7 +14,7 @@ import {
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft, saveRequest, withinRemoved } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, at, project, rule, term } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, at, inflection, project, rule, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -232,9 +232,10 @@ describe("a service account's request", () => {
     const { body } = await call("POST", "/api/service-accounts", {
       name: "Translator bot",
       grants: [{ project: "shop", source: "*", locale: "*", permissions: ["glossary:draft"] }],
+      key: { name: "First key" },
     });
-    const token = String(body.token);
-    const asBot = (method: string, path: string, payload?: unknown) => call(method, path, payload, { authorization: `Bearer ${token}` });
+    const key = String((body.key as { secret: string }).secret);
+    const asBot = (method: string, path: string, payload?: unknown) => call(method, path, payload, { authorization: `Bearer ${key}` });
     const submit = async (note: string, ...entities: Entity[]) => {
       const sent = await asBot("POST", "/api/v1/requests", { items: entities.map((after) => ({ after })), note });
       expect(sent.status).toBe(200);
@@ -654,8 +655,9 @@ describe("a service account's request racing a removal", () => {
     const { body } = await call("POST", "/api/service-accounts", {
       name: "Translator bot",
       grants: [{ project: "shop", source: "*", locale: "*", permissions: ["glossary:draft"] }],
+      key: { name: "First key" },
     });
-    const bearer = { authorization: `Bearer ${String(body.token)}` };
+    const bearer = { authorization: `Bearer ${String((body.key as { secret: string }).secret)}` };
     await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
     const { confirm } = await preview(["project:shop"]);
     const before = await stateOf();
@@ -701,6 +703,24 @@ describe("releases of a removal", () => {
     ]);
     // The default source keeps both locales and has nothing new to release.
     expect((await stateOf()).releases.filter((r) => r.project === "shop" && r.source === "default").map((r) => r.number)).toEqual([1]);
+  });
+});
+
+describe("inflection rules", () => {
+  it("stay, with their drafts, when a removal takes the last project using their language", async () => {
+    await seed({}, [{ kind: "inflection", value: inflection("ja", { suffixes: [["", "tachi"]] }) }]);
+    await draft({ kind: "inflection", value: inflection("ja", { suffixes: [["", "ra"]] }) });
+    await draft({ kind: "project", value: shop({ locales: ["de-DE"] }) });
+    const { impact } = await preview(["project:shop"]);
+    expect(impact?.removed).toEqual([{ project: "shop", source: "*", locale: "ja-JP" }]);
+    expect(impact?.entries.map((e) => e.kind)).toEqual(["term", "term"]);
+    expect(impact?.drafts).toEqual([]);
+    expect((await publish(["project:shop"])).status).toBe(200);
+
+    const state = await stateOf();
+    expect(state.workspace.inflections).toEqual([inflection("ja", { suffixes: [["", "tachi"]] })]);
+    expect(state.drafts.map((d) => d.ref)).toEqual(["inflection:ja"]);
+    expect((await publish(["inflection:ja"])).status).toBe(200);
   });
 });
 

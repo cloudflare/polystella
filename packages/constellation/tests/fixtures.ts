@@ -4,6 +4,8 @@ import {
   type Change,
   DEFAULT_SOURCE,
   type Entity,
+  INFLECTION_SCOPE,
+  type InflectionRules,
   entityRef,
   entityScope,
   type DntEntry,
@@ -72,8 +74,15 @@ export const project = (id: string, locales: string[], extra: Partial<Project> =
   id,
   name: id,
   locales,
+  sourceLocale: "en",
   useShared: { rules: true, dnt: true, terms: true },
   sources: [{ id: DEFAULT_SOURCE, name: "Default" }],
+  ...extra,
+});
+
+export const inflection = (language: string, extra: Partial<InflectionRules> = {}): InflectionRules => ({
+  language,
+  scope: INFLECTION_SCOPE,
   ...extra,
 });
 
@@ -90,5 +99,6 @@ export const workspace = (extra: Partial<Workspace> = {}): Workspace => ({
   terms: [],
   readmes: [],
   markers: [],
+  inflections: [],
   ...extra,
 });

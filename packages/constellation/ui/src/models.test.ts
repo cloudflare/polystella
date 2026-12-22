@@ -98,7 +98,7 @@ describe("helpers", () => {
 describe("ignored-value warnings", () => {
   it("warns about values above the limit in the setting's units, but not on layers no longer live", () => {
     const catalog = modelCatalog({ available: [{ id: "a" }], limits: { timeoutMs: 60_000 } });
-    const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [], markers: [] };
+    const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [], markers: [], inflections: [] };
     const at = (locale: string) => ({ project: SHARED, locale, source: ALL_SOURCES });
     const rows = [
       { scope: at(ALL_LOCALES), settings: { timeoutMs: 90_000 }, revision: 1 },
@@ -116,6 +116,7 @@ describe("stored settings the pickers can't select", () => {
       id,
       name: id,
       locales,
+      sourceLocale: "en-US",
       useShared: { rules: true, dnt: true, terms: true },
       sources: sources.map((s) => ({ id: s, name: s })),
     });
@@ -126,6 +127,7 @@ describe("stored settings the pickers can't select", () => {
       terms: [],
       readmes: [],
       markers: [],
+      inflections: [],
     };
     const row = (project: string, locale: string, source: string = ALL_SOURCES) => ({
       scope: { project, locale, source },

@@ -17,6 +17,7 @@
   "r2_buckets": [{ "binding": "SNAPSHOTS", "bucket_name": "{{name}}-snapshots" }],
   "vars": {
     "ACCESS_TEAM_DOMAIN": "<your-team>.cloudflareaccess.com",
+    // Comma-separated when the machine paths have their own Access application (see README).
     "ACCESS_AUD": "<Application Audience (AUD) tag of the Access application>",
     "ADMINS": "you@example.com",
   },

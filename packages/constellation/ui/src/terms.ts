@@ -25,9 +25,12 @@ export function editedTerm(
  */
 export function clashingTerm(terms: Term[], layer: Scope, editing: Term, own: boolean, ignoreCase: boolean): Term | undefined {
   if (!own) return findOwnTerm(terms, layer, editing.source, ignoreCase);
-  const found = terms.find(
-    (t) => t.id !== editing.id && sameScope(t.scope, layer) && termsOverlap(t.source, ignoresCase(t), editing.source, ignoreCase),
-  );
   // One that already overlapped before this edit isn't something the edit introduces, so it doesn't block saving.
-  return found && !termsOverlap(found.source, ignoresCase(found), editing.source, ignoresCase(editing)) ? found : undefined;
+  return terms.find(
+    (t) =>
+      t.id !== editing.id &&
+      sameScope(t.scope, layer) &&
+      termsOverlap(t.source, ignoresCase(t), editing.source, ignoreCase) &&
+      !termsOverlap(t.source, ignoresCase(t), editing.source, ignoresCase(editing)),
+  );
 }

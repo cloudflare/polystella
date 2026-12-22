@@ -6,6 +6,7 @@ import {
   ALL_SOURCES,
   type AccountGrant,
   type ContentSource,
+  type Credential,
   DEFAULT_SOURCE,
   PERMISSIONS,
   type Permission,
@@ -26,7 +27,18 @@ import {
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { formatTime, grantLabel, sourceLocalesText } from "../describe";
-import { bundleReaders, draftsIn, deadGrant, grantSources, readTokenAccount, sourceIdError, trimSources } from "../sources";
+import {
+  bundleReaders,
+  credentialStatus,
+  draftsIn,
+  entriesIn,
+  deadGrant,
+  expiryOf,
+  grantSources,
+  readTokenAccount,
+  sourceIdError,
+  trimSources,
+} from "../sources";
 import { useSaveProject } from "../RemovalImpact";
 import { personName, useStore } from "../state";
 import { releaseLanguages } from "../summary";
@@ -41,6 +53,15 @@ function parseLocales(text: string): { locales: string[]; localeError: string | 
     localeError: bad ? `“${bad}” isn't a locale tag like de-DE.` : undefined,
   };
 }
+
+/** The canonical source locale, or the reason there isn't one: it's required. */
+function parseSourceLocale(text: string): { sourceLocale: string | null; sourceError: string | undefined } {
+  const sourceLocale = canonicalLocale(text.trim());
+  if (sourceLocale) return { sourceLocale, sourceError: undefined };
+  return { sourceLocale: null, sourceError: text.trim() === "" ? "Required." : `“${text.trim()}” isn't a locale tag like en-US.` };
+}
+
+const SOURCE_LOCALE_HELP = "The locale the content is written in; picks its inflection rules.";
 
 export function Projects() {
   const { server, draft } = useStore();
@@ -101,8 +122,10 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [localesText, setLocalesText] = useState("");
+  const [sourceText, setSourceText] = useState("");
   const [busy, setBusy] = useState(false);
   const { locales, localeError } = parseLocales(localesText);
+  const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const idError =
     id === ""
       ? undefined
@@ -115,7 +138,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
             : isDeletedProject(id, server.retiredSources)
               ? "A deleted project used this id, so it can't be used again."
               : undefined;
-  const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError;
+  const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError && sourceLocale !== null;
 
   return (
     <Card>
@@ -123,7 +146,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
         title={canCancel ? "Add a project" : "Add your first project"}
         sub="Each project starts with a default source, which gets one glossary bundle with every locale the project lists. The project joins the draft and gets its first release when you publish."
       />
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div className="mt-4 grid items-start gap-3 sm:grid-cols-2">
         <Input
           label="Project id"
           description="Part of the bundle URL, e.g. blog. Can't change later."
@@ -133,16 +156,22 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
           {...(idError ? { error: idError } : {})}
         />
         <Input label="Name" placeholder="Blog" value={name} onChange={(e) => setName(e.target.value)} />
-        <div className="sm:col-span-2">
-          <Input
-            label="Locales"
-            description="Comma-separated locale tags, e.g. de-DE, ja-JP."
-            placeholder="de-DE, ja-JP"
-            value={localesText}
-            onChange={(e) => setLocalesText(e.target.value)}
-            {...(localeError ? { error: localeError } : {})}
-          />
-        </div>
+        <Input
+          label="Source locale"
+          description={SOURCE_LOCALE_HELP}
+          placeholder="en-US"
+          value={sourceText}
+          onChange={(e) => setSourceText(e.target.value)}
+          {...(sourceText !== "" && sourceError ? { error: sourceError } : {})}
+        />
+        <Input
+          label="Locales"
+          description="Comma-separated locale tags, e.g. de-DE, ja-JP."
+          placeholder="de-DE, ja-JP"
+          value={localesText}
+          onChange={(e) => setLocalesText(e.target.value)}
+          {...(localeError ? { error: localeError } : {})}
+        />
       </div>
       <div className="mt-4 flex justify-end gap-2">
         {canCancel ? (
@@ -163,6 +192,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
                 id,
                 name: name.trim(),
                 locales,
+                ...(sourceLocale ? { sourceLocale } : {}),
                 useShared: { rules: true, dnt: true, terms: true },
                 sources: [{ id: DEFAULT_SOURCE, name: "Default" }],
               },
@@ -178,17 +208,24 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
   );
 }
 
+// The server refuses any project edit until the project has a source locale, so other settings wait for it.
+const SET_SOURCE_LOCALE_FIRST = "Set and save the project's source locale first. Other project changes are refused until then.";
+
 function ProjectSettings({ project }: { project: Project }) {
   const { server, save, setView, setTab } = useStore();
   const { saveProject, dialog } = useSaveProject(project.id);
   const [name, setName] = useState(project.name);
   const [localesText, setLocalesText] = useState(project.locales.join(", "));
+  const [sourceText, setSourceText] = useState(project.sourceLocale ?? "");
   const { locales, localeError } = parseLocales(localesText);
+  const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const dropped = localeError ? [] : project.locales.filter((l) => !locales.includes(l));
   const deleting = dropped.filter((l) => server.workspace.projects[project.id]?.locales.includes(l));
   const emptied = trimSources(project.sources, locales).filter((src) => src.locales?.length === 0);
-  const dirty = name.trim() !== project.name || locales.join() !== project.locales.join();
+  const dirty =
+    name.trim() !== project.name || locales.join() !== project.locales.join() || sourceLocale !== (project.sourceLocale ?? null);
   const allShared = LISTS.every((l) => !project.useShared[l.kind]);
+  const needsSourceLocale = !project.sourceLocale;
   const exampleLocale = project.locales[0] ?? ALL_LOCALES;
 
   const editLayer = (scope: Scope) => {
@@ -234,8 +271,17 @@ function ProjectSettings({ project }: { project: Project }) {
         sub={`${project.locales.length} locale${project.locales.length === 1 ? "" : "s"} · bundle id ${project.id}`}
         actions={server.workspace.projects[project.id] ? null : <Badge variant="warning">Not published yet</Badge>}
       />
-      <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_2fr]">
+      <div className="mt-4 grid items-start gap-3 sm:grid-cols-[1fr_1fr_2fr]">
         <Input size="sm" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+        <Input
+          size="sm"
+          label="Source locale"
+          description={SOURCE_LOCALE_HELP}
+          placeholder="en-US"
+          value={sourceText}
+          onChange={(e) => setSourceText(e.target.value)}
+          {...(sourceError ? { error: sourceError } : {})}
+        />
         <Input
           size="sm"
           label="Locales"
@@ -264,6 +310,7 @@ function ProjectSettings({ project }: { project: Project }) {
           onClick={() => {
             setName(project.name);
             setLocalesText(project.locales.join(", "));
+            setSourceText(project.sourceLocale ?? "");
           }}
         >
           Reset
@@ -271,8 +318,11 @@ function ProjectSettings({ project }: { project: Project }) {
         <Button
           size="xs"
           variant="primary"
-          disabled={!dirty || name.trim() === "" || Boolean(localeError) || emptied.length > 0}
-          onClick={() => void saveProject({ ...project, name: name.trim(), locales, sources: trimSources(project.sources, locales) })}
+          disabled={!dirty || name.trim() === "" || Boolean(localeError) || sourceLocale === null || emptied.length > 0}
+          onClick={() =>
+            sourceLocale &&
+            void saveProject({ ...project, name: name.trim(), locales, sourceLocale, sources: trimSources(project.sources, locales) })
+          }
         >
           Save to draft
         </Button>
@@ -302,6 +352,7 @@ function ProjectSettings({ project }: { project: Project }) {
       <p className="mt-4 mb-1 text-sm font-medium">
         Use shared <span className="font-normal text-kumo-subtle">· off means {project.name} starts empty for that list</span>
       </p>
+      {needsSourceLocale ? <Banner className="mb-1" size="sm" variant="alert" description={SET_SOURCE_LOCALE_FIRST} /> : null}
       <div className="flex flex-col">
         {LISTS.map((l) => (
           <div key={l.kind} className="flex items-center gap-2 py-1.5 text-sm">
@@ -310,6 +361,7 @@ function ProjectSettings({ project }: { project: Project }) {
             <Switch
               size="sm"
               aria-label={`Use shared ${l.label}`}
+              disabled={needsSourceLocale}
               checked={project.useShared[l.kind]}
               onCheckedChange={() =>
                 save({ kind: "project", value: { ...project, useShared: { ...project.useShared, [l.kind]: !project.useShared[l.kind] } } })
@@ -370,17 +422,19 @@ function Delivery({ project }: { project: Project }) {
   );
 }
 
-type ShownToken = { name: string; token: string };
+const FIRST_KEY = "First key";
 
-/** A service account token, shown once right after it's made. */
-function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () => void }) {
-  if (!token) return null;
+/** A service account key, shown once right after it's made. */
+type ShownKey = { name: string; key: string };
+
+function KeyOnce({ shown, onClose }: { shown: ShownKey | null; onClose: () => void }) {
+  if (!shown) return null;
   return (
     <div className="mt-4 flex flex-col gap-2 rounded-lg bg-kumo-warning-tint p-3">
-      <p className="text-sm font-medium text-kumo-warning">Copy {token.name}'s new token now. It isn't shown again.</p>
-      <ClipboardText size="sm" text={token.token} />
+      <p className="text-sm font-medium text-kumo-warning">Copy {shown.name}'s new key now. It isn't shown again.</p>
+      <ClipboardText size="sm" text={shown.key} />
       <p className="text-xs text-kumo-subtle">Callers send it in this header:</p>
-      <ClipboardText size="sm" text={`Authorization: Bearer ${token.token}`} />
+      <ClipboardText size="sm" text={`Authorization: Bearer ${shown.key}`} />
       <Button className="self-end" size="xs" variant="ghost" icon={<XIcon />} onClick={onClose}>
         I've saved it
       </Button>
@@ -391,7 +445,8 @@ function TokenOnce({ token, onClose }: { token: ShownToken | null; onClose: () =
 /** One content source's release, pin, bundle URL, read access and last fetch. */
 function SourceDelivery({ project, source, canDeliver }: { project: Project; source: ContentSource; canDeliver: boolean }) {
   const { server, act, post } = useStore();
-  const [token, setToken] = useState<ShownToken | null>(null);
+  const [shown, setShown] = useState<ShownKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const delivery = server.sourceDelivery.find((d) => d.project === project.id && d.source === source.id);
   const pin = delivery?.pin ?? null;
   const releases = server.releases.filter((r) => r.project === project.id && r.source === source.id);
@@ -405,8 +460,10 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
 
   const createReadToken = async () => {
     const account = readTokenAccount(project, source.id);
-    const answer = await post<{ token: string }>("/api/service-accounts", account);
-    if (answer) setToken({ name: account.name, token: answer.token });
+    setBusy(true);
+    const answer = await post<{ key: { secret: string } }>("/api/service-accounts", { ...account, key: { name: FIRST_KEY } });
+    setBusy(false);
+    if (answer) setShown({ name: account.name, key: answer.key.secret });
   };
 
   return (
@@ -463,9 +520,9 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
       <p className="mt-1 text-xs text-kumo-subtle">
         Add <code>@12</code> before <code>.json</code> for an exact release.
       </p>
-      <TokenOnce token={token} onClose={() => setToken(null)} />
+      <KeyOnce shown={shown} onClose={() => setShown(null)} />
       <p className="mt-3 mb-1.5 text-sm font-medium">Fetch from a build</p>
-      <pre className="overflow-x-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed">{`curl -H "Authorization: Bearer $CONSTELLATION_TOKEN" \\
+      <pre className="overflow-x-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed">{`curl -H "Authorization: Bearer $CONSTELLATION_KEY" \\
   ${url}`}</pre>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
         <dt className="text-kumo-subtle">Read access</dt>
@@ -477,7 +534,15 @@ function SourceDelivery({ project, source, canDeliver }: { project: Project; sou
             </Badge>
           ))}
           {server.me.admin ? (
-            <Button size="xs" variant="ghost" icon={<PlusIcon />} onClick={() => void createReadToken()}>
+            // Stays off while the new key shows, so a double click slower than the request still makes one key.
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={<PlusIcon />}
+              disabled={busy || shown !== null}
+              loading={busy}
+              onClick={() => void createReadToken()}
+            >
               Create read token
             </Button>
           ) : (
@@ -546,6 +611,7 @@ function Sources({ project }: { project: Project }) {
   const idError = sourceIdError(id, project, retired);
   const { saveProject, dialog } = useSaveProject(project.id);
   const saveSources = (sources: ContentSource[]) => saveProject({ ...project, sources });
+  const needsSourceLocale = !project.sourceLocale;
 
   return (
     <Card>
@@ -553,59 +619,62 @@ function Sources({ project }: { project: Project }) {
         title="Content sources"
         sub={`Each source can add rules on top of ${project.name}'s: its own for one locale beat its own for all locales, which beat ${project.name}'s. Each source publishes its own bundle.`}
       />
-      <ul className="mt-3 flex flex-col divide-y divide-kumo-hairline">
-        {project.sources.map((source) => (
-          <SourceRow
-            key={JSON.stringify(source)}
-            source={source}
-            project={project}
-            unpublished={!published.some((s) => s.id === source.id)}
-            onSave={(next) => saveSources(project.sources.map((s) => (s.id === source.id ? next : s)))}
-            // A published source shows what deleting it removes instead.
-            onDelete={() =>
-              published.some((s) => s.id === source.id)
-                ? void saveSources(project.sources.filter((s) => s.id !== source.id))
-                : setDeleting(source)
-            }
-          />
-        ))}
-      </ul>
-      <div className="mt-3 flex flex-col gap-2 border-t border-kumo-hairline pt-3">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Input
-            size="sm"
-            label="New source id"
-            description="Permanent, e.g. mobile. Can't change later."
-            placeholder="mobile"
-            value={id}
-            onChange={(e) => setId(e.target.value.trim())}
-            {...(idError ? { error: idError } : {})}
-          />
-          <Input size="sm" label="Name" placeholder="Mobile app" value={name} onChange={(e) => setName(e.target.value)} />
-        </div>
-        <SourceLocales label="New source" projectLocales={project.locales} value={locales} onChange={setLocales} />
-        <div className="flex items-center gap-2">
-          {retired.length > 0 ? (
-            <span className="text-xs text-kumo-subtle">Deleted ids, which can't be used again: {retired.join(", ")}</span>
-          ) : null}
-          <span className="flex-1" />
-          <Button
-            size="xs"
-            variant="primary"
-            icon={<PlusIcon />}
-            disabled={id === "" || Boolean(idError) || name.trim() === ""}
-            onClick={async () => {
-              if (await saveSources([...project.sources, { id, name: name.trim(), locales }])) {
-                setId("");
-                setName("");
-                setLocales(undefined);
+      {needsSourceLocale ? <Banner className="mt-3" size="sm" variant="alert" description={SET_SOURCE_LOCALE_FIRST} /> : null}
+      <fieldset disabled={needsSourceLocale} className="contents">
+        <ul className="mt-3 flex flex-col divide-y divide-kumo-hairline">
+          {project.sources.map((source) => (
+            <SourceRow
+              key={JSON.stringify(source)}
+              source={source}
+              project={project}
+              unpublished={!published.some((s) => s.id === source.id)}
+              onSave={(next) => saveSources(project.sources.map((s) => (s.id === source.id ? next : s)))}
+              // A published source shows what deleting it removes instead.
+              onDelete={() =>
+                published.some((s) => s.id === source.id)
+                  ? void saveSources(project.sources.filter((s) => s.id !== source.id))
+                  : setDeleting(source)
               }
-            }}
-          >
-            Add source
-          </Button>
+            />
+          ))}
+        </ul>
+        <div className="mt-3 flex flex-col gap-2 border-t border-kumo-hairline pt-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              size="sm"
+              label="New source id"
+              description="Permanent, e.g. mobile. Can't change later."
+              placeholder="mobile"
+              value={id}
+              onChange={(e) => setId(e.target.value.trim())}
+              {...(idError ? { error: idError } : {})}
+            />
+            <Input size="sm" label="Name" placeholder="Mobile app" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <SourceLocales label="New source" projectLocales={project.locales} value={locales} onChange={setLocales} />
+          <div className="flex items-center gap-2">
+            {retired.length > 0 ? (
+              <span className="text-xs text-kumo-subtle">Deleted ids, which can't be used again: {retired.join(", ")}</span>
+            ) : null}
+            <span className="flex-1" />
+            <Button
+              size="xs"
+              variant="primary"
+              icon={<PlusIcon />}
+              disabled={id === "" || Boolean(idError) || name.trim() === ""}
+              onClick={async () => {
+                if (await saveSources([...project.sources, { id, name: name.trim(), locales }])) {
+                  setId("");
+                  setName("");
+                  setLocales(undefined);
+                }
+              }}
+            >
+              Add source
+            </Button>
+          </div>
         </div>
-      </div>
+      </fieldset>
 
       <Dialog.Root open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <Dialog className="p-6" size="lg">
@@ -1021,11 +1090,18 @@ const PERMISSION_LABEL: Record<Permission, string> = {
 function ServiceAccounts() {
   const { server, post } = useStore();
   const [name, setName] = useState("");
-  const [token, setToken] = useState<ShownToken | null>(null);
+  const [shown, setShown] = useState<ShownKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const create = async () => {
-    const answer = await post<{ token: string }>("/api/service-accounts", { name: name.trim(), grants: [] });
+    setBusy(true);
+    const answer = await post<{ key: { secret: string } }>("/api/service-accounts", {
+      name: name.trim(),
+      grants: [],
+      key: { name: FIRST_KEY },
+    });
+    setBusy(false);
     if (!answer) return;
-    setToken({ name: name.trim(), token: answer.token });
+    setShown({ name: name.trim(), key: answer.key.secret });
     setName("");
   };
 
@@ -1033,13 +1109,13 @@ function ServiceAccounts() {
     <Card>
       <SectionHeader
         title="Service accounts"
-        sub="Builds, CI and other machines. Each has its own token and permissions per project, source and locale. Disable one to stop it; its history stays."
+        sub="Builds, CI and other machines. Each has its own keys or linked machine identities, and permissions per project, source and locale. Disable one to stop it; its history stays."
       />
       <form
         className="mt-3 flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim() !== "") void create();
+          if (name.trim() !== "" && !busy) void create();
         }}
       >
         <Input
@@ -1051,40 +1127,36 @@ function ServiceAccounts() {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <Button type="submit" size="sm" icon={<PlusIcon />} disabled={name.trim() === ""}>
+        <Button type="submit" size="sm" icon={<PlusIcon />} disabled={name.trim() === "" || busy} loading={busy}>
           Create
         </Button>
       </form>
-      <TokenOnce token={token} onClose={() => setToken(null)} />
+      <KeyOnce shown={shown} onClose={() => setShown(null)} />
       <ul className="mt-2 flex flex-col divide-y divide-kumo-hairline">
         {server.serviceAccounts.map((a) => (
-          <ServiceAccountRow key={JSON.stringify(a)} account={a} onToken={setToken} />
+          <ServiceAccountRow key={JSON.stringify(a)} account={a} onKey={setShown} />
         ))}
       </ul>
       {server.serviceAccounts.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No service accounts yet.</p> : null}
       <p className="mt-3 border-t border-kumo-hairline pt-3 text-xs text-kumo-subtle">
         Downloading glossaries and seeing usage need every locale, because a bundle holds them all. Asking to publish only creates approval
-        requests; publishing and approving stay with people. Translating never downloads glossaries.
+        requests; publishing and approving stay with people. Translating never downloads glossaries. To replace a key without downtime, add
+        a new one, move callers to it, wait until the old one's last use stops changing, then revoke it.
       </p>
     </Card>
   );
 }
 
-function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onToken: (token: ShownToken) => void }) {
-  const { server, draft, act, post } = useStore();
+function ServiceAccountRow({ account, onKey }: { account: ServiceAccount; onKey: (shown: ShownKey) => void }) {
+  const { server, draft, act } = useStore();
   const [name, setName] = useState(account.name);
   const [grants, setGrants] = useState(account.grants);
   const [scope, setScope] = useState<PublishGrant>(EVERY_SCOPE);
   const [permissions, setPermissions] = useState<Permission[]>([]);
-  const [askReplace, setAskReplace] = useState(false);
   const candidate: AccountGrant = { ...scope, permissions };
   const problem = permissions.length === 0 ? null : accountGrantProblem(candidate);
   const dirty = name.trim() !== account.name || JSON.stringify(grants) !== JSON.stringify(account.grants);
   const update = (fields: Pick<ServiceAccount, "name" | "grants" | "disabled">) => void act(`/api/service-accounts/${account.id}`, fields);
-  const replaceToken = async () => {
-    const answer = await post<{ token: string }>(`/api/service-accounts/${account.id}/token`, {});
-    if (answer) onToken({ name: account.name, token: answer.token });
-  };
 
   return (
     <li className="py-3">
@@ -1093,9 +1165,6 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
         <Input size="sm" className="w-48" aria-label={`Name of ${account.name}`} value={name} onChange={(e) => setName(e.target.value)} />
         {account.disabled ? <Badge variant="warning">Disabled</Badge> : null}
         <span className="flex-1" />
-        <Button size="xs" variant="ghost" onClick={() => setAskReplace(true)}>
-          Replace token
-        </Button>
         {/* Leaves unsaved edits out, so enabling never puts a grant live that wasn't saved. */}
         <Button
           size="xs"
@@ -1113,26 +1182,7 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
           Save
         </Button>
       </div>
-      <Dialog.Root open={askReplace} onOpenChange={setAskReplace}>
-        <Dialog className="p-6" size="lg">
-          <Dialog.Title className="text-lg font-semibold">Replace {account.name}'s token?</Dialog.Title>
-          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
-            Callers using the current token stop working right away, until they get the new one.
-          </Dialog.Description>
-          <div className="mt-6 flex flex-wrap justify-end gap-2">
-            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
-            <Button
-              variant="destructive"
-              onClick={() => {
-                setAskReplace(false);
-                void replaceToken();
-              }}
-            >
-              Replace token
-            </Button>
-          </div>
-        </Dialog>
-      </Dialog.Root>
+      <AccountCredentials account={account} onKey={onKey} />
       <div className="mt-2 flex flex-wrap items-center gap-1 pl-9 text-xs">
         {grants.length === 0 ? <span className="text-kumo-subtle">No permissions yet</span> : null}
         {grants.map((g, i) => (
@@ -1184,5 +1234,155 @@ function ServiceAccountRow({ account, onToken }: { account: ServiceAccount; onTo
         {problem ? <span className="text-kumo-warning">{problem}</span> : null}
       </div>
     </li>
+  );
+}
+
+/** An account's keys and linked machine identities, with what each was last used for. Revoked and expired ones are folded away. */
+function AccountCredentials({ account, onKey }: { account: ServiceAccount; onKey: (shown: ShownKey) => void }) {
+  const { server, act, post } = useStore();
+  const [adding, setAdding] = useState<Credential["kind"] | null>(null);
+  const [name, setName] = useState("");
+  const [subject, setSubject] = useState("");
+  const [expires, setExpires] = useState("");
+  const [showOld, setShowOld] = useState(false);
+  const [revoking, setRevoking] = useState<Credential | null>(null);
+  const [busy, setBusy] = useState(false);
+  const at = new Date().toISOString();
+  const mine = server.credentials.filter((c) => c.account === account.id);
+  const current = mine.filter((c) => credentialStatus(c, at) === "active");
+  const old = mine.filter((c) => credentialStatus(c, at) !== "active");
+  const base = `/api/service-accounts/${account.id}`;
+  const close = () => {
+    setAdding(null);
+    setName("");
+    setSubject("");
+    setExpires("");
+  };
+  const add = async () => {
+    const fields = { name: name.trim(), expiresAt: expiryOf(expires) };
+    setBusy(true);
+    let added: object | null;
+    if (adding === "key") {
+      const answer = await post<{ secret: string }>(`${base}/keys`, fields);
+      if (answer) onKey({ name: `${account.name} (${fields.name})`, key: answer.secret });
+      added = answer;
+    } else added = await act(`${base}/identities`, { ...fields, subject: subject.trim() });
+    setBusy(false);
+    if (added) close();
+  };
+
+  return (
+    <div className="mt-2 pl-9 text-xs">
+      {current.length === 0 ? <p className="text-kumo-warning">No keys or linked identities, so it can't call Constellation.</p> : null}
+      <ul className="flex flex-col gap-1">
+        {[...current, ...(showOld ? old : [])].map((c) => {
+          const status = credentialStatus(c, at);
+          return (
+            <li key={c.id} className="flex flex-wrap items-center gap-2">
+              <Badge variant="neutral">{c.kind === "key" ? "Key" : "Machine identity"}</Badge>
+              <span className="font-medium">{c.name}</span>
+              {c.subject ? <code className="font-mono">{c.subject}</code> : null}
+              <span className="text-kumo-subtle">
+                Added {formatTime(c.createdAt)} by {personName(server, c.createdBy)} ·{" "}
+                {c.lastUsedAt ? `last used ${formatTime(c.lastUsedAt)}` : "never used"}
+                {c.expiresAt ? ` · ${status === "expired" ? "expired" : "expires"} ${formatTime(c.expiresAt)}` : ""}
+              </span>
+              {status === "revoked" ? <Badge variant="warning">Revoked</Badge> : null}
+              {status === "expired" ? <Badge variant="warning">Expired</Badge> : null}
+              {/* An expired identity still holds its Client ID until revoked. */}
+              {status !== "revoked" ? (
+                <Button size="xs" variant="ghost" onClick={() => setRevoking(c)}>
+                  Revoke
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {old.length > 0 ? (
+        <button type="button" className="mt-1 cursor-pointer text-kumo-subtle underline" onClick={() => setShowOld(!showOld)}>
+          {showOld ? "Hide" : "Show"} {old.length} revoked or expired
+        </button>
+      ) : null}
+      {adding ? (
+        <form
+          className="mt-2 flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy) void add();
+          }}
+        >
+          <Input
+            size="sm"
+            className="w-40"
+            required
+            label={adding === "key" ? "Key name" : "Name"}
+            placeholder={adding === "key" ? "CI 2027" : "Deploy pipeline"}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          {adding === "identity" ? (
+            <Input
+              size="sm"
+              className="w-72"
+              required
+              label="Access service token Client ID"
+              placeholder="0123abcd.access"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+            />
+          ) : null}
+          <Input
+            size="sm"
+            className="w-40"
+            type="date"
+            label="Expires (optional)"
+            value={expires}
+            onChange={(e) => setExpires(e.target.value)}
+          />
+          <Button
+            type="submit"
+            size="sm"
+            disabled={name.trim() === "" || (adding === "identity" && subject.trim() === "") || busy}
+            loading={busy}
+          >
+            {adding === "key" ? "Add key" : "Link"}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+        </form>
+      ) : (
+        <div className="mt-1 flex flex-wrap gap-1">
+          <Button size="xs" variant="ghost" icon={<PlusIcon />} onClick={() => setAdding("key")}>
+            Add key
+          </Button>
+          <Button size="xs" variant="ghost" icon={<LinkIcon />} onClick={() => setAdding("identity")}>
+            Link machine identity
+          </Button>
+        </div>
+      )}
+      <Dialog.Root open={revoking !== null} onOpenChange={(open) => (open ? null : setRevoking(null))}>
+        <Dialog className="p-6" size="lg">
+          <Dialog.Title className="text-lg font-semibold">Revoke “{revoking?.name}”?</Dialog.Title>
+          <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
+            Callers using it stop working right away. Its history stays, under {account.name}.
+          </Dialog.Description>
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const credential = revoking;
+                setRevoking(null);
+                if (credential) void act(`${base}/credentials/${credential.id}/revoke`);
+              }}
+            >
+              Revoke
+            </Button>
+          </div>
+        </Dialog>
+      </Dialog.Root>
+    </div>
   );
 }

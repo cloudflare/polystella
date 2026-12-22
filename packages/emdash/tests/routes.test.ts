@@ -2883,6 +2883,41 @@ describe("EmDash plugin routes", () => {
     ]);
   });
 
+  it("matches glossary terms with a code glossary's bundle rules, letting glossaryInflectionRules replace a list", async () => {
+    const translate = async (glossaryInflectionRules: PolystellaEmdashOptions["glossaryInflectionRules"]) => {
+      const configured = { ...options(), ...(glossaryInflectionRules === undefined ? {} : { glossaryInflectionRules }) };
+      configured.glossaryDefaults = {
+        "fr-FR": {
+          version: "1",
+          doNotTranslate: [],
+          preferredTranslations: { child: { translation: "enfant", ignoreCase: true, inflections: true } },
+          styleRules: [],
+          notes: "",
+          inflectionRules: { en: { words: [["child", "children"]] } },
+        },
+      };
+      const systems: string[] = [];
+      const routes = createPluginRoutes(configured, {
+        ...dependencies(),
+        getEnv: async () => ({
+          AI: {
+            run: async (_model: string, input: { messages: Array<{ content: string }> }) => {
+              systems.push(input.messages[0]?.content ?? "");
+              return { response: "@@sandbox:0@@\nEnfants" };
+            },
+          },
+        }),
+      });
+      await route(routes, "translation-sandbox").handler(
+        context({ targetLocale: "fr-FR", model: "model-a", text: "Children" }, "POST", createKv(), createStorage()),
+      );
+      return systems.join("\n");
+    };
+    expect(await translate(undefined)).toContain("enfant");
+    expect(await translate({ en: { suffixes: [["", "s"]] } })).toContain("enfant");
+    expect(await translate({ en: { words: [] } })).not.toContain("enfant");
+  });
+
   it("rejects sandbox requests with invalid input", async () => {
     const routes = createPluginRoutes(options(), dependencies());
     const kv = createKv();

@@ -16,6 +16,8 @@ export interface SqlDatabase {
 /** The error message the database raises when a request was already settled. */
 export const SETTLED = "constellation: request already settled";
 export const TOO_MANY_REQUESTS = "constellation: too many requests";
+/** The error message the database raises when a credential was already revoked. */
+export const REVOKED = "constellation: credential already revoked";
 
 const MIGRATIONS: string[][] = [
   [
@@ -100,6 +102,21 @@ const MIGRATIONS: string[][] = [
     // One row per settings change. Two changes from the same state take the same number, so only one writes; publish is
     // the publish the change was checked against, and NULL (failing the write) when another publish landed in between.
     `CREATE TABLE IF NOT EXISTS model_setting_changes (number INTEGER PRIMARY KEY, publish INTEGER NOT NULL)`,
+  ],
+  [
+    // Several named keys and linked machine identities per service account, revoked rather than deleted. Keys are stored as SHA-256.
+    `CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, account TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, secret_hash TEXT UNIQUE, subject TEXT, created_at TEXT NOT NULL, created_by TEXT NOT NULL, last_used_at TEXT, expires_at TEXT, revoked_at TEXT, revoked_by TEXT)`,
+    // A machine identity acts for one account at a time; once revoked, it can be linked again.
+    `CREATE UNIQUE INDEX IF NOT EXISTS credentials_subject ON credentials (subject) WHERE subject IS NOT NULL AND revoked_at IS NULL`,
+    // Two admins revoking at once: the second write fails, so the revoke is recorded once.
+    `CREATE TRIGGER IF NOT EXISTS credentials_revoke_once BEFORE UPDATE OF revoked_at ON credentials WHEN OLD.revoked_at IS NOT NULL
+     BEGIN SELECT RAISE(ABORT, '${REVOKED}'); END`,
+    `ALTER TABLE events ADD COLUMN credential TEXT`,
+    // Keys replace the single token, whose UNIQUE column SQLite can't drop; installations start fresh, so old tokens just stop.
+    `CREATE TABLE service_accounts_next (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0)`,
+    `INSERT INTO service_accounts_next (id, name, grants, disabled) SELECT id, name, grants, disabled FROM service_accounts`,
+    `DROP TABLE service_accounts`,
+    `ALTER TABLE service_accounts_next RENAME TO service_accounts`,
   ],
   // Locales a release stopped serving; older releases have none recorded.
   [`ALTER TABLE releases ADD COLUMN dropped TEXT NOT NULL DEFAULT '[]'`],

@@ -20,7 +20,7 @@ import { newId, useStore } from "./state";
 export const LISTS: { kind: ListKind; label: string }[] = [
   { kind: "rules", label: "Rules" },
   { kind: "dnt", label: "Do not translate" },
-  { kind: "terms", label: "Terminology" },
+  { kind: "terms", label: "Preferred translations" },
 ];
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -30,7 +30,7 @@ export function Card({ children, className = "" }: { children: ReactNode; classN
 export function SectionHeader({ title, sub, actions }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-start gap-3">
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-64">
         <Text variant="heading" as="h2">
           {title}
         </Text>
@@ -151,7 +151,7 @@ export function LinkDialog({ link, onClose }: { link: SignInLink | null; onClose
   );
 }
 
-export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+export { plural } from "./describe";
 
 type Row = { entry: Version; markers: Marker[]; offBy?: OffReason | undefined };
 

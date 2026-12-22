@@ -219,8 +219,9 @@ export interface ModelSettingsBreak {
 
 function breaksAt(catalog: ModelCatalog, effective: EffectiveModelSettings, view: Scope): ModelSettingsBreak[] {
   const { allowed, chain, chainFrom, values } = effective;
-  if (chain.length === 0) return [{ view, problem: "no-models", models: [], from: null }];
-  const breaks: ModelSettingsBreak[] = [];
+  // Requests fail on an empty allowed list before the chain matters, so it's its own break even beside a failing chain.
+  const breaks: ModelSettingsBreak[] = allowed.length === 0 ? [{ view, problem: "no-models", models: [], from: null }] : [];
+  if (chain.length === 0) return breaks;
   const unavailable = chain.filter((id) => !catalog.available.some((m) => m.id === id));
   if (unavailable.length > 0) breaks.push({ view, problem: "unavailable", models: unavailable, from: chainFrom });
   const notAllowed = chain.filter((id) => !unavailable.includes(id) && !allowed.includes(id));
@@ -246,6 +247,10 @@ export function modelSettingsBreaks(catalog: ModelCatalog, ws: Workspace, rows: 
   const index = modelSettingsIndex(rows);
   return modelViews(ws).flatMap((view) => breaksAt(catalog, effectiveModelSettings(catalog, index, view), view));
 }
+
+/** The breaks to tell people about: "not allowed" follows from "no model left" on the same view, so it's left out there. */
+export const shownBreaks = (breaks: ModelSettingsBreak[]): ModelSettingsBreak[] =>
+  breaks.filter((b) => b.problem !== "not-allowed" || !breaks.some((o) => o.problem === "no-models" && sameScope(o.view, b.view)));
 
 /** "Bookshop · Mobile app · fr-FR", "Shared · de-DE", "Global". */
 export function layerName(ws: Workspace, scope: Scope): string {
@@ -333,9 +338,10 @@ export function checkModelSettingsEdit(
     if (settings.allowed?.length === 0) problems.push("Allow at least one model, or inherit the allowed models.");
     if (settings.chain?.length === 0) problems.push("A chain needs at least one model, or inherit the chain.");
     const own = effectiveModelSettings(catalog, next, scope);
-    // A stored chain model is exempt only while a lower layer excludes it; excluded by this edit, it's flagged.
+    const ownBefore = effectiveModelSettings(catalog, rows, scope);
+    // A stored chain model the layer already excluded before this edit is a leftover; excluded by this edit, it's flagged.
     const outside = (settings.chain ?? []).filter(
-      (id) => offered(id) && (isNew(id, "chain") || below.includes(id)) && !own.allowed.includes(id),
+      (id) => offered(id) && (isNew(id, "chain") || ownBefore.allowed.includes(id)) && !own.allowed.includes(id),
     );
     if (outside.length > 0) problems.push(`The chain uses ${outside.map(label).join(", ")}, which this layer doesn't allow.`);
     const refusing = own.chain.filter((id) => !modelAcceptsTemperature(id));
@@ -350,7 +356,9 @@ export function checkModelSettingsEdit(
   const [indexBefore, indexAfter] = [modelSettingsIndex(rows), modelSettingsIndex(next)];
   const noModels = (index: ModelSettingsIndex, view: Scope) => effectiveModelSettings(catalog, index, view).allowed.length === 0;
   const breaks = modelSettingsBreaks(catalog, ws, next).filter(
-    (b) => !alreadyBroken(before, b) && !(noModels(indexBefore, b.view) && noModels(indexAfter, b.view)),
+    (b) =>
+      !alreadyBroken(before, b) &&
+      !((b.problem === "no-models" || b.problem === "not-allowed") && noModels(indexBefore, b.view) && noModels(indexAfter, b.view)),
   );
   return { problems, breaks, rows: next };
 }

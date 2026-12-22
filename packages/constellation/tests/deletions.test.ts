@@ -69,7 +69,8 @@ const state = (extra: Partial<DeletionState> = {}): DeletionState => ({
   modelSettings: [],
   ...extra,
 });
-const ids = (list: Entity[]) => list.map((e) => (e.kind === "readme" || e.kind === "project" ? entityRef(e) : e.value.id)).sort();
+const ids = (list: Entity[]) =>
+  list.map((e) => (e.kind === "readme" || e.kind === "project" || e.kind === "inflection" ? entityRef(e) : e.value.id)).sort();
 
 describe("projectRemovals", () => {
   it("names a deleted project, deleted sources, project locales and locales one source drops", () => {

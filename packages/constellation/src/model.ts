@@ -1,4 +1,4 @@
-import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
+import type { GlossaryEntryFlags, GlossaryInflectionRules } from "@cloudflare/polystella-core";
 
 /** The pseudo-project holding layers that every project can inherit. */
 export const SHARED = "shared";
@@ -97,6 +97,37 @@ export interface Marker {
   state: "on" | "off";
 }
 
+/** The language part of a locale, as PolyStella picks inflection rules: "pt" for pt-BR. "" for a missing or malformed tag. */
+export function languageOf(locale: string | undefined): string {
+  if (locale === undefined) return "";
+  try {
+    return new Intl.Locale(locale).language;
+  } catch {
+    return "";
+  }
+}
+
+/** Inflection rules always live in this layer: they describe a language, not a project's choices. */
+export const INFLECTION_SCOPE: Scope = { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES };
+
+/** One language's inflection rules, in PolyStella's shape. A list left unset keeps PolyStella's built-in one; a set list replaces it. */
+export interface InflectionRules {
+  /** A language code, never a locale: "pt" rules apply to pt-BR and pt-PT alike. */
+  language: string;
+  /** Always INFLECTION_SCOPE. */
+  scope: Scope;
+  /** Suffix rules: `[ending, replacement]` pairs. */
+  suffixes?: [string, string][] | undefined;
+  /** Whole-word rules: groups of forms of one word. */
+  words?: string[][] | undefined;
+}
+
+/** Every language's rules in the shape PolyStella's matcher takes. */
+export const glossaryInflectionRules = (rules: InflectionRules[]): GlossaryInflectionRules =>
+  Object.fromEntries(
+    rules.map((r) => [r.language, { ...(r.suffixes ? { suffixes: r.suffixes } : {}), ...(r.words ? { words: r.words } : {}) }]),
+  );
+
 /** Notes for people. Never sent to the model. */
 export interface Readme {
   scope: Scope;
@@ -118,6 +149,8 @@ export interface Project {
   name: string;
   /** Every locale the project's sources may use. */
   locales: string[];
+  /** The locale the project's content is written in; picks the source language's inflection rules. Required when saving, but older projects lack it. */
+  sourceLocale?: string | undefined;
   /** Off turns every shared entry of that list off for the project; an on marker in its layers brings one back. */
   useShared: Record<ListKind, boolean>;
   /** Always includes DEFAULT_SOURCE. Each source publishes its own bundle. */
@@ -138,6 +171,7 @@ export interface Workspace {
   terms: Term[];
   readmes: Readme[];
   markers: Marker[];
+  inflections: InflectionRules[];
 }
 
 /** Every locale some project uses: the locales that get shared layers. */
@@ -239,6 +273,68 @@ export const accountCan = (account: ServiceAccount, permission: Permission, scop
     retired,
   );
 
+/** Whether an enabled account's grants listing `permission` reach a source in any locale. */
+const reachesSource = (
+  account: ServiceAccount,
+  permission: Permission,
+  project: string,
+  source: string,
+  retired: RetiredSource[],
+): boolean =>
+  !account.disabled &&
+  account.grants.some(
+    (g) =>
+      g.permissions.includes(permission) &&
+      (g.project === "*" || g.project === project) &&
+      coversSource(g, { project, source, locale: ALL_LOCALES }, retired),
+  );
+
+/**
+ * The one project and source a service account's request means, or null: the named project, else its only project with
+ * `permission`; then the named source, else its only eligible source, else its eligible `default`. Never a fallback for a
+ * name, and null alike for missing and not allowed, so callers can't probe for names. Only names count, never content.
+ */
+export function resolveSource(
+  account: ServiceAccount,
+  permission: Permission,
+  named: { project?: string | undefined; source?: string | undefined },
+  workspace: Workspace,
+  retired: RetiredSource[],
+): { project: string; source: string } | null {
+  const eligible = (p: Project): string[] => p.sources.map((s) => s.id).filter((s) => reachesSource(account, permission, p.id, s, retired));
+  const projects = Object.values(workspace.projects).filter((p) => eligible(p).length > 0);
+  const project =
+    named.project === undefined ? (projects.length === 1 ? projects[0] : undefined) : projects.find((p) => p.id === named.project);
+  if (!project) return null;
+  const sources = eligible(project);
+  const source =
+    named.source !== undefined
+      ? sources.find((s) => s === named.source)
+      : sources.length === 1
+        ? sources[0]
+        : sources.find((s) => s === DEFAULT_SOURCE);
+  return source === undefined ? null : { project: project.id, source };
+}
+
+/** A service account's API key or linked machine identity. `id` is safe to show and record; a key's secret is shown once and never stored. */
+export interface Credential {
+  id: string;
+  account: string;
+  kind: "key" | "identity";
+  name: string;
+  /** The verified machine id an identity links, such as an Access service token's Client ID; null for keys. */
+  subject: string | null;
+  createdAt: string;
+  createdBy: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+
+/** Whether a credential still lets its account in at `at`, an ISO time. */
+export const credentialActive = (c: Pick<Credential, "expiresAt" | "revokedAt">, at: string): boolean =>
+  c.revokedAt === null && (c.expiresAt === null || c.expiresAt > at);
+
 /**
  * Whether a grant covers a source's pin. A pin is not a locale layer, so only a grant for every locale counts, not one
  * for the All-locales layer.
@@ -262,4 +358,6 @@ export interface ActivityEvent {
   detail: string;
   /** Links the event to a request, whose current status the feed shows. */
   requestId: string | null;
+  /** The `Credential` a service account acted with, so keys stay apart across rotation; null for people. */
+  credential: string | null;
 }

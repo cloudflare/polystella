@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_SOURCES,
   type Change,
+  type Credential,
   type DntEntry,
   type Entity,
   type Permission,
@@ -11,10 +12,11 @@ import {
   entityRef,
   entityScope,
 } from "../../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, inflection, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
   describeChange,
   describeRule,
+  differingFlags,
   entryStateAction,
   formatTime,
   grantLabel,
@@ -27,7 +29,19 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { bundleReaders, draftsIn, entriesIn, readTokenAccount, showsSources, sourceIdError, trimSources, usesLocale } from "./sources";
+import {
+  bundleReaders,
+  credentialNote,
+  credentialStatus,
+  draftsIn,
+  entriesIn,
+  expiryOf,
+  readTokenAccount,
+  showsSources,
+  sourceIdError,
+  trimSources,
+  usesLocale,
+} from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -39,6 +53,39 @@ const voice = rule("g-voice", "voice", GLOBAL, "Be friendly.");
 const ws: Workspace = workspace({ rules: [voice], terms: [term("t-de", SHARED_DE, "data center", "Rechenzentrum")] });
 
 describe("describeChange", () => {
+  it("lists each inflection rule that changed, under the language's name", () => {
+    const before = inflection("en", { words: [["child", "children"]] });
+    const after = inflection("en", {
+      suffixes: [
+        ["", "s"],
+        ["y", "ies"],
+      ],
+      words: [
+        ["child", "children"],
+        ["man", "men"],
+      ],
+    });
+    expect(describeChange(change(null, { kind: "inflection", value: before }), ws)).toEqual({
+      kind: "New inflection rules",
+      title: "English",
+      diff: [{ sign: "+", text: "Whole-word rule: child, children" }],
+    });
+    // Removing rules that replaced the built-in suffixes brings those back.
+    const replaced = inflection("en", { suffixes: [["", "s"]] });
+    expect(describeChange(change({ kind: "inflection", value: replaced }, null), ws).diff).toEqual([
+      { sign: "+", text: "Suffix rule: add es" },
+      { sign: "+", text: "Suffix rule: y → ies" },
+    ]);
+    expect(describeChange(change({ kind: "inflection", value: before }, { kind: "inflection", value: after }), ws).diff).toEqual([
+      { sign: "-", text: "Suffix rule: add es" },
+      { sign: "+", text: "Whole-word rule: man, men" },
+    ]);
+    // A language without built-in rules shows only the lists it sets.
+    expect(describeChange(change(null, { kind: "inflection", value: inflection("pt", { words: [["mão", "mãos"]] }) }), ws).diff).toEqual([
+      { sign: "+", text: "Whole-word rule: mão, mãos" },
+    ]);
+  });
+
   it("tells new rules from overrides of a lower layer", () => {
     const fresh = describeChange(change(null, { kind: "rule", value: rule("r", "tone", BLOG, "Short.") }), ws);
     expect(fresh).toEqual({ kind: "New rule", title: "tone", diff: [{ sign: "+", text: "[tone] Short." }] });
@@ -459,5 +506,63 @@ describe("other labels", () => {
     expect(sameYear).toMatch(/3/);
     expect(sameYear).not.toMatch(/2026/);
     expect(formatTime(new Date(2025, 2, 3, 9, 5).toISOString(), now)).toMatch(/2025/);
+  });
+});
+
+describe("service account credentials", () => {
+  const key: Credential = {
+    id: "k",
+    account: "a",
+    kind: "key",
+    name: "CI 2027",
+    subject: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    createdBy: "inger@example.com",
+    lastUsedAt: null,
+    expiresAt: null,
+    revokedAt: null,
+  };
+  const identity: Credential = { ...key, id: "i", kind: "identity", name: "Deploy", subject: "abc.access" };
+  const NOW = "2026-06-01T00:00:00.000Z";
+
+  it("tells active, expired and revoked apart, revoked first", () => {
+    expect(credentialStatus(key, NOW)).toBe("active");
+    expect(credentialStatus({ ...key, expiresAt: "2026-07-01T00:00:00.000Z" }, NOW)).toBe("active");
+    expect(credentialStatus({ ...key, expiresAt: NOW }, NOW)).toBe("expired");
+    expect(credentialStatus({ ...key, expiresAt: "2026-05-01T00:00:00.000Z", revokedAt: "2026-04-01T00:00:00.000Z" }, NOW)).toBe("revoked");
+  });
+
+  it("notes which key or identity an event came through, and nothing for people or unknown ids", () => {
+    expect(credentialNote([key, identity], "k")).toBe("With the key “CI 2027”");
+    expect(credentialNote([key, identity], "i")).toBe("As the linked identity “Deploy”");
+    expect(credentialNote([key, identity], null)).toBeNull();
+    expect(credentialNote([key], "gone")).toBeNull();
+  });
+
+  it("turns a picked day into the end of that local day, and no day into no expiry", () => {
+    expect(expiryOf("")).toBeUndefined();
+    const end = new Date(expiryOf("2027-03-14") ?? "");
+    expect([end.getFullYear(), end.getMonth(), end.getDate(), end.getHours(), end.getMinutes()]).toEqual([2027, 2, 14, 23, 59]);
+  });
+});
+
+describe("differingFlags", () => {
+  const labels = (flags: Parameters<typeof differingFlags>[0]) => differingFlags(flags).map((f) => f.flag);
+
+  it("lists nothing for the defaults", () => {
+    expect(differingFlags({})).toEqual([]);
+    expect(differingFlags({ ignoreCase: false, inflections: false, warnOnly: false })).toEqual([]);
+  });
+
+  it("lists each switch that is on", () => {
+    expect(labels({ ignoreCase: true })).toEqual(["ignoreCase"]);
+    expect(labels({ ignoreCase: true, inflections: true })).toEqual(["ignoreCase", "inflections"]);
+  });
+
+  it("treats warn only as a difference only when it departs from what other forms implies", () => {
+    expect(labels({ inflections: true })).toEqual(["inflections"]);
+    expect(labels({ inflections: true, warnOnly: true })).toEqual(["inflections"]);
+    expect(differingFlags({ inflections: true, warnOnly: false }).map((f) => f.text)).toEqual(["other forms", "retries"]);
+    expect(differingFlags({ warnOnly: true }).map((f) => f.label)).toEqual(["Warns instead of retrying"]);
   });
 });

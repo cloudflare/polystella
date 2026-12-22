@@ -57,6 +57,7 @@ export async function issueRecoveryLink(db: SqlDatabase, options: RecoveryOption
       title: `The server operator made a recovery link for ${email}`,
       detail: `Run on the server as ${options.operator}. It works once, for 1 hour, and replaces any earlier recovery link for ${email}.`,
       requestId: null,
+      credential: null,
     }),
   ]);
   // In the fragment, so the token never reaches server logs or Referer headers.

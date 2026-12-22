@@ -1,7 +1,9 @@
 import { Button, Dialog, Switch } from "@cloudflare/kumo";
 import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
 import { useState } from "react";
+import { exampleRules } from "../../src/index.js";
 import { matchingSwitches } from "./matching";
+import { useStore } from "./state";
 
 /** A collapsed section with the three matching switches, each showing what it does for `term`. */
 export function MatchingSection({
@@ -17,11 +19,13 @@ export function MatchingSection({
   onChange: (flags: GlossaryEntryFlags) => void;
   defaultOpen?: boolean;
 }) {
+  // The draft, so rules being edited show here before they're published.
+  const { draft, view } = useStore();
   return (
     <details className="mt-4 rounded-lg p-3 ring ring-kumo-hairline" open={defaultOpen}>
       <summary className="cursor-pointer text-sm font-medium">Matching</summary>
       <div className="mt-2 flex flex-col gap-3">
-        {matchingSwitches(term, flags, kind).map((s) => (
+        {matchingSwitches(term, flags, kind, exampleRules(draft, view)).map((s) => (
           <div key={s.flag} className="flex items-start gap-3">
             <Switch
               size="sm"
@@ -79,7 +83,7 @@ export function MatchingDialog({
     >
       <Dialog.Trigger
         render={
-          <Button size="xs" variant="ghost">
+          <Button size="sm" variant="primary">
             Matching
           </Button>
         }

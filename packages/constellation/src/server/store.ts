@@ -1,5 +1,15 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, Project, RetiredSource, Scope, ServiceAccount, SourceDelivery, Workspace } from "../model.js";
+import type {
+  ActivityEvent,
+  Credential,
+  Person,
+  Project,
+  RetiredSource,
+  Scope,
+  ServiceAccount,
+  SourceDelivery,
+  Workspace,
+} from "../model.js";
 import type { RemovedScope } from "../deletions.js";
 import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
@@ -124,18 +134,14 @@ const toServiceAccount = (r: SqlRow): ServiceAccount => ({
 export const loadServiceAccounts = async (db: SqlDatabase): Promise<ServiceAccount[]> =>
   (await db.all("SELECT * FROM service_accounts ORDER BY name, id")).map(toServiceAccount);
 
-/** By id, or by the SHA-256 of a token. */
-export async function loadServiceAccount(db: SqlDatabase, by: { id: string } | { tokenHash: string }): Promise<ServiceAccount | null> {
-  const [row] =
-    "id" in by
-      ? await db.all("SELECT * FROM service_accounts WHERE id = ?", [by.id])
-      : await db.all("SELECT * FROM service_accounts WHERE token_hash = ?", [by.tokenHash]);
+export async function loadServiceAccount(db: SqlDatabase, by: { id: string }): Promise<ServiceAccount | null> {
+  const [row] = await db.all("SELECT * FROM service_accounts WHERE id = ?", [by.id]);
   return row ? toServiceAccount(row) : null;
 }
 
-export const insertServiceAccount = (a: ServiceAccount, tokenHash: string): SqlStatement => ({
-  sql: "INSERT INTO service_accounts (id, name, grants, disabled, token_hash) VALUES (?, ?, ?, ?, ?)",
-  params: [a.id, a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0, tokenHash],
+export const insertServiceAccount = (a: ServiceAccount): SqlStatement => ({
+  sql: "INSERT INTO service_accounts (id, name, grants, disabled) VALUES (?, ?, ?, ?)",
+  params: [a.id, a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0],
 });
 
 export const updateServiceAccount = (a: ServiceAccount): SqlStatement => ({
@@ -143,9 +149,54 @@ export const updateServiceAccount = (a: ServiceAccount): SqlStatement => ({
   params: [a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0, a.id],
 });
 
-export const replaceServiceAccountToken = (id: string, tokenHash: string): SqlStatement => ({
-  sql: "UPDATE service_accounts SET token_hash = ? WHERE id = ?",
-  params: [tokenHash, id],
+const toCredential = (r: SqlRow): Credential => ({
+  id: text(r.id),
+  account: text(r.account),
+  kind: text(r.kind) === "identity" ? "identity" : "key",
+  name: text(r.name),
+  subject: textOrNull(r.subject),
+  createdAt: text(r.created_at),
+  createdBy: text(r.created_by),
+  lastUsedAt: textOrNull(r.last_used_at),
+  expiresAt: textOrNull(r.expires_at),
+  revokedAt: textOrNull(r.revoked_at),
+});
+
+/** Every credential's details, never a key's hash. */
+export const loadCredentials = async (db: SqlDatabase, by?: { id: string }): Promise<Credential[]> =>
+  (by === undefined
+    ? await db.all("SELECT * FROM credentials ORDER BY created_at, id")
+    : await db.all("SELECT * FROM credentials WHERE id = ?", [by.id])
+  ).map(toCredential);
+
+/** A key by its SHA-256, or the unrevoked identity linking `subject`, with its account. */
+export async function loadCaller(
+  db: SqlDatabase,
+  by: { secretHash: string } | { subject: string },
+): Promise<{ account: ServiceAccount; credential: Credential } | null> {
+  const [row] =
+    "secretHash" in by
+      ? await db.all("SELECT * FROM credentials WHERE kind = 'key' AND secret_hash = ?", [by.secretHash])
+      : await db.all("SELECT * FROM credentials WHERE kind = 'identity' AND subject = ? AND revoked_at IS NULL", [by.subject]);
+  const account = row ? await loadServiceAccount(db, { id: text(row.account) }) : null;
+  return row && account ? { account, credential: toCredential(row) } : null;
+}
+
+export const insertCredential = (c: Credential, secretHash: string | null): SqlStatement => ({
+  sql: `INSERT INTO credentials (id, account, kind, name, secret_hash, subject, created_at, created_by, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  params: [c.id, c.account, c.kind, c.name, secretHash, c.subject, c.createdAt, c.createdBy, c.expiresAt],
+});
+
+export const revokeCredential = (id: string, at: string, by: string): SqlStatement => ({
+  sql: "UPDATE credentials SET revoked_at = ?, revoked_by = ? WHERE id = ?",
+  params: [at, by, id],
+});
+
+/** Records a use unless one after `staleBefore` already was, so calls arriving together write once. */
+export const touchCredential = (id: string, at: string, staleBefore: string): SqlStatement => ({
+  sql: "UPDATE credentials SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)",
+  params: [at, id, staleBefore],
 });
 
 export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
@@ -222,12 +273,13 @@ export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>
     title: text(r.title),
     detail: text(r.detail),
     requestId: textOrNull(r.request_id),
+    credential: textOrNull(r.credential),
   }));
 
 /** With `when`, the event is only recorded if that condition holds inside the same write. */
 export const insertEvent = (e: ActivityEvent, when?: SqlStatement): SqlStatement => ({
-  sql: `INSERT INTO events (id, at, by, type, title, detail, request_id) ${when ? `SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}` : "VALUES (?, ?, ?, ?, ?, ?, ?)"}`,
-  params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId, ...(when?.params ?? [])],
+  sql: `INSERT INTO events (id, at, by, type, title, detail, request_id, credential) ${when ? `SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}` : "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"}`,
+  params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId, e.credential, ...(when?.params ?? [])],
 });
 
 export const loadModelSettings = async (db: SqlDatabase): Promise<LayerModelSettings[]> =>

@@ -412,6 +412,7 @@ describe("constellation in workerd", () => {
           id: "blog",
           name: "Blog",
           locales: ["de-DE"],
+          sourceLocale: "en-US",
           useShared: { rules: true, dnt: true, terms: true },
           sources: [{ id: "default", name: "Default" }],
         },
@@ -421,6 +422,7 @@ describe("constellation in workerd", () => {
       terms: [],
       readmes: [],
       markers: [],
+      inflections: [],
     };
     const settings = [{ scope: { project: "shared", source: "all", locale: "global" }, settings: { temperature: 0.2 }, revision: 1 }];
     const view = { catalog, settings, workspace, project: "blog", source: "default", locale: "de-DE" };
@@ -451,6 +453,7 @@ describe("constellation in workerd", () => {
             id: "blog",
             name: "Blog",
             locales: ["de-DE"],
+            sourceLocale: "en-US",
             useShared: { rules: true, dnt: true, terms: true },
             sources: [{ id: "default", name: "Default" }],
           },
@@ -481,11 +484,18 @@ describe("constellation in workerd", () => {
           },
         },
       },
+      {
+        after: {
+          kind: "inflection",
+          value: { language: "de", scope: { project: "shared", source: "all", locale: "global" }, suffixes: [["", "s"]] },
+        },
+      },
     ];
     const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
     expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
     const grants = [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }];
-    const { token } = (await (await post(app, "/api/service-accounts", { name: "Blog read token", grants })).json()) as { token: string };
+    const created = await post(app, "/api/service-accounts", { name: "Blog read token", grants, key: { name: "Build" } });
+    const token = ((await created.json()) as { key: { secret: string } }).key.secret;
 
     const bundle = await app.fetch(
       new Request("https://example.test/glossaries/blog/default.json", { headers: { authorization: `Bearer ${token}` } }),
@@ -495,6 +505,7 @@ describe("constellation in workerd", () => {
       project: "blog",
       source: "default",
       release: 1,
+      inflectionRules: { de: { suffixes: [["", "s"]] } },
       locales: {
         "de-DE": {
           version: "1",
@@ -505,6 +516,7 @@ describe("constellation in workerd", () => {
       },
     });
     const parsed = parseGlossaryBundle(sent, "bundle");
+    expect(parsed.inflectionRules).toEqual({ de: { suffixes: [["", "s"]] } });
     expect(parsed.locales["de-DE"]?.preferredTranslations["data center"]).toEqual({
       translation: ["Rechenzentrum", "Datencenter"],
       inflections: true,
@@ -512,6 +524,7 @@ describe("constellation in workerd", () => {
     const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([
       "Blog read token (service account) fetched Blog release 1",
+      "admin@example.com added the key “Build” to Blog read token (service account)",
       "admin@example.com created Blog read token (service account)",
       "admin@example.com published Blog 1",
     ]);

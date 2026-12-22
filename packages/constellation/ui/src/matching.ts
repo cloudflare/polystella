@@ -1,5 +1,6 @@
-import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
-import { type MatchExample, matchExamples } from "../../src/index.js";
+import { DEFAULT_GLOSSARY_INFLECTION_RULES, type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
+import { type ExampleRules, type MatchExample, languageOf, matchExamples } from "../../src/index.js";
+import { languageName } from "./describe";
 
 export type MatchingFlag = keyof GlossaryEntryFlags;
 
@@ -28,8 +29,10 @@ const verdict = (found: MatchExample | undefined, term: string): string =>
  * The three matching switches for one entry, each with an example computed by Core's own matcher.
  * `kind` only changes the wording: a Do not translate term is kept as written, a preferred translation is used.
  */
-export function matchingSwitches(term: string, flags: GlossaryEntryFlags, kind: "dnt" | "term"): MatchingSwitch[] {
-  const examples = term.trim() === "" ? {} : matchExamples(term.trim(), flags);
+export function matchingSwitches(term: string, flags: GlossaryEntryFlags, kind: "dnt" | "term", rules: ExampleRules): MatchingSwitch[] {
+  const examples = term.trim() === "" ? {} : matchExamples(term.trim(), flags, rules);
+  const language = languageOf(rules.sourceLocale);
+  const hasRules = [rules.inflectionRules, DEFAULT_GLOSSARY_INFLECTION_RULES].some((r) => Object.hasOwn(r, language));
   const warnOnly = entryFlag(flags, "warnOnly");
   const inflections = entryFlag(flags, "inflections");
   const missed = kind === "dnt" ? "changes the term" : "doesn't use the preferred translation";
@@ -45,7 +48,9 @@ export function matchingSwitches(term: string, flags: GlossaryEntryFlags, kind: 
       label: "Match other forms",
       on: inflections,
       example: verdict(examples.inflections, term.trim()),
-      hint: "Uses PolyStella's built-in English rules; a project can add rules for other languages.",
+      hint: hasRules
+        ? `Uses the ${languageName(language)} inflection rules, which you can change under Inflection rules.`
+        : `There are no ${languageName(language)} inflection rules yet; add them under Inflection rules.`,
     },
     {
       flag: "warnOnly",

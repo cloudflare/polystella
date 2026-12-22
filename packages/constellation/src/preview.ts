@@ -2,14 +2,15 @@ import type { DoNotTranslateEntry, PreferredTranslation } from "@cloudflare/poly
 import { type Change, applyChanges, changeScopes } from "./changes.js";
 import { type DeletionImpact, impactKey } from "./deletions.js";
 import { SHARED, type Workspace, sourceLocales } from "./model.js";
-import { type BundleStyleRule, type LocaleGlossary, localeGlossary } from "./releases.js";
+import { type BundleStyleRule, type InflectionLine, type LocaleGlossary, matchingRuleLines, localeGlossary } from "./releases.js";
 import { sha256 } from "./sha256.js";
 
 /** One entry of a locale glossary, as the model sees it. */
 export type GlossaryLine =
   | { list: "doNotTranslate"; entry: DoNotTranslateEntry }
   | { list: "preferredTranslations"; source: string; entry: PreferredTranslation }
-  | { list: "styleRules"; entry: BundleStyleRule };
+  | { list: "styleRules"; entry: BundleStyleRule }
+  | { list: "inflectionRules"; rule: InflectionLine };
 
 /** What one content source's glossary gains and loses in one locale. */
 export interface SourceLocaleDiff {
@@ -20,15 +21,18 @@ export interface SourceLocaleDiff {
   added: GlossaryLine[];
 }
 
-const linesOf = (g: LocaleGlossary): GlossaryLine[] => [
+const linesOf = (g: LocaleGlossary, rules: InflectionLine[]): GlossaryLine[] => [
   ...g.doNotTranslate.map((entry): GlossaryLine => ({ list: "doNotTranslate", entry })),
   ...Object.entries(g.preferredTranslations).map(([source, entry]): GlossaryLine => ({ list: "preferredTranslations", source, entry })),
   ...g.styleRules.map((entry): GlossaryLine => ({ list: "styleRules", entry })),
+  ...rules.map((rule): GlossaryLine => ({ list: "inflectionRules", rule })),
 ];
 
-function glossaryLines(ws: Workspace, project: string, source: string, locale: string): GlossaryLine[] {
+function glossaryLines(ws: Workspace, project: string, source: string, locale: string, ruled: ReadonlySet<string>): GlossaryLine[] {
   const config = ws.projects[project];
-  return config && sourceLocales(config, source).includes(locale) ? linesOf(localeGlossary(ws, project, locale, source)) : [];
+  if (!config || !sourceLocales(config, source).includes(locale)) return [];
+  const glossary = localeGlossary(ws, project, locale, source);
+  return linesOf(glossary, matchingRuleLines(ws, project, locale, source, glossary, ruled));
 }
 
 const byView = (a: SourceLocaleDiff, b: SourceLocaleDiff): number =>
@@ -57,10 +61,11 @@ export function previewChanges(published: Workspace, changes: Change[]): SourceL
       }
     }
   }
+  const ruled = new Set([...published.inflections, ...after.inflections].map((r) => r.language));
   const diffs: SourceLocaleDiff[] = [];
   for (const { project, source, locale } of views.values()) {
-    const before = glossaryLines(published, project, source, locale);
-    const now = glossaryLines(after, project, source, locale);
+    const before = glossaryLines(published, project, source, locale, ruled);
+    const now = glossaryLines(after, project, source, locale, ruled);
     const beforeKeys = new Set(before.map((l) => JSON.stringify(l)));
     const nowKeys = new Set(now.map((l) => JSON.stringify(l)));
     const removed = before.filter((l) => !nowKeys.has(JSON.stringify(l)));

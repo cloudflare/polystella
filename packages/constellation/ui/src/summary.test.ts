@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Release, entityRef, entityScope } from "../../src/index.js";
-import { BLOG_DE, GLOBAL, at, project, term, workspace } from "../../tests/fixtures.js";
+import { BLOG_DE, GLOBAL, at, inflection, project, term, workspace } from "../../tests/fixtures.js";
 import { glossaryDiff, glossaryLineText } from "./describe";
 import { deadGrant, grantSources } from "./sources";
 import { outcome, releaseLanguages, summarizeSources } from "./summary";
@@ -96,6 +96,24 @@ describe("releaseLanguages", () => {
   });
 });
 
+describe("inflection rules in the publish summary", () => {
+  it("shows a rules change per source and locale where an entry with inflections on uses it, in plain words", () => {
+    const inflected = workspace({ ...published, terms: [term("p-cart", BLOG_DE, "cart", "Warenkorb", { inflections: true })] });
+    const summary = summarizeSources(
+      inflected,
+      [add({ kind: "inflection", value: inflection("de", { suffixes: [["", "e"]] }) })],
+      releases,
+    );
+    expect(summary.unchanged).toEqual(["Website"]);
+    expect(
+      summary.rows.map((r) => [r.name, r.release, r.diffs.map((d) => [d.locale, glossaryDiff(d).map((l) => `${l.sign} ${l.text}`)])]),
+    ).toEqual([
+      ["Bookshop · Help center", { number: 5, locales: ["de-DE"], dropped: [] }, [["de-DE", ["+ German (de) suffix rule: add e"]]]],
+      ["Bookshop · Mobile app", { number: 3, locales: ["de-DE"], dropped: [] }, [["de-DE", ["+ German (de) suffix rule: add e"]]]],
+    ]);
+  });
+});
+
 describe("outcome", () => {
   it("says which locales a release changes or drops, and README only when neither", () => {
     const lines = (changes: Change[]) => summarizeSources(published, changes, releases).rows.map(outcome);
@@ -184,6 +202,15 @@ describe("glossary lines", () => {
     expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", warnOnly: true } })).toBe("Don't translate “KV” (warn only)");
     expect(glossaryLineText({ list: "styleRules", entry: { category: "tone", instruction: "Short.", when: { pattern: "^A" } } })).toBe(
       "[tone] Short. (when text matches /^A/)",
+    );
+    expect(glossaryLineText({ list: "inflectionRules", rule: { language: "pt", suffix: ["ão", "ões"] } })).toBe(
+      "Portuguese (pt) suffix rule: ão → ões",
+    );
+    expect(glossaryLineText({ list: "inflectionRules", rule: { language: "es", suffix: ["", "s"] } })).toBe(
+      "Spanish (es) suffix rule: add s",
+    );
+    expect(glossaryLineText({ list: "inflectionRules", rule: { language: "en", words: ["child", "children"] } })).toBe(
+      "English (en) whole-word rule: child, children",
     );
     expect(
       glossaryDiff({

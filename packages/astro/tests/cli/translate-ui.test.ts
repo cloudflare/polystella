@@ -295,6 +295,90 @@ describe("runTranslateUi", () => {
     }
   });
 
+  it("recognises an inflected rendering with a glossary bundle's target-language rules", async () => {
+    const run = async (inflectionRules: object) => {
+      const cwd = await tmpProjectWithAstroConfig({
+        defaultLocale: "en-US",
+        locales: ["en-US", "de-DE"],
+        polystellaConfig: `export default {
+  maxRetries: 0,
+  glossary: { bundle: { url: "https://glossary.example.com/blog.json" } },
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`,
+        files: { "src/content/i18n/en-US.json": `{ "a": "The child" }`, "src/content/i18n/de-DE.json": `{ "a": "" }` },
+      });
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).startsWith("https://glossary.example.com/"))
+          return Response.json({
+            locales: { "de-DE": { preferredTranslations: { child: { translation: "Kind", inflections: true } } } },
+            inflectionRules,
+          });
+        const reply = workersAiResponseFromPrompt(workersAiUserPrompt(init)).replace(/translated \S+/g, "Die Kinder");
+        return Response.json({ result: { response: reply }, success: true });
+      }) as typeof fetch;
+      try {
+        const lines: string[] = [];
+        const record = (message: string) => lines.push(message);
+        await runTranslateUi({ syncOnly: false, help: false }, { cwd, log: vi.fn(), warn: record, err: record });
+        expect(JSON.parse(await readFile(path.join(cwd, "src/content/i18n/de-DE.json"), "utf8"))).toEqual({ a: "Die Kinder" });
+        return lines.filter((line) => line.includes("Kind"));
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    };
+    expect(await run({ de: { words: [["kind", "kinder"]] } })).toEqual([]);
+    expect(await run({})).not.toEqual([]);
+  });
+
+  it("matches terms with a glossary bundle's inflection rules, and lets polystella.config.mjs replace a list with a warning", async () => {
+    const run = async (hostRules: string) => {
+      const cwd = await tmpProjectWithAstroConfig({
+        defaultLocale: "en-US",
+        locales: ["en-US", "de-DE"],
+        polystellaConfig: `export default {
+  maxRetries: 0,
+  glossary: { bundle: { url: "https://glossary.example.com/blog.json" }${hostRules} },
+  provider: { kind: "workers-ai", accountId: "a", apiToken: "t", endpoint: "https://example.test/workers-ai", model: "fake/model" },
+};
+`,
+        files: { "src/content/i18n/en-US.json": `{ "a": "Children" }`, "src/content/i18n/de-DE.json": `{ "a": "" }` },
+      });
+      const bodies: string[] = [];
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).startsWith("https://glossary.example.com/"))
+          return Response.json({
+            locales: { "de-DE": { preferredTranslations: { child: { translation: "Kind", ignoreCase: true, inflections: true } } } },
+            inflectionRules: { en: { words: [["child", "children"]] } },
+          });
+        bodies.push(String(init?.body));
+        return new Response(
+          JSON.stringify({ result: { response: workersAiResponseFromPrompt(workersAiUserPrompt(init)) }, success: true }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }) as typeof fetch;
+      try {
+        const err = vi.fn();
+        await runTranslateUi({ syncOnly: false, help: false }, { cwd, log: vi.fn(), warn: vi.fn(), err });
+        return {
+          sent: bodies.join("\n"),
+          errors: err.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("inflectionRules")),
+        };
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    };
+    expect(await run("")).toEqual({ sent: expect.stringContaining("Kind"), errors: [] });
+    const replaced = await run(`, inflectionRules: { en: { words: [["mouse", "mice"]] } }`);
+    expect(replaced.sent).not.toContain("Kind");
+    expect(replaced.errors).toEqual([`[polystella] glossary.inflectionRules replaces the glossary bundle's words for "en"`]);
+  });
+
   it("translates nested catalogs and writes them back nested, preserving group titles", async () => {
     const cwd = await tmpProjectWithAstroConfig({
       defaultLocale: "en-US",

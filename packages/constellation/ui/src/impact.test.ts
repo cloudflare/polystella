@@ -63,6 +63,7 @@ const state = (extra: Partial<ConstellationState> = {}): ConstellationState => (
   releases: [],
   people: [ADMIN, ROBERTA, ADA],
   serviceAccounts: [],
+  credentials: [],
   sourceDelivery: [],
   retiredSources: [],
   reviews: [],
