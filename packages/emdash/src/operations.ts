@@ -9,8 +9,11 @@ import {
   MAX_LOCALE_LENGTH,
   MAX_MAX_TOKENS,
   MAX_PICKED_BLOCKS,
+  MAX_TEMPERATURE,
+  MAX_TIMEOUT_MS,
   MAX_SANDBOX_CHARACTERS,
   MIN_MAX_TOKENS,
+  MIN_TIMEOUT_MS,
   TRANSLATE_ENTRY_ACTIONS,
 } from "./contracts.js";
 
@@ -31,11 +34,23 @@ const entryIds = z
 const batchOutcome = z.enum(["created", "updated", "skipped", "failed"]);
 const translateEntryAction = z.enum(TRANSLATE_ENTRY_ACTIONS);
 
+const timeoutMs = z.number().int().min(MIN_TIMEOUT_MS).max(MAX_TIMEOUT_MS).nullable().optional();
+
 const jobSettingsInput = z
   .object({
     model: z.string().min(1).nullable().optional().describe("A deployment-allowed model; null keeps the Translation settings choice"),
     reasoning: z.string().min(1).nullable().optional(),
     maxTokens: z.number().int().min(MIN_MAX_TOKENS).max(MAX_MAX_TOKENS).nullable().optional(),
+    temperature: z
+      .number()
+      .min(0)
+      .max(MAX_TEMPERATURE)
+      .nullable()
+      .optional()
+      .describe("Sampling temperature; null keeps the Translation settings choice"),
+    timeoutMs: timeoutMs.describe("Milliseconds to wait for one model reply"),
+    firstTokenTimeoutMs: timeoutMs.describe("Milliseconds a streamed reply may send no first token"),
+    idleTimeoutMs: timeoutMs.describe("Milliseconds a streamed reply may go quiet between tokens"),
     instructions: z.string().max(MAX_JOB_INSTRUCTION_CHARACTERS).optional().describe("Added after the configured translation instructions"),
   })
   .describe("This job's changes to Translation settings; administrators only");

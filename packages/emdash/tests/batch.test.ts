@@ -626,6 +626,31 @@ describe("stored batch jobs and messages", () => {
     expect(readJobSettings("x")).toBeNull();
   });
 
+  it("keeps a job's temperature and timeouts only when valid, and omits them otherwise", () => {
+    expect(
+      readJobSettings({ model: null, temperature: 0, timeoutMs: 5000, firstTokenTimeoutMs: 1000, idleTimeoutMs: 2000, instructions: "" }),
+    ).toEqual({
+      model: null,
+      reasoning: null,
+      maxTokens: null,
+      temperature: 0,
+      timeoutMs: 5000,
+      firstTokenTimeoutMs: 1000,
+      idleTimeoutMs: 2000,
+      instructions: "",
+    });
+    const dropped = readJobSettings({
+      temperature: -1,
+      timeoutMs: 0,
+      firstTokenTimeoutMs: 1.5,
+      idleTimeoutMs: "5",
+    });
+    for (const key of ["temperature", "timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"]) expect(dropped).not.toHaveProperty(key);
+    expect(readJobSettings({ temperature: Number.NaN })).not.toHaveProperty("temperature");
+    expect(readJobSettings({ temperature: Number.POSITIVE_INFINITY })).not.toHaveProperty("temperature");
+    expect(readJobSettings({ temperature: null })).not.toHaveProperty("temperature");
+  });
+
   it("keeps a result row's usage, and reads rows stored before usage, or with a malformed one, without it", () => {
     const row = { jobId: "j", entryId: "e", locale: "fr-FR", outcome: "created", message: null, updatedAt: "2026-09-03T00:00:00.000Z" };
     const usage = { calls: 1, inputTokens: 3, cachedInputTokens: 0, outputTokens: 2, reasoningTokens: 0, unreportedCalls: 0 };

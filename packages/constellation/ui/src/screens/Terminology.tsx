@@ -4,6 +4,7 @@ import { Fragment, useMemo, useRef, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  DEFAULT_SOURCE,
   type Entity,
   SHARED,
   type Term,
@@ -163,7 +164,10 @@ function LocaleTerms() {
                 </DropdownMenu.Content>
               </DropdownMenu>
             ) : null}
-            <ExportMenu project={view.project} locale={view.locale} />
+            {/* Exports carry the default source's view, so another source's view offers none. */}
+            {view.source === ALL_SOURCES || view.source === DEFAULT_SOURCE ? (
+              <ExportMenu project={view.project} locale={view.locale} />
+            ) : null}
           </>
         }
       />

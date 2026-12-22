@@ -709,6 +709,23 @@ that locale only.
 too low for multi-segment JSON responses. Our schema defaults `maxTokens` to
 `8192`; lowering it truncates multi-segment translations into invalid JSON.
 
+<a id="host-model-settings"></a>
+
+**Model settings in the hosts.** Astro (`provider`), the CLI config
+(`polystella.config.mjs` `provider`) and EmDash (`provider`) each take
+`temperature`, `timeoutMs`, `firstTokenTimeoutMs` and `idleTimeoutMs`
+beside `maxTokens`, and pass them to the Core factories only when set, so
+unset keeps today's requests. Each host refuses a temperature for a model
+`modelAcceptsTemperature` rejects when its configuration loads (Astro
+`resolveOptions`, CLI `resolveCatalogConfig`, EmDash options and
+settings validation), naming the model, before any translation. None of
+them is in the [cache key](#cache-key). EmDash layers them: a run's
+settings, then the administrator's Translation settings, then `provider`.
+`provider.limits` (`maxTokens`, `temperature` and the three timeouts) are
+upper bounds checked server-side when settings are saved or a run starts;
+a stored value, or a queued job's, that a later limit excludes is ignored. Without a limit, a
+ceiling in `contracts.ts` applies.
+
 ---
 
 ## Translation batching
@@ -1295,6 +1312,11 @@ their arguments:
 - The `confirm` value guards against mistakes, not a hostile agent: the same
   caller can ask for its own plan. The switches and the destructive tool flag
   are the controls. Per-call human approval is not built.
+- A batch job's `settings` in the listing (also an MCP output) stays
+  `model`, `reasoning`, `maxTokens` and `instructions`. A job's temperature
+  and timeouts are accepted over REST (`batch/start`, `batch/retry`,
+  `translate-content`) and stored on the job, but not listed, so no MCP tool
+  definition changes. MCP tools cannot start a job with settings at all.
 - MCP tools cannot change settings, collection policy, the model allowlist,
   providers or locales. `collection_policy` reads whether a collection is
   enabled, its translatable fields and target locales. `translate_text` can

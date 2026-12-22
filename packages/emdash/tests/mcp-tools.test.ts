@@ -43,6 +43,11 @@ describe("MCP tools", () => {
     expect(z.toJSONSchema(tool.input)).toMatchObject({ type: "object", additionalProperties: false });
   });
 
+  it.each(tools)("%s does not expose temperature or timeouts, which jobs set but do not list", (_name, tool) => {
+    const schemas = [z.toJSONSchema(tool.input), z.toJSONSchema(tool.output, { io: "output", unrepresentable: "any" })];
+    expect(JSON.stringify(schemas)).not.toMatch(/temperature|timeoutMs|TimeoutMs/);
+  });
+
   describe("narrowed inputs", () => {
     const start = { collection: "posts", locales: ["fr-FR"] };
 

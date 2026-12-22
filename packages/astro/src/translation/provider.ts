@@ -6,6 +6,17 @@ import type { PolyStellaResolvedOptions } from "../config/options.js";
 
 type ProviderConfig = NonNullable<PolyStellaResolvedOptions["provider"]>;
 
+/** Only the settings the user set, so each unset one keeps Core's behaviour. */
+function modelSettings(provider: ProviderConfig) {
+  const { temperature, timeoutMs, firstTokenTimeoutMs, idleTimeoutMs } = provider;
+  return {
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(firstTokenTimeoutMs !== undefined ? { firstTokenTimeoutMs } : {}),
+    ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+  };
+}
+
 export interface CreateTranslatorOptions {
   /** Defaults to global `fetch`; tests pass a stub. */
   fetchImpl?: typeof fetch;
@@ -23,6 +34,7 @@ export function createTranslator(provider: ProviderConfig, locale: string, optio
       apiToken: provider.apiToken,
       modelId,
       maxTokens: provider.maxTokens,
+      ...modelSettings(provider),
       ...(provider.endpoint !== undefined ? { endpoint: provider.endpoint } : {}),
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     });
@@ -33,6 +45,7 @@ export function createTranslator(provider: ProviderConfig, locale: string, optio
       apiKey: provider.apiKey,
       modelId,
       maxTokens: provider.maxTokens,
+      ...modelSettings(provider),
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     });
   }
