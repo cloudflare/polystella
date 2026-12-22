@@ -18,7 +18,6 @@ import {
   type AccountGrant,
   type ActivityEvent,
   type Credential,
-  DEFAULT_SOURCE,
   type Marker,
   type Person,
   type Project,
@@ -28,9 +27,10 @@ import {
   SHARED,
   type Scope,
   type ServiceAccount,
-  type ProjectDelivery,
+  type SourceDelivery,
   type Workspace,
   accountCan,
+  canDeliver,
   canPublish,
   credentialActive,
   isDeletedProject,
@@ -39,9 +39,20 @@ import {
   serviceAccountLabel,
   serviceAccountRef,
 } from "../model.js";
+import {
+  type DeploymentModels,
+  type LayerModelSettings,
+  type ModelCatalog,
+  checkModelSettingsEdit,
+  describeBreak,
+  layerName,
+  liveLayer,
+  modelCatalog,
+  modelSettingsSummary,
+} from "../models.js";
 import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
-import { type Release, buildBundle, nextReleases, planReleases } from "../releases.js";
+import { type Release, buildBundle, nextReleases, planReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
@@ -50,6 +61,7 @@ import {
   id,
   locale,
   machineSubject,
+  modelSettings,
   object,
   parseEntity,
   publishGrant,
@@ -62,17 +74,21 @@ import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUEST
 import {
   type StoredRelease,
   clearReview,
+  deleteModelSettings,
+  deleteModelSettingsOf,
   insertCredential,
   insertEvent,
+  insertModelSettingChange,
   insertPublish,
   insertRelease,
   insertServiceAccount,
+  lastModelSettingChange,
   lastPublish,
   loadCaller,
   loadCredentials,
-  loadDelivery,
   loadDrafts,
   loadEvents,
+  loadModelSettings,
   loadPeople,
   loadPerson,
   loadProject,
@@ -82,12 +98,14 @@ import {
   loadReviews,
   loadServiceAccount,
   loadServiceAccounts,
+  loadSourceDelivery,
   loadWorkspace,
   publishEntity,
   raiseReview,
   retireSource,
   revokeCredential,
   saveDraft,
+  saveModelSettings,
   savePerson,
   saveRequest,
   touchCredential,
@@ -103,6 +121,8 @@ export interface ConstellationOptions {
   admins: string[];
   /** Export and import formats. Defaults to the built-ins. */
   formats?: GlossaryFormat[] | undefined;
+  /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
+  models?: DeploymentModels | undefined;
 }
 
 /** What GET /api/state and every write route answer. `workspace` is the published state. */
@@ -119,7 +139,8 @@ export interface ConstellationState {
   serviceAccounts: ServiceAccount[];
   /** Every service account's keys and linked identities, revoked ones too; never a key or its hash. */
   credentials: Credential[];
-  delivery: ProjectDelivery[];
+  /** Pins and fetches per content source. A source with no row serves the latest release and has never been fetched. */
+  sourceDelivery: SourceDelivery[];
   /** Deleted source ids, which their projects can't use again. */
   retiredSources: RetiredSource[];
   /** Published entries whose parent changed since they were published. */
@@ -127,6 +148,9 @@ export interface ConstellationState {
   requests: ApprovalRequest[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
+  /** The deployment's models and limits; null when it configures none. */
+  models: ModelCatalog | null;
+  modelSettings: LayerModelSettings[];
 }
 
 export interface Constellation {
@@ -136,9 +160,9 @@ export interface Constellation {
 
 const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
-// Delivery is project-wide, so deleted sources can't matter, and a deleted project has no delivery left to change.
-const canManage = (me: Person, project: string): boolean =>
-  canPublish(me.grants, { project, source: ALL_SOURCES, locale: ALL_LOCALES }, []);
+// A pin is one source's: a grant naming a deleted source or project covers nothing.
+const canPin = (me: Person, { project, source }: { project: string; source: string }, retired: RetiredSource[]): boolean =>
+  canDeliver(me.grants, project, source, retired);
 
 const now = (): string => new Date().toISOString();
 
@@ -147,6 +171,8 @@ const refsOf = (body: Record<string, unknown>): Set<string> =>
 
 const noteOf = (body: Record<string, unknown>, field = "note"): string =>
   body[field] === undefined ? "" : string(body[field], field, 2000);
+
+const pinKey = ({ project, source }: { project: string; source: string }): string => `${project}/${source}`;
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -180,7 +206,8 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
       .map((old) => ({ project: project.id, source: old.id })),
   );
 
-const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]+)(?:@(\d+))?\.json$/;
+// Exactly two segments. Ids never contain "@" or ".", so the optional release suffix can't be mistaken for part of the source.
+const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]{1,100})\/([A-Za-z0-9_-]{1,100})(?:@(\d+))?\.json$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)\/(approve|return|withdraw)$/;
 const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
@@ -241,6 +268,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const identity = typeof options.identity === "function" ? options.identity : sessionIdentity(db, options.identity);
   const formats = options.formats ?? builtInFormats;
   const admins = new Set(options.admins.map((email) => email.toLowerCase()));
+  const catalog = options.models === undefined ? null : modelCatalog(options.models);
   let ready: Promise<void> | undefined;
 
   async function signedIn(request: Request): Promise<Person> {
@@ -271,20 +299,33 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId, credential: me.credential ?? null });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, serviceAccounts, credentials, delivery, retiredSources, reviews, requests, events] =
-      await Promise.all([
-        loadWorkspace(db),
-        loadDrafts(db),
-        loadReleases(db),
-        loadPeople(db),
-        loadServiceAccounts(db),
-        loadCredentials(db),
-        loadDelivery(db),
-        loadRetiredSources(db),
-        loadReviews(db),
-        loadRequests(db),
-        loadEvents(db),
-      ]);
+    const [
+      workspace,
+      drafts,
+      releases,
+      people,
+      serviceAccounts,
+      credentials,
+      sourceDelivery,
+      retiredSources,
+      reviews,
+      requests,
+      events,
+      modelSettingRows,
+    ] = await Promise.all([
+      loadWorkspace(db),
+      loadDrafts(db),
+      loadReleases(db),
+      loadPeople(db),
+      loadServiceAccounts(db),
+      loadCredentials(db),
+      loadSourceDelivery(db),
+      loadRetiredSources(db),
+      loadReviews(db),
+      loadRequests(db),
+      loadEvents(db),
+      loadModelSettings(db),
+    ]);
     return {
       me: { ...me, admin: admins.has(me.email) },
       signIn: passkeys ? "passkeys" : "external",
@@ -294,12 +335,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
       serviceAccounts,
       credentials,
-      delivery,
+      sourceDelivery,
       retiredSources,
       reviews,
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
+      models: catalog,
+      modelSettings: modelSettingRows,
     };
   }
 
@@ -326,7 +369,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /**
-   * Writes `changes`, cuts one release per affected project and stores their bundles, all or nothing.
+   * Writes `changes`, cuts one release per affected content source and stores their bundles, all or nothing.
    * Deleting a source deletes its published entries in the same write and retires its id.
    * `approval` holds a request's preview digest and the one its approver confirmed, if any; the confirmed one wins.
    */
@@ -390,15 +433,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const after = applyChanges(edited, cleanup);
     const created = nextReleases(releases, planReleases(published, after, written), { note, by: me.email, at: now() });
     const allReleases = [...releases, ...created];
-    // A fresh key per publish: a publish that loses the race below can't overwrite the winner's snapshot.
-    const publishId = crypto.randomUUID();
-    const stored: StoredRelease[] = created.map((r) => ({ ...r, snapshot: `bundles/${r.project}/${r.number}-${publishId}.json` }));
-    await Promise.all(stored.map((r) => snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.project, r.number)))));
-    const names =
-      stored.length > 0
-        ? stored.map((r) => `${after.projects[r.project]?.name ?? r.project} ${r.number}`).join(", ")
-        : plural(changes.length, "change");
-    // A deleted project's pin and fetch record go with it, and its id is retired with all its sources so grants for it cover nothing.
+    // A fresh key per release: a publish that loses the race below can't overwrite the winner's snapshot, and
+    // sources whose ids differ only in case can't share a file on a case-insensitive disk.
+    const stored: StoredRelease[] = created.map((r) => ({
+      ...r,
+      snapshot: `bundles/${r.project}/${r.source}/${r.number}-${crypto.randomUUID()}.json`,
+    }));
+    await Promise.all(
+      stored.map((r) => snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.project, r.source, r.number)))),
+    );
+    const names = stored.length > 0 ? stored.map((r) => releaseLabel(after, r)).join(", ") : plural(changes.length, "change");
+    // A deleted project's pins and fetch records go with it, and its id is retired with all its sources so grants for it cover nothing.
     const deletedProjects = changes
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
@@ -415,9 +460,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ),
       ...stored.map(insertRelease),
       ...stored
-        .filter((r) => movePins.has(r.project))
-        .map((r) => ({ sql: "UPDATE delivery SET pin = ? WHERE project = ? AND pin IS NOT NULL", params: [r.number, r.project] })),
-      ...deletedProjects.map((project) => ({ sql: "DELETE FROM delivery WHERE project = ?", params: [project] })),
+        .filter((r) => movePins.has(pinKey(r)))
+        .map((r) => ({
+          sql: "UPDATE source_delivery SET pin = ? WHERE project = ? AND source = ? AND pin IS NOT NULL",
+          params: [r.number, r.project, r.source],
+        })),
+      ...removed.map((r) => ({ sql: "DELETE FROM source_delivery WHERE project = ? AND source = ?", params: [r.project, r.source] })),
+      ...deletedProjects.map((project) => ({ sql: "DELETE FROM source_delivery WHERE project = ?", params: [project] })),
+      ...deletedProjects.map((project) => deleteModelSettingsOf(project)),
+      ...removed.map((r) => deleteModelSettingsOf(r.project, r.source)),
       ...extra(names),
     ]);
   }
@@ -541,17 +592,23 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const removeDrafts = (changes: Change[]): SqlStatement[] =>
     changes.map((c) => ({ sql: "DELETE FROM drafts WHERE ref = ? AND at = ?", params: [c.ref, c.at] }));
 
-  function movePinsOf(me: Person, body: Record<string, unknown>): Set<string> {
-    const projects = new Set(Array.isArray(body.movePins) ? body.movePins.map((s, i) => id(s, `movePins[${i}]`)) : []);
-    const denied = [...projects].filter((project) => !canManage(me, project));
-    if (denied.length > 0) throw new HttpError(403, `You can't move the pin of ${denied.join(", ")}`);
-    return projects;
+  /** `movePins` lists the pinned sources whose pin should follow the release this publish cuts for them. */
+  async function movePinsOf(me: Person, body: Record<string, unknown>): Promise<Set<string>> {
+    const retired = await loadRetiredSources(db);
+    const items: unknown[] = Array.isArray(body.movePins) ? body.movePins : [];
+    const sources = items.map((item, i) => {
+      const pin = object(item, `movePins[${i}]`);
+      return { project: id(pin.project, `movePins[${i}].project`), source: id(pin.source, `movePins[${i}].source`) };
+    });
+    const denied = sources.filter((s) => !canPin(me, s, retired));
+    if (denied.length > 0) throw new HttpError(403, `You can't move the pin of ${[...new Set(denied.map(pinKey))].join(", ")}`);
+    return new Set(sources.map(pinKey));
   }
 
   async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     const changes = await pickDrafts(body);
     const note = noteOf(body);
-    await publish(me, changes, note, movePinsOf(me, body), (names) => [
+    await publish(me, changes, note, await movePinsOf(me, body), (names) => [
       ...removeDrafts(changes),
       event(me, "publish", `${me.name} published ${names}`, note),
     ]);
@@ -676,7 +733,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       me,
       request.changes,
       note,
-      movePinsOf(me, body),
+      await movePinsOf(me, body),
       (names) => [
         settle("approved"),
         ...rebased,
@@ -723,22 +780,27 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function pinRoute(me: Person, project: string, body: Record<string, unknown>): Promise<Response> {
-    if (!canManage(me, project)) throw new HttpError(403, `You can't change how ${project} is delivered`);
+    const retired = await loadRetiredSources(db);
+    const source = id(body.source, "source");
+    if (!canPin(me, { project, source }, retired))
+      throw new HttpError(403, `You can't change how ${pinKey({ project, source })} is delivered`);
     const config = (await loadWorkspace(db)).projects[project];
     if (!config) throw new HttpError(404, `No project called ${project}`);
+    if (!config.sources.some((x) => x.id === source)) throw new HttpError(404, `${config.name} has no source ${source}`);
+    const label = sourceLabel(config, source);
     const pin = body.release === null ? null : body.release;
-    if (pin !== null && (typeof pin !== "number" || !(await loadReleases(db, project)).some((r) => r.number === pin))) {
-      throw new HttpError(400, `${project} has no release ${String(pin)}`);
+    if (pin !== null && (typeof pin !== "number" || !(await loadReleases(db, { project, source })).some((r) => r.number === pin))) {
+      throw new HttpError(400, `${label} has no release ${String(pin)}`);
     }
     await commit([
       {
-        sql: "INSERT INTO delivery (project, pin) VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET pin = excluded.pin",
-        params: [project, pin],
+        sql: "INSERT INTO source_delivery (project, source, pin) VALUES (?, ?, ?) ON CONFLICT(project, source) DO UPDATE SET pin = excluded.pin",
+        params: [project, source, pin],
       },
       event(
         me,
         "delivery",
-        pin === null ? `${me.name} moved ${config.name} to the latest release` : `${me.name} pinned ${config.name} to release ${pin}`,
+        pin === null ? `${me.name} moved ${label} to the latest release` : `${me.name} pinned ${label} to release ${pin}`,
       ),
     ]);
     return json(await state(me));
@@ -755,6 +817,61 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     };
     if (!person.email.includes("@")) throw new HttpError(400, "email must be an email address");
     await commit([savePerson(person), event(me, "people", `${me.name} updated ${person.name}'s publish rights`)]);
+    return json(await state(me));
+  }
+
+  /** Sets or resets one layer's model settings. They apply at once: no draft, no approval and no release. */
+  async function modelSettingsRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    if (!catalog) throw new HttpError(400, "This installation has no models configured");
+    const target = scope(body.scope, "scope");
+    const settings = body.settings === null ? null : modelSettings(body.settings, catalog);
+    const revision = body.revision ?? 0;
+    if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0)
+      throw new HttpError(400, "revision must be a whole number");
+    // Read before the state, so a publish or settings change landing after these reads makes this write fail.
+    const [publishNumber, changeNumber] = await Promise.all([lastPublish(db), lastModelSettingChange(db)]);
+    const [published, rows, retired] = await Promise.all([loadWorkspace(db), loadModelSettings(db), loadRetiredSources(db)]);
+    const name = layerName(published, target);
+    if (!canPublish(me.grants, target, retired))
+      throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
+    const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
+    // A stored row for a locale the publish removed stays resettable.
+    const missing =
+      missingScope(published, target) ??
+      (liveLayer(published, target) || (!settings && current)
+        ? null
+        : `${layerName(published, { ...target, locale: ALL_LOCALES })} doesn't use ${target.locale}`);
+    if (missing) throw new HttpError(400, missing);
+    if ((current?.revision ?? 0) !== revision)
+      throw new HttpError(409, `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`);
+    if (!settings && !current) return json(await state(me));
+    const edit = checkModelSettingsEdit(catalog, published, rows, target, settings);
+    if (edit.problems.length > 0) throw new HttpError(400, edit.problems.join(" "));
+    if (edit.breaks.length > 0) {
+      const messages = edit.breaks.map((b) => describeBreak(catalog, published, b, target));
+      return json({ error: `This change would break model settings elsewhere. ${messages.join(" ")}`, breaks: edit.breaks }, 409);
+    }
+    const before = current ? modelSettingsSummary(catalog, current.settings) : "";
+    const after = settings ? modelSettingsSummary(catalog, settings) : "";
+    const number = changeNumber + 1;
+    try {
+      await db.batch([
+        insertModelSettingChange(number, publishNumber),
+        settings ? saveModelSettings({ scope: target, settings, revision: number }) : deleteModelSettings(target),
+        event(
+          me,
+          "models",
+          `${me.name} ${settings ? "changed" : "reset"} the model settings for ${name}`,
+          [after || "Inherits everything", before && `was: ${before}`].filter(Boolean).join(" · "),
+        ),
+      ]);
+    } catch (error) {
+      const message = String(error);
+      // Only the change counter's guards: a duplicate number, or a NULL publish when another publish landed.
+      if (message.includes("model_setting_changes.number") || message.includes("model_setting_changes.publish"))
+        throw new HttpError(409, "Someone changed model settings or published at the same time. Reload and try again.");
+      throw error;
+    }
     return json(await state(me));
   }
 
@@ -894,31 +1011,54 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return caller;
   }
 
-  async function bundleRoute(request: Request, project: string, pinned: string | undefined): Promise<Response> {
+  async function bundleRoute(request: Request, project: string, source: string, pinned: string | undefined): Promise<Response> {
     const caller = await machineCaller(request);
     const { account } = caller;
     const [config, retired] = await Promise.all([loadProject(db, project), loadRetiredSources(db)]);
-    // The one-segment bundle serves the project's default source. A missing project and one the account can't read look the same.
-    if (!config || !accountCan(account, "glossary:read", { project, source: DEFAULT_SOURCE, locale: ALL_LOCALES }, retired)) {
-      return json({ error: `No glossary ${project} for this service account` }, 404);
+    const scope = { project, source, locale: ALL_LOCALES };
+    // Grants for a deleted source cover nothing, so 410 goes to accounts whose grants covered it before it was deleted.
+    if (retired.some((r) => r.project === project && r.source === source) && accountCan(account, "glossary:read", scope, [])) {
+      return json({ error: `${project}/${source} was deleted` }, 410);
     }
-    const [delivery] = await loadDelivery(db, project);
-    const number = pinned === undefined ? (delivery?.pin ?? null) : Number(pinned);
-    const releases = await loadReleases(db, project);
+    // A missing project or source and one the account can't read look the same.
+    if (!config?.sources.some((s) => s.id === source) || !accountCan(account, "glossary:read", scope, retired)) {
+      return json({ error: `No glossary ${project}/${source} for this service account` }, 404);
+    }
+    const [row] = await loadSourceDelivery(db, { project, source });
+    const number = pinned === undefined ? (row?.pin ?? null) : Number(pinned);
+    const releases = await loadReleases(db, { project, source });
     const release = number === null ? releases.at(-1) : releases.find((r) => r.number === number);
     const body = release && (await snapshots.get(release.snapshot));
-    if (!release || !body) return json({ error: `${project} has no release ${number ?? "yet"}` }, 404);
+    if (!release || !body) return json({ error: `${project}/${source} has no release ${number ?? "yet"}` }, 404);
     const actor = actorOf(caller);
+    // Activity only hears about a release higher than any fetched before, so builds switching between a pin and
+    // latest stay quiet. The event goes first: the upsert below raises `highest_release`.
     await commit([
+      insertEvent(
+        {
+          id: crypto.randomUUID(),
+          at: now(),
+          by: actor.email,
+          type: "delivery",
+          title: `${actor.name} fetched ${sourceLabel(config, source)} release ${release.number}`,
+          detail: "",
+          requestId: null,
+          credential: caller.credential.id,
+        },
+        {
+          sql: `NOT EXISTS (SELECT 1 FROM source_delivery WHERE project = ? AND source = ? AND highest_release >= ?)
+                AND NOT EXISTS (SELECT 1 FROM retired_sources WHERE project = ? AND source = ?)`,
+          params: [project, source, release.number, project, source],
+        },
+      ),
       {
-        // Only while the project exists, so a publish deleting it at the same moment doesn't leave a fetch record behind.
-        sql: `INSERT INTO delivery (project, fetched_at, fetched_release) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM entities WHERE ref = ?)
-              ON CONFLICT(project) DO UPDATE SET fetched_at = excluded.fetched_at, fetched_release = excluded.fetched_release`,
-        params: [project, now(), release.number, `project:${project}`],
+        // Only while the source exists, so a publish deleting it at the same moment doesn't leave a fetch record behind.
+        sql: `INSERT INTO source_delivery (project, source, fetched_at, fetched_release, highest_release)
+              SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM retired_sources WHERE project = ? AND source = ?)
+              ON CONFLICT(project, source) DO UPDATE SET fetched_at = excluded.fetched_at, fetched_release = excluded.fetched_release,
+                highest_release = MAX(COALESCE(source_delivery.highest_release, 0), excluded.highest_release)`,
+        params: [project, source, now(), release.number, release.number, project, source],
       },
-      ...(delivery?.fetchedRelease === release.number
-        ? []
-        : [event(actor, "delivery", `${actor.name} fetched ${config.name} release ${release.number}`)]),
     ]);
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
@@ -937,7 +1077,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const url = new URL(request.url);
     const { pathname } = url;
     const bundle = BUNDLE_PATH.exec(pathname);
-    if (bundle?.[1] && request.method === "GET") return bundleRoute(request, bundle[1], bundle[2]);
+    if (bundle?.[1] && bundle[2] && request.method === "GET") return bundleRoute(request, bundle[1], bundle[2], bundle[3]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     if (pathname.startsWith("/api/v1/")) return machineRoute(request, pathname);
     if (passkeys && pathname.startsWith("/api/auth/")) {
@@ -969,6 +1109,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/requests") return requestRoute(me, body);
     if (pathname === "/api/people") return peopleRoute(me, body);
     if (pathname === "/api/reviews/keep") return keepRoute(me, body);
+    if (pathname === "/api/model-settings") return modelSettingsRoute(me, body);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
     const account = ACCOUNT_PATH.exec(pathname);
     if (account?.[1] && account[2] === "keys") return addKeyRoute(me, account[1], body);

@@ -1,6 +1,8 @@
+import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type DeploymentModels,
   type DntEntry,
   type Entity,
   type Marker,
@@ -12,6 +14,17 @@ import {
   type Project,
   type Term,
 } from "../../src/index.js";
+
+/** Sample models with made-up prices, so the Models screen has something to show. */
+export const MODELS: DeploymentModels = {
+  available: [
+    { id: "@cf/deepseek-ai/deepseek-v3", label: "DeepSeek", price: { inputPerMillion: 0.27, outputPerMillion: 1.1 } },
+    { id: "@cf/openai/gpt-oss-120b", label: "GPT OSS 120B", price: { inputPerMillion: 0.35, outputPerMillion: 0.75 } },
+    { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", label: "Llama 3.3 70B" },
+    { id: "claude-opus-4-7", label: "Claude Opus 4.7" },
+  ],
+  limits: { maxTokens: 16_384 },
+};
 
 const at = (project: string, locale: string, source = ALL_SOURCES): Scope => ({ project, source, locale });
 const G = at(SHARED, ALL_LOCALES);
@@ -228,9 +241,9 @@ export const RULES: Rule[] = [
       "  - German words only: write as one word (`Netzwerksicherheit`).",
       "  - With a common English loanword: one word (`Cloudspeicher`); with an uncommon one: a hyphen (`Edge-Standort`).",
       "  - Long compounds: add a hyphen where it helps reading (`Zugriffskontroll-Richtlinie`).",
-      "- Plurals of English loanwords end in -ys (`Proxys`), not -ies.",
+      "- Plural forms of English loanwords end in -ys (`Proxys`), not -ies.",
       "- Use “von” for possessives with product names (`die Funktionen von R2`).",
-      "- Use gender-neutral forms where possible: plurals or participles such as `Mitarbeitende` and `Lesende`.",
+      "- Use gender-neutral forms where possible: plural forms or participles such as `Mitarbeitende` and `Lesende`.",
     ),
   ),
   rule(
@@ -320,7 +333,7 @@ export const RULES: Rule[] = [
       "- Address readers with `vous`.",
       "- Use `nous` for the company; avoid `on`.",
       "- Use sentence case everywhere: body text, headings, and UI labels. Capitalize only the first word and proper nouns.",
-      "- Prefer inclusive wording through plurals and epicene nouns (`les personnes`, `les membres`).",
+      "- Prefer inclusive wording through plural forms and epicene nouns (`les personnes`, `les membres`).",
       "- Avoid optional plural markers such as `serveur(s)`; pick the plural.",
       "- Write words in full (`application`, not `appli`).",
       "- Use the present tense by default, the future only for things that will really happen later, and the passé composé for past events.",
@@ -492,7 +505,7 @@ export const RULES: Rule[] = [
       "- Address readers informally with `tú`, and `vosotros` for groups.",
       "- Use the imperative for steps (`Selecciona el archivo`) and leave out “por favor”.",
       "- Add articles where Spanish needs them, even when the English has none.",
-      "- Prefer **gender-neutral nouns** and plurals over gendered forms.",
+      "- Prefer **gender-neutral nouns** and plural forms over gendered forms.",
       "- Write words in full (`aplicación`, not `app`).",
       "- Use sentence case for headings, titles, and labels.",
       "- Use the plural when the number is unclear, not forms like `archivo(s)`.",
@@ -687,12 +700,14 @@ const READMES: Readme[] = [
 
 const slug = (s: string): string => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-const dnt = (term: string, scope: Scope = G, matchCase = false): DntEntry => ({
+const dnt = (term: string, scope: Scope = G, flags: GlossaryEntryFlags = {}): DntEntry => ({
   id: `dnt-${scope.project}-${scope.locale}-${slug(term)}`,
   scope,
   term,
-  matchCase,
+  ...flags,
 });
+
+const IGNORE_CASE = { ignoreCase: true };
 
 const DNT: DntEntry[] = [
   ...[
@@ -706,13 +721,9 @@ const DNT: DntEntry[] = [
     "Pages",
     "Zero Trust",
     "WARP",
-    "Acme Warp",
     "Acme WARP",
-    "Cache Analytics",
     "Cache analytics",
-    "IdP",
     "IDP",
-    "Phishnet",
     "PhishNet",
     "API",
     "Magic Transit",
@@ -723,16 +734,18 @@ const DNT: DntEntry[] = [
     "Email Security",
     "Load Balancing",
   ].map((t) => dnt(t)),
-  dnt("Asset Management", G, true),
-  dnt("Tunnel", G, true),
-  dnt("Anycast", DE),
+  // These differ only in capitalisation from a plain entry, so the editor flags them as duplicates.
+  ...["Cache Analytics", "IdP", "Phishnet", "Acme Warp"].map((t) => dnt(t, G, IGNORE_CASE)),
+  dnt("Asset Management"),
+  dnt("Tunnel"),
+  dnt("Anycast", DE, { inflections: true, warnOnly: false }),
   dnt("Workers Launchpad", BLOG),
   dnt("Developer Week", BLOG),
   dnt("Birthday Week", BLOG),
 ];
 
 const MARKERS: Marker[] = [
-  { id: "marker-blog-spectrum", scope: BLOG, list: "dnt", key: "Spectrum", matchCase: false, state: "off" },
+  { id: "marker-blog-spectrum", scope: BLOG, list: "dnt", key: "Spectrum", state: "off" },
   { id: "marker-app-voice", scope: WWW_APP, list: "rules", key: "voice", state: "off" },
 ];
 
@@ -740,14 +753,20 @@ const term = (
   locale: string,
   source: string,
   translation: string,
-  { project = SHARED, matchCase = false, warning }: { project?: string; matchCase?: boolean; warning?: string } = {},
+  {
+    project = SHARED,
+    warning,
+    otherTranslations,
+    ...flags
+  }: { project?: string; warning?: string; otherTranslations?: string[] } & GlossaryEntryFlags = {},
 ): Term => ({
   id: `term-${project}-${locale}-${slug(source)}`,
   scope: at(project, locale),
   source,
   translation,
-  matchCase,
+  ...(otherTranslations ? { otherTranslations } : {}),
   ...(warning ? { warning } : {}),
+  ...flags,
 });
 
 const TERMS: Term[] = [
@@ -760,29 +779,29 @@ const TERMS: Term[] = [
   term("de-DE", "AI Context Analysis", "KI-Kontextanalyse"),
   term("de-DE", "Analytics", "Analytics"),
   term("de-DE", "Anycast network", "Anycast-Netzwerk"),
-  term("de-DE", "API", "die API", { matchCase: true }),
+  term("de-DE", "API", "die API"),
   term("de-DE", "API endpoints", "API-Endpunkte"),
-  term("de-DE", "Application", "Anwendung"),
-  term("de-DE", "asset management", "Ressourcenmanagement", { matchCase: true }),
+  term("de-DE", "Application", "Anwendung", { otherTranslations: ["Applikation"] }),
+  term("de-DE", "asset management", "Ressourcenmanagement"),
   term("de-DE", "Authentication", "Authentifizierung"),
-  term("de-DE", "data center", "Datencenter"),
+  term("de-DE", "data center", "Datencenter", { ignoreCase: true, inflections: true }),
   term("de-DE", "Firewall", "Firewall"),
   term("de-DE", "Load Balancing", "Load Balancing"),
-  term("de-DE", "tunnel", "Tunnel", { matchCase: true }),
+  term("de-DE", "tunnel", "Tunnel"),
   term("de-DE", "blog post", "Blogbeitrag", { project: "blog" }),
   term("ja-JP", "Account Compromise", "アカウントの不正使用"),
   term("ja-JP", "Analytics", "分析"),
   term("ja-JP", "Anycast network", "Anycast ネットワーク"),
   term("ja-JP", "API endpoints", "API エンドポイント"),
   term("ja-JP", "Application", "アプリケーション"),
-  term("ja-JP", "data center", "データ センター"),
+  term("ja-JP", "data center", "データ センター", { ignoreCase: true, inflections: true }),
   term("ja-JP", "Firewall", "ファイアウォール"),
   term("fr-FR", "Account Compromise", "Compte compromis"),
   term("fr-FR", "Analytics", "Analytics"),
   term("fr-FR", "Anycast network", "Réseau Anycast"),
   term("fr-FR", "API endpoints", "Points de terminaison API"),
   term("fr-FR", "Application", "Application"),
-  term("fr-FR", "data center", "centre de données"),
+  term("fr-FR", "data center", "centre de données", { ignoreCase: true, inflections: true }),
   term("fr-FR", "Firewall", "Pare-feu"),
   term("fr-FR", "Load Balancing", "Load Balancing"),
   term("es-ES", "Account Compromise", "Compromiso de cuentas"),
@@ -790,7 +809,7 @@ const TERMS: Term[] = [
   term("es-ES", "Anycast network", "Red Anycast"),
   term("es-ES", "API endpoints", "Puntos de conexión de la API"),
   term("es-ES", "Application", "Aplicación"),
-  term("es-ES", "data center", "centro de datos"),
+  term("es-ES", "data center", "centro de datos", { ignoreCase: true, inflections: true }),
   term("es-ES", "Firewall", "Firewall"),
   term("es-ES", "Load Balancing", "Load Balancing"),
 ];

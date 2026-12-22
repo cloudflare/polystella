@@ -9,7 +9,7 @@ npm install
 ADMINS=you@example.com npm start
 ```
 
-While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from a tarball inside this folder first, such as `npm install ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build one.
+While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from tarballs inside this folder first, such as `npm install ./vendor/cloudflare-polystella-core-*.tgz ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`, with Core's tarball too, because the published Core doesn't have everything Constellation uses yet. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build them.
 
 Open http://localhost:8787, enter `you@example.com` and create a passkey. You're the first admin.
 
@@ -129,15 +129,15 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 
 ## Connect a project
 
-In the app, add the project and its locales and publish it. Then an admin uses **Create read token**, which makes a service account that can download that project's glossary, and copies its key. The project's build fetches its glossary with that key:
+In the app, add the project and its locales and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:
 
 ```sh
-curl -H "Authorization: Bearer $CONSTELLATION_KEY" https://glossary.example.com/glossaries/<project>.json
+curl -H "Authorization: Bearer $CONSTELLATION_KEY" https://glossary.example.com/glossaries/<project>/<source>.json
 ```
 
 ## Sign in with Cloudflare Access instead
 
-If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` and `/api/v1/*` as public paths so service accounts, such as project builds, can use them with their key; every other path stays behind Access. To let machines use Access service tokens as well, see [Access service tokens](https://github.com/cloudflare/polystella/tree/main/packages/constellation#access-service-tokens).
+If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` and `/api/v1/*` as public paths so service accounts, such as project builds, can use them with their key; every other path stays behind Access. Bundle URLs have two segments (`/glossaries/<project>/<source>.json`); a reverse proxy or Access rule that matches only one segment after `/glossaries/` must be changed to cover both. To let machines use Access service tokens as well, see [Access service tokens](https://github.com/cloudflare/polystella/tree/main/packages/constellation#access-service-tokens).
 
 ## Add your own formats
 

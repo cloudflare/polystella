@@ -117,7 +117,7 @@ Two entry points share `runTranslationPass` in `packages/astro/src/translation/r
 - `@cloudflare/polystella-astro` owns Astro hooks, filesystem and R2 access,
   cache/marker/URL policy, routing, runtime APIs, catalog loading, and its CLI.
 - `@cloudflare/polystella-constellation` (private) is a standalone central
-  glossary manager with no dependency on the other packages: portable model,
+  glossary manager that depends only on Core's root and `/providers` entrypoints: portable model,
   merge, releases, and HTTP API (`src/`, `src/server/`, `src/cloudflare.ts`),
   Node-only adapters and CLI (`src/node/`), and a prebuilt web UI (`ui/`).
 

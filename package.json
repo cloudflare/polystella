@@ -35,7 +35,7 @@
     "playground:emdash:dev:cloudflare": "pnpm build && pnpm --filter polystella-playground-emdash dev:cloudflare",
     "playground:emdash:build": "pnpm build && pnpm --filter polystella-playground-emdash build",
     "playground:emdash:build:cloudflare": "pnpm build && pnpm --filter polystella-playground-emdash build:cloudflare",
-    "playground:constellation:dev": "pnpm --filter @cloudflare/polystella-constellation dev",
+    "playground:constellation:dev": "pnpm build:internal && pnpm --filter @cloudflare/polystella-constellation dev",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "lint": "oxlint",

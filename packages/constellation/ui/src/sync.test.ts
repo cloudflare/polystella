@@ -22,12 +22,14 @@ const state = (...drafts: string[]): ConstellationState => ({
   people: [],
   serviceAccounts: [],
   credentials: [],
-  delivery: [],
+  sourceDelivery: [],
   retiredSources: [],
   reviews: [],
   requests: [],
   events: [],
   formats: [],
+  models: null,
+  modelSettings: [],
   signIn: "external",
 });
 

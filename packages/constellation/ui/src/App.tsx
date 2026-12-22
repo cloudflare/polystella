@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
-  DEFAULT_SOURCE,
   type ListKind,
   SHARED,
   type Scope,
@@ -14,13 +13,15 @@ import {
   localeVersion,
   sameScope,
   scopeKey,
+  sourceLabel,
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
-import { bundleLocales, showsSources } from "./sources";
+import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
+import { Models } from "./screens/Models";
 import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
 import { Terminology } from "./screens/Terminology";
@@ -32,6 +33,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
   { value: "terms", label: "Terminology" },
+  { value: "models", label: "Models" },
   { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
 ];
@@ -45,7 +47,7 @@ export function App() {
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
   const scoped = tab !== "projects" && tab !== "activity" && !noProjects;
-  const tabs = TABS.map((t) =>
+  const tabs = TABS.filter((t) => t.value !== "models" || server.models !== null).map((t) =>
     t.value === "activity" && pending > 0
       ? {
           value: t.value,
@@ -84,7 +86,7 @@ export function App() {
         </div>
         <Tabs variant="segmented" size="sm" tabs={tabs} value={tab} onValueChange={(v) => setTab(v as Tab)} />
         <span className="flex-1" />
-        {scoped ? <WhatWins /> : null}
+        {scoped && tab !== "models" ? <WhatWins /> : null}
         <Me />
       </header>
 
@@ -144,7 +146,7 @@ export function App() {
           <Card>
             <Empty
               title="Add your first project"
-              description="Constellation publishes one glossary bundle per project. Add a project and its locales to start writing rules and terms for it."
+              description="Constellation publishes one glossary bundle per content source. Add a project and its locales to start writing rules and terms for it."
               contents={
                 <Button variant="primary" icon={<PlusIcon />} onClick={() => setTab("projects")}>
                   Add a project
@@ -158,6 +160,7 @@ export function App() {
             {tab === "humans" && <ForHumans />}
             {tab === "dnt" && <DoNotTranslate />}
             {tab === "terms" && <Terminology />}
+            {tab === "models" && <Models />}
             {tab === "projects" && <Projects />}
             {tab === "activity" && <Activity />}
           </>
@@ -218,13 +221,26 @@ function Me() {
 function LanguageVersion() {
   const { server, draft, view } = useStore();
   const { project, source, locale } = view;
-  // Versions count the project bundle's changes, which only the default source's view reaches.
-  if (locale === ALL_LOCALES || (source !== ALL_SOURCES && source !== DEFAULT_SOURCE)) return null;
-  if (project !== SHARED)
-    return <span className="text-sm text-kumo-subtle tabular-nums">· published as v{localeVersion(server.releases, project, locale)}</span>;
-  const perProject = Object.values(draft.projects)
-    .filter((s) => bundleLocales(s).includes(locale))
-    .map((s) => `v${localeVersion(server.releases, s.id, locale)} on ${s.name}`);
+  if (locale === ALL_LOCALES) return null;
+  if (project !== SHARED) {
+    const config = draft.projects[project];
+    if (!config) return null;
+    const using = config.sources.filter((s) => (source === ALL_SOURCES || s.id === source) && usesLocale(config, s.id, locale));
+    if (using.length === 0) return null;
+    const version = (id: string) => localeVersion(server.releases, project, id, locale);
+    const [only] = using;
+    return (
+      <span className="text-sm text-kumo-subtle tabular-nums">
+        · published as {only && using.length === 1 ? `v${version(only.id)}` : using.map((s) => `v${version(s.id)} on ${s.name}`).join(", ")}
+      </span>
+    );
+  }
+  // Shared layers feed every source, so list each source that publishes the locale.
+  const perProject = Object.values(draft.projects).flatMap((p) =>
+    p.sources
+      .filter((s) => usesLocale(p, s.id, locale))
+      .map((s) => `v${localeVersion(server.releases, p.id, s.id, locale)} on ${sourceLabel(p, s.id)}`),
+  );
   if (perProject.length === 0) return null;
   return (
     <span className="text-sm text-kumo-subtle tabular-nums">

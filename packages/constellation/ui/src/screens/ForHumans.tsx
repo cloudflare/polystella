@@ -9,11 +9,12 @@ import {
   SHARED,
   entityRef,
   localeVersion,
+  releaseLabel,
   sameScope,
   scopeKey,
 } from "../../../src/index.js";
 import { formatTime, readmeFile } from "../describe";
-import { bundleLocales } from "../sources";
+import { usesLocale } from "../sources";
 import { personName, useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
 
@@ -65,19 +66,26 @@ function ReadmeEditor({ saved }: { saved: string }) {
   const [text, setText] = useState(saved);
   const [mode, setMode] = useState("edit");
   const projectLocale = view.project !== SHARED && view.locale !== ALL_LOCALES;
-  // Releases carry the default source's view, so another source's README has no release history.
-  const inReleases = view.source === ALL_SOURCES || view.source === DEFAULT_SOURCE;
   const affected = Object.values(draft.projects)
     .filter(
-      (s) =>
-        inReleases &&
-        (view.project === SHARED || s.id === view.project) &&
-        (view.locale === ALL_LOCALES || bundleLocales(s).includes(view.locale)),
+      (s) => (view.project === SHARED || s.id === view.project) && (view.locale === ALL_LOCALES || usesLocale(s, view.source, view.locale)),
     )
     .map((s) => s.id);
-  // One publish makes a release on each project at the same moment; list it once.
+  // One publish makes a release on each source at the same moment; list it once.
   const publishes = new Map<string, Release[]>();
-  for (const r of server.releases.filter((r) => affected.includes(r.project))) publishes.set(r.at, [...(publishes.get(r.at) ?? []), r]);
+  const usesProjectLocale = (r: Release) => {
+    const project = draft.projects[r.project];
+    // A deleted source is no longer in the project; its releases stay in the history.
+    return project !== undefined && (!project.sources.some((s) => s.id === r.source) || usesLocale(project, r.source, view.locale));
+  };
+  const reached = (r: Release) =>
+    affected.includes(r.project) &&
+    (view.source === ALL_SOURCES || r.source === view.source) &&
+    (view.locale === ALL_LOCALES || usesProjectLocale(r));
+  // Oldest first, default source first within a publish: numbers are per source, so server order isn't time order.
+  const byTime = (a: Release, b: Release) =>
+    a.at.localeCompare(b.at) || Number(b.source === DEFAULT_SOURCE) - Number(a.source === DEFAULT_SOURCE);
+  for (const r of server.releases.filter(reached).sort(byTime)) publishes.set(r.at, [...(publishes.get(r.at) ?? []), r]);
   const history = [...publishes.values()].reverse();
 
   const onSave = () =>
@@ -140,27 +148,26 @@ function ReadmeEditor({ saved }: { saved: string }) {
         <Card>
           <div className="font-medium">Revision history</div>
           <p className="mt-1 text-xs text-kumo-subtle">
-            Releases of the projects this layer reaches, so nobody has to keep it by hand.
-            {projectLocale ? ` Numbers are ${view.locale}'s own versions on ${draft.projects[view.project]?.name ?? view.project}.` : ""}
+            Releases of the sources this layer reaches, so nobody has to keep it by hand.
+            {projectLocale ? ` Version numbers are ${view.locale}'s own on each source.` : ""}
           </p>
           <ul className="mt-3 flex flex-col gap-2 text-sm">
-            {history.length === 0 ? (
-              <li className="text-kumo-subtle">{inReleases ? "Nothing published yet." : "Releases carry only the default source."}</li>
-            ) : null}
+            {history.length === 0 ? <li className="text-kumo-subtle">Nothing published yet.</li> : null}
             {history.map((releases) => {
               const [first] = releases;
               if (!first) return null;
               return (
                 <li key={first.at}>
-                  {projectLocale && first.locales.includes(view.locale) ? (
-                    <b className="font-semibold tabular-nums">
-                      v{localeVersion(server.releases, first.project, view.locale, first.number)} ·{" "}
-                    </b>
-                  ) : null}
                   <span className="text-kumo-subtle tabular-nums">{formatTime(first.at)}</span> · {first.note || "No note"}
                   <span className="block text-xs text-kumo-subtle">
                     {personName(server, first.by)} ·{" "}
-                    {releases.map((r) => `${draft.projects[r.project]?.name ?? r.project} ${r.number}`).join(", ")}
+                    {releases
+                      .map((r) =>
+                        projectLocale && r.locales.includes(view.locale)
+                          ? `${releaseLabel(draft, r)} (v${localeVersion(server.releases, r.project, r.source, view.locale, r.number)})`
+                          : releaseLabel(draft, r),
+                      )
+                      .join(", ")}
                   </span>
                 </li>
               );

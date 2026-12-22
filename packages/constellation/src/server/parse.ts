@@ -1,3 +1,4 @@
+import { GLOSSARY_ENTRY_FLAGS, type GlossaryEntryFlags } from "@cloudflare/polystella-core";
 import type { Entity } from "../changes.js";
 import {
   ALL_LOCALES,
@@ -14,6 +15,7 @@ import {
   type SendMode,
   rulePattern,
 } from "../model.js";
+import { MODEL_LIMIT_KEYS, type ModelCatalog, type ModelSettings, limitRange, withinLimit } from "../models.js";
 
 export class HttpError extends Error {
   constructor(
@@ -39,6 +41,10 @@ export const string = (value: unknown, at: string, max = 50_000): string =>
 const boolean = (value: unknown, at: string): boolean => (typeof value === "boolean" ? value : fail(`${at} must be true or false`));
 const optionalBoolean = (value: unknown, at: string): boolean | undefined => (value === undefined ? undefined : boolean(value, at));
 
+/** The matching flags of a Do not translate entry or preferred translation; an unset flag keeps PolyStella's default. */
+const entryFlags = (v: Fields, at: string): GlossaryEntryFlags =>
+  Object.fromEntries(GLOSSARY_ENTRY_FLAGS.map((flag) => [flag, optionalBoolean(v[flag], `${at}.${flag}`)]));
+
 const strings = (value: unknown, at: string): string[] =>
   Array.isArray(value) && value.length <= 1000
     ? value.map((v, i) => string(v, `${at}[${i}]`, 500))
@@ -47,6 +53,12 @@ const strings = (value: unknown, at: string): string[] =>
 const nonEmpty = (value: unknown, at: string, max: number): string => {
   const s = string(value, at, max);
   return s.trim() === "" ? fail(`${at} can't be empty`) : s;
+};
+
+const otherTranslations = (value: unknown): string[] | undefined => {
+  if (value === undefined) return undefined;
+  const list = strings(value, "term.otherTranslations").map((t, i) => nonEmpty(t, `term.otherTranslations[${i}]`, 500));
+  return list.length > 0 ? list : undefined;
 };
 
 const optional = (value: unknown, at: string): string | undefined => (value === undefined || value === "" ? undefined : string(value, at));
@@ -180,8 +192,7 @@ export function parseEntity(value: unknown): Entity {
           id: id(v.id, "dnt.id"),
           scope: scope(v.scope, "dnt.scope"),
           term: nonEmpty(v.term, "dnt.term", 500),
-          matchCase: boolean(v.matchCase, "dnt.matchCase"),
-          plurals: optionalBoolean(v.plurals, "dnt.plurals"),
+          ...entryFlags(v, "dnt"),
         },
       };
     case "marker": {
@@ -197,7 +208,7 @@ export function parseEntity(value: unknown): Entity {
           scope: markerScope,
           list,
           key: list === "rules" ? id(v.key, "marker.key") : nonEmpty(v.key, "marker.key", 500),
-          matchCase: list === "rules" ? undefined : boolean(v.matchCase, "marker.matchCase"),
+          ignoreCase: list === "rules" ? undefined : optionalBoolean(v.ignoreCase, "marker.ignoreCase"),
           state: v.state === "on" ? "on" : v.state === "off" ? "off" : fail("marker.state must be on or off"),
         },
       };
@@ -211,9 +222,9 @@ export function parseEntity(value: unknown): Entity {
           id: id(v.id, "term.id"),
           scope: termScope,
           source: nonEmpty(v.source, "term.source", 500),
-          translation: string(v.translation, "term.translation", 500),
-          matchCase: boolean(v.matchCase, "term.matchCase"),
-          plurals: optionalBoolean(v.plurals, "term.plurals"),
+          translation: nonEmpty(v.translation, "term.translation", 500),
+          otherTranslations: otherTranslations(v.otherTranslations),
+          ...entryFlags(v, "term"),
           warning: optional(v.warning, "term.warning"),
         },
       };
@@ -242,4 +253,33 @@ export function parseEntity(value: unknown): Entity {
     default:
       return fail("entity.kind must be rule, dnt, term, readme, marker or project");
   }
+}
+
+const modelList = (value: unknown, at: string): string[] => {
+  const list = strings(value, at);
+  if (list.length > 100) fail(`${at} can list at most 100 models`);
+  const repeated = list.find((m, i) => list.indexOf(m) !== i);
+  return repeated === undefined ? list : fail(`${at} lists ${repeated} twice`);
+};
+
+/** A layer's model settings from a request, each value within the deployment's limits, rebuilt with a fixed key order. */
+export function modelSettings(value: unknown, catalog: ModelCatalog): ModelSettings {
+  const v = object(value, "settings");
+  const known = new Set<string>(["chain", "allowed", ...MODEL_LIMIT_KEYS]);
+  const unknown = Object.keys(v).find((key) => !known.has(key));
+  if (unknown !== undefined) fail(`settings.${unknown} is not a model setting`);
+  const settings: ModelSettings = {};
+  if (v.chain !== undefined) settings.chain = modelList(v.chain, "settings.chain");
+  if (v.allowed !== undefined) settings.allowed = modelList(v.allowed, "settings.allowed");
+  for (const key of MODEL_LIMIT_KEYS) {
+    const setting = v[key];
+    if (setting === undefined) continue;
+    if (key === "temperature" && setting === null) {
+      settings.temperature = null;
+      continue;
+    }
+    if (withinLimit(key, setting, catalog.limits)) settings[key] = setting;
+    else fail(`settings.${key} must be ${limitRange(key, catalog.limits)}`);
+  }
+  return settings;
 }

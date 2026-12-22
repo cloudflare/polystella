@@ -33,7 +33,7 @@ const bookshop = (useShared = true) =>
 
 const base = (extra: Partial<Workspace> = {}): Workspace => workspace({ projects: { bookshop: bookshop() }, ...extra });
 
-/** Publishes edits as the server does: the new state, the review flags it raises, changed sources and the bundle's releases. */
+/** Publishes edits as the server does: the new state, the review flags it raises, changed sources and each changed source's releases. */
 function publish(before: Workspace, ...edits: [Entity | null, Entity | null][]) {
   const changes = edits.map(([from, to]) => change(from, to));
   const after = applyChanges(before, changes);
@@ -92,8 +92,8 @@ describe("acceptance scenario", () => {
     expect(rulesIn(after, "mobile")).toEqual(["Tutoyez toujours."]);
     expect(rulesIn(after, "default")).toEqual([]);
     expect(changed).toEqual([{ project: "bookshop", source: "mobile", locales: ["fr-FR"] }]);
-    // The project's bundle serves the help center, whose output didn't change.
-    expect(releases).toEqual([]);
+    // Only the source whose output changed gets a release; the help center's bundle is untouched.
+    expect(releases).toEqual([{ project: "bookshop", source: "mobile", locales: ["fr-FR"] }]);
     // The project's off is flagged; the source's on follows the edit, so it never is.
     expect(reviews).toEqual([{ ref: "marker:project-off", reason: "changed" }]);
   });
@@ -146,9 +146,9 @@ describe("entry states", () => {
     expect(Object.keys(JSON.parse(JSON.stringify(parsed.value)))).toEqual(["id", "scope", "list", "key", "state"]);
     const termMarker = parseEntity({
       kind: "marker",
-      value: { id: "t", scope: MOBILE_FR, list: "terms", key: "Basket", matchCase: true, state: "on", translation: "Panier" },
+      value: { id: "t", scope: MOBILE_FR, list: "terms", key: "Basket", ignoreCase: true, state: "on", translation: "Panier" },
     });
-    expect(termMarker.value).toEqual({ id: "t", scope: MOBILE_FR, list: "terms", key: "Basket", matchCase: true, state: "on" });
+    expect(termMarker.value).toEqual({ id: "t", scope: MOBILE_FR, list: "terms", key: "Basket", ignoreCase: true, state: "on" });
   });
 
   it("an off entry never reaches localeGlossary output, for every list", () => {
@@ -164,7 +164,7 @@ describe("entry states", () => {
     });
     // With its preferred translation off, the Do not translate entry is no longer beaten.
     expect(glossary(ws, "mobile")).toEqual({
-      doNotTranslate: [{ term: "Acme", ignoreCase: true }],
+      doNotTranslate: ["Acme"],
       preferredTranslations: {},
       styleRules: [],
     });
@@ -189,7 +189,7 @@ describe("review flags", () => {
     const before = base({ dnt: [dnt("d", SHARED_FR, "Acme")], markers: [marker("off", BOOKSHOP, "dnt", "Acme", "off")] });
     const { reviews } = publish(before, [
       { kind: "dnt", value: dnt("d", SHARED_FR, "Acme") },
-      { kind: "dnt", value: dnt("d", SHARED_FR, "Acme", { plurals: true }) },
+      { kind: "dnt", value: dnt("d", SHARED_FR, "Acme", { inflections: true }) },
     ]);
     expect(reviews).toEqual([{ ref: "marker:off", reason: "changed" }]);
   });
@@ -210,7 +210,7 @@ describe("review flags", () => {
       ],
       [
         { kind: "dnt", value: dnt("d", GLOBAL, "Acme") },
-        { kind: "dnt", value: dnt("d", GLOBAL, "Acme", { matchCase: true }) },
+        { kind: "dnt", value: dnt("d", GLOBAL, "Acme", { ignoreCase: true }) },
       ],
     );
     expect(together.reviews).toEqual([]);
@@ -222,12 +222,12 @@ describe("review flags", () => {
     ).toEqual([]);
   });
 
-  it("doesn't flag a child when its parent's Plurals only switches between unset and its default", () => {
+  it("doesn't flag a child when its parent's flags only switch between unset and its default", () => {
     const parent = dnt("d", GLOBAL, "Acme");
     const before = base({ dnt: [parent], markers: [marker("off", BOOKSHOP, "dnt", "Acme", "off")] });
     const toggled = publish(before, [
       { kind: "dnt", value: parent },
-      { kind: "dnt", value: { ...parent, plurals: false } },
+      { kind: "dnt", value: { ...parent, ignoreCase: false, inflections: false, warnOnly: false } },
     ]);
     expect(toggled.reviews).toEqual([]);
     const shared = term("t", SHARED_FR, "Basket", "Panier");
@@ -235,14 +235,14 @@ describe("review flags", () => {
     expect(
       publish(termBefore, [
         { kind: "term", value: shared },
-        { kind: "term", value: { ...shared, plurals: true } },
+        { kind: "term", value: { ...shared, inflections: false } },
       ]).reviews,
     ).toEqual([]);
   });
 
   it("flags an entry whose parent appears or goes away below it", () => {
     const own = term("p", BOOKSHOP_FR, "Basket", "Panier");
-    const shared = term("s", SHARED_FR, "basket", "Corbeille");
+    const shared = term("s", SHARED_FR, "basket", "Corbeille", { ignoreCase: true });
     const added = publish(base({ terms: [own] }), [null, { kind: "term", value: shared }]);
     expect(added.reviews).toEqual([{ ref: "term:p", reason: "changed" }]);
     const removed = publish(added.after, [{ kind: "term", value: shared }, null]);
@@ -268,14 +268,14 @@ describe("resolver edge cases", () => {
     expect(states([off("a", at("bookshop", "fr-FR", "default"))], MOBILE_FR)).toEqual(["on"]);
   });
 
-  it("matches marker keys case-insensitively unless both sides match case", () => {
-    const loose = dnt("d", GLOBAL, "Acme");
-    const strict = dnt("s", GLOBAL, "Acme", { matchCase: true });
+  it("matches marker keys case-insensitively when either side ignores capitalisation", () => {
+    const loose = dnt("d", GLOBAL, "Acme", { ignoreCase: true });
+    const strict = dnt("s", GLOBAL, "Acme");
     const ids = (entry: typeof loose, m: Marker) => effectiveDnt([entry], [], MOBILE_FR, projects, [m]).map((r) => r.entry.id);
-    expect(ids(loose, marker("o", BOOKSHOP, "dnt", "ACME", "off", { matchCase: true }))).toEqual([]);
-    expect(ids(strict, marker("o", BOOKSHOP, "dnt", "ACME", "off", { matchCase: true }))).toEqual(["s"]);
-    expect(ids(strict, marker("o", BOOKSHOP, "dnt", "ACME", "off", { matchCase: false }))).toEqual([]);
-    expect(ids(strict, marker("o", BOOKSHOP, "dnt", "Acme", "off", { matchCase: true }))).toEqual([]);
+    expect(ids(loose, marker("o", BOOKSHOP, "dnt", "ACME", "off"))).toEqual([]);
+    expect(ids(strict, marker("o", BOOKSHOP, "dnt", "ACME", "off"))).toEqual(["s"]);
+    expect(ids(strict, marker("o", BOOKSHOP, "dnt", "ACME", "off", { ignoreCase: true }))).toEqual([]);
+    expect(ids(strict, marker("o", BOOKSHOP, "dnt", "Acme", "off"))).toEqual([]);
     // Rule markers compare the ruleId exactly.
     expect(ruleIds([marker("o", BOOKSHOP, "rules", "Tone", "off")])).toEqual(["g"]);
   });
@@ -308,8 +308,8 @@ describe("resolver edge cases", () => {
   });
 
   it("a Do not translate marker reaches same-layer duplicates; useShared off resolves source vs project markers by nearness", () => {
-    const entries = [dnt("a", BOOKSHOP, "Livro", { matchCase: true }), dnt("b", BOOKSHOP, "livro", { matchCase: true })];
-    const off = marker("o", MOBILE, "dnt", "livro", "off", { matchCase: false });
+    const entries = [dnt("a", BOOKSHOP, "Livro"), dnt("b", BOOKSHOP, "livro")];
+    const off = marker("o", MOBILE, "dnt", "livro", "off", { ignoreCase: true });
     expect(effectiveDnt(entries, [], MOBILE_FR, projects, [off], { includeOff: true }).map((r) => [r.entry.id, !!r.offBy])).toEqual([
       ["a", true],
       ["b", true],
@@ -372,12 +372,12 @@ describe("review flag edge cases", () => {
     expect(publish(both, edit).reviews).toEqual([{ ref: "marker:o", reason: "changed" }]);
   });
 
-  it("flags a term marker when its parent's Match case change stops it linking", () => {
-    const parent = term("t", SHARED_FR, "basket", "Panier");
-    const off = marker("o", BOOKSHOP_FR, "terms", "Basket", "off", { matchCase: true });
+  it("flags a term marker when its parent's Ignore capitalisation change stops it linking", () => {
+    const parent = term("t", SHARED_FR, "basket", "Panier", { ignoreCase: true });
+    const off = marker("o", BOOKSHOP_FR, "terms", "Basket", "off");
     const { reviews } = publish(base({ terms: [parent], markers: [off] }), [
       { kind: "term", value: parent },
-      { kind: "term", value: { ...parent, matchCase: true } },
+      { kind: "term", value: { ...parent, ignoreCase: false } },
     ]);
     expect(reviews).toEqual([{ ref: "marker:o", reason: "unmatched" }]);
   });
@@ -405,5 +405,114 @@ describe("changedSources edge cases", () => {
     const before = base({ rules: [g], markers: [marker("o", BOOKSHOP, "rules", "tone", "off")] });
     const after = applyChanges(before, [change({ kind: "rule", value: g }, { kind: "rule", value: { ...g, instruction: "b" } })]);
     expect(changedSources(before, after)).toEqual([]);
+  });
+});
+
+describe("off markers and Ignore capitalisation", () => {
+  const projects = base().projects;
+  // Two entries "Acme" and "ACME" (and an unrelated "Zeta"), both with the same `ignoreCase`, against one marker.
+  // [entries ignoreCase, marker key, marker ignoreCase, which of "a" (Acme) and "b" (ACME) it turns off]
+  const cases: [boolean, string, boolean, string[]][] = [
+    [false, "acme", false, []],
+    [false, "Acme", false, ["a"]],
+    [false, "ACME", false, ["b"]],
+    [false, "acme", true, ["a", "b"]],
+    [false, "Acme", true, ["a", "b"]],
+    [true, "acme", false, ["a", "b"]],
+    [true, "ACME", false, ["a", "b"]],
+  ];
+
+  it("a Do not translate marker turns off exactly the entries it names, with Ignore capitalisation set and unset", () => {
+    for (const [entriesIgnore, key, markerIgnores, off] of cases) {
+      const entries = [
+        dnt("a", GLOBAL, "Acme", { ignoreCase: entriesIgnore }),
+        dnt("b", GLOBAL, "ACME", { ignoreCase: entriesIgnore }),
+        dnt("z", GLOBAL, "Zeta"),
+      ];
+      const markers = [marker("o", BOOKSHOP, "dnt", key, "off", { ignoreCase: markerIgnores })];
+      const rows = effectiveDnt(entries, [], MOBILE_FR, projects, markers, { includeOff: true });
+      expect(
+        rows.filter((r) => r.offBy).map((r) => r.entry.id),
+        `entries ${entriesIgnore}, marker ${key} ${markerIgnores}`,
+      ).toEqual(off);
+      expect(rows.map((r) => r.entry.id)).toContain("z");
+    }
+  });
+
+  it("a preferred translation marker turns off exactly the term it names, with Ignore capitalisation set and unset", () => {
+    for (const [entriesIgnore, key, markerIgnores, off] of cases) {
+      // Two terms that can match the same text are one entry in a layer, so only "Acme" is listed then.
+      const terms = [
+        term("a", SHARED_FR, "Acme", "Acmé", { ignoreCase: entriesIgnore }),
+        term("b", SHARED_FR, "ACME", "ACMÉ", { ignoreCase: entriesIgnore }),
+        term("z", SHARED_FR, "Zeta", "Zêta"),
+      ];
+      const markers = [marker("o", MOBILE_FR, "terms", key, "off", { ignoreCase: markerIgnores })];
+      const rows = effectiveTerms(terms, MOBILE_FR, projects, markers, { includeOff: true });
+      const listed = entriesIgnore ? off.filter((id) => id === "a") : off;
+      expect(
+        rows.filter((r) => r.offBy).map((r) => r.term.id),
+        `terms ${entriesIgnore}, marker ${key} ${markerIgnores}`,
+      ).toEqual(listed);
+      expect(rows.map((r) => r.term.id)).toContain("z");
+    }
+  });
+
+  it("the bundle drops exactly the entries an off marker names, in the source it sits in", () => {
+    const ws = base({
+      dnt: [dnt("a", GLOBAL, "Acme", { ignoreCase: true }), dnt("b", GLOBAL, "ACMEs"), dnt("c", GLOBAL, "Beta")],
+      markers: [marker("o", MOBILE, "dnt", "acme", "off", { ignoreCase: true })],
+    });
+    expect(glossary(ws, "mobile").doNotTranslate).toEqual(["ACMEs", "Beta"]);
+    expect(glossary(ws, "default").doNotTranslate).toEqual([{ term: "Acme", ignoreCase: true }, "ACMEs", "Beta"]);
+  });
+});
+
+describe("entries with several approved translations and entry states", () => {
+  const shared = term("t", SHARED_FR, "Basket", "Panier", { otherTranslations: ["Cabas"] });
+
+  it("turning one off hides every translation, and the other sources still send them all", () => {
+    const ws = base({ terms: [shared], markers: [marker("o", MOBILE_FR, "terms", "Basket", "off")] });
+    expect(glossary(ws, "mobile").preferredTranslations).toEqual({});
+    expect(glossary(ws, "default").preferredTranslations).toEqual({ Basket: { translation: ["Panier", "Cabas"] } });
+  });
+
+  it("an override replaces the whole list, and an on marker brings back the inherited one", () => {
+    const override = term("p", MOBILE_FR, "Basket", "Corbeille");
+    const overridden = base({ terms: [shared, override] });
+    expect(glossary(overridden, "mobile").preferredTranslations).toEqual({ Basket: "Corbeille" });
+    const off = base({ terms: [shared], markers: [marker("o", BOOKSHOP_FR, "terms", "Basket", "off")] });
+    expect(glossary(off, "default").preferredTranslations).toEqual({});
+    const back = base({
+      terms: [shared],
+      markers: [marker("o", BOOKSHOP_FR, "terms", "Basket", "off"), marker("n", MOBILE_FR, "terms", "Basket", "on")],
+    });
+    expect(glossary(back, "mobile").preferredTranslations).toEqual({ Basket: { translation: ["Panier", "Cabas"] } });
+    expect(glossary(back, "default").preferredTranslations).toEqual({});
+  });
+
+  it("flags an override or an off when only one of the parent's translations changes", () => {
+    const override = term("p", BOOKSHOP_FR, "Basket", "Corbeille");
+    const off = marker("o", MOBILE_FR, "terms", "Basket", "off");
+    const before = base({ terms: [shared], markers: [off] });
+    const second = publish(before, [
+      { kind: "term", value: shared },
+      { kind: "term", value: { ...shared, otherTranslations: ["Corbeille"] } },
+    ]);
+    expect(second.reviews).toEqual([{ ref: "marker:o", reason: "changed" }]);
+    const first = publish(base({ terms: [shared, override] }), [
+      { kind: "term", value: shared },
+      { kind: "term", value: { ...shared, translation: "Panier d'achat" } },
+    ]);
+    expect(first.reviews).toEqual([{ ref: "term:p", reason: "changed" }]);
+  });
+
+  it("doesn't flag a child when the parent's list only gains a repeat of its first translation", () => {
+    const child = marker("o", MOBILE_FR, "terms", "Basket", "off");
+    const { reviews } = publish(base({ terms: [shared], markers: [child] }), [
+      { kind: "term", value: shared },
+      { kind: "term", value: { ...shared, otherTranslations: ["Cabas", "Panier"] } },
+    ]);
+    expect(reviews).toEqual([]);
   });
 });

@@ -1,4 +1,11 @@
-import { type Entity, type GlossaryFormat, localeGlossary, sameScope } from "@cloudflare/polystella-constellation";
+import {
+  type Entity,
+  type GlossaryFormat,
+  ignoresCase,
+  localeGlossary,
+  sameScope,
+  termsOverlap,
+} from "@cloudflare/polystella-constellation";
 
 /**
  * An example format: a Do not translate list as plain text, one term per line.
@@ -26,9 +33,15 @@ export const plainTextDoNotTranslate: GlossaryFormat = {
         .map((line) => line.trim())
         .filter(Boolean),
     );
-    return [...terms].map((term): Entity => {
-      const match = existing.find((entry) => entry.term.toLowerCase() === term.toLowerCase());
-      return { kind: "dnt", value: { id: crypto.randomUUID(), matchCase: false, ...match, scope: target, term } };
+    const updated = new Set<string>();
+    return [...terms].flatMap((term): Entity[] => {
+      // An entry matches the line it can match the same text as, so an exact "API" and "api" stay two entries.
+      const match =
+        existing.find((entry) => entry.term === term) ??
+        existing.find((entry) => termsOverlap(entry.term, ignoresCase(entry), term, false));
+      if (match && updated.has(match.id)) return [];
+      if (match) updated.add(match.id);
+      return [{ kind: "dnt", value: { id: crypto.randomUUID(), ...match, scope: target, term } }];
     });
   },
 };

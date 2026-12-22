@@ -2,6 +2,7 @@ import { builtInFormats } from "@cloudflare/polystella-constellation";
 import { access, d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
 import { type Constellation, type Identity, createConstellation, devIdentity } from "@cloudflare/polystella-constellation/server";
 import { plainTextDoNotTranslate } from "./example-format.js";
+import { models } from "./models.js";
 
 interface Env {
   DB: D1Database;
@@ -39,6 +40,7 @@ export default {
         .map((email) => email.trim())
         .filter(Boolean),
       formats: [...builtInFormats, plainTextDoNotTranslate],
+      models,
     });
     return app.fetch(request);
   },
