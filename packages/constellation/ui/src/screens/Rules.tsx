@@ -151,7 +151,7 @@ export function Rules() {
             onClose={close}
           >
             {sameScope(current.entry.scope, view) ? (
-              <RuleEditor rule={current.entry} replaces={current.replaces[0]} onDone={done} />
+              <RuleEditor key={current.entry.id} rule={current.entry} replaces={current.replaces[0]} onDone={done} />
             ) : (
               <InheritedRule
                 row={current}
@@ -221,7 +221,7 @@ function RuleEditor({
   isNew?: boolean;
   onDone: (ruleId?: string) => void;
 }) {
-  const { draft, save, remove, label } = useStore();
+  const { draft, save, act, remove, label } = useStore();
   const [form, setForm] = useState(rule);
   const [termsText, setTermsText] = useState(rule.terms.join(", "));
   const [askRename, setAskRename] = useState(false);
@@ -252,7 +252,10 @@ function RuleEditor({
   const saveRule = async (detachOverrides = false) => {
     setBusy(true);
     const value = detachOverrides ? { ...cleaned, ruleId: newId() } : cleaned;
-    const saved = await save({ kind: "rule", value });
+    // A new rule id takes this rule's row out of the list, and this form with it, so it isn't shown until the server has answered.
+    const saved = detachOverrides
+      ? (await act("/api/drafts", { items: [{ after: { kind: "rule", value } }] })) !== null
+      : await save({ kind: "rule", value });
     setBusy(false);
     if (saved) onDone(value.ruleId);
   };
