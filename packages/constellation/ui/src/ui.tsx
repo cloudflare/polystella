@@ -20,7 +20,7 @@ import { newId, useStore } from "./state";
 export const LISTS: { kind: ListKind; label: string }[] = [
   { kind: "rules", label: "Rules" },
   { kind: "dnt", label: "Do not translate" },
-  { kind: "terms", label: "Terminology" },
+  { kind: "terms", label: "Preferred translations" },
 ];
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -151,7 +151,7 @@ export function LinkDialog({ link, onClose }: { link: SignInLink | null; onClose
   );
 }
 
-export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+export { plural } from "./describe";
 
 type Row = { entry: Version; markers: Marker[]; offBy?: OffReason | undefined };
 

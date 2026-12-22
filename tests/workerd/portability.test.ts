@@ -17,7 +17,7 @@ import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/cat
 import { extractTokens, translateCatalogEntries } from "@cloudflare/polystella-core/catalog/translate";
 import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator } from "@cloudflare/polystella-core/providers/workers-ai";
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
-import { matchExamples } from "@cloudflare/polystella-constellation";
+import { matchExamples, modelCatalog, resolveModelSettings } from "@cloudflare/polystella-constellation";
 import { type Constellation, createConstellation } from "@cloudflare/polystella-constellation/server";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -404,6 +404,30 @@ describe("constellation in workerd", () => {
       }),
     );
 
+  it("resolves model settings, refusing a temperature for a model Core says rejects it", () => {
+    const catalog = modelCatalog({ available: [{ id: "@cf/openai/gpt-oss-120b" }, { id: "claude-opus-4-7" }] });
+    const workspace = {
+      projects: {
+        blog: {
+          id: "blog",
+          name: "Blog",
+          locales: ["de-DE"],
+          useShared: { rules: true, dnt: true, terms: true },
+          sources: [{ id: "default", name: "Default" }],
+        },
+      },
+      rules: [],
+      dnt: [],
+      terms: [],
+      readmes: [],
+      markers: [],
+    };
+    const settings = [{ scope: { project: "shared", source: "all", locale: "global" }, settings: { temperature: 0.2 }, revision: 1 }];
+    const view = { catalog, settings, workspace, project: "blog", source: "default", locale: "de-DE" };
+    expect(resolveModelSettings(view)).toEqual({ chain: ["@cf/openai/gpt-oss-120b"], temperature: 0.2 });
+    expect(() => resolveModelSettings({ ...view, request: { model: "claude-opus-4-7" } })).toThrow("doesn't accept a temperature");
+  });
+
   it("computes matching examples with Core's matcher", () => {
     expect(matchExamples("Worker", { ignoreCase: true, inflections: true })).toEqual({
       ignoreCase: { text: "worker", matches: true },
@@ -467,7 +491,8 @@ describe("constellation in workerd", () => {
     ];
     const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
     expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
-    const { token } = (await (await post(app, "/api/projects/blog/token", {})).json()) as { token: string };
+    const grants = [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }];
+    const { token } = (await (await post(app, "/api/service-accounts", { name: "Blog read token", grants })).json()) as { token: string };
 
     const bundle = await app.fetch(
       new Request("https://example.test/glossaries/blog/default.json", { headers: { authorization: `Bearer ${token}` } }),
@@ -495,8 +520,8 @@ describe("constellation in workerd", () => {
     });
     const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([
-      "blog/default build fetched release 1",
-      "admin@example.com rotated the Blog access token",
+      "Blog read token (service account) fetched Blog release 1",
+      "admin@example.com created Blog read token (service account)",
       "admin@example.com published Blog 1",
     ]);
   });

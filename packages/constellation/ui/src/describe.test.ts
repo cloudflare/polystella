@@ -4,7 +4,9 @@ import {
   type Change,
   type DntEntry,
   type Entity,
+  type Permission,
   type Scope,
+  type ServiceAccount,
   type Workspace,
   entityRef,
   entityScope,
@@ -13,6 +15,7 @@ import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, inflection, marker, rule, projec
 import {
   describeChange,
   describeRule,
+  differingFlags,
   entryStateAction,
   formatTime,
   grantLabel,
@@ -25,7 +28,7 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { draftsIn, entriesIn, showsSources, sourceIdError, trimSources, usesLocale } from "./sources";
+import { bundleReaders, draftsIn, entriesIn, readTokenAccount, showsSources, sourceIdError, trimSources, usesLocale } from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -236,6 +239,40 @@ describe("content source helpers", () => {
     expect(usesLocale(narrowed, "mobile", "de-DE")).toBe(true);
     expect(usesLocale(narrowed, ALL_SOURCES, "de-DE")).toBe(true);
     expect(usesLocale(narrowed, "ghost", "de-DE")).toBe(false);
+  });
+
+  it("makes a read token for one source that only downloads that source's bundle", () => {
+    expect(readTokenAccount(blog, "default")).toEqual({
+      name: "blog · Default read token",
+      grants: [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }],
+    });
+    expect(readTokenAccount(project("www", ["de-DE"]), "default").name).toBe("www read token");
+    const mobile = readTokenAccount(blog, "mobile");
+    expect(mobile.name).toBe("blog · Mobile read token");
+    const account = { id: "m", ...mobile, disabled: false };
+    expect(bundleReaders([account], "blog", "mobile", [])).toEqual([account]);
+    expect(bundleReaders([account], "blog", "default", [])).toEqual([]);
+    const long = readTokenAccount({ ...blog, name: "B".repeat(200) }, "mobile").name;
+    expect(long).toHaveLength(200);
+    expect(long.endsWith("B read token")).toBe(true);
+  });
+
+  it("lists only enabled accounts whose glossary:read covers the bundle", () => {
+    const account = (id: string, permissions: Permission[], disabled = false, source = "*"): ServiceAccount => ({
+      id,
+      name: id,
+      grants: [{ project: "blog", source, locale: "*", permissions }],
+      disabled,
+    });
+    const accounts = [
+      account("reader", ["glossary:read"]),
+      account("translator", ["translate"]),
+      account("off", ["glossary:read"], true),
+      account("gone", ["glossary:read"], false, "mobile"),
+    ];
+    expect(bundleReaders(accounts, "blog", "default", []).map((a) => a.id)).toEqual(["reader"]);
+    expect(bundleReaders(accounts, "blog", "mobile", [{ project: "blog", source: "mobile" }]).map((a) => a.id)).toEqual(["reader"]);
+    expect(bundleReaders(accounts, "www", "default", [])).toEqual([]);
   });
 });
 
@@ -455,5 +492,26 @@ describe("other labels", () => {
     expect(sameYear).toMatch(/3/);
     expect(sameYear).not.toMatch(/2026/);
     expect(formatTime(new Date(2025, 2, 3, 9, 5).toISOString(), now)).toMatch(/2025/);
+  });
+});
+
+describe("differingFlags", () => {
+  const labels = (flags: Parameters<typeof differingFlags>[0]) => differingFlags(flags).map((f) => f.flag);
+
+  it("lists nothing for the defaults", () => {
+    expect(differingFlags({})).toEqual([]);
+    expect(differingFlags({ ignoreCase: false, inflections: false, warnOnly: false })).toEqual([]);
+  });
+
+  it("lists each switch that is on", () => {
+    expect(labels({ ignoreCase: true })).toEqual(["ignoreCase"]);
+    expect(labels({ ignoreCase: true, inflections: true })).toEqual(["ignoreCase", "inflections"]);
+  });
+
+  it("treats warn only as a difference only when it departs from what other forms implies", () => {
+    expect(labels({ inflections: true })).toEqual(["inflections"]);
+    expect(labels({ inflections: true, warnOnly: true })).toEqual(["inflections"]);
+    expect(differingFlags({ inflections: true, warnOnly: false }).map((f) => f.text)).toEqual(["other forms", "retries"]);
+    expect(differingFlags({ warnOnly: true }).map((f) => f.label)).toEqual(["Warns instead of retrying"]);
   });
 });

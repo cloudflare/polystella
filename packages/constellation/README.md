@@ -4,7 +4,7 @@ Constellation is a central place where teams manage the glossaries of many PolyS
 
 > **Status:** private and in development. Not published to npm yet.
 
-> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). The same goes for one that stored Do not translate removals: they are now off markers, and an old removal would load as an added term. It goes for the matching flags too: entries now store PolyStella's `ignoreCase`, `inflections` and `warnOnly`, and entries saved with the earlier switches are not converted.
+> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). The same goes for one that stored Do not translate removals: they are now off markers, and an old removal would load as an added term. It goes for the matching flags too: entries now store PolyStella's `ignoreCase`, `inflections` and `warnOnly`, and entries saved with the earlier switches are not converted. Project access tokens are gone too: builds need a service account's read token.
 
 ## How it works
 
@@ -23,11 +23,13 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
 - **Do not translate** lists add up from Global upwards. A higher layer's entry replaces the inherited entries it overlaps, so adding a term again with other Matching settings changes them for that layer. Two entries in one layer both stay.
-- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate. An entry can hold several equally approved translations.
+- **Preferred translations** belong to a locale; a higher layer replaces a lower one, and a preferred translation beats Do not translate. An entry can hold several equally approved translations.
 
 **Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry. Capitalisation and other forms are off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). The first two switches show a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does; warn-only explains what it does for the entry instead. The examples use the draft's inflection rules for the project's source locale; in shared layers, the source locale every project shares, or English.
 
 **Inflection rules.** The **Inflection rules** tab manages PolyStella's inflection rules per language (`en`, not `en-US`), in the shared layer only: **Suffix rules** replace a word ending, and **Whole-word rules** list forms of one word. A language starts from PolyStella's built-in rules; each list it sets replaces the built-in one, as in PolyStella's `inflectionRules` option, and turning **Use built-in** back on keeps the hidden list until you save. Publishing rules, or approving a request for them, needs a grant on Shared · all locales. The publish and approval screens list a rules change under each source and locale whose matching it changes. To keep matching fast, a language has at most 60 suffix rules and 1,000 groups of up to 8 words, each word in one group. Every project sets its **source locale**, which picks the rules that find terms in its text. A project saved before source locales existed keeps releasing, but must set one before its other settings can change; until then a rules change to any language its bundle carries moves its inflected locales.
+
+**Reading a list.** Each list shows what applies in the chosen layer as plain rows, with **Needs review** and **Unpublished** markers where someone has to act. **Show details**, remembered per person in that browser, adds where each entry comes from, dimmed rows that are turned off, and small icons for matching switches that differ from the default. Opening an entry shows its value, state and actions first; **Why this value?** lists the layers behind it, and at project and shared level **Where this ends up** says what each content source gets in the chosen locale.
 
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A project can switch off any shared list and start from nothing. Its project and source layers can still turn single shared entries back on.
@@ -36,7 +38,7 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 **Review flags.** When a publish changes what an edited version or an off builds on, the server flags it for review in that same publish; an on just follows along and is never flagged. A flag says the parent changed, or that nothing below matches any more, for example after the parent's text changed. **Keep mine** clears the flag at once and needs a grant on the entry's layer, since it changes no bundle. **Use parent** deletes your version or off through the draft, like any other edit; publishing it, or a new edit of the entry, clears the flag.
 
-**Content sources.** Every project has a `default` source, which can't be deleted, so a project with one source never has to think about sources. A source has a permanent id (letters, digits, `-` and `_`, up to 100) and a name you can change. Its locales are a subset of the project's; a source that doesn't choose any uses all of them, including ones added later. Sources are part of the project's settings, so adding, renaming or deleting one goes through the draft and publish like any other edit. Deleting a source deletes its published entries in the same publish, and its id can never be used again in that project, though another project may have a source with the same id and name. Unpublished changes in a deleted source stay in the draft but can't be published; discard them. Deleting a whole project retires all its sources, and its id can't be used for a project again; a draft or request that would bring it back is refused. A source that picks its own locales picks at least one. Every source publishes its own bundle, with its own release numbers and pin (see [Bundles](#bundles)); deleting a source makes its bundle URLs answer `410 Gone`, and its release history stays.
+**Content sources.** Every project has a `default` source, which can't be deleted, so a project with one source never has to think about sources. A source has a permanent id (letters, digits, `-` and `_`, up to 100) and a name you can change. Its locales are a subset of the project's; a source that doesn't choose any uses all of them, including ones added later. Sources are part of the project's settings, so adding, renaming or deleting one goes through the draft and publish like any other edit. Deleting a source deletes its published entries in the same publish, and its id can never be used again in that project, though another project may have a source with the same id and name. Unpublished changes in a deleted source stay in the draft but can't be published; discard them. Deleting a whole project retires all its sources, and its id can't be used for a project again; a draft or request that would bring it back is refused. A source that picks its own locales picks at least one. Every source publishes its own bundle, with its own release numbers and pin (see [Bundles](#bundles)); deleting a source makes its bundle URLs answer `410 Gone` to the accounts that could read it, and its release history stays.
 
 Edits go into a draft shared by the whole team. People publish the layers they have grants for and ask a publisher to approve the rest; approving needs the same grants as publishing. A grant names a project, a source and a locale, each of which can be `*`. Source `*` covers the project's own layers and every source in it; a grant for one source covers only that source's layers, never a sibling source's, the project's or the shared ones. A specific source needs a specific project, and the shared layers take only source `*`. Every change in a publish must be covered, including the entries a source deletion removes. A grant for a deleted source or project stays on the person's list but covers nothing; entries a deleted project left behind can only be deleted with an all-projects grant. The publish and approval screens lead with what happens to each source; entry changes and pin warnings sit behind expanders. Approving recomputes that preview against what's published now: if inherited entries changed what the request does, the approver sees the new result and confirms again (`confirm` on the approve route), and the requested edits stay as they were. Each publish cuts a release for every content source whose output changed, and for no other: a locale's glossary changed, a locale was added or removed, or a README that reaches the source changed (a README-only release moves no locale version). Release numbers count per source; each language also has its own version per source that only moves when that language changes, so unrelated edits don't re-translate a source.
 
@@ -51,7 +53,7 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 | `dist/ui`     | The prebuilt web app. Serve it as static files next to the handler.                                                                                        |
 | `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
 
-The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root entrypoint, which is also Web-API-only, for the matching flags, bundle shape and matcher.
+The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root and `/providers` entrypoints, which are also Web-API-only, for the matching flags, bundle shape and matcher, model setting types, list prices and which models take a temperature.
 
 ## Running it
 
@@ -67,7 +69,7 @@ npx @cloudflare/polystella-constellation init my-glossary --target node
 
 ### Before it's on npm
 
-The package isn't published yet, so `npx` and `npm install` can't fetch it. It also needs the `@cloudflare/polystella-core` in the same checkout, because the published one doesn't have the matching flags yet. Until both are published, build them from a PolyStella checkout and install both from tarballs:
+The package isn't published yet, so `npx` and `npm install` can't fetch it. It also needs the `@cloudflare/polystella-core` in the same checkout, because the published one doesn't have everything Constellation uses yet. Until both are published, build them from a PolyStella checkout and install both from tarballs:
 
 ```sh
 # In the PolyStella checkout: build Core first (Constellation builds against it), then pack both
@@ -93,7 +95,9 @@ To wire it up yourself, `createConstellation` needs four things:
 - `db`: a SQL database (SQLite dialect). The schema migrates itself on the first request.
 - `snapshots`: where release bundles are stored. Keys never change once a release points at them.
 - `identity`: who sent a request: an external sign-in, or `passkeys()` (see [Sign-in](#sign-in)). Constellation stores people and their publish grants itself.
-- `admins`: emails that can publish everywhere and manage people.
+- `admins`: emails that can publish everywhere and manage people and service accounts.
+
+Optionally, `models` lists the models people may choose for translation and their limits; see [Model settings](#model-settings).
 
 ### On Cloudflare Workers
 
@@ -181,20 +185,48 @@ Passkeys use the device's fingerprint, face or PIN, or a password manager. There
 
 Passkeys need HTTPS, except on `localhost`. Set `origin` to the exact address people open: a passkey made at one address doesn't work at another.
 
+## Service accounts
+
+Builds, CI and other machines call Constellation as **service accounts**, which admins manage in **Projects** → **Service accounts**. An account isn't tied to a project: each grant names a project, a source and a locale (each can be `*`, with the same rules as people's grants) and lists what the account may do there:
+
+| Permission       | Lets the account                                                                           |
+| :--------------- | :----------------------------------------------------------------------------------------- |
+| `glossary:read`  | Download bundles. Needs locale `*`, because a bundle holds every locale.                   |
+| `glossary:draft` | Ask to publish changes: they become an approval request, never drafts in the shared draft. |
+| `translate`      | Reserved for the translation API. It never lets an account download or draft glossaries.   |
+| `usage:read`     | Reserved for usage reports. Needs locale `*`.                                              |
+
+So one account can download Bookshop's glossary and ask for changes to Museum's German entries, and several accounts can share one project. **Create read token** on a source in a project's **How it connects** card makes an account that can only download that source's bundle.
+
+- Each account has one token, shown once when the account is made or its token is replaced, and stored only as a hash. Replacing it stops the old one right away.
+- A token works only on `/glossaries/*` and `/api/v1/*`, and the workspace endpoints never accept one. A missing, unknown or disabled token gets the same 401.
+- Publishing and approving stay with people. An account withdraws only its own pending requests, and nothing goes back to the shared draft. When a publisher asks for changes, the request closes with the comment. The account can't read a request's status or comments, so tell whoever runs it, and it submits a new request.
+- Accounts can be disabled but are never deleted, so activity keeps showing what they did, as “by Mobile CI (service account)”. A disabled account can be enabled again; replace its token first if it leaked.
+- Grants naming a deleted project or source stay stored but cover nothing, like people's grants, and the screen marks them. A deleted project's id can't be used again.
+
+Machine endpoints answer small JSON bodies, never the workspace state:
+
+| Endpoint                              | Needs                                                    | Answers                           |
+| :------------------------------------ | :------------------------------------------------------- | :-------------------------------- |
+| `POST /api/v1/requests`               | `glossary:draft` covering every layer each change writes | `{ "id", "status": "pending" }`   |
+| `POST /api/v1/requests/{id}/withdraw` | Its own pending request                                  | `{ "id", "status": "withdrawn" }` |
+
+`POST /api/v1/requests` takes `{ "items": [...], "note": "…" }`, where each item is an entity to save (`{ "after": entity }`) or a ref to delete (`{ "ref": "…", "after": null }`), with the same checks as the draft endpoint: at most 5000 items, 400 when nothing would change, 413 when the request is too big. An item outside the account's grants, including an id already used in another layer, and a ref to delete that doesn't exist get the same 403, so the answer doesn't say what exists outside the grants. An account can have at most 20 requests that are pending or less than an hour old; the next gets 429. Activity and request cards mark what service accounts did with a **Service account** badge, set by who acted rather than by name. Another caller's request and a missing one get the same 404. Withdrawing needs no body.
+
 ## Bundles
 
-Each project has an access token, rotated from the app and stored only as a hash. One token opens every source of its project. Builds fetch a content source's bundle at exactly two path segments, the project id and the source id (a project with one source uses `default`):
+Builds fetch a content source's bundle with a service account token that has `glossary:read` on that source (a grant naming the source, or source `*` for every source of its project). Bundle URLs have exactly two path segments, the project id and the source id (a project with one source uses `default`):
 
 - `GET /glossaries/{project}/{source}.json`: the release the source is pinned to, or its latest.
 - `GET /glossaries/{project}/{source}@{release}.json`: an exact release of that source. Pinned and numbered reads keep working after later releases.
 
-Ids are letters, digits, `-` and `_`, up to 100, so neither `@` nor `.` can be part of one. Any other shape, including the old one-segment `/glossaries/{project}.json`, answers `404`. Release numbers and pins belong to one source: `blog/mobile@3.json` is the third release of Blog's `mobile` source, whatever other sources or projects number. A deleted source answers `410 Gone` at its latest and numbered URLs alike, only to a valid token; its release history stays in the app.
+Ids are letters, digits, `-` and `_`, up to 100, so neither `@` nor `.` can be part of one. Any other shape, including the old one-segment `/glossaries/{project}.json`, answers `404`. Release numbers and pins belong to one source: `blog/mobile@3.json` is the third release of Blog's `mobile` source, whatever other sources or projects number. A deleted source answers `410 Gone` at its latest and numbered URLs alike, but only to an account whose grants covered it before it was deleted; every other caller gets what a source that never existed gets. Deleting a project deletes all its sources. Release history stays in the app.
 
 A source gets its first release when a publish first changes its output, so after an upgrade a source other than `default` answers `404` until then.
 
-Each fetch updates the source's last-fetch time and release. Activity records a fetch only when its release is higher than any fetched before, so builds switching between a pin and the latest release stay quiet.
+Each fetch updates the source's last-fetch time and release. Activity records a fetch, naming the account and the source, only when its release is higher than any fetched before from that source, so builds switching between a pin and the latest release stay quiet.
 
-Send the token as `Authorization: Bearer <token>`. The response:
+Send the token as `Authorization: Bearer <token>`. A missing, unknown or disabled token gets 401 before anything else is checked. A source the account can't read and one that doesn't exist get the same 404, and only an account that can read a source learns whether it has a release yet. The response:
 
 ```json
 {
@@ -225,11 +257,48 @@ Send the token as `Authorization: Bearer <token>`. The response:
 }
 ```
 
-**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a token: you should get Constellation's `401`, not a sign-in page. Rules in front of the app keep passing `/api/*` through the normal sign-in.
+**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a token: you should get Constellation's `401`, not a sign-in page. Let `/api/v1/*` past sign-in as well, so service accounts can send requests; every other `/api/*` path stays behind the normal sign-in.
 
 Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
 
 `inflectionRules` carries the rules set on the **Inflection rules** tab for the project's source language and the languages of the source's locales, and is left out when there are none; a list a language doesn't set keeps PolyStella's built-in one. A site's own `inflectionRules` replaces them list by list. PolyStella leaves rules out of the cache key, so a rules change moves the version of each locale whose matching it can change: one with an entry that has inflections on, when the change is to the project's source language or the locale's own. A source with no such locale gets no release, so its latest bundle keeps the old rules until its next one; terms an EmDash administrator adds on top of that bundle get the new rules only then. A pinned release keeps the rules it was released with.
+
+## Model settings
+
+The deployment decides which models exist; each layer decides which of them its translations use. Constellation stores and checks these settings now; the translation API that will use them is still to come.
+
+```ts
+createConstellation({
+  // …
+  models: {
+    available: [
+      { id: "@cf/deepseek-ai/deepseek-v3", label: "DeepSeek", price: { inputPerMillion: 0.27, outputPerMillion: 1.1 } },
+      { id: "@cf/openai/gpt-oss-120b", label: "GPT" },
+    ],
+    limits: { maxTokens: 8192, temperature: 1 },
+  },
+});
+```
+
+- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep it in `src/models.ts`; leave `models` out to turn model settings off.
+- **`limits`** caps output tokens, temperature and the three timeouts (total, first token, idle) for every setting and request. A limit left out takes PolyStella's ceiling, the same as EmDash's: output tokens from 256 to 131,072, temperature from 0 to 2, timeouts from 1 second to 10 minutes. Claude models before 4.7 take a temperature from 0 to 1 only, which PolyStella's provider enforces.
+
+Each of the six layers can set, on the **Models** screen or with `POST /api/model-settings`:
+
+| Setting                 | Inherits how                                                                                                                                                                               |
+| :---------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chain                   | The narrowest layer with a chain wins, replacing the whole chain below it. The first model translates; the others take over, in order, when it fails.                                      |
+| Allowed models          | Narrows what the layers below allow; the effective list is what every layer allows. A layer can only pick from what the layers below it allow, so a source can't widen its project's list. |
+| Output tokens, timeouts | Each from the narrowest layer that sets it, else PolyStella's default for the model.                                                                                                       |
+| Temperature             | The same, and a layer can choose to send none, so a model that refuses a temperature can sit below a layer that sets one. A temperature is refused for a model that doesn't accept one.    |
+
+The screen leads with the chain each language ends up with, such as “Português (Portugal): DeepSeek, then GPT”, with list prices; **Show details** adds which layer each value comes from.
+
+Changes apply at once, with no draft or approval, but need a person with a publish grant on that layer (service accounts can't change them), and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. Views already failing the same way, or left with no allowed model before and after, don't block a save, so a broken chain can be fixed one step at a time. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source deletes its settings; settings for a language a project stops using stay stored, apply nowhere, and can only be reset. The Models screen lists stored settings its pickers can't select, with a Reset button.
+
+If the deployment later drops a model a chain names, requests for that chain fail clearly, naming the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
+
+For the coming translation API, `resolveModelSettings` (root export) already works out each request's settings: a request may name a model, which then runs alone unless it opts into falling back to the rest of the chain, and may override the limits within the deployment's. A model outside the effective list is an error naming the model and the source, never swapped for another; every fallback is checked the same way. Settings changes won't touch cached translations once the translation API caches them: the model is part of the cache key, so a different model simply misses the cache, while token limits, timeouts and temperature aren't, so earlier results stay valid. Cache bypass skips both reading and writing the cache: it gives a fresh answer for that one call, and the next normal call still gets the earlier cached one.
 
 ## Formats
 
@@ -252,21 +321,24 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the bundle paths in [Bundles](#bundles), which take a project token instead of a sign-in.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account token instead of a sign-in.
 
-The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with two exceptions: token rotation answers `{ "token": "…" }`, the only time the token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
+The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with three exceptions: creating a service account answers `{ "id": "…", "token": "…" }` and replacing its token answers `{ "token": "…" }`, the only times a token is shown, and import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 
-| Endpoint                                                            | Does                                                                                                                                                                                                     |
-| :------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/state`                                                    | Everything the app shows: published entries, drafts, releases, people, delivery (tokens per project, pins and fetches per source), deleted source ids, review flags, requests, activity, formats.        |
-| `POST /api/drafts`                                                  | Save or delete entries in the shared draft.                                                                                                                                                              |
-| `POST /api/drafts/discard`                                          | Drop drafts.                                                                                                                                                                                             |
-| `POST /api/publish`                                                 | Publish drafts in layers you have grants for. `movePins: [{ project, source }]` moves those pinned sources to the release this publish cuts for them.                                                    |
-| `POST /api/requests`, `/api/requests/{id}/{action}`                 | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                                                       |
-| `POST /api/projects/{project}/token`, `/api/projects/{project}/pin` | Rotate a project's token (needs source `*` and locale `*`); pin one of its sources (needs a grant covering it, with locale `*`) (`{ source, release }`) to a release or follow latest (`release: null`). |
-| `POST /api/people`                                                  | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                                                     |
-| `POST /api/reviews/keep`                                            | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                                                                                      |
-| `GET /api/export`, `POST /api/import`                               | Run a format.                                                                                                                                                                                            |
+| Endpoint                                                              | Does                                                                                                                                                                                                                 |
+| :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/state`                                                      | Everything the app shows: published entries, drafts, releases, people, service accounts (never their tokens), pins and fetches per source, deleted source ids, review flags, requests, activity, formats.            |
+| `POST /api/drafts`                                                    | Save or delete entries in the shared draft.                                                                                                                                                                          |
+| `POST /api/drafts/discard`                                            | Drop drafts.                                                                                                                                                                                                         |
+| `POST /api/publish`                                                   | Publish drafts in layers you have grants for. `movePins: [{ project, source }]` moves those pinned sources to the release this publish cuts for them, with the same grant as pinning.                                |
+| `POST /api/requests`, `/api/requests/{id}/{action}`                   | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                                                                   |
+| `POST /api/projects/{project}/pin`                                    | Pin one of its sources (`{ source, release }`) to a release, or follow latest (`release: null`); needs a grant covering that source with locale `*` (every locale; a grant for the All-locales layer is not enough). |
+| `POST /api/service-accounts`                                          | Create a service account from `{ name, grants }`, each grant `{ project, source, locale, permissions }` (admins).                                                                                                    |
+| `POST /api/service-accounts/{id}`, `/api/service-accounts/{id}/token` | Set its name, grants and `disabled` flag; replace its token (admins).                                                                                                                                                |
+| `POST /api/people`                                                    | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                                                                 |
+| `POST /api/reviews/keep`                                              | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                                                                                                  |
+| `POST /api/model-settings`                                            | Set (`settings`) or reset (`settings: null`) one layer's model settings, with the `revision` you loaded (0 when unset). People only, with a publish grant on that layer.                                             |
+| `GET /api/export`, `POST /api/import`                                 | Run a format.                                                                                                                                                                                                        |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 

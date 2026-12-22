@@ -5,6 +5,7 @@ import {
   type ActivityType,
   type ApprovalRequest,
   type RequestStatus,
+  SERVICE_ACCOUNT_PREFIX,
   canPublishChange,
   findConflicts,
   previewDigest,
@@ -20,6 +21,7 @@ const TYPE_LABEL: Record<ActivityType, [string, "purple" | "green" | "blue" | "n
   publish: ["Publish", "green"],
   delivery: ["Delivery", "neutral"],
   people: ["People", "blue"],
+  models: ["Models", "neutral"],
 };
 
 const STATUS: Record<RequestStatus, [string, "info" | "success" | "warning" | "neutral"]> = {
@@ -31,6 +33,10 @@ const STATUS: Record<RequestStatus, [string, "info" | "success" | "warning" | "n
 
 type Filter = "all" | ActivityType;
 
+// Marked by who acted, never by name: anyone can pick a name that reads like a service account.
+const ServiceAccountBadge = ({ by }: { by: string }) =>
+  by.startsWith(SERVICE_ACCOUNT_PREFIX) ? <Badge variant="info">Service account</Badge> : null;
+
 export function Activity() {
   const { server } = useStore();
   const [filter, setFilter] = useState<Filter>("all");
@@ -39,7 +45,7 @@ export function Activity() {
 
   return (
     <Card>
-      <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and project fetches, newest first." />
+      <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and source fetches, newest first." />
       <div className="mt-3 flex flex-col gap-2">
         {pending.map((r) => (
           <RequestCard key={r.id} request={r} />
@@ -58,6 +64,7 @@ export function Activity() {
             ["publish", "Publishes"],
             ["delivery", "Delivery"],
             ["people", "People"],
+            ["models", "Models"],
           ] as const
         ).map(([value, text]) => ({
           value,
@@ -84,7 +91,9 @@ export function Activity() {
                   <Badge variant={TYPE_LABEL[e.type][1]}>{TYPE_LABEL[e.type][0]}</Badge>
                 </span>
                 <div className="min-w-0">
-                  <div className="font-medium">{e.title}</div>
+                  <div className="font-medium">
+                    {e.title} <ServiceAccountBadge by={e.by} />
+                  </div>
                   {e.detail ? <div className="text-sm text-kumo-subtle">{e.detail}</div> : null}
                 </div>
                 <div className="flex flex-col items-start gap-1 sm:items-end">
@@ -152,7 +161,8 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         <Avatar email={request.by} name={authorName} />
         <div className="min-w-0 flex-1">
           <div className="font-semibold text-kumo-strong">
-            {mine ? "You asked" : `${authorName} asks`} to publish {plural(request.changes.length, "change")}
+            {mine ? "You asked" : `${authorName} asks`} to publish {plural(request.changes.length, "change")}{" "}
+            <ServiceAccountBadge by={request.by} />
           </div>
           <div className="text-sm text-kumo-subtle">
             {formatTime(request.at)}

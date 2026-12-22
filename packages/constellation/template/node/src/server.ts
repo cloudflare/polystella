@@ -9,6 +9,7 @@ import { access } from "@cloudflare/polystella-constellation/cloudflare";
 import { fileSnapshots, nodeHandler, sqlite } from "@cloudflare/polystella-constellation/node";
 import { createConstellation, passkeys } from "@cloudflare/polystella-constellation/server";
 import { plainTextDoNotTranslate } from "./example-format.ts";
+import { models } from "./models.ts";
 
 const env = process.env;
 const fail = (message: string): never => {
@@ -40,6 +41,7 @@ const app = createConstellation({
   identity,
   admins,
   formats: [...builtInFormats, plainTextDoNotTranslate],
+  models,
 });
 
 const server = createServer(nodeHandler({ app, origin }));

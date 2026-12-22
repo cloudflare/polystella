@@ -10,6 +10,8 @@ const ROOT = process.cwd();
 const NODE_ONLY_ROOTS = { core: "src/cli", constellation: "src/node" } as const;
 /** Packages a portable entrypoint may import only through their root, which is Web-API-only; their subpaths include Node code. */
 const ROOT_ONLY_DEPENDENCIES: Record<string, string[]> = { constellation: ["@cloudflare/polystella-core"] };
+/** The exact subpaths of those packages that are Web-API-only too, and so allowed besides the root. */
+const ALLOWED_SUBPATHS = ["@cloudflare/polystella-core/providers"];
 /** Other directories that ship or bundle the package, where the root-only rule applies too. */
 const ROOT_ONLY_EXTRA_DIRECTORIES: Record<string, string[]> = { constellation: ["ui", "template"] };
 const PACKAGE_NAMES = Object.keys(NODE_ONLY_ROOTS) as (keyof typeof NODE_ONLY_ROOTS)[];
@@ -101,6 +103,16 @@ describe("boundary analyzer regressions", () => {
     expect(rootOnlyViolations('import { x } from "other/cli"', "fixture.ts", core)).toEqual([]);
   });
 
+  it("allows exactly Core's providers entrypoint besides its root", () => {
+    const core = ["@cloudflare/polystella-core"];
+    expect(
+      rootOnlyViolations('import { modelAcceptsTemperature } from "@cloudflare/polystella-core/providers"', "fixture.ts", core),
+    ).toEqual([]);
+    for (const subpath of ["cli", "adapters", "providers/anthropic", "providers/workers-ai", "providers/index.js"]) {
+      expect(rootOnlyViolations(`import { x } from "@cloudflare/polystella-core/${subpath}"`, "fixture.ts", core)).toHaveLength(1);
+    }
+  });
+
   it("rejects portable entrypoints importing CLI modules", () => {
     expect(
       cliGraphViolations('export * from "./cli/run-command.js"', "/repo/packages/core/src/index.ts", "/repo/packages/core/src/cli"),
@@ -141,8 +153,8 @@ function cliGraphViolations(source: string, filePath: string, cliRoot: string): 
 
 function rootOnlyViolations(source: string, filePath: string, packages: string[]): string[] {
   return collectModuleReferences(source, filePath)
-    .filter(({ specifier }) => packages.some((name) => specifier.startsWith(`${name}/`)))
-    .map(({ specifier }) => `${filePath}: ${specifier} is a subpath: import only the root of its package`);
+    .filter(({ specifier }) => packages.some((name) => specifier.startsWith(`${name}/`)) && !ALLOWED_SUBPATHS.includes(specifier))
+    .map(({ specifier }) => `${filePath}: ${specifier} is a subpath: import only the root of its package (or an allowed subpath)`);
 }
 
 function collectModuleReferences(source: string, filePath: string): ModuleReference[] {

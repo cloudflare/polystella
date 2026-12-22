@@ -1,5 +1,6 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, SourceDelivery, Workspace } from "../model.js";
+import type { ActivityEvent, Person, Project, RetiredSource, Scope, ServiceAccount, SourceDelivery, Workspace } from "../model.js";
+import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
@@ -19,6 +20,13 @@ export interface StoredRelease extends Release {
 export async function loadWorkspace(db: SqlDatabase): Promise<Workspace> {
   const rows = await db.all("SELECT entity FROM entities ORDER BY position");
   return toWorkspace(rows.map((r) => json<Entity>(r.entity)));
+}
+
+/** One published project, without loading the rest of the workspace. */
+export async function loadProject(db: SqlDatabase, id: string): Promise<Project | null> {
+  const [row] = await db.all("SELECT entity FROM entities WHERE ref = ?", [`project:${id}`]);
+  const entity = row ? json<Entity>(row.entity) : null;
+  return entity?.kind === "project" ? entity.value : null;
 }
 
 const toChange = (r: SqlRow): Change => ({
@@ -90,16 +98,6 @@ export const savePerson = (p: Person): SqlStatement => ({
   params: [p.email, p.name, JSON.stringify(p.grants)],
 });
 
-export interface DeliveryRow extends ProjectDelivery {
-  tokenHash: string | null;
-}
-
-export async function loadDelivery(db: SqlDatabase, project?: string): Promise<DeliveryRow[]> {
-  const rows =
-    project === undefined ? await db.all("SELECT * FROM delivery") : await db.all("SELECT * FROM delivery WHERE project = ?", [project]);
-  return rows.map((r) => ({ project: text(r.project), hasToken: r.token_hash !== null, tokenHash: textOrNull(r.token_hash) }));
-}
-
 export async function loadSourceDelivery(db: SqlDatabase, source?: { project: string; source: string }): Promise<SourceDelivery[]> {
   const rows =
     source === undefined
@@ -114,15 +112,45 @@ export async function loadSourceDelivery(db: SqlDatabase, source?: { project: st
   }));
 }
 
+const toServiceAccount = (r: SqlRow): ServiceAccount => ({
+  id: text(r.id),
+  name: text(r.name),
+  grants: json(r.grants),
+  disabled: Number(r.disabled) === 1,
+});
+
+export const loadServiceAccounts = async (db: SqlDatabase): Promise<ServiceAccount[]> =>
+  (await db.all("SELECT * FROM service_accounts ORDER BY name, id")).map(toServiceAccount);
+
+/** By id, or by the SHA-256 of a token. */
+export async function loadServiceAccount(db: SqlDatabase, by: { id: string } | { tokenHash: string }): Promise<ServiceAccount | null> {
+  const [row] =
+    "id" in by
+      ? await db.all("SELECT * FROM service_accounts WHERE id = ?", [by.id])
+      : await db.all("SELECT * FROM service_accounts WHERE token_hash = ?", [by.tokenHash]);
+  return row ? toServiceAccount(row) : null;
+}
+
+export const insertServiceAccount = (a: ServiceAccount, tokenHash: string): SqlStatement => ({
+  sql: "INSERT INTO service_accounts (id, name, grants, disabled, token_hash) VALUES (?, ?, ?, ?, ?)",
+  params: [a.id, a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0, tokenHash],
+});
+
+export const updateServiceAccount = (a: ServiceAccount): SqlStatement => ({
+  sql: "UPDATE service_accounts SET name = ?, grants = ?, disabled = ? WHERE id = ?",
+  params: [a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0, a.id],
+});
+
+export const replaceServiceAccountToken = (id: string, tokenHash: string): SqlStatement => ({
+  sql: "UPDATE service_accounts SET token_hash = ? WHERE id = ?",
+  params: [tokenHash, id],
+});
+
 export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
   (await db.all("SELECT * FROM retired_sources ORDER BY project, source")).map((r) => ({
     project: text(r.project),
     source: text(r.source),
   }));
-
-export async function isRetired(db: SqlDatabase, project: string, source: string): Promise<boolean> {
-  return (await db.all("SELECT 1 FROM retired_sources WHERE project = ? AND source = ?", [project, source])).length > 0;
-}
 
 export const retireSource = (r: RetiredSource): SqlStatement => ({
   sql: "INSERT INTO retired_sources (project, source) VALUES (?, ?) ON CONFLICT(project, source) DO NOTHING",
@@ -193,3 +221,38 @@ export const insertEvent = (e: ActivityEvent, when?: SqlStatement): SqlStatement
   sql: `INSERT INTO events (id, at, by, type, title, detail, request_id) ${when ? `SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}` : "VALUES (?, ?, ?, ?, ?, ?, ?)"}`,
   params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId, ...(when?.params ?? [])],
 });
+
+export const loadModelSettings = async (db: SqlDatabase): Promise<LayerModelSettings[]> =>
+  (await db.all("SELECT * FROM model_settings ORDER BY project, source, locale")).map((r) => ({
+    scope: { project: text(r.project), source: text(r.source), locale: text(r.locale) },
+    settings: json(r.settings),
+    revision: Number(r.revision),
+  }));
+
+export async function lastModelSettingChange(db: SqlDatabase): Promise<number> {
+  const [row] = await db.all("SELECT COALESCE(MAX(number), 0) AS number FROM model_setting_changes");
+  return Number(row?.number ?? 0);
+}
+
+/** Takes the next settings change number. Fails the write when another publish landed after `publish` was read. */
+export const insertModelSettingChange = (number: number, publish: number): SqlStatement => ({
+  sql: "INSERT INTO model_setting_changes (number, publish) VALUES (?, (SELECT ? WHERE (SELECT COALESCE(MAX(number), 0) FROM publishes) = ?))",
+  params: [number, publish, publish],
+});
+
+export const saveModelSettings = (r: LayerModelSettings): SqlStatement => ({
+  sql: `INSERT INTO model_settings (project, source, locale, settings, revision) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(project, source, locale) DO UPDATE SET settings = excluded.settings, revision = excluded.revision`,
+  params: [r.scope.project, r.scope.source, r.scope.locale, JSON.stringify(r.settings), r.revision],
+});
+
+export const deleteModelSettings = (s: Scope): SqlStatement => ({
+  sql: "DELETE FROM model_settings WHERE project = ? AND source = ? AND locale = ?",
+  params: [s.project, s.source, s.locale],
+});
+
+/** Drops the settings of a deleted project, or of one deleted source, so settings never outlive what a publish deleted. */
+export const deleteModelSettingsOf = (project: string, source?: string): SqlStatement =>
+  source === undefined
+    ? { sql: "DELETE FROM model_settings WHERE project = ?", params: [project] }
+    : { sql: "DELETE FROM model_settings WHERE project = ? AND source = ?", params: [project, source] };

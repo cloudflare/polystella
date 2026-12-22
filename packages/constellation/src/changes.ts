@@ -124,6 +124,7 @@ export type RequestStatus = "pending" | "approved" | "changes" | "withdrawn";
 /** Changes someone without publish rights asked a publisher to publish. They leave the draft while pending. */
 export interface ApprovalRequest {
   id: string;
+  /** A person's email, or a service account's ref; a service account's changes never pass through the shared draft. */
   by: string;
   at: string;
   note: string;

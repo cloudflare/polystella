@@ -9,7 +9,7 @@ npm install
 ADMINS=you@example.com npm start
 ```
 
-While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from tarballs inside this folder first, such as `npm install ./vendor/cloudflare-polystella-core-*.tgz ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`, with Core's tarball too, because the published Core doesn't have the matching flags yet. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build them.
+While `@cloudflare/polystella-constellation` isn't on npm, `npm install` can't fetch it. Install it from tarballs inside this folder first, such as `npm install ./vendor/cloudflare-polystella-core-*.tgz ./vendor/cloudflare-polystella-constellation-{{version}}.tgz`, with Core's tarball too, because the published Core doesn't have everything Constellation uses yet. [Before it's on npm](https://github.com/cloudflare/polystella/tree/main/packages/constellation#before-its-on-npm) shows how to build them.
 
 Open http://localhost:8787, enter `you@example.com` and create a passkey. You're the first admin.
 
@@ -125,11 +125,11 @@ The `snapshots` folder appears with the first release, so a fresh install has no
 
 Also keep `.env` somewhere safe: restoring under a different `ORIGIN` makes every passkey stop working.
 
-To restore, stop the app, replace `data/` with the backup (both the database and `snapshots/`), keep the same `ORIGIN`, and start it again. The restored database brings back the people, passkeys, sessions and sign-in links it had when it was backed up, so remove access again for anyone you removed after that backup. Releases published after the backup are gone, and the next publish reuses their numbers. Project builds keep working unless a project's token was rotated after the backup; rotate it again in that case.
+To restore, stop the app, replace `data/` with the backup (both the database and `snapshots/`), keep the same `ORIGIN`, and start it again. The restored database brings back the people, passkeys, sessions and sign-in links it had when it was backed up, so remove access again for anyone you removed after that backup. Releases published after the backup are gone, and the next publish reuses their numbers. Service accounts go back to the backup too. If you replaced an account's token after the backup, the new token stops working and the old one works again, so replace it again right away (above all if the old one leaked) and update its callers. Any grant removed or account disabled after the backup is live again, so remove or disable it again.
 
 ## Connect a project
 
-In the app, add the project and its locales, then use **Rotate token** to get its access token. Every content source of the project has its own bundle URL (a project with one source uses `default`), and the build fetches it with that token:
+In the app, add the project and its locales and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its token. The source's build fetches its glossary with that token:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" https://glossary.example.com/glossaries/<project>/<source>.json
@@ -137,7 +137,7 @@ curl -H "Authorization: Bearer $TOKEN" https://glossary.example.com/glossaries/<
 
 ## Sign in with Cloudflare Access instead
 
-If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` as a public path so project builds can fetch bundles with their token. Bundle URLs have two segments (`/glossaries/<project>/<source>.json`); a reverse proxy or Access rule that matches only one segment after `/glossaries/` must be changed to cover both.
+If the server sits behind Cloudflare Access (for example through Cloudflare Tunnel), set `SIGN_IN=access`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `.env`. In the Access application, add `/glossaries/*` and `/api/v1/*` as public paths so service accounts, such as project builds, can use them with their token; every other path stays behind Access. Bundle URLs have two segments (`/glossaries/<project>/<source>.json`); a reverse proxy or Access rule that matches only one segment after `/glossaries/` must be changed to cover both.
 
 ## Add your own formats
 

@@ -15,6 +15,7 @@ export interface SqlDatabase {
 
 /** The error message the database raises when a request was already settled. */
 export const SETTLED = "constellation: request already settled";
+export const TOO_MANY_REQUESTS = "constellation: too many requests";
 
 const MIGRATIONS: string[][] = [
   [
@@ -77,6 +78,28 @@ const MIGRATIONS: string[][] = [
     `INSERT INTO delivery_tokens SELECT project, token_hash FROM delivery`,
     `DROP TABLE delivery`,
     `ALTER TABLE delivery_tokens RENAME TO delivery`,
+  ],
+  [
+    // Service accounts replace project tokens, which were all the delivery table still held; builds need an account's token.
+    // First on purpose: an isolate that lost a race to another one fails here.
+    `DROP TABLE delivery`,
+    // Machine callers, kept when disabled so history keeps their names. Only a token's SHA-256 is stored.
+    `CREATE TABLE IF NOT EXISTS service_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, token_hash TEXT UNIQUE)`,
+    // State reads load pending and recent requests in full, so one token can't fill them, even by withdrawing and resubmitting.
+    // Settling (an upsert) isn't counted.
+    `CREATE INDEX IF NOT EXISTS requests_by_account ON requests (by, status, at)`,
+    `CREATE TRIGGER IF NOT EXISTS requests_service_account_cap BEFORE INSERT ON requests
+     WHEN NEW.by LIKE 'service-account:%' AND NOT EXISTS (SELECT 1 FROM requests WHERE id = NEW.id)
+       AND (SELECT COUNT(*) FROM requests WHERE by = NEW.by
+            AND (status = 'pending' OR at > strftime('%Y-%m-%dT%H:%M:%fZ', NEW.at, '-1 hour'))) >= 20
+     BEGIN SELECT RAISE(ABORT, '${TOO_MANY_REQUESTS}'); END`,
+  ],
+  [
+    // Model settings apply at once, without drafts. revision is the model_setting_changes number that wrote the row.
+    `CREATE TABLE IF NOT EXISTS model_settings (project TEXT NOT NULL, source TEXT NOT NULL, locale TEXT NOT NULL, settings TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (project, source, locale))`,
+    // One row per settings change. Two changes from the same state take the same number, so only one writes; publish is
+    // the publish the change was checked against, and NULL (failing the write) when another publish landed in between.
+    `CREATE TABLE IF NOT EXISTS model_setting_changes (number INTEGER PRIMARY KEY, publish INTEGER NOT NULL)`,
   ],
 ];
 

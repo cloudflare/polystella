@@ -30,6 +30,8 @@ import { builtInRules } from "./inflections";
 
 type Projects = Record<string, Project>;
 
+export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 export const projectName = (projects: Projects, id: string): string => projects[id]?.name ?? id;
 
 export const sourceName = (projects: Projects, project: string, id: string): string =>
@@ -57,17 +59,38 @@ export function grantLabel(g: PublishGrant, projects: Projects): string {
   return scopeLabel({ ...g, source: g.source === "*" ? ALL_SOURCES : g.source }, projects);
 }
 
-/** The matching flags that differ from the defaults, in the words the editor uses. */
-function flagsText(e: GlossaryEntryFlags): string {
+/** A matching flag that differs from its default: `label` for icons and badges, `text` for lines of text. */
+export interface DifferingFlag {
+  flag: keyof GlossaryEntryFlags;
+  label: string;
+  text: string;
+}
+
+/** The matching flags that differ from PolyStella's defaults: `warnOnly` follows `inflections` unless set. */
+export function differingFlags(e: GlossaryEntryFlags): DifferingFlag[] {
   const inflections = entryFlag(e, "inflections");
   const warnOnly = entryFlag(e, "warnOnly");
-  const flags = [
-    ...(entryFlag(e, "ignoreCase") ? ["ignore capitalisation"] : []),
-    ...(inflections ? ["other forms"] : []),
-    ...(warnOnly !== inflections ? [warnOnly ? "warn only" : "retries"] : []),
+  return [
+    ...(entryFlag(e, "ignoreCase")
+      ? [{ flag: "ignoreCase" as const, label: "Ignores capitalisation", text: "ignore capitalisation" }]
+      : []),
+    ...(inflections ? [{ flag: "inflections" as const, label: "Matches other forms", text: "other forms" }] : []),
+    ...(warnOnly !== inflections
+      ? [
+          warnOnly
+            ? { flag: "warnOnly" as const, label: "Warns instead of retrying", text: "warn only" }
+            : { flag: "warnOnly" as const, label: "Retries instead of warning", text: "retries" },
+        ]
+      : []),
   ];
+}
+
+/** The matching flags that differ from the defaults, in the words the editor uses. */
+function flagsText(e: GlossaryEntryFlags): string {
+  const flags = differingFlags(e).map((f) => f.text);
   return flags.length > 0 ? ` (${flags.join(", ")})` : "";
 }
+
 /** One effective glossary entry, as a publish preview lists it. */
 export function glossaryLineText(line: GlossaryLine): string {
   if (line.list === "doNotTranslate") {
@@ -174,7 +197,7 @@ function linesOf(e: Entity): string[] {
     `Source locale: ${s.sourceLocale ?? "not set"}`,
     `Shared rules: ${onOff(s.useShared.rules)}`,
     `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
-    `Shared Terminology: ${onOff(s.useShared.terms)}`,
+    `Shared preferred translations: ${onOff(s.useShared.terms)}`,
     ...s.sources.map((source) => `Source ${source.id}: ${source.name} · ${sourceLocalesText(source)}`),
   ];
 }

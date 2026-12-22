@@ -83,7 +83,7 @@ export function MatchingDialog({
     >
       <Dialog.Trigger
         render={
-          <Button size="xs" variant="ghost">
+          <Button size="sm" variant="primary">
             Matching
           </Button>
         }

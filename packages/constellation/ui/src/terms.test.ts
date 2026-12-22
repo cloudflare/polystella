@@ -62,6 +62,13 @@ describe("clashingTerm", () => {
     expect(clashingTerm([hidden, loose], BLOG_DE, loose, true, true)).toBeUndefined();
   });
 
+  it("still finds a new clash when an older overlap comes first in the list", () => {
+    const old = term("o", BLOG_DE, "API", "API", { ignoreCase: true });
+    const fresh = term("n", BLOG_DE, "Api", "API");
+    expect(clashingTerm([old, fresh], BLOG_DE, lower, true, false)).toBeUndefined();
+    expect(clashingTerm([old, fresh], BLOG_DE, lower, true, true)).toBe(fresh);
+  });
+
   it("stops an override from landing on this layer's own entry", () => {
     expect(clashingTerm([upper, inherited], BLOG_DE, inherited, false, false)).toBeUndefined();
     expect(clashingTerm([upper, inherited], BLOG_DE, inherited, false, true)).toBe(upper);
