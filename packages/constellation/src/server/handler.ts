@@ -1030,12 +1030,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function createAccountRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     assertAdmin(me);
     const account: ServiceAccount = { id: crypto.randomUUID(), ...accountFields(body), disabled: false };
+    // Timed before the key's event, so activity never lists the key as added before the account existed.
+    const created = event(me, "people", `${me.name} created ${serviceAccountLabel(account)}`);
     const key = body.key === undefined ? null : await addKey(me, account, body.key, "key.");
-    await commit([
-      insertServiceAccount(account),
-      event(me, "people", `${me.name} created ${serviceAccountLabel(account)}`),
-      ...(key?.writes ?? []),
-    ]);
+    await commit([insertServiceAccount(account), created, ...(key?.writes ?? [])]);
     return json({ id: account.id, ...(key ? { key: { id: key.id, secret: key.secret } } : {}) });
   }
 
