@@ -120,7 +120,7 @@ export interface Project {
   locales: string[];
   /** Off turns every shared entry of that list off for the project; an on marker in its layers brings one back. */
   useShared: Record<ListKind, boolean>;
-  /** Always includes DEFAULT_SOURCE, whose view the project's bundle serves. */
+  /** Always includes DEFAULT_SOURCE. Each source publishes its own bundle. */
   sources: ContentSource[];
 }
 
@@ -143,12 +143,18 @@ export interface Workspace {
 /** Every locale some project uses: the locales that get shared layers. */
 export const allLocales = (ws: Workspace): string[] => [...new Set(Object.values(ws.projects).flatMap((s) => s.locales))].sort();
 
-/** How a project fetches its bundle. Changes apply right away, without a release. */
+/** How a project's builds sign in to fetch bundles. One token covers all of its sources. */
 export interface ProjectDelivery {
   project: string;
-  /** The release `{project}.json` serves; null serves the latest. */
-  pin: number | null;
   hasToken: boolean;
+}
+
+/** How one content source's bundle is fetched. Changes apply right away, without a release. */
+export interface SourceDelivery {
+  project: string;
+  source: string;
+  /** The release `{project}/{source}.json` serves; null serves the latest. */
+  pin: number | null;
   fetchedAt: string | null;
   fetchedRelease: number | null;
 }
@@ -198,6 +204,17 @@ export const canPublish = (grants: PublishGrant[], scope: Scope, retired: Retire
       (g.project === "*" || (g.project === scope.project && !isDeletedProject(g.project, retired))) &&
       coversSource(g, scope, retired) &&
       (g.locale === "*" || g.locale === scope.locale),
+  );
+
+/**
+ * Whether a grant covers a source's delivery (its pin, or the project's token with source ALL_SOURCES). Delivery
+ * is not a locale layer, so only a grant for every locale counts, not one for the All-locales layer.
+ */
+export const canDeliver = (grants: PublishGrant[], project: string, source: string, retired: RetiredSource[]): boolean =>
+  canPublish(
+    grants.filter((g) => g.locale === "*"),
+    { project, source, locale: ALL_LOCALES },
+    retired,
   );
 
 export type ActivityType = "publish" | "request" | "delivery" | "people";

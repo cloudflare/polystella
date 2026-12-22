@@ -114,10 +114,12 @@ describe("server", () => {
     await seedBlog();
     user = null;
     expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(401);
-    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(401);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(401);
     user = EDITOR;
-    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(403);
-    expect((await call("GET", "/api/state")).body.delivery).toMatchObject([{ project: "blog", pin: null }]);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(403);
+    const state = (await call("GET", "/api/state")).body;
+    expect(state.delivery).toEqual([{ project: "blog", hasToken: true }]);
+    expect(state.sourceDelivery).toEqual([]);
   });
 
   it("rejects malformed matching flags and translations, and trims nothing it accepts", async () => {
@@ -164,11 +166,12 @@ describe("server", () => {
     expect(state.me).toMatchObject({ email: ADMIN.email, admin: true });
     expect((state.releases as object[])[0]).not.toHaveProperty("snapshot");
 
-    expect((await fetchBundle("/glossaries/blog.json")).status).toBe(401);
-    expect((await fetchBundle("/glossaries/blog.json", "wrong")).status).toBe(401);
-    const bundle = await fetchBundle("/glossaries/blog.json", token);
+    expect((await fetchBundle("/glossaries/blog/default.json")).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/default.json", "wrong")).status).toBe(401);
+    const bundle = await fetchBundle("/glossaries/blog/default.json", token);
     expect(bundle.body).toEqual({
       project: "blog",
+      source: "default",
       release: 1,
       locales: {
         "de-DE": {
@@ -180,7 +183,10 @@ describe("server", () => {
       },
     });
     const { body: after } = await call("GET", "/api/state");
-    expect(after.delivery).toEqual([{ project: "blog", pin: null, hasToken: true, fetchedAt: expect.any(String), fetchedRelease: 1 }]);
+    expect(after.delivery).toEqual([{ project: "blog", hasToken: true }]);
+    expect(after.sourceDelivery).toEqual([
+      { project: "blog", source: "default", pin: null, fetchedAt: expect.any(String), fetchedRelease: 1 },
+    ]);
   });
 
   it("keeps the published before across edits and drops an undone draft", async () => {
@@ -267,7 +273,7 @@ describe("server", () => {
       ["t3", undefined, undefined, undefined, undefined],
     ]);
 
-    const bundle = await fetchBundle("/glossaries/blog.json", token);
+    const bundle = await fetchBundle("/glossaries/blog/default.json", token);
     expect(bundle.body.locales).toMatchObject({
       "de-DE": {
         doNotTranslate: [{ term: "Worker", ignoreCase: true, inflections: true }, { term: "Page", warnOnly: true }, "Queue"],
@@ -369,21 +375,21 @@ describe("server", () => {
     const token = await seedBlog();
     await draft({ kind: "readme", value: { scope: GLOBAL, body: "Hello" } });
     await publishAll("README");
-    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(200);
-    expect((await call("POST", "/api/projects/blog/pin", { release: 9 })).status).toBe(400);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(200);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 9 })).status).toBe(400);
 
-    expect((await fetchBundle("/glossaries/blog.json", token)).body.release).toBe(1);
-    const exact = await fetchBundle("/glossaries/blog@2.json", token);
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).body.release).toBe(1);
+    const exact = await fetchBundle("/glossaries/blog/default@2.json", token);
     expect(exact.body).toMatchObject({ release: 2, locales: { "de-DE": { version: "1" } } });
-    expect((await fetchBundle("/glossaries/blog@7.json", token)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog/default@7.json", token)).status).toBe(404);
 
-    await call("POST", "/api/projects/blog/pin", { release: null });
-    expect((await fetchBundle("/glossaries/blog.json", token)).body.release).toBe(2);
+    await call("POST", "/api/projects/blog/pin", { source: "default", release: null });
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).body.release).toBe(2);
   });
 
   it("only moves pins of projects you can manage, and moves them on publish", async () => {
     await seedBlog();
-    await call("POST", "/api/projects/blog/pin", { release: 1 });
+    await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 });
     await call("POST", "/api/people", {
       email: EDITOR.email,
       name: "Roberta",
@@ -393,10 +399,10 @@ describe("server", () => {
     await draft({ kind: "term", value: term("t1", SHARED_DE, "data center", "Rechenzentrum") });
     const { body } = await call("GET", "/api/state");
     const refs = (body.drafts as { ref: string }[]).map((d) => d.ref);
-    expect((await call("POST", "/api/publish", { refs, movePins: ["blog"] })).status).toBe(403);
+    expect((await call("POST", "/api/publish", { refs, movePins: [{ project: "blog", source: "default" }] })).status).toBe(403);
     user = ADMIN;
-    const published = await call("POST", "/api/publish", { refs, movePins: ["blog"] });
-    expect(published.body.delivery).toMatchObject([{ project: "blog", pin: 2 }]);
+    const published = await call("POST", "/api/publish", { refs, movePins: [{ project: "blog", source: "default" }] });
+    expect(published.body.sourceDelivery).toMatchObject([{ project: "blog", source: "default", pin: 2 }]);
   });
 
   it("revokes a deleted project's token and releases a removed locale", async () => {
@@ -406,11 +412,11 @@ describe("server", () => {
     await draft({ kind: "project", value: project("blog", ["de-DE"]) });
     const removed = await publishAll();
     expect(removed.body.releases).toMatchObject([{ number: 1 }, { number: 2, locales: ["ja-JP"] }, { number: 3, locales: [] }]);
-    expect(Object.keys((await fetchBundle("/glossaries/blog.json", token)).body.locales as object)).toEqual(["de-DE"]);
+    expect(Object.keys((await fetchBundle("/glossaries/blog/default.json", token)).body.locales as object)).toEqual(["de-DE"]);
 
     await remove("project:blog");
     await publishAll();
-    expect((await fetchBundle("/glossaries/blog.json", token)).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(401);
     expect((await call("GET", "/api/state")).body.delivery).toEqual([]);
   });
 
@@ -426,7 +432,7 @@ describe("server", () => {
     // Another publish commits release 2 after this one read the releases but before it writes.
     const snapshots = memorySnapshots();
     const competing = {
-      sql: "INSERT INTO releases (project, number, locales, note, by, at, snapshot) VALUES ('blog', 2, '[]', '', '', '', 'x')",
+      sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES ('blog', 'default', 2, '[]', '', '', '', 'x')",
     };
     app = createConstellation({
       db,
@@ -497,9 +503,9 @@ describe("server", () => {
     await draft({ kind: "project", value: project("blog", ["de-de"]) });
     await publishAll();
     const { body } = await call("POST", "/api/projects/blog/token", {});
-    const bundle = await call("GET", "/glossaries/blog.json", undefined, { authorization: `bearer ${String(body.token)}` });
+    const bundle = await call("GET", "/glossaries/blog/default.json", undefined, { authorization: `bearer ${String(body.token)}` });
     expect(Object.keys(bundle.body.locales as object)).toEqual(["de-DE"]);
-    expect((await call("POST", "/api/projects/blog/pin", { release: true })).status).toBe(400);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: true })).status).toBe(400);
   });
 });
 
@@ -602,7 +608,7 @@ describe("content sources", () => {
     ];
     await call("POST", "/api/drafts", { items: [...mobileEntries, ...kept].map((after) => ({ after })) });
     await publishAll();
-    const bundleBefore = (await fetchBundle("/glossaries/blog.json", token)).body;
+    const bundleBefore = (await fetchBundle("/glossaries/blog/default.json", token)).body;
     expect(bundleBefore.locales).toMatchObject({ "de-DE": { preferredTranslations: { basket: "Warenkorb" } } });
 
     // A draft made before the deletion stays, but can't be published into the deleted source.
@@ -618,7 +624,7 @@ describe("content sources", () => {
     expect(after.retiredSources).toEqual([{ project: "blog", source: "mobile" }]);
     // Only the deleted source's entries go, so the bundle is unchanged and needs no release.
     expect(after.releases).toEqual(releasesBefore);
-    expect((await fetchBundle("/glossaries/blog.json", token)).body).toEqual(bundleBefore);
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).body).toEqual(bundleBefore);
     expect(after.events[0]?.title).toMatch(/published 1 change/);
 
     expect(after.drafts.map((d) => d.ref)).toEqual(["rule:m-late"]);
@@ -781,14 +787,14 @@ describe("content sources", () => {
     await publishAll();
     const { body } = await call("POST", "/api/projects/blog/token", {});
     const token = String(body.token);
-    const wide = (await fetchBundle("/glossaries/blog.json", token)).body;
+    const wide = (await fetchBundle("/glossaries/blog/default.json", token)).body;
     expect(Object.keys(wide.locales as object)).toEqual(["de-DE", "ja-JP"]);
     const releases = (await stateOf()).releases.length;
     await draft(blog([{ ...DEFAULT, locales: ["ja-JP"] }]));
     await publishAll();
     expect((await stateOf()).releases.length).toBe(releases + 1);
-    expect(Object.keys((await fetchBundle("/glossaries/blog.json", token)).body.locales as object)).toEqual(["ja-JP"]);
-    // Narrowing a non-default source changes nothing in the bundle.
+    expect(Object.keys((await fetchBundle("/glossaries/blog/default.json", token)).body.locales as object)).toEqual(["ja-JP"]);
+    // Adding a source releases only that source, and narrowing it moves only its own releases.
     await draft(
       blog([
         { ...DEFAULT, locales: ["ja-JP"] },
@@ -796,14 +802,9 @@ describe("content sources", () => {
       ]),
     );
     await publishAll();
-    expect((await stateOf()).releases.length).toBe(releases + 1);
-  });
-
-  it("keeps a one-source project's bundle at one path segment", async () => {
-    const token = await seedBlog();
-    expect((await stateOf()).workspace.projects.blog?.sources).toEqual([DEFAULT]);
-    expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(404);
-    expect((await fetchBundle("/glossaries/blog.json", token)).body).toMatchObject({ project: "blog", release: 1 });
+    const after = (await stateOf()).releases as { source: string }[];
+    expect(after.filter((r) => r.source === "default")).toHaveLength(releases + 1);
+    expect(after.filter((r) => r.source === "mobile")).toHaveLength(1);
   });
 });
 
@@ -846,7 +847,7 @@ describe("entry states and review flags", () => {
     await editVoice("Be kind.");
     expect((await stateOf()).reviews).toEqual([{ ref: "rule:p-voice", reason: "changed", at: expect.any(String) }]);
     // The project's own version still wins until someone acts on the flag.
-    expect((await fetchBundle("/glossaries/blog.json", token)).body.locales).toMatchObject({
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).body.locales).toMatchObject({
       "de-DE": { styleRules: [{ instruction: "Be warm." }] },
     });
 
@@ -1020,7 +1021,7 @@ describe("entry states and review flags", () => {
       ["p-voice", "voice"],
     ]);
     expect(workspace.markers).toEqual([marker("m-off", at("blog", "de-DE", "mobile"), "rules", "voice", "off")]);
-    expect((await fetchBundle("/glossaries/blog.json", token)).body.locales).toMatchObject({
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).body.locales).toMatchObject({
       "de-DE": { styleRules: [{ instruction: "Be warm." }] },
     });
   });
@@ -1082,21 +1083,21 @@ describe("server edge cases", () => {
     const releases = (await stateOf()).releases as { project: string; number: number }[];
     expect(releases.map((r) => `${r.project}@${r.number}`)).toEqual(["blog@1", "blog@2", "www@1"]);
 
-    expect((await fetchBundle("/glossaries/www@1.json", wwwToken)).body.project).toBe("www");
-    expect((await fetchBundle("/glossaries/www@2.json", wwwToken)).status).toBe(404);
-    expect((await fetchBundle("/glossaries/blog@2.json", blogToken)).body.release).toBe(2);
-    expect((await fetchBundle("/glossaries/blog@0.json", blogToken)).status).toBe(404);
-    expect((await fetchBundle("/glossaries/www.json", blogToken)).status).toBe(401);
-    expect((await fetchBundle("/glossaries/www@1.json", blogToken)).status).toBe(401);
-    expect((await fetchBundle("/glossaries/ghost.json", blogToken)).status).toBe(401);
+    expect((await fetchBundle("/glossaries/www/default@1.json", wwwToken)).body.project).toBe("www");
+    expect((await fetchBundle("/glossaries/www/default@2.json", wwwToken)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog/default@2.json", blogToken)).body.release).toBe(2);
+    expect((await fetchBundle("/glossaries/blog/default@0.json", blogToken)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/www/default.json", blogToken)).status).toBe(401);
+    expect((await fetchBundle("/glossaries/www/default@1.json", blogToken)).status).toBe(401);
+    expect((await fetchBundle("/glossaries/ghost/default.json", blogToken)).status).toBe(401);
   });
 
   it("answers 404 for a token holder whose project has no release yet", async () => {
     await draft({ kind: "project", value: project("blog", []) });
     expect((await publishAll()).body.releases).toEqual([]);
-    expect((await fetchBundle("/glossaries/blog.json", "anything")).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/default.json", "anything")).status).toBe(401);
     const { body } = await call("POST", "/api/projects/blog/token", {});
-    const response = await fetchBundle("/glossaries/blog.json", String(body.token));
+    const response = await fetchBundle("/glossaries/blog/default.json", String(body.token));
     expect(response.status).toBe(404);
     expect(response.body.error).toMatch(/no release/);
   });
@@ -1242,11 +1243,12 @@ describe("source grants", () => {
       expect(refused.status, key).toBe(403);
       expect(refused.body.error, key).toContain(key);
     }
-    // Project settings, delivery and pins are the project's, not the source's.
+    // Project settings and the token are the project's; a pin is its own source's.
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { name: "Renamed", sources: SOURCES }) });
     expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(403);
     expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
-    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(403);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(403);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "docs", release: 1 })).status).toBe(403);
     const after = await stateOf();
     expect(after.workspace).toEqual(before.workspace);
     expect(after.releases).toEqual(before.releases);
@@ -1263,7 +1265,8 @@ describe("source grants", () => {
     }
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { name: "Renamed", sources: SOURCES }) });
     expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(200);
-    expect((await call("POST", "/api/projects/blog/pin", { release: 1 })).status).toBe(200);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(200);
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(200);
     expect((await tryPublish(SHARED_DE)).status).toBe(403);
     expect((await tryPublish(at("www", "de-DE"))).status).toBe(403);
   });
@@ -1405,22 +1408,70 @@ describe("source grants", () => {
     expect(refused.body.error).not.toContain("blog:mobile:de-DE");
   });
 
-  it("refuses to move a pin with only a source grant, and lets a project grant do it", async () => {
+  it("needs a grant for every locale to pin or rotate, not one for the All-locales layer", async () => {
+    await seed();
+    await setGrants([
+      { project: "blog", source: "mobile", locale: "global" },
+      { project: "blog", source: "*", locale: "de-DE" },
+    ]);
+    user = EDITOR;
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(403);
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
+    await draft({ kind: "rule", value: rule("m", "m", MOBILE_ALL, "x") });
+    const moved = await call("POST", "/api/publish", { refs: ["rule:m"], movePins: [{ project: "blog", source: "mobile" }] });
+    expect(moved.status).toBe(403);
+    expect(moved.body.error).toContain("move the pin of blog/mobile");
+    user = ADMIN;
+    await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
+    user = EDITOR;
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(200);
+  });
+
+  it("lets a source grant pin and move the pin of its own source only", async () => {
     await seed();
     await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
     user = EDITOR;
     await draft({ kind: "rule", value: rule("m", "m", MOBILE_DE, "x") });
     const before = await stateOf();
-    const refused = await call("POST", "/api/publish", { refs: ["rule:m"], movePins: ["blog"] });
+    const refused = await call("POST", "/api/publish", { refs: ["rule:m"], movePins: [{ project: "blog", source: "default" }] });
     expect(refused.status).toBe(403);
     expect((await stateOf()).workspace).toEqual(before.workspace);
-    expect((await call("POST", "/api/publish", { refs: ["rule:m"] })).status).toBe(200);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(200);
+    const moved = await call("POST", "/api/publish", { refs: ["rule:m"], movePins: [{ project: "blog", source: "mobile" }] });
+    expect(moved.status).toBe(200);
+    expect((await stateOf()).sourceDelivery).toMatchObject([{ source: "mobile", pin: 2 }]);
+  });
 
-    await draft({ kind: "rule", value: rule("m2", "m2", MOBILE_DE, "y") });
+  it("covers nothing for a grant naming a deleted source or project, when pinning or moving pins", async () => {
+    await seed();
     user = ADMIN;
-    await setGrants([{ project: "blog", source: "*", locale: "*" }]);
+    await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
+    await setGrants([{ project: "blog", source: "*", locale: "*" }], APPROVER.email);
+    await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.slice(0, 1) }) });
+    const dropped = await call("POST", "/api/publish", { refs: ["project:blog"] });
+    expect(dropped.body.error ?? "").toBe("");
     user = EDITOR;
-    expect((await call("POST", "/api/publish", { refs: ["rule:m2"], movePins: ["blog"] })).status).toBe(200);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(403);
+    user = ADMIN;
+    await draft({ kind: "rule", value: rule("d", "d", BLOG_DE, "x") });
+    user = EDITOR;
+    const moved = await call("POST", "/api/publish", { refs: ["rule:d"], movePins: [{ project: "blog", source: "mobile" }] });
+    expect(moved.status).toBe(403);
+    expect(moved.body.error).toContain("move the pin of blog/mobile");
+
+    user = ADMIN;
+    await call("POST", "/api/drafts/discard", { refs: ["rule:d"] });
+    await remove("project:blog");
+    expect((await publishAll()).status).toBe(200);
+    user = APPROVER;
+    for (const body of [
+      { source: "default", release: 1 },
+      { source: "mobile", release: 1 },
+    ]) {
+      expect((await call("POST", "/api/projects/blog/pin", body)).status).toBe(403);
+    }
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(403);
+    expect((await stateOf()).sourceDelivery).toEqual([]);
   });
 
   it("needs both source grants to approve a request in two sources, and lets the requester withdraw without grants", async () => {
@@ -1717,5 +1768,324 @@ describe("approval previews", () => {
     await publishAll();
     expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: seen })).status).toBe(409);
     expect((await call("POST", `/api/requests/${request.id}/approve`, {})).status).toBe(200);
+  });
+});
+
+describe("one bundle per content source", () => {
+  const DEFAULT = { id: "default", name: "Help center" };
+  const MOBILE = { id: "mobile", name: "Mobile app" };
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const twoSources = (id: string): Entity => ({ kind: "project", value: project(id, ["de-DE"], { sources: [DEFAULT, MOBILE] }) });
+  const addTerm = (projectId: string, source: string, id: string, from: string, to: string) =>
+    draft({ kind: "term", value: term(id, at(projectId, "de-DE", source), from, to) });
+  const releasesOf = async (projectId: string, source: string) =>
+    ((await stateOf()).releases as { project: string; source: string; number: number }[])
+      .filter((r) => r.project === projectId && r.source === source)
+      .map((r) => r.number);
+  const terms = (response: { body: Record<string, unknown> }) =>
+    Object.keys((response.body.locales as Record<string, { preferredTranslations: object }>)["de-DE"]?.preferredTranslations ?? {});
+
+  /** Publishes projects with a default and a mobile source and returns each project's read token. */
+  async function setup(...ids: string[]): Promise<Record<string, string>> {
+    for (const id of ids) await draft(twoSources(id));
+    await publishAll();
+    return Object.fromEntries(
+      await Promise.all(ids.map(async (id) => [id, String((await call("POST", `/api/projects/${id}/token`, {})).body.token)] as const)),
+    );
+  }
+
+  it("answers exactly two path segments, and nothing at the old one-segment URL", async () => {
+    const { blog } = await setup("blog");
+    const token = String(blog);
+    for (const source of ["default", "mobile"]) {
+      expect((await fetchBundle(`/glossaries/blog/${source}.json`, token)).body).toMatchObject({ project: "blog", source, release: 1 });
+      expect((await fetchBundle(`/glossaries/blog/${source}@1.json`, token)).body).toMatchObject({ project: "blog", source, release: 1 });
+    }
+    for (const path of [
+      "/glossaries/blog.json",
+      "/glossaries/blog@1.json",
+      "/glossaries/blog/default/extra.json",
+      "/glossaries/blog/.json",
+      "/glossaries//default.json",
+      "/glossaries/blog/de.fault.json",
+      "/glossaries/blog/default@x.json",
+      `/glossaries/blog/${"a".repeat(101)}.json`,
+    ]) {
+      expect((await fetchBundle(path, token)).status).toBe(404);
+    }
+    expect((await fetchBundle("/glossaries/blog/ghost.json", token)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog/mobile.json")).status).toBe(401);
+  });
+
+  it("cuts a release only for the source whose output changes, and a pin on one is unaffected by the other", async () => {
+    const { blog } = await setup("blog");
+    const token = String(blog);
+    await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 });
+
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    await publishAll("mobile");
+    expect([await releasesOf("blog", "default"), await releasesOf("blog", "mobile")]).toEqual([[1], [1, 2]]);
+    expect((await fetchBundle("/glossaries/blog/mobile.json", token)).body).toMatchObject({ source: "mobile", release: 2 });
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).body).toMatchObject({ source: "default", release: 1 });
+
+    await addTerm("blog", "default", "d1", "cart", "Warenkorb");
+    await publishAll("help center");
+    expect([await releasesOf("blog", "default"), await releasesOf("blog", "mobile")]).toEqual([
+      [1, 2],
+      [1, 2],
+    ]);
+    // The help center stays on its pin; its newer release and the mobile bundle are separate reads.
+    const pinned = await fetchBundle("/glossaries/blog/default.json", token);
+    expect(pinned.body.release).toBe(1);
+    expect(terms(pinned)).toEqual([]);
+    expect(terms(await fetchBundle("/glossaries/blog/default@2.json", token))).toEqual(["cart"]);
+    expect(terms(await fetchBundle("/glossaries/blog/mobile.json", token))).toEqual(["basket"]);
+    expect(terms(await fetchBundle("/glossaries/blog/mobile@1.json", token))).toEqual([]);
+    expect((await stateOf()).sourceDelivery).toMatchObject([
+      { source: "default", pin: 1, fetchedRelease: 2 },
+      { source: "mobile", pin: null, fetchedRelease: 1 },
+    ]);
+  });
+
+  it("keeps projects with identically named sources and release numbers apart", async () => {
+    const tokens = await setup("blog", "www");
+    await addTerm("blog", "mobile", "b1", "basket", "Korb");
+    await addTerm("www", "mobile", "w1", "cart", "Wagen");
+    await publishAll();
+    expect(await releasesOf("blog", "mobile")).toEqual([1, 2]);
+    expect(await releasesOf("www", "mobile")).toEqual([1, 2]);
+    for (const [project, term] of [
+      ["blog", "basket"],
+      ["www", "cart"],
+    ] as const) {
+      for (const path of [`/glossaries/${project}/mobile.json`, `/glossaries/${project}/mobile@2.json`]) {
+        const response = await fetchBundle(path, String(tokens[project]));
+        expect(response.body).toMatchObject({ project, source: "mobile", release: 2 });
+        expect(terms(response)).toEqual([term]);
+      }
+    }
+    expect((await fetchBundle("/glossaries/www/mobile.json", String(tokens.blog))).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/mobile@1.json", String(tokens.www))).status).toBe(401);
+  });
+
+  it("stores each source's snapshot under its own key", async () => {
+    const snapshots = memorySnapshots();
+    app = createConstellation({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    await setup("blog", "www");
+    expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}\.json$/, "")).sort()).toEqual([
+      "bundles/blog/default/1",
+      "bundles/blog/mobile/1",
+      "bundles/www/default/1",
+      "bundles/www/mobile/1",
+    ]);
+  });
+
+  it("gives sources whose ids differ only in case snapshot keys that differ even in lower case", async () => {
+    const snapshots = memorySnapshots();
+    app = createConstellation({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    const sources = [DEFAULT, { id: "Mobile", name: "Mobile" }, { id: "mobile", name: "mobile" }];
+    await draft({ kind: "project", value: project("blog", ["de-DE"], { sources }) });
+    expect((await publishAll()).status).toBe(200);
+    const keys = [...snapshots.entries.keys()];
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(3);
+    const token = String((await call("POST", "/api/projects/blog/token", {})).body.token);
+    expect((await fetchBundle("/glossaries/blog/Mobile.json", token)).body).toMatchObject({ source: "Mobile" });
+    expect((await fetchBundle("/glossaries/blog/mobile.json", token)).body).toMatchObject({ source: "mobile" });
+  });
+
+  it("answers 410 Gone for a deleted source's latest, numbered and pinned URLs, and keeps its history", async () => {
+    const { blog } = await setup("blog");
+    const token = String(blog);
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    await publishAll();
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 });
+    await fetchBundle("/glossaries/blog/mobile.json", token);
+
+    await draft({ kind: "project", value: project("blog", ["de-DE"], { sources: [DEFAULT] }) });
+    expect((await publishAll()).status).toBe(200);
+
+    for (const path of ["mobile.json", "mobile@1.json", "mobile@2.json", "mobile@9.json"]) {
+      const response = await fetchBundle(`/glossaries/blog/${path}`, token);
+      expect(response.status).toBe(410);
+      expect(response.body.error).toMatch(/deleted/);
+    }
+    // Only token holders learn that a source was deleted.
+    expect((await fetchBundle("/glossaries/blog/mobile.json")).status).toBe(401);
+    expect((await fetchBundle("/glossaries/blog/ghost.json", token)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(200);
+    expect(await releasesOf("blog", "mobile")).toEqual([1, 2]);
+    const state = await stateOf();
+    expect(state.retiredSources).toEqual([{ project: "blog", source: "mobile" }]);
+    expect(state.sourceDelivery.map((d) => d.source)).toEqual(["default"]);
+    expect((await draft(twoSources("blog"))).status).toBe(400);
+  });
+
+  it("won't bring a deleted project back, so none of its sources can serve again", async () => {
+    const { blog } = await setup("blog");
+    expect((await remove("project:blog")).status).toBe(200);
+    expect((await publishAll()).status).toBe(200);
+    const again = await draft({ kind: "project", value: project("blog", ["de-DE"]) });
+    expect(again.status).toBe(400);
+    expect(again.body.error).toContain("can't be used again");
+    expect((await fetchBundle("/glossaries/blog/mobile.json", String(blog))).status).toBe(401);
+    expect((await stateOf()).sourceDelivery).toEqual([]);
+  });
+
+  it("pins per source, only to that source's own releases", async () => {
+    await setup("blog");
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    await addTerm("blog", "mobile", "m2", "cart", "Wagen");
+    await publishAll();
+    await addTerm("blog", "mobile", "m3", "bag", "Tasche");
+    await publishAll();
+    expect([await releasesOf("blog", "default"), await releasesOf("blog", "mobile")]).toEqual([[1], [1, 2, 3]]);
+    const pin = (body: Record<string, unknown>) => call("POST", "/api/projects/blog/pin", body);
+    expect((await pin({ source: "default", release: 3 })).status).toBe(400);
+    expect((await pin({ source: "mobile", release: 3 })).status).toBe(200);
+    expect((await pin({ source: "ghost", release: 1 })).status).toBe(404);
+    expect((await pin({ release: 1 })).status).toBe(400);
+    expect((await pin({ source: "a/b", release: 1 })).status).toBe(400);
+    expect((await stateOf()).sourceDelivery).toMatchObject([{ source: "mobile", pin: 3 }]);
+    expect((await pin({ source: "mobile", release: null })).status).toBe(200);
+    expect((await stateOf()).sourceDelivery).toMatchObject([{ source: "mobile", pin: null }]);
+  });
+
+  it("moves only the pins asked for, only on sources that got a release", async () => {
+    await setup("blog");
+    await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 });
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 });
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    const refs = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref);
+    const movePins = [
+      { project: "blog", source: "default" },
+      { project: "blog", source: "mobile" },
+    ];
+    expect((await call("POST", "/api/publish", { refs, movePins: [{ project: "blog" }] })).status).toBe(400);
+    expect((await call("POST", "/api/publish", { refs, movePins })).status).toBe(200);
+    expect((await stateOf()).sourceDelivery).toMatchObject([
+      { source: "default", pin: 1 },
+      { source: "mobile", pin: 2 },
+    ]);
+  });
+
+  it("writes an activity event only for a release higher than any fetched before, while the last fetch keeps moving", async () => {
+    const { blog } = await setup("blog");
+    const token = String(blog);
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    await publishAll();
+    await addTerm("blog", "mobile", "m2", "cart", "Wagen");
+    await publishAll();
+    // A pin row created before any fetch has no highest release yet.
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 3 });
+    const fetched = async () => (await stateOf()).events.filter((e) => e.title.startsWith("blog/mobile build fetched")).map((e) => e.title);
+    const last = async () => (await stateOf()).sourceDelivery.find((d) => d.source === "mobile");
+
+    // One caller stays on the pin, another asks for an older release: switching never repeats an event.
+    for (const path of ["mobile.json", "mobile@1.json", "mobile.json", "mobile@1.json", "mobile@2.json", "mobile.json"]) {
+      expect((await fetchBundle(`/glossaries/blog/${path}`, token)).status).toBe(200);
+    }
+    expect(await fetched()).toEqual(["blog/mobile build fetched release 3"]);
+    expect(await last()).toMatchObject({ pin: 3, fetchedRelease: 3, fetchedAt: expect.any(String) });
+    await fetchBundle("/glossaries/blog/mobile@1.json", token);
+    expect(await last()).toMatchObject({ fetchedRelease: 1 });
+    expect(await fetched()).toHaveLength(1);
+
+    // A newer release is news again, once.
+    await addTerm("blog", "mobile", "m3", "bag", "Tasche");
+    await publishAll();
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: null });
+    await fetchBundle("/glossaries/blog/mobile.json", token);
+    await fetchBundle("/glossaries/blog/mobile@3.json", token);
+    await fetchBundle("/glossaries/blog/mobile.json", token);
+    expect(await fetched()).toEqual(["blog/mobile build fetched release 4", "blog/mobile build fetched release 3"]);
+    expect(await last()).toMatchObject({ fetchedRelease: 4 });
+  });
+
+  it("records the last fetch and the activity per source", async () => {
+    const { blog } = await setup("blog");
+    await fetchBundle("/glossaries/blog/mobile.json", String(blog));
+    await fetchBundle("/glossaries/blog/mobile.json", String(blog));
+    const state = await stateOf();
+    expect(state.sourceDelivery).toMatchObject([{ project: "blog", source: "mobile", fetchedRelease: 1, pin: null }]);
+    expect(state.events.filter((e) => e.title === "blog/mobile build fetched release 1")).toHaveLength(1);
+  });
+
+  it("answers 404 for release 0, huge numbers and other methods, and reads leading zeros as the same release", async () => {
+    const { blog } = await setup("blog");
+    const token = String(blog);
+    expect((await fetchBundle("/glossaries/blog/default@0.json", token)).status).toBe(404);
+    expect((await fetchBundle(`/glossaries/blog/default@${"9".repeat(400)}.json`, token)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog/default@01.json", token)).body).toMatchObject({ release: 1 });
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      const response = await call(method, "/glossaries/blog/default.json", undefined, { authorization: `Bearer ${token}` });
+      expect(response.status).toBe(404);
+    }
+  });
+
+  it("refuses to pin a deleted source, and a pin on a deleted source is gone with it", async () => {
+    const { blog } = await setup("blog");
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 });
+    await draft({ kind: "project", value: project("blog", ["de-DE"], { sources: [DEFAULT] }) });
+    await publishAll();
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(404);
+    expect((await stateOf()).sourceDelivery).toEqual([]);
+    expect((await fetchBundle("/glossaries/blog/mobile@1.json", String(blog))).status).toBe(410);
+  });
+
+  it("ignores a movePin for a source that got no release, and keeps its pin", async () => {
+    await setup("blog");
+    await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 });
+    await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 });
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    const refs = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref);
+    const movePins = [{ project: "blog", source: "default" }];
+    expect((await call("POST", "/api/publish", { refs, movePins })).status).toBe(200);
+    expect((await stateOf()).sourceDelivery).toMatchObject([
+      { source: "default", pin: 1 },
+      { source: "mobile", pin: 1 },
+    ]);
+  });
+
+  it("never moves an unpinned source's pin", async () => {
+    await setup("blog");
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    const refs = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref);
+    await call("POST", "/api/publish", { refs, movePins: [{ project: "blog", source: "mobile" }] });
+    expect((await stateOf()).sourceDelivery).toEqual([]);
+  });
+
+  it("refuses movePins for a project the publisher's grants don't cover, before publishing anything", async () => {
+    await setup("blog", "www");
+    await call("POST", "/api/people", { email: EDITOR.email, name: EDITOR.name, grants: [{ project: "blog", locale: "de-DE" }] });
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    const refs = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref);
+    user = EDITOR;
+    const denied = await call("POST", "/api/publish", { refs, movePins: [{ project: "www", source: "mobile" }] });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error).toMatch(/www\/mobile/);
+    expect(await releasesOf("blog", "mobile")).toEqual([1]);
+  });
+
+  it("lets a second publish of the same drafts fail without a duplicate release", async () => {
+    await setup("blog");
+    await addTerm("blog", "mobile", "m1", "basket", "Korb");
+    const refs = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref);
+    const [a, b] = await Promise.all([call("POST", "/api/publish", { refs }), call("POST", "/api/publish", { refs })]);
+    expect([a.status, b.status].filter((s) => s === 200)).toHaveLength(1);
+    expect(await releasesOf("blog", "mobile")).toEqual([1, 2]);
+  });
+
+  it("answers a deleted project's source URLs with 401, since its token is gone", async () => {
+    const { blog } = await setup("blog");
+    await fetchBundle("/glossaries/blog/mobile.json", String(blog));
+    await remove("project:blog");
+    await publishAll();
+    for (const path of ["default.json", "mobile.json", "mobile@1.json"]) {
+      expect((await fetchBundle(`/glossaries/blog/${path}`, String(blog))).status).toBe(401);
+    }
+    const state = await stateOf();
+    expect(state.sourceDelivery).toEqual([]);
+    expect(state.delivery).toEqual([]);
   });
 });

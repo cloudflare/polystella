@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { type Change, type DntEntry, type Entity, type Scope, type Workspace, entityRef, entityScope } from "../../src/index.js";
+import {
+  ALL_SOURCES,
+  type Change,
+  type DntEntry,
+  type Entity,
+  type Scope,
+  type Workspace,
+  entityRef,
+  entityScope,
+} from "../../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
   describeChange,
@@ -16,7 +25,7 @@ import {
   projectName,
   sourceLocalesText,
 } from "./describe";
-import { bundleLocales, draftsIn, entriesIn, showsSources, sourceIdError, trimSources } from "./sources";
+import { draftsIn, entriesIn, showsSources, sourceIdError, trimSources, usesLocale } from "./sources";
 
 const change = (before: Entity | null, after: Entity | null): Change => {
   const subject = after ?? before;
@@ -182,9 +191,19 @@ describe("content source helpers", () => {
     expect(showsSources(workspace({ markers: [marker("m", DEFAULT_DE, "dnt", "Acme", "off")] }), alone)).toBe(true);
   });
 
-  it("gives the bundle the default source's locales", () => {
-    expect(bundleLocales(blog)).toEqual(["de-DE", "ja-JP"]);
-    expect(bundleLocales({ ...blog, sources: [{ id: "default", name: "Default", locales: ["ja-JP"] }] })).toEqual(["ja-JP"]);
+  it("tells whether a source, or any source, publishes a locale", () => {
+    const narrowed = {
+      ...blog,
+      sources: [
+        { id: "default", name: "Default", locales: ["ja-JP"] },
+        { id: "mobile", name: "Mobile" },
+      ],
+    };
+    expect(usesLocale(narrowed, "default", "ja-JP")).toBe(true);
+    expect(usesLocale(narrowed, "default", "de-DE")).toBe(false);
+    expect(usesLocale(narrowed, "mobile", "de-DE")).toBe(true);
+    expect(usesLocale(narrowed, ALL_SOURCES, "de-DE")).toBe(true);
+    expect(usesLocale(narrowed, "ghost", "de-DE")).toBe(false);
   });
 });
 

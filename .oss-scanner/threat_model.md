@@ -44,7 +44,7 @@ policy; and AI spend.
 | Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                         |
 | Constellation admins                        | Named by the deployment; publish everywhere and manage grants. With built-in sign-in, also invite people and remove access.                                                                                                                         |
 | Constellation operator                      | Trusted. Picks the identity and `admins`, and holds the database, snapshots and server or Workers account.                                                                                                                                          |
-| Project builds                              | One bearer token per project, for that project's bundles.                                                                                                                                                                                           |
+| Project builds                              | One bearer token per project, for that project's sources' bundles.                                                                                                                                                                                  |
 | Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation bundle paths, which need a project token. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
 ## Tested guarantees
@@ -129,7 +129,8 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   Grants name a project, a content source and a locale, each allowing `*`.
   Only source `*` covers a project's own layers and the shared layers, so a
   grant for one source can't publish a sibling source, its project's layers,
-  project settings or delivery. The grant `*` is never the same as the
+  project settings or the project's token; it can pin and move the pin of its own
+  source. The grant `*` is never the same as the
   project-wide source value `all`, which grants can't name, and a specific
   source needs a specific project. Deleting a source deletes its entries in
   the same publish, which needs grants for those entries too, and the server
@@ -164,7 +165,12 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   JWT signature, issuer, audience and expiry.
 - `POST` bodies must be JSON.
 - State responses show only whether a project has a token. A bundle token works
-  for one project, and deleting the project revokes it.
+  for every content source of one project, and deleting the project revokes it.
+  Bundle paths have exactly two segments, `/glossaries/{project}/{source}`, and
+  the token is checked first, so only a token holder learns that a deleted
+  source answers 410 rather than 404. Releases, pins and snapshots are keyed by
+  project and source, so identically named sources in two projects never share
+  a release or a snapshot.
 - **Passkeys:** a passkey response must match the configured origin (not
   cross-origin), the rpId hash, user presence and the stored public key
   (ES256 or RS256), and its counter must move forward. A new passkey's ID
@@ -245,8 +251,8 @@ Observed behaviour, not retention guarantees:
 3. **Constellation sign-in** is a deployment choice. The `admins` list is
    always a deployment setting.
    - **Workers** ([template](../packages/constellation/template/workers/)):
-     Cloudflare Access policy, the `/glossaries/*` bypass and the `DEV_EMAIL`
-     localhost rule.
+     Cloudflare Access policy, the `/glossaries/*` bypass (it covers the
+     two-segment bundle paths) and the `DEV_EMAIL` localhost rule.
    - **Node** ([template](../packages/constellation/template/node/)):
      built-in passkeys by default, or Access behind Cloudflare Tunnel. HTTPS
      comes from a reverse proxy; the app listens on loopback by default.
