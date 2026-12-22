@@ -2759,4 +2759,33 @@ describe("one bundle per content source", () => {
     expect(state.sourceDelivery).toEqual([]);
     expect(state).not.toHaveProperty("delivery");
   });
+
+  it("records neither a fetch nor its activity when the source is deleted while the bundle is read", async () => {
+    // A deleting publish lands after the fetch read the releases and before it writes.
+    let deleting = false;
+    const racing: SqlDatabase = {
+      all: async (sql, params) => {
+        const rows = await db.all(sql, params);
+        if (deleting && sql.includes("FROM releases WHERE"))
+          await db.batch([{ sql: "INSERT OR IGNORE INTO retired_sources (project, source) VALUES ('blog', 'mobile')" }]);
+        return rows;
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    const { blog } = await setup("blog");
+    const events = (await stateOf()).events.length;
+    deleting = true;
+    expect((await fetchBundle("/glossaries/blog/mobile.json", String(blog))).status).toBe(200);
+    const state = await stateOf();
+    expect(state.sourceDelivery).toEqual([]);
+    expect(state.events).toHaveLength(events);
+  });
+
+  it("has no project token route left", async () => {
+    await setup("blog");
+    const before = await stateOf();
+    expect((await call("POST", "/api/projects/blog/token", {})).status).toBe(404);
+    expect(await stateOf()).toEqual(before);
+  });
 });

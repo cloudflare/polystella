@@ -196,6 +196,35 @@ describe("migrate", () => {
     expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 10 }]);
   });
 
+  it("keeps the winner's service accounts when another isolate already dropped project tokens", async () => {
+    const db = sqlite();
+    const main: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      batch: (statements) =>
+        statements.some((s) => s.sql.includes("service_accounts")) ? Promise.reject(new Error("not yet")) : db.batch(statements),
+    };
+    await expect(migrate(main)).rejects.toThrow("not yet");
+    let raced = false;
+    const losing: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      async batch(statements) {
+        if (!raced && statements.some((s) => s.sql.includes("service_accounts"))) {
+          raced = true;
+          await db.batch(statements);
+          // An admin creates an account on the winner before the loser's batch runs.
+          await db.batch([{ sql: "INSERT INTO service_accounts (id, name, grants, token_hash) VALUES ('a', 'CI', '[]', 'h')" }]);
+        }
+        return db.batch(statements);
+      },
+    };
+
+    await expect(migrate(losing)).resolves.toBeUndefined();
+
+    expect(raced).toBe(true);
+    expect(await db.all("SELECT id, name FROM service_accounts")).toEqual([{ id: "a", name: "CI" }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 10 }]);
+  });
+
   it("still fails when a migration breaks and the database stays behind", async () => {
     const db = sqlite();
     const broken: typeof db = {

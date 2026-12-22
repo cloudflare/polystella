@@ -242,7 +242,7 @@ Send the token as `Authorization: Bearer <token>`. A missing, unknown or disable
 }
 ```
 
-**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a token: you should get Constellation's `401`, not a sign-in page. Rules in front of the app keep passing `/api/*` through the normal sign-in.
+**Proxies and Access.** A rule that lets builds reach bundles without signing in must cover two segments below `/glossaries/`. In Cloudflare Access, the public path override `/glossaries/*` does; a rule that matches one segment (a regex like `^/glossaries/[^/]+\.json$`, or a `location` block written for `/glossaries/{project}.json`) stops matching and must change to `^/glossaries/[^/]+/[^/]+\.json$`. To check, send a request to a two-segment path without a token: you should get Constellation's `401`, not a sign-in page. Let `/api/v1/*` past sign-in as well, so service accounts can send requests; every other `/api/*` path stays behind the normal sign-in.
 
 Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
 

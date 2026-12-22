@@ -820,8 +820,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
           requestId: null,
         },
         {
-          sql: "NOT EXISTS (SELECT 1 FROM source_delivery WHERE project = ? AND source = ? AND highest_release >= ?)",
-          params: [project, source, release.number],
+          sql: `NOT EXISTS (SELECT 1 FROM source_delivery WHERE project = ? AND source = ? AND highest_release >= ?)
+                AND NOT EXISTS (SELECT 1 FROM retired_sources WHERE project = ? AND source = ?)`,
+          params: [project, source, release.number, project, source],
         },
       ),
       {

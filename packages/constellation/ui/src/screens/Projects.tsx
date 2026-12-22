@@ -857,8 +857,8 @@ function People() {
         </p>
         <p>
           A change that touches several areas needs a publisher for all of them. A grant for one source covers only that source's own
-          layers, not the project's or shared ones. Pins need a publisher for the whole project; read tokens are service accounts, which
-          admins manage below.
+          layers, not the project's or shared ones, and lets them pin that source. Read tokens are service accounts, which admins manage
+          below.
         </p>
       </div>
     </Card>

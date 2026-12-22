@@ -44,7 +44,7 @@ export function Activity() {
 
   return (
     <Card>
-      <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and project fetches, newest first." />
+      <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and source fetches, newest first." />
       <div className="mt-3 flex flex-col gap-2">
         {pending.map((r) => (
           <RequestCard key={r.id} request={r} />
