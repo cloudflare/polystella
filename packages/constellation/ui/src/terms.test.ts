@@ -12,7 +12,7 @@ describe("editedTerm", () => {
       otherTranslations: ["Gebiet"],
       ignoreCase: true,
     });
-    expect(editedTerm(undefined, fresh, ["Zone"], {})).not.toHaveProperty("otherTranslations", ["Zone"]);
+    expect(editedTerm(undefined, fresh, ["Zone"], {}).otherTranslations).toBeUndefined();
   });
 
   it("keeps a warning when only the flags change, and drops it when the translation does", () => {
@@ -47,11 +47,19 @@ describe("clashingTerm", () => {
     expect(clashingTerm([upper, lower], BLOG_DE, upper, true, true)).toBe(lower);
   });
 
-  it("counts an entry that already ignores case, and never the entry being edited or another layer's", () => {
+  it("never counts the entry being edited, another layer's, or an overlap that was already there", () => {
     const loose = term("x", BLOG_DE, "API", "API", { ignoreCase: true });
-    expect(clashingTerm([loose, lower], BLOG_DE, lower, true, false)).toBe(loose);
+    // An entry that ignores case already overlaps, whatever the edited one does, so the edit introduces nothing.
+    expect(clashingTerm([loose, lower], BLOG_DE, lower, true, false)).toBeUndefined();
     expect(clashingTerm([upper], BLOG_DE, upper, true, true)).toBeUndefined();
     expect(clashingTerm([inherited], BLOG_DE, upper, true, true)).toBeUndefined();
+  });
+
+  it("doesn't block an edit for a clash that was already there", () => {
+    const hidden = term("h", BLOG_DE, "API", "API", { ignoreCase: true });
+    expect(clashingTerm([hidden, lower], BLOG_DE, lower, true, false)).toBeUndefined();
+    const loose = term("x", BLOG_DE, "api", "Schnittstelle", { ignoreCase: true });
+    expect(clashingTerm([hidden, loose], BLOG_DE, loose, true, true)).toBeUndefined();
   });
 
   it("stops an override from landing on this layer's own entry", () => {

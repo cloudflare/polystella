@@ -68,7 +68,10 @@ function LocaleTerms() {
     dnt: applying.filter((r) => beatsDnt(r.term)).length,
     same: applying.filter((r) => same(r.term)).length,
   };
+  // The row being edited stays listed whatever the filter, so a failed save keeps its dialog and what was typed.
+  const [editingSource, setEditingSource] = useState<string | null>(null);
   const shown = rows.filter(({ term: t, offBy }) => {
+    if (t.source === editingSource) return true;
     if (query && !`${t.source} ${translationsOf(t).join(" ")}`.toLowerCase().includes(query.toLowerCase())) return false;
     if (filter === "attention") return !offBy && attention(t);
     if (filter === "dnt") return beatsDnt(t);
@@ -262,6 +265,7 @@ function LocaleTerms() {
                       term={t}
                       label={own(t) ? "Edit" : `Override for ${label}`}
                       locale={view.locale}
+                      onOpenChange={(isOpen) => setEditingSource(isOpen ? t.source : null)}
                       clash={(flags) => clashingTerm(draft.terms, view, t, own(t), entryFlag(flags, "ignoreCase"))}
                       onSave={(translations, flags) =>
                         save(termEntity(own(t) ? t : ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, translations, flags))
@@ -358,15 +362,21 @@ function EditTermDialog({
   label,
   locale,
   clash,
+  onOpenChange,
   onSave,
 }: {
   term: Term;
   label: string;
   locale: string;
   clash: (flags: GlossaryEntryFlags) => Term | undefined;
+  onOpenChange: (open: boolean) => void;
   onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags) => Promise<boolean>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const setOpen = (isOpen: boolean) => {
+    setOpenState(isOpen);
+    onOpenChange(isOpen);
+  };
   const [busy, setBusy] = useState(false);
   const [translations, setTranslations] = useState<string[]>([]);
   const [flags, setFlags] = useState<GlossaryEntryFlags>({});
