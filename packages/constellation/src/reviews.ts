@@ -1,3 +1,4 @@
+import { GLOSSARY_ENTRY_FLAGS, entryFlag } from "@cloudflare/polystella-core";
 import { type Entity, entityRef, toEntities } from "./changes.js";
 import { type Version, entryKey, resolve, sameEntry, sharedListOff } from "./merge.js";
 import {
@@ -10,9 +11,9 @@ import {
   type Workspace,
   allLocales,
   layersFor,
-  pluralsOn,
   sameScope,
   sourceLocales,
+  translationsOf,
 } from "./model.js";
 
 /** "unmatched" when nothing below links to the entry any more, for example after its parent's text changed. */
@@ -50,6 +51,13 @@ function byKey(ws: Workspace): Map<string, { versions: Version[]; markers: Marke
 // Ids, layers and warnings never reach the model, so a parent that only changes those needs no review.
 const sentToModel = (key: string, value: unknown): unknown => (key === "id" || key === "scope" || key === "warning" ? undefined : value);
 
+/** An entry as the model sees it: flags spelled out, so an unset flag and its default compare equal, and every translation listed. */
+function whatItDoes(v: Version): unknown {
+  if ("ruleId" in v) return v;
+  const flags = Object.fromEntries(GLOSSARY_ENTRY_FLAGS.map((flag) => [flag, entryFlag(v, flag)]));
+  return "translation" in v ? { source: v.source, translations: translationsOf(v), ...flags } : { term: v.term, ...flags };
+}
+
 /** The locales of the views a layer feeds, with ALL_LOCALES for the all-locales view. */
 function viewLocales(ws: Workspace, scope: Scope): string[] {
   if (scope.locale !== ALL_LOCALES) return [scope.locale];
@@ -72,8 +80,7 @@ function inherited(
   const below = chain.slice(chain.findIndex((l) => sameScope(l, entry.scope)) + 1).filter((l) => list !== "terms" || l.locale === locale);
   const heads = resolve(list, below, group?.versions ?? [], group?.markers ?? [], sharedListOff(view, settings.projects, list));
   const linked = heads.filter((h) => sameEntry(entry, h.entry));
-  // An absent plurals flag and its default mean the same, so compare what it does.
-  const applied = linked.filter((h) => !h.offBy).map((h) => ("ruleId" in h.entry ? h.entry : { ...h.entry, plurals: pluralsOn(h.entry) }));
+  const applied = linked.filter((h) => !h.offBy).map((h) => whatItDoes(h.entry));
   return { applied: JSON.stringify(applied, sentToModel), linked: linked.length > 0 };
 }
 

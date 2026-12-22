@@ -40,11 +40,10 @@ export const dnt = (id: string, scope: Scope, term: string, extra: Partial<DntEn
   id,
   scope,
   term,
-  matchCase: false,
   ...extra,
 });
 
-/** An on or off marker. Preferred translation and Do not translate markers default to any case, like their entries. */
+/** An on or off marker. Preferred translation and Do not translate markers link by exact capitalisation unless `ignoreCase` is set. */
 export const marker = (
   id: string,
   scope: Scope,
@@ -57,7 +56,6 @@ export const marker = (
   scope,
   list,
   key,
-  matchCase: list === "rules" ? undefined : false,
   state,
   ...extra,
 });
@@ -67,7 +65,6 @@ export const term = (id: string, scope: Scope, source: string, translation: stri
   scope,
   source,
   translation,
-  matchCase: false,
   ...extra,
 });
 

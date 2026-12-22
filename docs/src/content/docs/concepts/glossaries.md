@@ -85,7 +85,7 @@ redirects.
 export default {
   glossary: {
     bundle: {
-      url: "https://constellation.example.com/glossaries/blog@12.json",
+      url: "https://constellation.example.com/glossaries/blog/default@12.json",
       headers: {
         "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID,
         "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET,
@@ -101,6 +101,7 @@ YAML files below:
 ```json
 {
   "project": "blog",
+  "source": "default",
   "release": 12,
   "locales": {
     "de-DE": {

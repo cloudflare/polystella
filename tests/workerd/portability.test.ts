@@ -17,7 +17,7 @@ import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/cat
 import { extractTokens, translateCatalogEntries } from "@cloudflare/polystella-core/catalog/translate";
 import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator } from "@cloudflare/polystella-core/providers/workers-ai";
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
-import { modelCatalog, resolveModelSettings } from "@cloudflare/polystella-constellation";
+import { matchExamples, modelCatalog, resolveModelSettings } from "@cloudflare/polystella-constellation";
 import { type Constellation, createConstellation } from "@cloudflare/polystella-constellation/server";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -428,6 +428,14 @@ describe("constellation in workerd", () => {
     expect(() => resolveModelSettings({ ...view, request: { model: "claude-opus-4-7" } })).toThrow("doesn't accept a temperature");
   });
 
+  it("computes matching examples with Core's matcher", () => {
+    expect(matchExamples("Worker", { ignoreCase: true, inflections: true })).toEqual({
+      ignoreCase: { text: "worker", matches: true },
+      inflections: { text: "Workers", matches: true },
+    });
+    expect(matchExamples("Worker", {}).inflections?.matches).toBe(false);
+  });
+
   it("publishes on D1 and serves the bundle from R2", async () => {
     const app = createConstellation({
       db: d1(env.DB),
@@ -455,30 +463,56 @@ describe("constellation in workerd", () => {
             id: "d1",
             scope: { project: "shared", source: "all", locale: "global" },
             term: "Workers",
-            matchCase: false,
+            ignoreCase: true,
             action: "add",
+          },
+        },
+      },
+      {
+        after: {
+          kind: "term",
+          value: {
+            id: "t1",
+            scope: { project: "shared", source: "all", locale: "de-DE" },
+            source: "data center",
+            translation: "Rechenzentrum",
+            otherTranslations: ["Datencenter"],
+            inflections: true,
           },
         },
       },
     ];
     const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
     expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
-    const { token } = (await (await post(app, "/api/projects/blog/token", {})).json()) as { token: string };
+    const grants = [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }];
+    const { token } = (await (await post(app, "/api/service-accounts", { name: "Blog read token", grants })).json()) as { token: string };
 
     const bundle = await app.fetch(
-      new Request("https://example.test/glossaries/blog.json", { headers: { authorization: `Bearer ${token}` } }),
+      new Request("https://example.test/glossaries/blog/default.json", { headers: { authorization: `Bearer ${token}` } }),
     );
-    expect(await bundle.json()).toEqual({
+    const sent = await bundle.json();
+    expect(sent).toEqual({
       project: "blog",
+      source: "default",
       release: 1,
       locales: {
-        "de-DE": { version: "1", doNotTranslate: [{ term: "Workers", ignoreCase: true }], preferredTranslations: {}, styleRules: [] },
+        "de-DE": {
+          version: "1",
+          doNotTranslate: [{ term: "Workers", ignoreCase: true }],
+          preferredTranslations: { "data center": { translation: ["Rechenzentrum", "Datencenter"], inflections: true } },
+          styleRules: [],
+        },
       },
+    });
+    const parsed = parseGlossaryBundle(sent, "bundle");
+    expect(parsed.locales["de-DE"]?.preferredTranslations["data center"]).toEqual({
+      translation: ["Rechenzentrum", "Datencenter"],
+      inflections: true,
     });
     const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([
-      "blog build fetched release 1",
-      "admin@example.com rotated the Blog access token",
+      "Blog read token (service account) fetched Blog release 1",
+      "admin@example.com created Blog read token (service account)",
       "admin@example.com published Blog 1",
     ]);
   });

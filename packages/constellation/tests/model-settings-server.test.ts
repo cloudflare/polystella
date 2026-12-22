@@ -312,6 +312,32 @@ describe("model settings routes", () => {
     expect((await setModels(at("blog", "fr-FR"), null)).status).toBe(400);
   });
 
+  it("never lets a service account change model settings, whatever its grants", async () => {
+    await seed();
+    const created = await call("POST", "/api/service-accounts", {
+      name: "CI",
+      grants: [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read", "glossary:draft", "usage:read"] }],
+    });
+    expect(created.status).toBe(200);
+    const token = String(created.body.token);
+    const asAccount = async (path: string) => {
+      const response = await app.fetch(
+        new Request(`https://constellation.test${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify({ scope: GLOBAL, settings: { maxTokens: 1024 }, revision: 0 }),
+        }),
+      );
+      return response.status;
+    };
+    user = null;
+    expect(await asAccount("/api/model-settings")).toBe(401);
+    expect(await asAccount("/api/v1/model-settings")).toBe(404);
+    user = ADMIN;
+    expect((await stateOf()).modelSettings).toEqual([]);
+    expect((await stateOf()).events.some((e) => e.type === "models")).toBe(false);
+  });
+
   it("answers 400 when the deployment configures no models", async () => {
     start(db, null);
     await seed();

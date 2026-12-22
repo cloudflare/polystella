@@ -1,5 +1,5 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, Scope, Workspace } from "../model.js";
+import type { ActivityEvent, Person, Project, RetiredSource, Scope, ServiceAccount, SourceDelivery, Workspace } from "../model.js";
 import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
@@ -20,6 +20,13 @@ export interface StoredRelease extends Release {
 export async function loadWorkspace(db: SqlDatabase): Promise<Workspace> {
   const rows = await db.all("SELECT entity FROM entities ORDER BY position");
   return toWorkspace(rows.map((r) => json<Entity>(r.entity)));
+}
+
+/** One published project, without loading the rest of the workspace. */
+export async function loadProject(db: SqlDatabase, id: string): Promise<Project | null> {
+  const [row] = await db.all("SELECT entity FROM entities WHERE ref = ?", [`project:${id}`]);
+  const entity = row ? json<Entity>(row.entity) : null;
+  return entity?.kind === "project" ? entity.value : null;
 }
 
 const toChange = (r: SqlRow): Change => ({
@@ -55,13 +62,14 @@ export const publishEntity = (c: Change): SqlStatement =>
         params: [c.ref, JSON.stringify(c.after)],
       };
 
-export async function loadReleases(db: SqlDatabase, project?: string): Promise<StoredRelease[]> {
+export async function loadReleases(db: SqlDatabase, source?: { project: string; source: string }): Promise<StoredRelease[]> {
   const rows =
-    project === undefined
-      ? await db.all("SELECT * FROM releases ORDER BY project, number")
-      : await db.all("SELECT * FROM releases WHERE project = ? ORDER BY number", [project]);
+    source === undefined
+      ? await db.all("SELECT * FROM releases ORDER BY project, source, number")
+      : await db.all("SELECT * FROM releases WHERE project = ? AND source = ? ORDER BY number", [source.project, source.source]);
   return rows.map((r) => ({
     project: text(r.project),
+    source: text(r.source),
     number: Number(r.number),
     locales: json<string[]>(r.locales),
     note: text(r.note),
@@ -72,8 +80,8 @@ export async function loadReleases(db: SqlDatabase, project?: string): Promise<S
 }
 
 export const insertRelease = (r: StoredRelease): SqlStatement => ({
-  sql: "INSERT INTO releases (project, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  params: [r.project, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
+  sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  params: [r.project, r.source, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
 });
 
 const toPerson = (r: SqlRow): Person => ({ email: text(r.email), name: text(r.name), grants: json(r.grants) });
@@ -90,22 +98,53 @@ export const savePerson = (p: Person): SqlStatement => ({
   params: [p.email, p.name, JSON.stringify(p.grants)],
 });
 
-export interface DeliveryRow extends ProjectDelivery {
-  tokenHash: string | null;
-}
-
-export async function loadDelivery(db: SqlDatabase, project?: string): Promise<DeliveryRow[]> {
+export async function loadSourceDelivery(db: SqlDatabase, source?: { project: string; source: string }): Promise<SourceDelivery[]> {
   const rows =
-    project === undefined ? await db.all("SELECT * FROM delivery") : await db.all("SELECT * FROM delivery WHERE project = ?", [project]);
+    source === undefined
+      ? await db.all("SELECT * FROM source_delivery ORDER BY project, source")
+      : await db.all("SELECT * FROM source_delivery WHERE project = ? AND source = ?", [source.project, source.source]);
   return rows.map((r) => ({
     project: text(r.project),
+    source: text(r.source),
     pin: numberOrNull(r.pin),
-    hasToken: r.token_hash !== null,
-    tokenHash: textOrNull(r.token_hash),
     fetchedAt: textOrNull(r.fetched_at),
     fetchedRelease: numberOrNull(r.fetched_release),
   }));
 }
+
+const toServiceAccount = (r: SqlRow): ServiceAccount => ({
+  id: text(r.id),
+  name: text(r.name),
+  grants: json(r.grants),
+  disabled: Number(r.disabled) === 1,
+});
+
+export const loadServiceAccounts = async (db: SqlDatabase): Promise<ServiceAccount[]> =>
+  (await db.all("SELECT * FROM service_accounts ORDER BY name, id")).map(toServiceAccount);
+
+/** By id, or by the SHA-256 of a token. */
+export async function loadServiceAccount(db: SqlDatabase, by: { id: string } | { tokenHash: string }): Promise<ServiceAccount | null> {
+  const [row] =
+    "id" in by
+      ? await db.all("SELECT * FROM service_accounts WHERE id = ?", [by.id])
+      : await db.all("SELECT * FROM service_accounts WHERE token_hash = ?", [by.tokenHash]);
+  return row ? toServiceAccount(row) : null;
+}
+
+export const insertServiceAccount = (a: ServiceAccount, tokenHash: string): SqlStatement => ({
+  sql: "INSERT INTO service_accounts (id, name, grants, disabled, token_hash) VALUES (?, ?, ?, ?, ?)",
+  params: [a.id, a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0, tokenHash],
+});
+
+export const updateServiceAccount = (a: ServiceAccount): SqlStatement => ({
+  sql: "UPDATE service_accounts SET name = ?, grants = ?, disabled = ? WHERE id = ?",
+  params: [a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0, a.id],
+});
+
+export const replaceServiceAccountToken = (id: string, tokenHash: string): SqlStatement => ({
+  sql: "UPDATE service_accounts SET token_hash = ? WHERE id = ?",
+  params: [tokenHash, id],
+});
 
 export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
   (await db.all("SELECT * FROM retired_sources ORDER BY project, source")).map((r) => ({

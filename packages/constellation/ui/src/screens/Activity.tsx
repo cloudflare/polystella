@@ -5,6 +5,7 @@ import {
   type ActivityType,
   type ApprovalRequest,
   type RequestStatus,
+  SERVICE_ACCOUNT_PREFIX,
   canPublishChange,
   findConflicts,
   previewDigest,
@@ -32,6 +33,10 @@ const STATUS: Record<RequestStatus, [string, "info" | "success" | "warning" | "n
 
 type Filter = "all" | ActivityType;
 
+// Marked by who acted, never by name: anyone can pick a name that reads like a service account.
+const ServiceAccountBadge = ({ by }: { by: string }) =>
+  by.startsWith(SERVICE_ACCOUNT_PREFIX) ? <Badge variant="info">Service account</Badge> : null;
+
 export function Activity() {
   const { server } = useStore();
   const [filter, setFilter] = useState<Filter>("all");
@@ -40,7 +45,7 @@ export function Activity() {
 
   return (
     <Card>
-      <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and project fetches, newest first." />
+      <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and source fetches, newest first." />
       <div className="mt-3 flex flex-col gap-2">
         {pending.map((r) => (
           <RequestCard key={r.id} request={r} />
@@ -86,7 +91,9 @@ export function Activity() {
                   <Badge variant={TYPE_LABEL[e.type][1]}>{TYPE_LABEL[e.type][0]}</Badge>
                 </span>
                 <div className="min-w-0">
-                  <div className="font-medium">{e.title}</div>
+                  <div className="font-medium">
+                    {e.title} <ServiceAccountBadge by={e.by} />
+                  </div>
                   {e.detail ? <div className="text-sm text-kumo-subtle">{e.detail}</div> : null}
                 </div>
                 <div className="flex flex-col items-start gap-1 sm:items-end">
@@ -119,8 +126,9 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
   const conflicts = findConflicts(server.workspace, request.changes);
   // Recomputed against what's published now: inherited entries may have moved since the request was made.
   const summary = useMemo(() => summarizeSources(server.workspace, request.changes, server.releases), [server, request.changes]);
-  const pinOf = (project: string) => server.delivery.find((d) => d.project === project)?.pin ?? null;
-  const pinned = summary.rows.filter((row) => row.release && pinOf(row.project) !== null);
+  const pinOf = (project: string, source: string) =>
+    server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
+  const pinned = summary.rows.filter((row) => row.release && pinOf(row.project, row.source) !== null);
   const [preview, setPreview] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   useEffect(() => {
@@ -153,7 +161,8 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         <Avatar email={request.by} name={authorName} />
         <div className="min-w-0 flex-1">
           <div className="font-semibold text-kumo-strong">
-            {mine ? "You asked" : `${authorName} asks`} to publish {plural(request.changes.length, "change")}
+            {mine ? "You asked" : `${authorName} asks`} to publish {plural(request.changes.length, "change")}{" "}
+            <ServiceAccountBadge by={request.by} />
           </div>
           <div className="text-sm text-kumo-subtle">
             {formatTime(request.at)}
@@ -184,13 +193,12 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
       ) : null}
       {pinned.length > 0 ? (
         <Expander
-          label={`${plural(pinned.length, "pinned project")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
+          label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
         >
           {pinned.map((row) => (
-            <p key={row.project} className="flex items-start gap-2 py-1 text-sm">
+            <p key={`${row.project}/${row.source}`} className="flex items-start gap-2 py-1 text-sm">
               <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
-              {draft.projects[row.project]?.name ?? row.project} is pinned to {pinOf(row.project)}, so it won't get release{" "}
-              {row.release?.number} on its own.
+              {row.name} is pinned to {pinOf(row.project, row.source)}, so it won't get release {row.release?.number} on its own.
             </p>
           ))}
         </Expander>

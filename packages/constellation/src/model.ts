@@ -1,3 +1,5 @@
+import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
+
 /** The pseudo-project holding layers that every project can inherit. */
 export const SHARED = "shared";
 /** The pseudo-locale for layers that apply to every locale. */
@@ -55,32 +57,30 @@ export function rulePattern(pattern: string): RegExp | null {
   }
 }
 
-export interface DntEntry {
+/** Matching flags are PolyStella's own, with its defaults: a flag left unset is off, except `warnOnly`, which follows `inflections`. */
+export interface DntEntry extends GlossaryEntryFlags {
   id: string;
   scope: Scope;
   term: string;
-  matchCase: boolean;
-  /** Also match plural forms. Unset takes `PLURALS_BY_DEFAULT.dnt`. */
-  plurals?: boolean | undefined;
 }
 
-export interface Term {
+export interface Term extends GlossaryEntryFlags {
   id: string;
   /** Always a real locale, never ALL_LOCALES. */
   scope: Scope;
   source: string;
+  /** The first approved translation. */
   translation: string;
-  matchCase: boolean;
-  /** Also match plural forms. Unset takes `PLURALS_BY_DEFAULT.term`. */
-  plurals?: boolean | undefined;
+  /** More equally approved translations. */
+  otherTranslations?: string[] | undefined;
   warning?: string | undefined;
 }
 
-/** PolyStella's plural matching when an entry leaves `plurals` unset: on for terminology, off for Do not translate. */
-export const PLURALS_BY_DEFAULT = { dnt: false, term: true } as const;
-
-export const pluralsOn = (entry: DntEntry | Term): boolean =>
-  entry.plurals ?? ("source" in entry ? PLURALS_BY_DEFAULT.term : PLURALS_BY_DEFAULT.dnt);
+/** Every approved translation of a term, first one first, without repeats. */
+export const translationsOf = (t: Pick<Term, "translation" | "otherTranslations">): [string, ...string[]] => [
+  t.translation,
+  ...new Set((t.otherTranslations ?? []).filter((other) => other !== t.translation)),
+];
 
 /**
  * Turns inherited entries off or back on in one layer. Never a copy: an on marker follows the nearest
@@ -92,8 +92,8 @@ export interface Marker {
   list: ListKind;
   /** The ruleId, or the source text of a preferred translation or Do not translate term. */
   key: string;
-  /** Preferred translations and Do not translate only: links to entries the way their Match case does. */
-  matchCase?: boolean | undefined;
+  /** Preferred translations and Do not translate only: links to entries the way their Ignore capitalisation does. Unset links by exact capitalisation. */
+  ignoreCase?: boolean | undefined;
   state: "on" | "off";
 }
 
@@ -120,7 +120,7 @@ export interface Project {
   locales: string[];
   /** Off turns every shared entry of that list off for the project; an on marker in its layers brings one back. */
   useShared: Record<ListKind, boolean>;
-  /** Always includes DEFAULT_SOURCE, whose view the project's bundle serves. */
+  /** Always includes DEFAULT_SOURCE. Each source publishes its own bundle. */
   sources: ContentSource[];
 }
 
@@ -143,12 +143,12 @@ export interface Workspace {
 /** Every locale some project uses: the locales that get shared layers. */
 export const allLocales = (ws: Workspace): string[] => [...new Set(Object.values(ws.projects).flatMap((s) => s.locales))].sort();
 
-/** How a project fetches its bundle. Changes apply right away, without a release. */
-export interface ProjectDelivery {
+/** How one content source's bundle is fetched. Changes apply right away, without a release. */
+export interface SourceDelivery {
   project: string;
-  /** The release `{project}.json` serves; null serves the latest. */
+  source: string;
+  /** The release `{project}/{source}.json` serves; null serves the latest. */
   pin: number | null;
-  hasToken: boolean;
   fetchedAt: string | null;
   fetchedRelease: number | null;
 }
@@ -200,11 +200,62 @@ export const canPublish = (grants: PublishGrant[], scope: Scope, retired: Retire
       (g.locale === "*" || g.locale === scope.locale),
   );
 
+/** What a service account may do. `translate` never implies `glossary:read`; publishing and approving stay with people. */
+export const PERMISSIONS = ["translate", "glossary:read", "glossary:draft", "usage:read"] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+/** A service account grant: the people scope, each part allowing "*", and what the account may do there. */
+export interface AccountGrant extends PublishGrant {
+  permissions: Permission[];
+}
+
+/** A named machine caller, independent of projects. Disabled, never deleted, so its history keeps its name. */
+export interface ServiceAccount {
+  /** Permanent; `serviceAccountRef` names the account wherever a person's email would be. */
+  id: string;
+  name: string;
+  grants: AccountGrant[];
+  disabled: boolean;
+}
+
+/** Never an email, which always holds "@", so a service account can't pass for a person or the reverse. */
+export const SERVICE_ACCOUNT_PREFIX = "service-account:";
+export const serviceAccountRef = (id: string): string => `${SERVICE_ACCOUNT_PREFIX}${id}`;
+/** How activity names a service account, so nobody mistakes it for a person. */
+export const serviceAccountLabel = (account: { name: string }): string => `${account.name} (service account)`;
+
+/** Why a grant can't hold its permissions, or null. A bundle and a usage report hold every locale. */
+export const accountGrantProblem = (g: AccountGrant): string | null =>
+  g.locale !== "*" && g.permissions.some((p) => p === "glossary:read" || p === "usage:read")
+    ? 'glossary:read and usage:read need locale "*", because a bundle and a usage report hold every locale'
+    : null;
+
+/** Whether an enabled account may do `permission` in `scope`, counting only the grants that list it. */
+export const accountCan = (account: ServiceAccount, permission: Permission, scope: Scope, retired: RetiredSource[]): boolean =>
+  !account.disabled &&
+  canPublish(
+    account.grants.filter((g) => g.permissions.includes(permission)),
+    scope,
+    retired,
+  );
+
+/**
+ * Whether a grant covers a source's pin. A pin is not a locale layer, so only a grant for every locale counts, not one
+ * for the All-locales layer.
+ */
+export const canDeliver = (grants: PublishGrant[], project: string, source: string, retired: RetiredSource[]): boolean =>
+  canPublish(
+    grants.filter((g) => g.locale === "*"),
+    { project, source, locale: ALL_LOCALES },
+    retired,
+  );
+
 export type ActivityType = "publish" | "request" | "delivery" | "people" | "models";
 
 export interface ActivityEvent {
   id: string;
   at: string;
+  /** A person's email, or `serviceAccountRef(id)`. */
   by: string;
   type: ActivityType;
   title: string;

@@ -1,3 +1,4 @@
+import { entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   type DntEntry,
@@ -40,25 +41,31 @@ const groupBy = <T>(items: Iterable<T>, key: (item: T) => string): Map<string, T
   return groups;
 };
 
-/** Two entries can match the same text unless both match case and differ. */
-// shortcut: plural forms ("Worker" vs "workers") don't count as overlap; compare core's plural forms if conflicts show up.
-export const termsOverlap = (a: string, aCase: boolean, b: string, bCase: boolean): boolean =>
-  aCase && bCase ? a === b : lower(a) === lower(b);
+/** Two entries can match the same text unless both match the exact capitalisation and differ. */
+// shortcut: other forms ("Worker" vs "workers") don't count as overlap; compare core's inflected forms if conflicts show up.
+export const termsOverlap = (a: string, aIgnoreCase: boolean, b: string, bIgnoreCase: boolean): boolean =>
+  aIgnoreCase || bIgnoreCase ? lower(a) === lower(b) : a === b;
+
+export const ignoresCase = (entry: DntEntry | Term): boolean => entryFlag(entry, "ignoreCase");
+
+/** The entry in `scope` that a term `source` with this `ignoreCase` would be linked to: the one it can match the same text as. */
+export const findOwnTerm = (terms: Term[], scope: Scope, source: string, ignoreCase: boolean): Term | undefined =>
+  terms.find((t) => sameScope(t.scope, scope) && termsOverlap(t.source, ignoresCase(t), source, ignoreCase));
 
 export type Version = Rule | Term | DntEntry;
 
 interface Link {
   key: string;
-  matchCase: boolean;
+  ignoreCase: boolean;
 }
 
-// Rules link by exact ruleId; preferred translations and Do not translate terms by their text and Match case.
+// Rules link by exact ruleId; preferred translations and Do not translate terms by their text and Ignore capitalisation.
 const linkOf = (v: Version): Link =>
-  "ruleId" in v ? { key: v.ruleId, matchCase: true } : { key: "translation" in v ? v.source : v.term, matchCase: v.matchCase };
+  "ruleId" in v ? { key: v.ruleId, ignoreCase: false } : { key: "translation" in v ? v.source : v.term, ignoreCase: ignoresCase(v) };
 
-const markerLink = (m: Marker): Link => ({ key: m.key, matchCase: m.matchCase ?? true });
+const markerLink = (m: Marker): Link => ({ key: m.key, ignoreCase: m.ignoreCase ?? false });
 
-const links = (a: Link, b: Link): boolean => termsOverlap(a.key, a.matchCase, b.key, b.matchCase);
+const links = (a: Link, b: Link): boolean => termsOverlap(a.key, a.ignoreCase, b.key, b.ignoreCase);
 
 const linkOfAny = (e: Version | Marker): Link => ("state" in e ? markerLink(e) : linkOf(e));
 
@@ -212,9 +219,11 @@ export function effectiveDnt(
   const byTerm = groupBy(rows, (r) => lower(r.entry.term));
   for (const r of rows) {
     const key = lower(r.entry.term);
-    const beatenBy = localTerms.get(key)?.find((t) => termsOverlap(r.entry.term, r.entry.matchCase, t.source, t.matchCase));
+    const beatenBy = localTerms.get(key)?.find((t) => termsOverlap(r.entry.term, ignoresCase(r.entry), t.source, ignoresCase(t)));
     if (beatenBy) r.beatenBy = beatenBy;
-    const duplicate = byTerm.get(key)?.find((o) => o.entry.term !== r.entry.term && !(o.entry.matchCase && r.entry.matchCase));
+    const duplicate = byTerm
+      .get(key)
+      ?.find((o) => !o.offBy && o.entry.term !== r.entry.term && (ignoresCase(o.entry) || ignoresCase(r.entry)));
     if (duplicate) r.duplicateOf = duplicate.entry.term;
   }
   return applying(rows, options);

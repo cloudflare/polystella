@@ -1,12 +1,7 @@
+import type { DoNotTranslateEntry, PreferredTranslation } from "@cloudflare/polystella-core";
 import { type Change, applyChanges, changeScopes } from "./changes.js";
 import { SHARED, type Workspace, sourceLocales } from "./model.js";
-import {
-  type BundleStyleRule,
-  type DoNotTranslateEntry,
-  type LocaleGlossary,
-  type PreferredTranslation,
-  localeGlossary,
-} from "./releases.js";
+import { type BundleStyleRule, type LocaleGlossary, localeGlossary } from "./releases.js";
 import { sha256 } from "./sha256.js";
 
 /** One entry of a locale glossary, as the model sees it. */

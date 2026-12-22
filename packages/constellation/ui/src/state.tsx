@@ -1,7 +1,17 @@
 import { Banner, Button, Loader } from "@cloudflare/kumo";
 import { WarningCircleIcon } from "@phosphor-icons/react";
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { ALL_LOCALES, ALL_SOURCES, type Entity, SHARED, type Scope, type Workspace, applyChanges } from "../../src/index.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  type Entity,
+  SHARED,
+  type Scope,
+  type Workspace,
+  applyChanges,
+  serviceAccountLabel,
+  serviceAccountRef,
+} from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
@@ -186,4 +196,8 @@ export function useStore(): Store {
   return store;
 }
 
-export const personName = (s: ConstellationState, email: string): string => s.people.find((p) => p.email === email)?.name ?? email;
+/** A person's name, or a service account's label, for whoever `by` names. */
+export const personName = (s: ConstellationState, by: string): string => {
+  const account = s.serviceAccounts.find((a) => serviceAccountRef(a.id) === by);
+  return account ? serviceAccountLabel(account) : (s.people.find((p) => p.email === by)?.name ?? by);
+};
