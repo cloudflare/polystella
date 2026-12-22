@@ -22,11 +22,20 @@ import {
   ignoresCase,
   layersFor,
   sameScope,
+  serviceAccountLabel,
+  serviceAccountRef,
   termsOverlap,
   translationsOf,
 } from "../../src/index.js";
+import type { ConstellationState } from "../../src/server/index.js";
 
 type Projects = Record<string, Project>;
+
+/** A person's name, or a service account's label, for whoever `by` names. */
+export const personName = (s: Pick<ConstellationState, "people" | "serviceAccounts">, by: string): string => {
+  const account = s.serviceAccounts.find((a) => serviceAccountRef(a.id) === by);
+  return account ? serviceAccountLabel(account) : (s.people.find((p) => p.email === by)?.name ?? by);
+};
 
 export const projectName = (projects: Projects, id: string): string => projects[id]?.name ?? id;
 
@@ -155,7 +164,7 @@ function linesOf(e: Entity): string[] {
   ];
 }
 
-const titleOf = (e: Entity): string =>
+export const titleOf = (e: Entity): string =>
   e.kind === "rule"
     ? e.value.category
     : e.kind === "dnt"

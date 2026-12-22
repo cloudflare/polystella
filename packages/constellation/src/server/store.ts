@@ -163,6 +163,12 @@ export async function lastPublish(db: SqlDatabase): Promise<number> {
 
 export const insertPublish = (number: number): SqlStatement => ({ sql: "INSERT INTO publishes (number) VALUES (?)", params: [number] });
 
+/** Fails the write, on `publishes` UNIQUE, when a publish landed after `number` was read, so checks made against what was published still hold. */
+export const noPublishSince = (number: number): SqlStatement => ({
+  sql: "INSERT INTO publishes (number) SELECT MAX(number) FROM publishes HAVING MAX(number) > ?",
+  params: [number],
+});
+
 export const loadReviews = async (db: SqlDatabase): Promise<ReviewFlag[]> =>
   (await db.all("SELECT * FROM reviews ORDER BY at, ref")).map((r) => ({
     ref: text(r.ref),

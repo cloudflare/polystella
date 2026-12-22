@@ -7,6 +7,7 @@ import {
   type GlossaryFormat,
   type Project,
   builtInFormats,
+  deletionImpact,
   previewChanges,
   previewDigest,
   sameScope,
@@ -59,7 +60,29 @@ beforeEach(() => {
   });
 });
 
-async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+  // Publishes confirm what they remove the way the publish dialog does; tests/removal.test.ts checks confirming itself.
+  if (
+    path === "/api/publish" &&
+    typeof body === "object" &&
+    body !== null &&
+    !("confirm" in body) &&
+    Array.isArray(Reflect.get(body, "refs"))
+  ) {
+    const refs: unknown[] = Reflect.get(body, "refs");
+    const answer = await send("GET", "/api/state");
+    if (answer.status === 200) {
+      const state = answer.body as unknown as ConstellationState;
+      const changes = state.drafts.filter((d) => refs.includes(d.ref));
+      body = { ...body, confirm: await previewDigest(state.workspace, changes, deletionImpact(state, changes)) };
+    }
+  }
+  return send(method, path, body, headers);
+}
+
+type Answer = { status: number; body: Record<string, unknown> & { error?: string } };
+
+async function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
   const response = await app.fetch(
     new Request(`https://constellation.test${path}`, {
       method,
@@ -449,7 +472,7 @@ describe("server", () => {
     });
     const raced = await publishAll();
     expect(raced.status).toBe(409);
-    expect(raced.body.error).toMatch(/same time/);
+    expect(raced.body.error).toMatch(/changed while this was being published/);
     const { body } = await call("GET", "/api/state");
     expect((body.workspace as { rules: unknown[] }).rules).toHaveLength(1);
     expect(body.drafts).toMatchObject([{ ref: "rule:g-dates" }]);
@@ -618,7 +641,7 @@ describe("content sources", () => {
     const bundleBefore = (await fetchBundle("/glossaries/blog/default.json", token)).body;
     expect(bundleBefore.locales).toMatchObject({ "de-DE": { preferredTranslations: { basket: "Warenkorb" } } });
 
-    // A draft made before the deletion stays, but can't be published into the deleted source.
+    // A draft made before the deletion goes with the source.
     await draft({ kind: "rule", value: rule("m-late", "late", MOBILE_DE, "Late.") });
     await draft(blog([DEFAULT]));
     const releasesBefore = (await stateOf()).releases;
@@ -633,11 +656,7 @@ describe("content sources", () => {
     expect(after.releases).toEqual(releasesBefore);
     expect((await fetchBundle("/glossaries/blog/default.json", token)).body).toEqual(bundleBefore);
     expect(after.events[0]?.title).toMatch(/published 1 change/);
-
-    expect(after.drafts.map((d) => d.ref)).toEqual(["rule:m-late"]);
-    const stale = await call("POST", "/api/publish", { refs: ["rule:m-late"] });
-    expect(stale.status).toBe(409);
-    expect(stale.body.error).toMatch(/blog has no source mobile.*Discard them/);
+    expect(after.drafts).toEqual([]);
   });
 
   it("refuses a publish that deletes a source and edits one of its entries", async () => {
@@ -651,7 +670,7 @@ describe("content sources", () => {
     expect((await stateOf()).workspace.rules.map((r) => r.instruction)).toEqual(["Be brief."]);
   });
 
-  it("refuses to approve a request whose source was deleted, and writes nothing", async () => {
+  it("closes a request inside a deleted source, so it can't be approved, and writes nothing", async () => {
     await draft(blog([DEFAULT, MOBILE]));
     await publishAll();
     user = EDITOR;
@@ -665,14 +684,14 @@ describe("content sources", () => {
     await draft(blog([DEFAULT]));
     await publishAll();
     const before = await stateOf();
+    expect(before.requests).toMatchObject([{ status: "closed", comment: expect.stringMatching(/the source blog · Mobile app/) }]);
     const approved = await call("POST", `/api/requests/${id}/approve`, {});
     expect(approved.status).toBe(409);
-    expect(approved.body.error).toMatch(/blog has no source mobile/);
+    expect(approved.body.error).toMatch(/already closed/);
     const after = await stateOf();
     expect(after.workspace).toEqual(before.workspace);
     expect(after.releases).toEqual(before.releases);
     expect(after.events).toEqual(before.events);
-    expect(after.requests).toMatchObject([{ status: "pending" }]);
   });
 
   it("deletes a source's readme along with the source", async () => {
@@ -714,7 +733,7 @@ describe("content sources", () => {
     expect((await publishAll()).status).toBe(200);
   });
 
-  it("refuses stale drafts that edit or delete an entry removed with its source", async () => {
+  it("discards drafts that edit or delete an entry removed with its source", async () => {
     await draft(blog([DEFAULT, MOBILE]));
     await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
     await draft({ kind: "term", value: term("t", MOBILE_DE, "basket", "Korb") });
@@ -723,24 +742,19 @@ describe("content sources", () => {
     await remove("term:t");
     await draft(blog([DEFAULT]));
     expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(200);
-    const left = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref).sort();
-    expect(left).toEqual(["rule:m", "term:t"]);
-    for (const ref of left) {
-      const refused = await call("POST", "/api/publish", { refs: [ref] });
-      expect(refused.status, ref).toBe(409);
-      expect(refused.body.error, ref).toMatch(/blog has no source mobile/);
-    }
-    const ws = (await stateOf()).workspace;
-    expect([...ws.rules, ...ws.terms]).toEqual([]);
+    const state = await stateOf();
+    expect(state.drafts).toEqual([]);
+    expect([...state.workspace.rules, ...state.workspace.terms]).toEqual([]);
   });
 
-  it("still deletes entries a deleted project left behind", async () => {
+  it("still deletes entries an earlier project deletion left behind", async () => {
     await draft(blog([DEFAULT, MOBILE]));
-    await draft({ kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") });
     await publishAll();
     await remove("project:blog");
     await publishAll();
-    expect((await stateOf()).workspace.rules).toHaveLength(1);
+    // Deletions published before entries went with their project left them in place.
+    const leftover = { kind: "rule", value: rule("m", "voice", MOBILE_DE, "Be brief.") };
+    await db.batch([{ sql: "INSERT INTO entities (ref, position, entity) VALUES ('rule:m', 99, ?)", params: [JSON.stringify(leftover)] }]);
     await remove("rule:m");
     expect((await publishAll()).status).toBe(200);
     expect((await stateOf()).workspace.rules).toEqual([]);
@@ -783,7 +797,7 @@ describe("content sources", () => {
     app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
     const raced = await publishAll();
     expect(raced.status).toBe(409);
-    expect(raced.body.error).toMatch(/same time/);
+    expect(raced.body.error).toMatch(/changed while this was being published/);
     const state = await stateOf();
     expect(state.workspace.projects.blog?.sources).toEqual([DEFAULT, MOBILE]);
     expect(state.retiredSources).toEqual([]);
@@ -1354,7 +1368,12 @@ describe("source grants", () => {
       APPROVER.email,
     );
     user = APPROVER;
-    expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(200);
+    // The approver's new grant lies inside the deleted source, so what the deletion stops changed: confirm it.
+    const now = await stateOf();
+    const changes = request?.changes ?? [];
+    const confirm = await previewDigest(now.workspace, changes, deletionImpact(now, changes, request?.id));
+    expect(confirm).not.toBe(request?.preview);
+    expect((await call("POST", `/api/requests/${request?.id}/approve`, { confirm })).status).toBe(200);
     expect((await stateOf()).retiredSources).toEqual([{ project: "blog", source: "mobile" }]);
   });
 
@@ -1374,11 +1393,12 @@ describe("source grants", () => {
     expect((await setGrants([mobileGrant], APPROVER.email)).status).toBe(200);
     expect((await stateOf()).people.find((p) => p.email === APPROVER.email)?.grants).toEqual([mobileGrant]);
 
+    // The request lay inside the source, so the deletion closed it; the grant can't settle or publish anything there.
     user = APPROVER;
-    const refused = await call("POST", `/api/requests/${request?.id}/approve`, {});
-    expect(refused.status).toBe(403);
-    expect((await call("POST", `/api/requests/${request?.id}/return`, { comment: "x" })).status).toBe(403);
-    expect((await stateOf()).requests[0]?.status).toBe("pending");
+    expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(409);
+    expect((await stateOf()).requests[0]?.status).toBe("closed");
+    expect((await draft({ kind: "rule", value: rule("m2", "m2", MOBILE_DE, "Short.") })).status).toBe(400);
+    expect((await call("POST", "/api/projects/blog/pin", { source: "mobile", release: 1 })).status).toBe(403);
   });
 
   it("keeps a source grant for all locales apart from its locale entries", async () => {
@@ -1582,7 +1602,14 @@ describe("source grants", () => {
       await draft(renamed("Bookshop"));
 
       user = APPROVER;
-      expect((await call("POST", `/api/requests/${deletion?.id}/approve`, {})).status).toBe(200);
+      // Bob's request and Carol's draft arrived after the deletion was requested, so the approver confirms them.
+      const seen = await stateOf();
+      const changes = deletion?.changes ?? [];
+      const impact = deletionImpact(seen, changes, deletion?.id);
+      expect(impact?.closes.map((r) => r.id)).toEqual([edit?.id]);
+      expect(impact?.drafts.map((d) => d.by)).toEqual([CAROL.email]);
+      const confirm = await previewDigest(seen.workspace, changes, impact);
+      expect((await call("POST", `/api/requests/${deletion?.id}/approve`, { confirm })).status).toBe(200);
       const state = await stateOf();
       expect(state.workspace.projects.blog).toBeUndefined();
       expect(state.retiredSources).toEqual([
@@ -1591,13 +1618,10 @@ describe("source grants", () => {
         { project: "blog", source: "mobile" },
       ]);
 
-      const staleDraft = await call("POST", "/api/publish", { refs: ["project:blog"] });
-      expect(staleDraft.status).toBe(409);
-      expect(staleDraft.body.error).toMatch(deleted);
-      const staleRequest = await call("POST", `/api/requests/${edit?.id}/approve`, {});
-      expect(staleRequest.status).toBe(409);
-      expect(staleRequest.body.error).toMatch(deleted);
-      await call("POST", "/api/drafts/discard", { refs: ["project:blog"] });
+      // Carol's rename went with the project, and Bob's request was closed with the reason.
+      expect(state.drafts).toEqual([]);
+      expect(state.requests.find((r) => r.id === edit?.id)).toMatchObject({ status: "closed", settledBy: APPROVER.email });
+      expect((await call("POST", `/api/requests/${edit?.id}/approve`, {})).status).toBe(409);
       const again = await draft({ kind: "project", value: project("blog", ["de-DE"]) });
       expect(again.status).toBe(400);
       expect(again.body.error).toMatch(deleted);
@@ -1606,29 +1630,24 @@ describe("source grants", () => {
       expect((await tryPublish(at("www", "de-DE"))).status).toBe(200);
     });
 
-    it("lets stored source and project grants for a deleted project publish nothing", async () => {
+    it("deletes a deleted project's entries with it, and lets its stored grants publish nothing", async () => {
       await seed();
       await draft({ kind: "rule", value: rule("m-left", "voice", MOBILE_DE, "Be brief.") });
+      await draft({ kind: "rule", value: rule("g", "global", GLOBAL, "Shared.") });
       await publishAll();
       await remove("project:blog");
       await publishAll();
+      const ws = (await stateOf()).workspace;
+      expect([...ws.rules, ...ws.terms].map((e) => e.id)).toEqual(["g"]);
       await setGrants([
         { project: "blog", source: "mobile", locale: "*" },
         { project: "blog", source: "*", locale: "*" },
       ]);
       user = EDITOR;
-      // The entries the project left behind are still published, but these grants can't even delete them.
-      for (const ref of ["rule:m-left", "term:blog-cart"]) {
-        await remove(ref);
-        const refused = await call("POST", "/api/publish", { refs: [ref] });
-        expect(refused.status, ref).toBe(403);
-        await call("POST", "/api/drafts/discard", { refs: [ref] });
-      }
       // Nothing new can land there either: the id can't come back, so neither can its layers.
       expect((await draft({ kind: "project", value: project("blog", ["de-DE"]) })).status).toBe(400);
       expect((await tryPublish(MOBILE_DE)).status).toBe(400);
-      user = ADMIN;
-      expect((await stateOf()).workspace.rules.map((r) => r.id)).toEqual(["m-left"]);
+      expect((await tryPublish(at("www", "de-DE"))).status).toBe(403);
     });
 
     it("still lets one draft delete and add back a project before it's published", async () => {
@@ -2028,9 +2047,10 @@ describe("service accounts", () => {
     const many = Array.from({ length: 5001 }, (_, i) => add({ kind: "rule", value: rule(`r${i}`, `r${i}`, WWW_DE, "x") }));
     expect((await submit(ci.token, many)).status).toBe(400);
     const huge = "語".repeat(100_000);
-    const big = ["de-DE", "fr-FR", "it-IT", ALL_LOCALES]
+    const big = ["de-DE", "fr-FR", ALL_LOCALES]
       .flatMap((loc) => [at("www", loc), at("www", loc, "default")])
-      .map((scope) => add({ kind: "readme", value: { scope, body: huge } }));
+      .map((scope) => add({ kind: "readme", value: { scope, body: huge } }))
+      .concat(add({ kind: "rule", value: rule("big", "big", WWW_DE, huge.slice(0, 50_000)) }));
     expect((await submit(ci.token, big)).status).toBe(413);
     expect((await submit(ci.token, [{ after: { kind: "term", value: { id: "bad" } } }])).status).toBe(400);
     expect((await stateOf()).requests).toHaveLength(1);
@@ -2285,13 +2305,13 @@ describe("service accounts", () => {
     expect((await fetchBundle("/glossaries/blog/default.json", helpCenter.token)).status).toBe(200);
   });
 
-  it("covers nothing in a deleted project, not even the entries it left behind", async () => {
+  it("covers nothing in a deleted project, whose entries went with it", async () => {
     await seed();
     const ci = await createAccount("CI", [grant("blog", "*", "*", ["glossary:read", "glossary:draft"])]);
     expect((await fetchBundle("/glossaries/blog/default.json", ci.token)).status).toBe(200);
     await remove("project:blog");
     await publishAll();
-    expect((await stateOf()).workspace.terms.map((t) => t.id)).toContain("blog-cart");
+    expect((await stateOf()).workspace.terms).toEqual([]);
 
     expect(await fetchBundle("/glossaries/blog/default.json", ci.token)).toEqual({
       status: 410,
@@ -2323,8 +2343,8 @@ describe("service accounts", () => {
       body: { error: "This service account can't draft project:blog" },
     });
 
-    // It may still ask to delete what the project left behind, but not edit it.
-    expect((await submit(everywhere.token, [{ ref: "term:blog-cart", after: null }])).status).toBe(200);
+    // Its entries went with it, so there's nothing left to delete or edit.
+    expect((await submit(everywhere.token, [{ ref: "term:blog-cart", after: null }])).status).toBe(403);
     expect((await submit(everywhere.token, [add({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Korb") })])).status).toBe(400);
   });
 
