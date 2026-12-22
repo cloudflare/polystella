@@ -126,7 +126,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
         title={canCancel ? "Add a project" : "Add your first project"}
         sub="Each project starts with a default source, which gets one glossary bundle with every locale the project lists. The project joins the draft and gets its first release when you publish."
       />
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div className="mt-4 grid items-start gap-3 sm:grid-cols-2">
         <Input
           label="Project id"
           description="Part of the bundle URL, e.g. blog. Can't change later."
@@ -250,7 +250,7 @@ function ProjectSettings({ project }: { project: Project }) {
         sub={`${project.locales.length} locale${project.locales.length === 1 ? "" : "s"} · bundle id ${project.id}`}
         actions={server.workspace.projects[project.id] ? null : <Badge variant="warning">Not published yet</Badge>}
       />
-      <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_2fr]">
+      <div className="mt-4 grid items-start gap-3 sm:grid-cols-[1fr_1fr_2fr]">
         <Input size="sm" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
         <Input
           size="sm"

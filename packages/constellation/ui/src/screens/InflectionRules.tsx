@@ -166,7 +166,11 @@ function RuleList({
         <pre className="min-h-24 rounded-lg bg-kumo-recessed p-3 font-mono text-sm whitespace-pre-wrap">{builtIn || "None"}</pre>
       ) : (
         <>
-          {builtIn !== undefined ? <p className="text-xs text-kumo-subtle">This list replaces PolyStella's built-in one.</p> : null}
+          <p className="text-xs text-kumo-subtle">
+            {builtIn !== undefined
+              ? "This list replaces PolyStella's built-in one."
+              : `PolyStella has no built-in ${title.toLowerCase()} for this language, so an empty list means none.`}
+          </p>
           <InputArea
             aria-label={title}
             className="w-full font-mono text-sm"

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_GLOSSARY_INFLECTION_RULES,
   GLOSSARY_ENTRY_FLAGS,
   type DoNotTranslateEntry,
   type GlossaryEntryFlags,
@@ -64,8 +65,8 @@ export interface GlossaryBundle {
   inflectionRules?: GlossaryInflectionRules;
 }
 
-/** One inflection rule a locale's matching uses, or a list set to none. A list left to PolyStella's built-in one has no line. */
-export type InflectionLine = { language: string } & ({ suffix: [string, string] } | { words: string[] } | { none: "suffixes" | "words" });
+/** One inflection rule a locale's matching uses: a set list's, or PolyStella's built-in one for a list left unset. */
+export type InflectionLine = { language: string } & ({ suffix: [string, string] } | { words: string[] });
 
 /** The languages whose rules a source's locale matches with: the project's source language and the locale's own. */
 function matchingLanguages(ws: Workspace, project: string, locale: string, source: string): string[] {
@@ -92,10 +93,13 @@ export function matchingRuleLines(
   if (!inflected) return [];
   const lines = matchingLanguages(ws, project, locale, source).flatMap((language): InflectionLine[] => {
     const rules = ws.inflections.find((r) => r.language === language);
-    const { suffixes = [], words = [] } = rules ?? {};
+    // The built-in lists count as rules too, so replacing one shows (and moves) exactly what changes.
+    const builtIn = Object.hasOwn(DEFAULT_GLOSSARY_INFLECTION_RULES, language) ? DEFAULT_GLOSSARY_INFLECTION_RULES[language] : undefined;
+    const suffixes = rules?.suffixes ?? builtIn?.suffixes ?? [];
+    const words = rules?.words ?? builtIn?.words ?? [];
     return [
-      ...(rules?.suffixes?.length === 0 ? [{ language, none: "suffixes" as const }] : suffixes.map((suffix) => ({ language, suffix }))),
-      ...(rules?.words?.length === 0 ? [{ language, none: "words" as const }] : words.map((group) => ({ language, words: group }))),
+      ...suffixes.map(([ending, replacement]): InflectionLine => ({ language, suffix: [ending, replacement] })),
+      ...words.map((group): InflectionLine => ({ language, words: [...group] })),
     ];
   });
   // Rule order doesn't change what matches, so reordering must move no version.

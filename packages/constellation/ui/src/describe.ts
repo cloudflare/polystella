@@ -87,8 +87,7 @@ export function glossaryLineText(line: GlossaryLine): string {
       const [ending, replacement] = line.rule.suffix;
       return `${name} suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`;
     }
-    if ("words" in line.rule) return `${name} whole-word rule: ${line.rule.words.join(", ")}`;
-    return `${name} ${line.rule.none === "suffixes" ? "suffix" : "whole-word"} rules: none`;
+    return `${name} whole-word rule: ${line.rule.words.join(", ")}`;
   }
   const { category, instruction, when } = line.entry;
   const condition = !when

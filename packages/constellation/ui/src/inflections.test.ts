@@ -22,6 +22,8 @@ describe("inflection rule lists", () => {
 
   it("names the line of a suffix rule without an arrow", () => {
     expect(parseSuffixes("→ s\nies")).toEqual({ error: expect.stringMatching(/^Line 2: /) });
+    expect(parseSuffixes("→ s\nY → ies")).toEqual({ error: expect.stringMatching(/^Line 2: write the ending in lowercase/) });
+    expect(parseSuffixes("\ny →")).toEqual({ error: expect.stringMatching(/^Line 2: give what replaces the ending/) });
   });
 
   it("builds the entity, deletes it when every list is the built-in one, and reports PolyStella's problem", () => {
@@ -30,8 +32,16 @@ describe("inflection rule lists", () => {
     });
     expect(inflectionEntity("en", [], undefined)).toEqual({ value: { language: "en", scope: INFLECTION_SCOPE, suffixes: [] } });
     expect(inflectionEntity("en", undefined, undefined)).toEqual({ value: null });
-    expect(inflectionEntity("en", undefined, [["child"]])).toEqual({
-      error: expect.stringMatching(/en\.words\[0\] must list at least two/),
+    expect(inflectionEntity("en", undefined, [["man", "men"], ["child"]])).toEqual({
+      error: expect.stringMatching(/^Whole-word rules, rule 2: must list at least two/),
+    });
+    expect(
+      inflectionEntity("en", undefined, [
+        ["child", "children"],
+        ["child", "kids"],
+      ]),
+    ).toEqual({
+      error: "“child” is in more than one whole-word rule; put all its forms on one line.",
     });
   });
 

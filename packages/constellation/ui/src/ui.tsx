@@ -30,7 +30,7 @@ export function Card({ children, className = "" }: { children: ReactNode; classN
 export function SectionHeader({ title, sub, actions }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-start gap-3">
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-64">
         <Text variant="heading" as="h2">
           {title}
         </Text>

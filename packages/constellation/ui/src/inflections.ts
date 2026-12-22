@@ -36,7 +36,10 @@ export function parseSuffixes(text: string): Parsed<[string, string][]> {
     if (line.trim() === "") continue;
     const parts = line.split(/→|->/);
     if (parts.length !== 2) return { error: `Line ${i + 1}: write a suffix rule as "ending → replacement", such as "y → ies".` };
-    suffixes.push([(parts[0] ?? "").trim(), (parts[1] ?? "").trim()]);
+    const [ending, replacement] = parts.map((part) => part.trim()) as [string, string];
+    if (replacement === "") return { error: `Line ${i + 1}: give what replaces the ending, such as "y → ies".` };
+    if (ending !== ending.toLowerCase()) return { error: `Line ${i + 1}: write the ending in lowercase; it matches any capitalisation.` };
+    suffixes.push([ending, replacement]);
   }
   return { value: suffixes };
 }
@@ -63,6 +66,11 @@ export function inflectionEntity(
 ): Parsed<InflectionRules | null> {
   if (!suffixes && !words) return { value: null };
   const lists = { ...(suffixes ? { suffixes } : {}), ...(words ? { words } : {}) };
+  const repeated = (words ?? []).flat().find((word, i, all) => all.indexOf(word) !== i);
+  if (repeated !== undefined) return { error: `“${repeated}” is in more than one whole-word rule; put all its forms on one line.` };
   const problem = glossaryInflectionRulesProblem({ [language]: lists });
-  return problem ? { error: problem } : { value: { language, scope: INFLECTION_SCOPE, ...lists } };
+  if (!problem) return { value: { language, scope: INFLECTION_SCOPE, ...lists } };
+  // PolyStella names the rule as "en.words[1] …"; people see lists and lines.
+  const at = /^[^.]+\.(suffixes|words)\[(\d+)\] (.*)$/s.exec(problem);
+  return { error: at ? `${at[1] === "words" ? "Whole-word" : "Suffix"} rules, rule ${Number(at[2]) + 1}: ${at[3]}` : problem };
 }

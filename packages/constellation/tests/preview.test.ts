@@ -118,16 +118,21 @@ describe("previewChanges", () => {
     expect(lines({ ignoreCase: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], ignoreCase: true } },
     ]);
+    // The locale's first inflected entry also brings in the rules it now matches with: here, English's built-in ones.
     expect(lines({ inflections: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], inflections: true } },
+      { list: "inflectionRules", rule: { language: "en", suffix: ["", "es"] } },
+      { list: "inflectionRules", rule: { language: "en", suffix: ["", "s"] } },
+      { list: "inflectionRules", rule: { language: "en", suffix: ["y", "ies"] } },
     ]);
     expect(lines({ warnOnly: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], warnOnly: true } },
     ]);
     const flagged = [add({ kind: "dnt", value: dnt("d", SHARED_DE, "Workers", { ignoreCase: true, inflections: true, warnOnly: false }) })];
-    expect(previewChanges(published, flagged)[0]?.added).toEqual([
-      { list: "doNotTranslate", entry: { term: "Workers", ignoreCase: true, inflections: true, warnOnly: false } },
-    ]);
+    expect(previewChanges(published, flagged)[0]?.added[0]).toEqual({
+      list: "doNotTranslate",
+      entry: { term: "Workers", ignoreCase: true, inflections: true, warnOnly: false },
+    });
   });
 
   it("fingerprints a changed flag or second translation, but not key order or a flag spelled out at its default", async () => {
@@ -198,16 +203,40 @@ describe("previewChanges", () => {
       expect(previewChanges(withRules, editRule(ja, { suffixes: [] }))).toEqual([]);
     });
 
-    it("shows a list set to none, and the lines gained when an entry turns inflections on", () => {
-      expect(previewChanges(withRules, editRule(en, { words: [] }))[0]?.added).toEqual([
-        { list: "inflectionRules", rule: { language: "en", none: "words" } },
-      ]);
+    it("shows an emptied list's rules as removed, a replaced built-in list by what it drops, and the lines an entry gains", () => {
+      expect(previewChanges(withRules, editRule(en, { words: [] }))[0]).toMatchObject({
+        removed: [{ list: "inflectionRules", rule: { language: "en", words: ["child", "children"] } }],
+        added: [],
+      });
+      expect(previewChanges(withRules, editRule(en, { suffixes: [["", "s"]] }))[0]).toMatchObject({
+        removed: [
+          { list: "inflectionRules", rule: { language: "en", suffix: ["", "es"] } },
+          { list: "inflectionRules", rule: { language: "en", suffix: ["y", "ies"] } },
+        ],
+        added: [],
+      });
+      // Spelling out the built-in list changes nothing.
+      expect(
+        previewChanges(
+          withRules,
+          editRule(en, {
+            suffixes: [
+              ["", "s"],
+              ["", "es"],
+              ["y", "ies"],
+            ],
+          }),
+        ),
+      ).toEqual([]);
       const [diff] = previewChanges(withRules, [
         add({ kind: "term", value: term("j", at("blog", "ja-JP"), "child", "子供", { inflections: true }) }),
       ]);
       expect(diff).toMatchObject({ locale: "ja-JP", removed: [{ list: "preferredTranslations", source: "child", entry: "子供" }] });
       expect(diff?.added).toEqual([
         { list: "preferredTranslations", source: "child", entry: { translation: "子供", inflections: true } },
+        { list: "inflectionRules", rule: { language: "en", suffix: ["", "es"] } },
+        { list: "inflectionRules", rule: { language: "en", suffix: ["", "s"] } },
+        { list: "inflectionRules", rule: { language: "en", suffix: ["y", "ies"] } },
         { list: "inflectionRules", rule: { language: "en", words: ["child", "children"] } },
         { list: "inflectionRules", rule: { language: "ja", suffix: ["", "たち"] } },
       ]);

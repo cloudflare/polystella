@@ -188,9 +188,6 @@ describe("glossary lines", () => {
     expect(glossaryLineText({ list: "inflectionRules", rule: { language: "en", words: ["child", "children"] } })).toBe(
       "English (en) whole-word rule: child, children",
     );
-    expect(glossaryLineText({ list: "inflectionRules", rule: { language: "en", none: "suffixes" } })).toBe(
-      "English (en) suffix rules: none",
-    );
     expect(
       glossaryDiff({
         project: "blog",
