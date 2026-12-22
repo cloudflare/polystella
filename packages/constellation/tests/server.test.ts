@@ -314,10 +314,12 @@ describe("service account keys and machine identities", () => {
 
   it("never lets an identity's id or subject act as a key", async () => {
     const ci = await createAccount("CI", readGrant("blog"));
-    await link(ci.id);
+    expect((await link(ci.id)).status).toBe(200);
     const [identity] = (await stateOf()).credentials.filter((c) => c.kind === "identity");
-    await revoke(ci.id, identity?.id ?? "");
-    for (const value of [identity?.id ?? "", CLIENT_ID, `cst_${CLIENT_ID}`]) {
+    if (!identity) throw new Error("identity was not linked");
+    expect((await asMachine("GET", "/glossaries/blog/default.json")).status).toBe(200);
+    expect((await revoke(ci.id, identity.id)).status).toBe(200);
+    for (const value of [identity.id, CLIENT_ID, `cst_${CLIENT_ID}`]) {
       expect((await fetchBundle("/glossaries/blog/default.json", value)).status, value).toBe(401);
     }
     expect((await asMachine("GET", "/glossaries/blog/default.json")).status).toBe(401);
@@ -2556,6 +2558,11 @@ describe("service accounts", () => {
         expect((await narrow("POST", "/api/v1/requests", { items: [rules] })).body).toEqual({
           error: "This service account can't draft inflection:en",
         });
+      }
+      // The rules live in Shared's All-locales layer, so a grant on that layer is enough, as is one on every project.
+      for (const grants of [[grant("shared", "*", ALL_LOCALES, ["glossary:draft"])], [grant("*", "*", "*", ["glossary:draft"])]]) {
+        const wide = await callerFor(via, await createAccount("Wide", grants));
+        expect((await wide("POST", "/api/v1/requests", { items: [rules] })).body.status).toBe("pending");
       }
       const ci = await callerFor(via, await createAccount("Rules CI", [grant("shared", "*", "*", ["glossary:draft"])]));
       const asked = await ci("POST", "/api/v1/requests", { items: [rules] });
