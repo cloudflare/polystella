@@ -8,6 +8,7 @@ import {
   MAX_TEMPERATURE,
   MAX_TIMEOUT_MS,
   type ModelSettings,
+  type ModelSettingsBreak,
   ModelSettingsError,
   type Scope,
   checkModelSettingsEdit,
@@ -145,7 +146,11 @@ describe("resolveModelSettings", () => {
     for (const model of ["deepseek", "unknown-model"]) {
       const error = errorOf(() => resolve(rows, {}, { model, fallback: true }));
       expect(error.code).toBe("model-not-allowed");
-      expect(error.message).toBe(`Model "${model}" isn't allowed for source "mobile" in project "blog"`);
+      expect(error.message).toBe(
+        model === "deepseek"
+          ? `Model "deepseek" isn't allowed for source "mobile" in project "blog"`
+          : `Model "unknown-model" isn't offered by this installation, so it isn't allowed for source "mobile" in project "blog"`,
+      );
     }
     expect(resolve(rows, { source: "default" }, { model: "deepseek" }).chain).toEqual(["deepseek"]);
   });
@@ -285,6 +290,24 @@ describe("checkModelSettingsEdit", () => {
     expect(checkModelSettingsEdit(dropped, ws, rows, MOBILE, { chain: ["llama"] }).breaks).toEqual([]);
   });
 
+  it("doesn't let leftovers stored on the same layer block an unrelated edit to it", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "llama" }] });
+    const rows = [row(BLOG, { allowed: ["deepseek", "gpt", "llama"], chain: ["deepseek", "llama"] })];
+    expect(checkModelSettingsEdit(dropped, ws, rows, BLOG, { ...rows[0]!.settings, maxTokens: 1024 })).toMatchObject({
+      problems: [],
+      breaks: [],
+    });
+    // Adding a dropped model is still refused, and so is widening past a lower layer that narrowed since.
+    expect(
+      checkModelSettingsEdit(dropped, ws, [row(BLOG, { allowed: ["deepseek"] })], BLOG, { allowed: ["deepseek", "gpt"] }).problems,
+    ).toEqual(["This installation doesn't offer gpt."]);
+    const narrowed = [row(GLOBAL, { allowed: ["deepseek"] }), row(BLOG, { allowed: ["deepseek", "llama"] })];
+    expect(checkModelSettingsEdit(dropped, ws, narrowed, BLOG, { allowed: ["deepseek", "llama"], maxTokens: 512 }).problems).toEqual([]);
+    expect(checkModelSettingsEdit(catalog, ws, narrowed, BLOG, { allowed: ["deepseek", "llama", "gpt"] }).problems).toEqual([
+      "GPT can't be allowed here: a layer below doesn't allow it.",
+    ]);
+  });
+
   it("reports a view left with no models", () => {
     const rows = [row(MOBILE, { allowed: ["gpt"] })];
     const dropped = modelCatalog({ available: [{ id: "deepseek" }] });
@@ -315,5 +338,195 @@ describe("text", () => {
     expect(modelSettingsSummary(catalog, { timeoutMs: 90_000, firstTokenTimeoutMs: 20_000, maxTokens: 512 })).toBe(
       "Max output tokens 512 · Total timeout 90 s · First-token timeout 20 s",
     );
+  });
+});
+
+describe("edge cases", () => {
+  it.each([null, [], "models", 5])("modelCatalog refuses non-object input %#", (input) => {
+    expect(() => modelCatalog(input as unknown as DeploymentModels)).toThrow("available must list at least one model");
+  });
+
+  it("modelCatalog refuses non-object limits, null limit values and a non-object model entry", () => {
+    expect(() => modelCatalog({ available: [{ id: "a" }], limits: "x" as never })).toThrow("limits must be an object");
+    expect(() => modelCatalog({ available: [{ id: "a" }], limits: { maxTokens: null as never } })).toThrow("limits.maxTokens");
+    expect(() => modelCatalog({ available: ["a" as never] })).toThrow("available[0].id");
+    expect(() => modelCatalog({ available: [{ id: "a", label: " " }] })).toThrow("label");
+  });
+
+  it("accepts limits exactly at the floor and ceiling and refuses just outside", () => {
+    const ok = modelCatalog({ available: [{ id: "a" }], limits: { maxTokens: 256, temperature: 0, timeoutMs: 1000 } });
+    expect(ok.limits).toMatchObject({ maxTokens: 256, temperature: 0, timeoutMs: 1000 });
+    expect(
+      modelCatalog({ available: [{ id: "a" }], limits: { maxTokens: MAX_MAX_TOKENS, idleTimeoutMs: MAX_TIMEOUT_MS } }).limits.maxTokens,
+    ).toBe(MAX_MAX_TOKENS);
+    for (const limits of [
+      { maxTokens: 255 },
+      { maxTokens: MAX_MAX_TOKENS + 1 },
+      { temperature: -0.1 },
+      { temperature: Number.NaN },
+      { idleTimeoutMs: 999 },
+    ])
+      expect(() => modelCatalog({ available: [{ id: "a" }], limits })).toThrow("limits.");
+  });
+
+  it("resolves values on the limit boundaries and refuses just outside, including non-integers", () => {
+    expect(resolve([], {}, { maxTokens: 256, temperature: 0 })).toEqual({ chain: ["deepseek"], maxTokens: 256, temperature: 0 });
+    expect(resolve([], {}, { maxTokens: 8192, temperature: 1, timeoutMs: 1000 })).toMatchObject({ maxTokens: 8192, temperature: 1 });
+    for (const request of [
+      { maxTokens: 255 },
+      { maxTokens: 8193 },
+      { maxTokens: 1000.5 },
+      { maxTokens: Number.NaN },
+      { maxTokens: Number.POSITIVE_INFINITY },
+      { temperature: -0.01 },
+      { temperature: 1.01 },
+      { timeoutMs: 999 },
+      { idleTimeoutMs: MAX_TIMEOUT_MS + 1 },
+      { firstTokenTimeoutMs: 1500.5 },
+      { maxTokens: "4096" as unknown as number },
+    ])
+      expect(errorOf(() => resolve([], {}, request)).code, JSON.stringify(request)).toBe("limit");
+  });
+
+  it("treats a temperature of 0 as a real temperature for a model that refuses one", () => {
+    expect(errorOf(() => resolve([row(GLOBAL, { temperature: 0 })], {}, { model: "claude-opus-4-7" })).code).toBe("temperature");
+    const sonnet = modelCatalog({ available: [{ id: "claude-3-5-sonnet-20241022" }] });
+    expect(
+      resolveModelSettings({
+        catalog: sonnet,
+        settings: [],
+        workspace: ws,
+        project: "blog",
+        source: "default",
+        locale: "de-DE",
+        request: { temperature: 0.3 },
+      }),
+    ).toEqual({ chain: ["claude-3-5-sonnet-20241022"], temperature: 0.3 });
+  });
+
+  it("falls back to the next layer when a stored temperature or timeout is over a lowered limit, and keeps null", () => {
+    const lowered = modelCatalog({ ...DEPLOYMENT, limits: { temperature: 0.5, timeoutMs: 5000 } });
+    const rows = [row(GLOBAL, { temperature: 0.4, timeoutMs: 4000 }), row(BLOG, { temperature: 0.9, timeoutMs: 9000 })];
+    expect(effectiveModelSettings(lowered, rows, MOBILE_DE).values).toEqual({
+      temperature: { value: 0.4, from: GLOBAL },
+      timeoutMs: { value: 4000, from: GLOBAL },
+    });
+    expect(ignoredSettings(lowered, { temperature: null, timeoutMs: 5000, maxTokens: 255 })).toEqual(["maxTokens"]);
+  });
+
+  it("keeps an explicit model last in the chain first with fallback, without duplicating it", () => {
+    const rows = [row(GLOBAL, { chain: ["deepseek", "gpt", "llama"] })];
+    expect(resolve(rows, {}, { model: "llama", fallback: true }).chain).toEqual(["llama", "deepseek", "gpt"]);
+    expect(resolve(rows, {}, { model: "deepseek", fallback: true }).chain).toEqual(["deepseek", "gpt", "llama"]);
+    // fallback without a model changes nothing
+    expect(resolve(rows, {}, { fallback: true }).chain).toEqual(["deepseek", "gpt", "llama"]);
+  });
+
+  it("checks fallbacks even when the explicit model is fine, and never lets the explicit model hide an unavailable chain model", () => {
+    const rows = [row(GLOBAL, { chain: ["gpt", "llama"] })];
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }] });
+    const run = (request: object) =>
+      resolveModelSettings({
+        catalog: dropped,
+        settings: rows,
+        workspace: ws,
+        project: "blog",
+        source: "default",
+        locale: "de-DE",
+        request,
+      });
+    expect(errorOf(() => run({ model: "deepseek", fallback: true })).code).toBe("model-unavailable");
+    expect(run({ model: "deepseek" }).chain).toEqual(["deepseek"]);
+    expect(errorOf(() => run({ model: "llama" })).code).toBe("model-not-allowed");
+  });
+
+  it("an empty request and an undefined request behave the same", () => {
+    expect(resolve([], {}, undefined)).toEqual(resolve([], {}, {}));
+  });
+
+  it("a locale layer beats all-locales within the same scope, and a source layer beats the project locale layer", () => {
+    const rows = [row(BLOG, { chain: ["gpt"] }), row(BLOG_DE, { chain: ["llama"] }), row(MOBILE, { chain: ["deepseek"] })];
+    expect(effectiveModelSettings(catalog, [rows[0]!, rows[1]!], at("blog", "de-DE", "default")).chain).toEqual(["llama"]);
+    expect(effectiveModelSettings(catalog, rows, MOBILE_DE)).toMatchObject({ chain: ["deepseek"], chainFrom: MOBILE });
+    expect(
+      effectiveModelSettings(catalog, [row(MOBILE, { chain: ["deepseek"] }), row(MOBILE_DE, { chain: ["gpt"] })], MOBILE_DE).chain,
+    ).toEqual(["gpt"]);
+    expect(effectiveModelSettings(catalog, [row(BLOG, { chain: ["gpt"] })], at("blog", "ja-JP", "default")).chain).toEqual(["gpt"]);
+  });
+
+  it("a layer's own view (not a full view) sees only itself and the layers below", () => {
+    const rows = [row(GLOBAL, { allowed: ["gpt"] }), row(MOBILE, { allowed: ["gpt", "llama"] })];
+    expect(effectiveModelSettings(catalog, rows, GLOBAL).allowed).toEqual(["gpt"]);
+    expect(effectiveModelSettings(catalog, rows, BLOG).allowed).toEqual(["gpt"]);
+  });
+});
+
+describe("checkModelSettingsEdit edge cases", () => {
+  it("resetting a layer with no row changes nothing and breaks nothing", () => {
+    const edit = checkModelSettingsEdit(catalog, ws, [], BLOG, null);
+    expect(edit).toEqual({ problems: [], breaks: [], rows: [] });
+  });
+
+  it("resetting a layer can break a view that relied on it, and reports only the new breaks", () => {
+    const rows = [row(BLOG, { allowed: ["gpt", "llama"] }), row(GLOBAL, { chain: ["llama"] })];
+    expect(checkModelSettingsEdit(catalog, ws, rows, GLOBAL, null).breaks).toEqual([]);
+    const gone = checkModelSettingsEdit(catalog, ws, [row(BLOG, { allowed: ["gpt"] }), row(GLOBAL, { chain: ["gpt"] })], BLOG, null);
+    expect(gone.breaks).toEqual([]);
+    expect(gone.rows.map((r) => r.scope)).toEqual([GLOBAL]);
+  });
+
+  it("refuses an empty chain or empty allowed list, and an unoffered model in either", () => {
+    expect(checkModelSettingsEdit(catalog, ws, [], BLOG, { chain: [] }).problems).toEqual([
+      "A chain needs at least one model, or inherit the chain.",
+    ]);
+    expect(checkModelSettingsEdit(catalog, ws, [], BLOG, { allowed: [] }).problems).toContain(
+      "Allow at least one model, or inherit the allowed models.",
+    );
+    expect(checkModelSettingsEdit(catalog, ws, [], BLOG, { allowed: ["mistral"] }).problems).toEqual([
+      "This installation doesn't offer mistral.",
+    ]);
+  });
+
+  it("allows temperature null with a chain that refuses temperatures, and an inherited chain is checked too", () => {
+    expect(checkModelSettingsEdit(catalog, ws, [], BLOG, { chain: ["claude-opus-4-7"], temperature: null }).problems).toEqual([]);
+    const rows = [row(GLOBAL, { chain: ["claude-opus-4-7"] })];
+    expect(checkModelSettingsEdit(catalog, ws, rows, BLOG, { temperature: 0 }).problems).toHaveLength(1);
+  });
+
+  it("an allowed list the chain below is outside of breaks the views that inherit that chain", () => {
+    const rows = [row(GLOBAL, { chain: ["llama"] })];
+    const edit = checkModelSettingsEdit(catalog, ws, rows, BLOG, { allowed: ["gpt"] });
+    expect(edit.breaks.map((b) => [b.problem, b.models, b.from])).toHaveLength(4);
+    expect(edit.breaks.map((b) => [b.problem, b.from])).toEqual(Array(4).fill(["not-allowed", GLOBAL]));
+    expect(edit.problems).toEqual([]);
+  });
+});
+
+describe("describeBreak wording", () => {
+  it("fixes a chain from a broader layer on the edited (narrower) layer, and a chain from a narrower layer on that layer", () => {
+    const broad = { view: MOBILE_DE, problem: "not-allowed", models: ["llama"], from: GLOBAL } satisfies ModelSettingsBreak;
+    expect(describeBreak(catalog, ws, broad, MOBILE)).toContain("Change the chain on blog · Mobile to allowed models");
+    expect(describeBreak(catalog, ws, broad, BLOG)).toContain("Change the chain on blog to allowed models");
+    // an edit on the same layer as the chain, or on a layer unrelated to it, can't be where the fix goes
+    const narrow = { view: MOBILE_DE, problem: "not-allowed", models: ["llama"], from: MOBILE } satisfies ModelSettingsBreak;
+    expect(describeBreak(catalog, ws, narrow, MOBILE)).toContain("Change the chain on blog · Mobile to allowed");
+    expect(describeBreak(catalog, ws, narrow, GLOBAL)).toContain("Change the chain on blog · Mobile to allowed");
+    expect(describeBreak(catalog, ws, narrow)).toContain("Change the chain on blog · Mobile to allowed");
+  });
+
+  it("words no-models, unavailable and a chain from the deployment", () => {
+    expect(describeBreak(catalog, ws, { view: BLOG, problem: "no-models", models: [], from: null })).toBe(
+      "blog has no model left to use: every model is excluded by an allowed list. Allow at least one model there.",
+    );
+    expect(describeBreak(catalog, ws, { view: MOBILE_DE, problem: "unavailable", models: ["gpt", "llama"], from: null })).toBe(
+      "blog · Mobile · de-DE uses the chain set on the deployment, but this installation no longer offers GPT, llama. Change that chain.",
+    );
+  });
+
+  it("sends the temperature fix to the edited layer only when it is narrower than the temperature's layer", () => {
+    const b = { view: MOBILE_DE, problem: "temperature", models: ["claude-opus-4-7"], from: BLOG } satisfies ModelSettingsBreak;
+    expect(describeBreak(catalog, ws, b, MOBILE_DE)).toContain("send no temperature on blog · Mobile · de-DE,");
+    expect(describeBreak(catalog, ws, b, GLOBAL)).toContain("send no temperature on blog · Mobile · de-DE,");
+    expect(describeBreak(catalog, ws, b)).toContain("send no temperature on blog · Mobile · de-DE,");
   });
 });

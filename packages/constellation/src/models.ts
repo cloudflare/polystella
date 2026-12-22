@@ -1,7 +1,18 @@
 import { type ModelPrice, modelPriceProblem } from "@cloudflare/polystella-core";
 import { modelAcceptsTemperature } from "@cloudflare/polystella-core/providers";
 
-import { ALL_LOCALES, ALL_SOURCES, SHARED, type Scope, type Workspace, allLocales, layersFor, sameScope, sourceLocales } from "./model.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  SHARED,
+  type Scope,
+  type Workspace,
+  allLocales,
+  layersFor,
+  sameScope,
+  scopeKey,
+  sourceLocales,
+} from "./model.js";
 
 /** PolyStella's floors and ceilings, used for any limit the deployment leaves unset. The same as EmDash's. */
 export const MIN_MAX_TOKENS = 256;
@@ -143,8 +154,11 @@ export function modelSettingsSummary(catalog: ModelCatalog | null, settings: Mod
   return parts.join(" · ");
 }
 
-const settingsAt = (rows: LayerModelSettings[], scope: Scope): ModelSettings | undefined =>
-  rows.find((r) => sameScope(r.scope, scope))?.settings;
+/** Each layer's settings by `scopeKey`, so many views can look layers up without scanning every row. */
+export type ModelSettingsIndex = ReadonlyMap<string, ModelSettings>;
+
+export const modelSettingsIndex = (rows: LayerModelSettings[]): ModelSettingsIndex =>
+  new Map(rows.map((r) => [scopeKey(r.scope), r.settings]));
 
 /** The stored values the deployment's current limits exclude. Each is ignored, so the next layer's value applies. */
 export const ignoredSettings = (catalog: ModelCatalog, settings: ModelSettings): ModelLimitKey[] =>
@@ -164,9 +178,14 @@ export interface EffectiveModelSettings {
 }
 
 /** What applies at `scope`, a layer or a full view, from its own layer and the ones below it. */
-export function effectiveModelSettings(catalog: ModelCatalog, rows: LayerModelSettings[], scope: Scope): EffectiveModelSettings {
+export function effectiveModelSettings(
+  catalog: ModelCatalog,
+  rows: LayerModelSettings[] | ModelSettingsIndex,
+  scope: Scope,
+): EffectiveModelSettings {
+  const index = Array.isArray(rows) ? modelSettingsIndex(rows) : rows;
   const layers = layersFor(scope).flatMap((layer) => {
-    const settings = settingsAt(rows, layer);
+    const settings = index.get(scopeKey(layer));
     return settings ? [{ layer, settings }] : [];
   });
   const allowed = catalog.available.map((m) => m.id).filter((id) => layers.every(({ settings }) => settings.allowed?.includes(id) ?? true));
@@ -223,8 +242,10 @@ export function modelViews(ws: Workspace): Scope[] {
 }
 
 /** Every view whose requests would fail with these settings. */
-export const modelSettingsBreaks = (catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): ModelSettingsBreak[] =>
-  modelViews(ws).flatMap((view) => breaksAt(catalog, effectiveModelSettings(catalog, rows, view), view));
+export function modelSettingsBreaks(catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): ModelSettingsBreak[] {
+  const index = modelSettingsIndex(rows);
+  return modelViews(ws).flatMap((view) => breaksAt(catalog, effectiveModelSettings(catalog, index, view), view));
+}
 
 /** "Bookshop · Mobile app · fr-FR", "Shared · de-DE", "Global". */
 export function layerName(ws: Workspace, scope: Scope): string {
@@ -291,19 +312,26 @@ export function checkModelSettingsEdit(
   settings: ModelSettings | null,
 ): ModelSettingsEdit {
   const others = rows.filter((r) => !sameScope(r.scope, scope));
+  // Leftovers already stored on this layer, such as a model the deployment dropped, don't block an unrelated edit.
+  const stored = rows.find((r) => sameScope(r.scope, scope))?.settings;
+  const isNew = (id: string, list: "allowed" | "chain") => !(stored?.[list]?.includes(id) ?? false);
   const next = settings === null ? others : [...others, { scope, settings, revision: 0 }];
   const problems: string[] = [];
   if (settings) {
     const below = effectiveModelSettings(catalog, others, scope).allowed;
     const label = (id: string) => modelLabel(catalog, id);
-    const notOffered = [...(settings.allowed ?? []), ...(settings.chain ?? [])].filter((id) => !catalog.available.some((m) => m.id === id));
+    const offered = (id: string) => catalog.available.some((m) => m.id === id);
+    const notOffered = [
+      ...(settings.allowed ?? []).filter((id) => isNew(id, "allowed")),
+      ...(settings.chain ?? []).filter((id) => isNew(id, "chain")),
+    ].filter((id) => !offered(id));
     if (notOffered.length > 0) problems.push(`This installation doesn't offer ${[...new Set(notOffered)].join(", ")}.`);
-    const wider = (settings.allowed ?? []).filter((id) => !notOffered.includes(id) && !below.includes(id));
+    const wider = (settings.allowed ?? []).filter((id) => offered(id) && isNew(id, "allowed") && !below.includes(id));
     if (wider.length > 0) problems.push(`${wider.map(label).join(", ")} can't be allowed here: a layer below doesn't allow it.`);
     if (settings.allowed?.length === 0) problems.push("Allow at least one model, or inherit the allowed models.");
     if (settings.chain?.length === 0) problems.push("A chain needs at least one model, or inherit the chain.");
     const own = effectiveModelSettings(catalog, next, scope);
-    const outside = (settings.chain ?? []).filter((id) => !notOffered.includes(id) && !own.allowed.includes(id));
+    const outside = (settings.chain ?? []).filter((id) => offered(id) && isNew(id, "chain") && !own.allowed.includes(id));
     if (outside.length > 0) problems.push(`The chain uses ${outside.map(label).join(", ")}, which this layer doesn't allow.`);
     const refusing = own.chain.filter((id) => !modelAcceptsTemperature(id));
     if (typeof settings.temperature === "number" && refusing.length > 0)
@@ -375,8 +403,13 @@ export function resolveModelSettings(input: {
   if (effective.allowed.length === 0) throw new ModelSettingsError("no-models", `No model is allowed for ${where}`);
   let chain = effective.chain;
   if (request.model !== undefined) {
-    if (!effective.allowed.includes(request.model))
-      throw new ModelSettingsError("model-not-allowed", `Model "${request.model}" isn't allowed for ${where}`);
+    if (!effective.allowed.includes(request.model)) {
+      const offered = catalog.available.some((m) => m.id === request.model);
+      throw new ModelSettingsError(
+        "model-not-allowed",
+        `Model "${request.model}" ${offered ? "isn't allowed" : "isn't offered by this installation, so it isn't allowed"} for ${where}`,
+      );
+    }
     chain = request.fallback ? [request.model, ...chain.filter((id) => id !== request.model)] : [request.model];
   }
   const from = effective.chainFrom ? layerName(ws, effective.chainFrom) : "the deployment";

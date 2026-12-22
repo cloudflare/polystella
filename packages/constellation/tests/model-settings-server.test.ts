@@ -290,4 +290,105 @@ describe("model settings routes", () => {
   it("refuses a bad deployment config at startup", () => {
     expect(() => start(db, { available: [] })).toThrow("available must list at least one model");
   });
+
+  it("resetting a layer with no row writes nothing and logs no event", async () => {
+    await seed();
+    const before = await stateOf();
+    const reset = await setModels(BLOG, null);
+    expect(reset.status).toBe(200);
+    const after = reset.body as unknown as ConstellationState;
+    expect(after.modelSettings).toEqual([]);
+    expect(after.events).toEqual(before.events);
+  });
+
+  it("resetting then setting again restarts at revision 0, and an old view of the reset layer is stale", async () => {
+    await seed();
+    await setModels(BLOG, { maxTokens: 1024 });
+    const old = await revisionAt(BLOG);
+    expect((await setModels(BLOG, null, old)).status).toBe(200);
+    expect(await revisionAt(BLOG)).toBe(0);
+    expect((await setModels(BLOG, { maxTokens: 2048 }, old)).status).toBe(409);
+    expect((await setModels(BLOG, { maxTokens: 2048 }, 0)).status).toBe(200);
+    expect(await revisionAt(BLOG)).toBeGreaterThan(old);
+  });
+
+  it("checks limit boundaries, whole tokens and the shape of the body", async () => {
+    await seed();
+    const error = async (settings: unknown) =>
+      (await call("POST", "/api/model-settings", { scope: BLOG, settings, revision: await revisionAt(BLOG) })).status;
+    expect(await error({ maxTokens: 255 })).toBe(400);
+    expect(await error({ maxTokens: 8193 })).toBe(400);
+    expect(await error({ maxTokens: 1000.5 })).toBe(400);
+    expect(await error({ maxTokens: "4096" })).toBe(400);
+    expect(await error({ temperature: 2.0001 })).toBe(400);
+    expect(await error({ temperature: -1 })).toBe(400);
+    expect(await error({ maxTokens: null })).toBe(400);
+    expect(await error({ chain: [] })).toBe(400);
+    expect(await error({ allowed: [] })).toBe(400);
+    expect(await error({ chain: "gpt" })).toBe(400);
+    expect(await error({ allowed: ["gpt", "gpt"] })).toBe(400);
+    expect(await error("x")).toBe(400);
+    expect(await error([])).toBe(400);
+    expect(await error(undefined)).toBe(400);
+    expect(await error({ maxTokens: 256, temperature: 0 })).toBe(200);
+    expect(await error({ maxTokens: 8192, temperature: 2, timeoutMs: 600_000 })).toBe(200);
+    for (const revision of [-1, 1.5, "1"])
+      expect((await call("POST", "/api/model-settings", { scope: GLOBAL, settings: null, revision })).status).toBe(400);
+    expect((await call("POST", "/api/model-settings", { settings: null })).status).toBe(400);
+  });
+
+  it("an empty settings object stores a row that sets nothing", async () => {
+    await seed();
+    expect((await setModels(BLOG, {})).status).toBe(200);
+    expect((await stateOf()).modelSettings).toEqual([{ scope: BLOG, settings: {}, revision: 1 }]);
+  });
+
+  it("a locale-only grant sets that locale's layers but not the all-locales layers or other locales", async () => {
+    await seed();
+    await setGrants([{ project: "blog", source: "*", locale: "de-DE" }]);
+    user = EDITOR;
+    expect((await setModels(BLOG_DE, { chain: ["gpt"] })).status).toBe(200);
+    expect((await setModels(MOBILE_DE, { maxTokens: 1024 })).status).toBe(200);
+    for (const scope of [BLOG, MOBILE, at("blog", "ja-JP"), SHARED_DE, GLOBAL, at("www", "de-DE")])
+      expect((await setModels(scope, { maxTokens: 1024 })).status, JSON.stringify(scope)).toBe(403);
+  });
+
+  it("refuses the shared layer of a locale no project uses, and accepts one a project uses", async () => {
+    await seed();
+    const unused = await setModels(at("shared", "fr-FR"), { maxTokens: 1024 });
+    expect(unused.status).toBe(400);
+    expect((await setModels(SHARED_DE, { maxTokens: 1024 })).status).toBe(200);
+    expect((await setModels(at("shared", "ja-JP"), { maxTokens: 1024 })).status).toBe(200);
+  });
+
+  it("refuses a shared layer with a source, and a project layer for another project's source", async () => {
+    await seed();
+    expect((await setModels(at("shared", "global", "mobile"), { maxTokens: 1024 })).status).toBe(400);
+    expect((await setModels(at("www", "global", "mobile"), { maxTokens: 1024 })).status).toBe(400);
+  });
+
+  it("lets only one of two concurrent changes land", async () => {
+    await seed();
+    const [one, two] = await Promise.all([setModels(BLOG, { maxTokens: 1024 }, 0), setModels(at("www", "global"), { maxTokens: 2048 }, 0)]);
+    expect([one.status, two.status].sort()).toEqual([200, 409]);
+    expect((await stateOf()).modelSettings).toHaveLength(1);
+  });
+
+  it("resetting a chain whose inherited replacement the layer's list disallows is refused, and the row stays", async () => {
+    await seed();
+    await setModels(GLOBAL, { chain: ["llama"] });
+    await setModels(BLOG, { allowed: ["gpt"], chain: ["gpt"] });
+    const refused = await setModels(BLOG, { allowed: ["gpt"] });
+    expect(refused.status).toBe(409);
+    expect(refused.body.breaks).toHaveLength(4);
+    const blog = (await stateOf()).modelSettings.find((r) => JSON.stringify(r.scope) === JSON.stringify(BLOG));
+    expect(blog?.settings).toEqual({ allowed: ["gpt"], chain: ["gpt"] });
+  });
+
+  it("a person without a grant is refused even when the body is invalid or the layer is unused", async () => {
+    await seed();
+    user = EDITOR;
+    expect((await setModels(BLOG, { maxTokens: 1024 })).status).toBe(403);
+    expect((await setModels(at("shared", "fr-FR"), { maxTokens: 1024 })).status).toBe(403);
+  });
 });

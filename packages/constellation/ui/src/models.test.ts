@@ -44,4 +44,53 @@ describe("helpers", () => {
     expect(move(["a", "b", "c"], 1, 1)).toEqual(["a", "c", "b"]);
     expect(move(["a", "b"], 0, -1)).toEqual(["a", "b"]);
   });
+
+  it("handles seconds with fractions, whitespace, and the floor", () => {
+    const base = formOf(undefined);
+    const withField = (key: keyof typeof base.fields, value: string) =>
+      settingsOf({ ...base, fields: { ...base.fields, [key]: value } }, limits);
+    expect(withField("timeoutMs", " 1.5 ")).toEqual({ settings: { timeoutMs: 1500 } });
+    expect(withField("timeoutMs", "1")).toEqual({ settings: { timeoutMs: 1000 } });
+    expect(withField("timeoutMs", "600")).toEqual({ settings: { timeoutMs: 600_000 } });
+    expect(withField("timeoutMs", "0.999")).toHaveProperty("error");
+    expect(withField("timeoutMs", "601")).toEqual({ error: "Total timeout must be from 1 to 600 seconds." });
+    expect(withField("firstTokenTimeoutMs", "-5")).toEqual({ error: "First-token timeout must be from 1 to 600 seconds." });
+    expect(withField("firstTokenTimeoutMs", "Infinity")).toHaveProperty("error");
+    expect(withField("maxTokens", "255")).toHaveProperty("error");
+    expect(withField("maxTokens", "256")).toEqual({ settings: { maxTokens: 256 } });
+    expect(withField("maxTokens", "8192")).toEqual({ settings: { maxTokens: 8192 } });
+    expect(withField("maxTokens", "   ")).toEqual({ settings: {} });
+  });
+
+  it("temperature 0 and the limit itself are valid, and 0 survives a round trip", () => {
+    const base = formOf({ temperature: 0 });
+    expect(base.fields.temperature).toBe("0");
+    expect(base.noTemperature).toBe(false);
+    expect(settingsOf(base, limits)).toEqual({ settings: { temperature: 0 } });
+    expect(settingsOf({ ...base, fields: { ...base.fields, temperature: "1" } }, limits)).toEqual({ settings: { temperature: 1 } });
+  });
+
+  it("'no temperature' wins even over an invalid typed temperature", () => {
+    const base = formOf({ temperature: null });
+    expect(settingsOf({ ...base, fields: { ...base.fields, temperature: "99" } }, limits)).toEqual({ settings: { temperature: null } });
+  });
+
+  it("keeps an empty chain or list as written (the server refuses it)", () => {
+    expect(settingsOf({ ...formOf(undefined), chain: [], allowed: [] }, limits)).toEqual({ settings: { chain: [], allowed: [] } });
+  });
+
+  it("prices: zero, tiny and long fractions", () => {
+    expect(priceText({ inputPerMillion: 0, outputPerMillion: 0 })).toBe("$0.00 in · $0.00 out per million tokens");
+    expect(priceText({ inputPerMillion: 15, outputPerMillion: 75 })).toBe("$15.00 in · $75.00 out per million tokens");
+    expect(priceText({ inputPerMillion: 0.123456, outputPerMillion: 1 })).toBe("$0.1235 in · $1.00 out per million tokens");
+  });
+
+  it("move leaves the original untouched and handles one-item and end positions", () => {
+    const list = ["a", "b", "c"];
+    move(list, 0, 1);
+    expect(list).toEqual(["a", "b", "c"]);
+    expect(move(["a"], 0, 1)).toEqual(["a"]);
+    expect(move(list, 2, 1)).toEqual(["a", "b", "c"]);
+    expect(move(list, 2, -1)).toEqual(["a", "c", "b"]);
+  });
 });

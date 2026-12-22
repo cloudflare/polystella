@@ -632,7 +632,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ]);
     } catch (error) {
       const message = String(error);
-      if (message.includes("UNIQUE") || message.includes("NOT NULL"))
+      // Only the change counter's guards: a duplicate number, or a NULL publish when another publish landed.
+      if (message.includes("model_setting_changes.number") || message.includes("model_setting_changes.publish"))
         throw new HttpError(409, "Someone changed model settings or published at the same time. Reload and try again.");
       throw error;
     }

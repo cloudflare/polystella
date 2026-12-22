@@ -21,6 +21,7 @@ import {
   liveLayer,
   modelLabel,
   modelSettingsBreaks,
+  modelSettingsIndex,
   modelViews,
   sameScope,
   settingText,
@@ -38,6 +39,7 @@ export function Models() {
   const ws = server.workspace;
   const rows = server.modelSettings;
   const breaks = modelSettingsBreaks(catalog, ws, rows);
+  const index = modelSettingsIndex(rows);
   const ignored = rows.flatMap((r) =>
     ignoredSettings(catalog, r.settings).map(
       (key) =>
@@ -90,7 +92,7 @@ export function Models() {
         />
         <div className="mt-3 flex flex-col">
           {views.map((v) => {
-            const effective = effectiveModelSettings(catalog, rows, v);
+            const effective = effectiveModelSettings(catalog, index, v);
             const broken = breaks.filter((b) => sameScope(b.view, v));
             const prefix = [
               view.project === SHARED ? ws.projects[v.project]?.name : null,
@@ -170,7 +172,9 @@ function LayerSettings({ catalog, details }: { catalog: ModelCatalog; details: b
   const parsed = settingsOf(form, catalog.limits);
   const settings = "settings" in parsed ? parsed.settings : null;
   const check = settings ? checkModelSettingsEdit(catalog, ws, rows, view, settings) : null;
-  const ownAllowed = form.allowed ?? below.allowed;
+  const ownAllowed = form.allowed ? form.allowed.filter((id) => below.allowed.includes(id)) : below.allowed;
+  // Stored ids no longer allowed below stay listed, so they can be unticked.
+  const allowedChoices = [...below.allowed, ...(form.allowed ?? []).filter((id) => !below.allowed.includes(id))];
   const blockers = [
     ...("error" in parsed ? [parsed.error] : []),
     ...(check?.problems ?? []),
@@ -244,13 +248,13 @@ function LayerSettings({ catalog, details }: { catalog: ModelCatalog; details: b
             </p>
           ) : (
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm">
-              {below.allowed.map((id) => (
+              {allowedChoices.map((id) => (
                 <Checkbox
                   key={id}
-                  label={modelLabel(catalog, id)}
+                  label={below.allowed.includes(id) ? modelLabel(catalog, id) : `${modelLabel(catalog, id)} (no longer available)`}
                   checked={form.allowed?.includes(id) ?? false}
                   onCheckedChange={(on) =>
-                    setForm({ ...form, allowed: below.allowed.filter((m) => (m === id ? on : (form.allowed ?? []).includes(m))) })
+                    setForm({ ...form, allowed: allowedChoices.filter((m) => (m === id ? on : (form.allowed ?? []).includes(m))) })
                   }
                 />
               ))}
