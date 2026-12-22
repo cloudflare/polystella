@@ -1,3 +1,5 @@
+import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
+
 /** The pseudo-project holding layers that every project can inherit. */
 export const SHARED = "shared";
 /** The pseudo-locale for layers that apply to every locale. */
@@ -55,32 +57,30 @@ export function rulePattern(pattern: string): RegExp | null {
   }
 }
 
-export interface DntEntry {
+/** Matching flags are PolyStella's own, with its defaults: a flag left unset is off, except `warnOnly`, which follows `inflections`. */
+export interface DntEntry extends GlossaryEntryFlags {
   id: string;
   scope: Scope;
   term: string;
-  matchCase: boolean;
-  /** Also match plural forms. Unset takes `PLURALS_BY_DEFAULT.dnt`. */
-  plurals?: boolean | undefined;
 }
 
-export interface Term {
+export interface Term extends GlossaryEntryFlags {
   id: string;
   /** Always a real locale, never ALL_LOCALES. */
   scope: Scope;
   source: string;
+  /** The first approved translation. */
   translation: string;
-  matchCase: boolean;
-  /** Also match plural forms. Unset takes `PLURALS_BY_DEFAULT.term`. */
-  plurals?: boolean | undefined;
+  /** More equally approved translations. */
+  otherTranslations?: string[] | undefined;
   warning?: string | undefined;
 }
 
-/** PolyStella's plural matching when an entry leaves `plurals` unset: on for terminology, off for Do not translate. */
-export const PLURALS_BY_DEFAULT = { dnt: false, term: true } as const;
-
-export const pluralsOn = (entry: DntEntry | Term): boolean =>
-  entry.plurals ?? ("source" in entry ? PLURALS_BY_DEFAULT.term : PLURALS_BY_DEFAULT.dnt);
+/** Every approved translation of a term, first one first, without repeats. */
+export const translationsOf = (t: Pick<Term, "translation" | "otherTranslations">): [string, ...string[]] => [
+  t.translation,
+  ...new Set((t.otherTranslations ?? []).filter((other) => other !== t.translation)),
+];
 
 /**
  * Turns inherited entries off or back on in one layer. Never a copy: an on marker follows the nearest
@@ -92,8 +92,8 @@ export interface Marker {
   list: ListKind;
   /** The ruleId, or the source text of a preferred translation or Do not translate term. */
   key: string;
-  /** Preferred translations and Do not translate only: links to entries the way their Match case does. */
-  matchCase?: boolean | undefined;
+  /** Preferred translations and Do not translate only: links to entries the way their Ignore capitalisation does. Unset links by exact capitalisation. */
+  ignoreCase?: boolean | undefined;
   state: "on" | "off";
 }
 

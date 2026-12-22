@@ -4,7 +4,7 @@ Constellation is a central place where teams manage the glossaries of many PolyS
 
 > **Status:** private and in development. Not published to npm yet.
 
-> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). The same goes for one that stored Do not translate removals: they are now off markers, and an old removal would load as an added term.
+> **Test installations start fresh.** Constellation's "site" is now a "project", and every layer now names a content source, in the API and stored data. The migrations add or rename tables and columns but do not convert stored entries, so an installation made before these changes must be recreated (for the dev playground, delete `packages/constellation/.data/`). The same goes for one that stored Do not translate removals: they are now off markers, and an old removal would load as an added term. It goes for the matching flags too: entries now store PolyStella's `ignoreCase`, `inflections` and `warnOnly`, and entries saved with the earlier switches are not converted.
 
 ## How it works
 
@@ -22,12 +22,15 @@ Every entry lives in a **layer**. A project holds one or more **content sources*
 So if Bookshop asks for formal French but its Mobile source asks for a casual tone in every language, French mobile labels are casual, unless Mobile's own French layer says otherwise.
 
 - **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
-- **Do not translate** lists add up from Global upwards. A higher layer's entry replaces the inherited entries it overlaps, so adding a term again with other Match case or Plurals settings changes them for that layer. Two entries in one layer both stay.
-- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate.
+- **Do not translate** lists add up from Global upwards. A higher layer's entry replaces the inherited entries it overlaps, so adding a term again with other Matching settings changes them for that layer. Two entries in one layer both stay.
+- **Terminology** (preferred translations) belongs to a locale; a higher layer replaces a lower one, and terminology beats Do not translate. An entry can hold several equally approved translations.
+
+**Matching.** Both lists share PolyStella's three switches, kept under a collapsed **Matching** section on each entry. Capitalisation and other forms are off unless turned on: **Ignore capitalisation** (`ignoreCase`), **Match other forms** (`inflections`, from the source language's inflection rules) and **Warn instead of retrying** (`warnOnly`, which follows Match other forms until it is set). The first two switches show a live example for the entry, computed with PolyStella's own matcher, so the editor can't drift from what the build does; warn-only explains what it does for the entry instead. The examples use PolyStella's built-in English inflection rules.
+
 - **READMEs** ("For Humans") are notes for the team. They are never sent to the model.
 - A project can switch off any shared list and start from nothing. Its project and source layers can still turn single shared entries back on.
 
-**Entry states.** Any layer below Global can turn an inherited rule, Do not translate entry or preferred translation off, or back on, without copying it. The marker stores only the link (the rule's `ruleId`, or the text and Match case) and the state, so an entry turned on keeps following edits below it. The nearest real version applies unless an off sits above it with no on above that off; a layer's own version beats a marker in its own layer. An off never reaches the bundle.
+**Entry states.** Any layer below Global can turn an inherited rule, Do not translate entry or preferred translation off, or back on, without copying it. The marker stores only the link (the rule's `ruleId`, or the text and Ignore capitalisation) and the state, so an entry turned on keeps following edits below it. The nearest real version applies unless an off sits above it with no on above that off; a layer's own version beats a marker in its own layer. An off never reaches the bundle.
 
 **Review flags.** When a publish changes what an edited version or an off builds on, the server flags it for review in that same publish; an on just follows along and is never flagged. A flag says the parent changed, or that nothing below matches any more, for example after the parent's text changed. **Keep mine** clears the flag at once and needs a grant on the entry's layer, since it changes no bundle. **Use parent** deletes your version or off through the draft, like any other edit; publishing it, or a new edit of the entry, clears the flag.
 
@@ -39,14 +42,14 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 
 | Subpath       | Contents                                                                                                                                                   |
 | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| root          | Types and pure logic: layers, merging, drafts, releases, bundles, export and import formats. Web APIs only.                                                |
+| root          | Types and pure logic: layers, merging, drafts, releases, bundles, matching examples, export and import formats. Web APIs only.                             |
 | `/server`     | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in. |
 | `/cloudflare` | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                     |
 | `/node`       | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`.                 |
 | `dist/ui`     | The prebuilt web app. Serve it as static files next to the handler.                                                                                        |
 | `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
 
-The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`.
+The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root entrypoint, which is also Web-API-only, for the matching flags, bundle shape and matcher.
 
 ## Running it
 
@@ -62,24 +65,26 @@ npx @cloudflare/polystella-constellation init my-glossary --target node
 
 ### Before it's on npm
 
-The package isn't published yet, so `npx` and `npm install` can't fetch it. Until it is, build it from a PolyStella checkout and install it from a tarball:
+The package isn't published yet, so `npx` and `npm install` can't fetch it. It also needs the `@cloudflare/polystella-core` in the same checkout, because the published one doesn't have the matching flags yet. Until both are published, build them from a PolyStella checkout and install both from tarballs:
 
 ```sh
-# In the PolyStella checkout: build the package and pack it
+# In the PolyStella checkout: build Core first (Constellation builds against it), then pack both
 pnpm install
+pnpm build:internal
 pnpm --filter @cloudflare/polystella-constellation build
+pnpm --filter @cloudflare/polystella-core pack --pack-destination /tmp
 pnpm --filter @cloudflare/polystella-constellation pack --pack-destination /tmp
 
 # Generate the app: Workers by default, or add --target node
 node packages/constellation/dist/node/cli.js init ~/my-glossary --target node
 
-# In the app: keep the tarball inside it, so the app can be copied to a server as is
+# In the app: keep both tarballs inside it, so the app can be copied to a server as is
 cd ~/my-glossary
-mkdir vendor && cp /tmp/cloudflare-polystella-constellation-*.tgz vendor/
-npm install ./vendor/cloudflare-polystella-constellation-*.tgz
+mkdir vendor && cp /tmp/cloudflare-polystella-core-*.tgz /tmp/cloudflare-polystella-constellation-*.tgz vendor/
+npm install ./vendor/cloudflare-polystella-core-*.tgz ./vendor/cloudflare-polystella-constellation-*.tgz
 ```
 
-`npm install` replaces the dependency with `file:vendor/…tgz`, so later installs (including `npm install --omit=dev` on the server) use the tarball and don't need the checkout. The same steps work for a Workers app: leave out `--target node`.
+`npm install` replaces the dependencies with `file:vendor/…tgz`, so later installs (including `npm install --omit=dev` on the server) use the tarball and don't need the checkout. The same steps work for a Workers app: leave out `--target node`.
 
 To wire it up yourself, `createConstellation` needs four things:
 
@@ -190,10 +195,11 @@ Send the token as `Authorization: Bearer <token>`. The response:
   "locales": {
     "de-DE": {
       "version": "3",
-      "doNotTranslate": [{ "term": "Workers", "ignoreCase": true }, "API", { "term": "Worker", "ignoreCase": true, "inflections": true }],
+      "doNotTranslate": ["API", { "term": "Workers", "ignoreCase": true }, { "term": "Worker", "ignoreCase": true, "inflections": true }],
       "preferredTranslations": {
         "data center": { "translation": "Rechenzentrum", "ignoreCase": true, "inflections": true },
-        "Zone": { "translation": "Zone", "inflections": true }
+        "Zone": { "translation": ["Zone", "Gebiet"], "warnOnly": true },
+        "Bot": "Bot"
       },
       "styleRules": [{ "category": "Numbers", "instruction": "Use a comma as the decimal separator.", "when": { "pattern": "\\d" } }]
     }
@@ -201,7 +207,7 @@ Send the token as `Authorization: Bearer <token>`. The response:
 }
 ```
 
-Entries carry PolyStella's flags only where they differ from its defaults (exact case, no inflections): an entry without **Match case** gets `ignoreCase: true`, and an entry whose **Plurals** setting is on (preferred translations by default, Do not translate when set) gets `inflections: true`. An entry with Match case and Plurals off stays a plain string.
+Entries carry PolyStella's flags only where they differ from its defaults (exact case, no other forms, and `warnOnly` following `inflections`), and a preferred translation is an array only when it has more than one translation. An entry with default settings and one translation stays a plain string. PolyStella's own bundle reader parses this shape; the tests check it.
 
 ## Formats
 
@@ -254,7 +260,7 @@ With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing
 ## Local development
 
 ```sh
-pnpm --filter @cloudflare/polystella-constellation dev
+pnpm playground:constellation:dev
 ```
 
 This runs the app with the real API on a SQLite file in `packages/constellation/.data/`, seeded with sample data. Delete the folder to start over. You're signed in as `inger@example.com` (admin); set `CONSTELLATION_USER=roberta@example.com` to try the approval flow as someone else, or `CONSTELLATION_PASSKEYS=1` to try passkey sign-in (set up as `inger@example.com`).

@@ -1,3 +1,10 @@
+import {
+  GLOSSARY_ENTRY_FLAGS,
+  type DoNotTranslateEntry,
+  type GlossaryEntryFlags,
+  type PreferredTranslation,
+  entryFlag,
+} from "@cloudflare/polystella-core";
 import type { Change } from "./changes.js";
 import { effectiveDnt, effectiveRules, effectiveTerms } from "./merge.js";
 import {
@@ -5,25 +12,29 @@ import {
   ALL_SOURCES,
   DEFAULT_SOURCE,
   type DntEntry,
-  pluralsOn,
   SHARED,
   sourceLocales,
   type Term,
+  translationsOf,
   type Workspace,
 } from "./model.js";
 
-/** Only flags that differ from PolyStella's defaults (exact case, no inflections), so entries without any stay plain strings. */
-export interface EntryFlags {
-  ignoreCase?: true;
-  inflections?: true;
+/** Only the flags that differ from what an unset flag means, so entries without any stay plain strings. */
+function changedFlags(entry: DntEntry | Term): GlossaryEntryFlags {
+  const changed: GlossaryEntryFlags = {};
+  for (const flag of GLOSSARY_ENTRY_FLAGS) {
+    const value = entry[flag];
+    // The default is read with the flag unset, because `warnOnly`'s default follows `inflections`.
+    if (value !== undefined && value !== entryFlag({ ...entry, [flag]: undefined }, flag)) changed[flag] = value;
+  }
+  return changed;
 }
-export type DoNotTranslateEntry = string | ({ term: string } & EntryFlags);
-export type PreferredTranslation = string | ({ translation: string } & EntryFlags);
 
-// The editor stores match case and plurals; the bundle speaks PolyStella's ignoreCase and inflections.
-function flagsOf(entry: DntEntry | Term): EntryFlags | undefined {
-  if (entry.matchCase && !pluralsOn(entry)) return undefined;
-  return { ...(entry.matchCase ? {} : { ignoreCase: true }), ...(pluralsOn(entry) ? { inflections: true } : {}) };
+function preferredTranslation(term: Term): PreferredTranslation {
+  const [first, ...others] = translationsOf(term);
+  const flags = changedFlags(term);
+  if (others.length === 0 && Object.keys(flags).length === 0) return first;
+  return { translation: others.length === 0 ? first : [first, ...others], ...flags };
 }
 
 export interface BundleStyleRule {
@@ -39,7 +50,7 @@ export interface LocaleGlossary {
   styleRules: BundleStyleRule[];
 }
 
-// Mirrors polystella-core's GlossaryBundle without depending on it; tests/releases.test.ts parses a bundle with core.
+// The bundle shape polystella-core's `parseGlossaryBundle` reads; tests/releases.test.ts parses one with it.
 export interface GlossaryBundle {
   project: string;
   release: number;
@@ -70,15 +81,12 @@ export function localeGlossary(ws: Workspace, project: string, locale: string, s
   return {
     doNotTranslate: effectiveDnt(ws.dnt, ws.terms, view, ws.projects, ws.markers)
       .filter((d) => !d.beatenBy)
-      .map(({ entry }) => {
-        const flags = flagsOf(entry);
-        return flags ? { term: entry.term, ...flags } : entry.term;
+      .map(({ entry }): DoNotTranslateEntry => {
+        const flags = changedFlags(entry);
+        return Object.keys(flags).length === 0 ? entry.term : { term: entry.term, ...flags };
       }),
     preferredTranslations: Object.fromEntries(
-      effectiveTerms(ws.terms, view, ws.projects, ws.markers).map(({ term }) => {
-        const flags = flagsOf(term);
-        return [term.source, flags ? { translation: term.translation, ...flags } : term.translation];
-      }),
+      effectiveTerms(ws.terms, view, ws.projects, ws.markers).map(({ term }) => [term.source, preferredTranslation(term)]),
     ),
     styleRules: effectiveRules(ws.rules, view, ws.projects, ws.markers).map(({ rule }) => ({
       category: rule.category,
