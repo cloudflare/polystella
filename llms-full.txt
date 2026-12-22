@@ -32,7 +32,7 @@ numbers.
 ## Package ownership
 
 The workspace root is private. Dependencies point inward: `astro -> core`,
-`emdash -> core`, and `constellation` stands alone. Each package's
+`emdash -> core`, and `constellation -> core` (Core's root only). Each package's
 `package.json` `exports` field and the source/tests behind it are authoritative.
 
 - **Core** ([`packages/core/`](./packages/core/), [guide](./packages/core/AGENTS.md), [details](./PACKAGE_ARCHITECTURE.md#core)) — translation contracts, prompts, batching, catalogs, portable adapters, AI transports, and shared catalog CLI commands. Start at [`index.ts`](./packages/core/src/index.ts), [`translator.ts`](./packages/core/src/translator.ts), [`adapters/adapter.ts`](./packages/core/src/adapters/adapter.ts), and [`cli/run-command.ts`](./packages/core/src/cli/run-command.ts). Standard Web APIs only (workerd without `nodejs_compat`); Node imports allowed only under `src/cli/`.
@@ -105,7 +105,7 @@ flowchart TD
   astro["@cloudflare/polystella-astro<br/>Astro integration"]
   astro --> core["@cloudflare/polystella-core<br/>translation, catalogs, adapters, providers, CLI"]
   emdash["@cloudflare/polystella-emdash<br/>native EmDash plugin"] --> core
-  constellation["@cloudflare/polystella-constellation<br/>central glossary manager (private)"]
+  constellation["@cloudflare/polystella-constellation<br/>central glossary manager (private)"] --> core
 ```
 
 Dependencies point toward reusable code. Core never imports Astro or
@@ -296,8 +296,11 @@ types-only and comes from [`packages/astro/client.d.ts`](./packages/astro/client
 ### Constellation
 
 [`@cloudflare/polystella-constellation`](./packages/constellation/) is a
-standalone app that produces the glossaries PolyStella projects consume. It does
-not depend on the other packages. Its root holds the model and pure logic
+standalone app that produces the glossaries PolyStella projects consume. It
+depends only on Core's root entrypoint, which is Web-API-only, so its matching
+flags, bundle shape and live examples follow Core's own glossary types and
+matcher. It never imports Core's subpaths (`/cli` is Node code) and does not
+depend on Astro or EmDash. Its root holds the model and pure logic
 ([`model.ts`](./packages/constellation/src/model.ts),
 [`merge.ts`](./packages/constellation/src/merge.ts),
 [`changes.ts`](./packages/constellation/src/changes.ts),
@@ -369,14 +372,14 @@ instead.
 
 The boundaries are executable, not only documented:
 
-| Contract                                                                                      | Enforcement                                                                                                                 |
-| :-------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
-| Package dependency graph, exports, tarball contents, and shared CLI host parity               | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
-| Core's and Constellation's portable entrypoints avoid Node and host imports                   | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
-| Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat` | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
-| End-to-end extraction behavior remains stable                                                 | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
-| Public export documentation matches manifests                                                 | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
-| Public packages version independently (Constellation is private)                              | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
+| Contract                                                                                                            | Enforcement                                                                                                                 |
+| :------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------- |
+| Package dependency graph, exports, tarball contents, and shared CLI host parity                                     | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
+| Core's and Constellation's portable entrypoints avoid Node and host imports; Constellation imports only Core's root | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
+| Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat`                       | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
+| End-to-end extraction behavior remains stable                                                                       | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
+| Public export documentation matches manifests                                                                       | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
+| Public packages version independently (Constellation is private)                                                    | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
 
 The root [`package.json`](./package.json) builds in dependency order: core,
 EmDash, Astro, then Constellation.
@@ -568,7 +571,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 
 ## Ownership
 
-- Private (`@cloudflare/polystella-constellation`), standalone: it never depends on Core, Astro or EmDash at runtime. Core is a dev dependency, used only by tests. Graph: [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md#constellation).
+- Private (`@cloudflare/polystella-constellation`), standalone apart from Core: it depends on Core's root entrypoint at runtime (matching flags, bundle types, the matcher behind live examples) and never on Astro or EmDash. Import Core's root only, never `/cli` or another subpath: the boundary test enforces it and the root is workerd-safe. Graph: [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md#constellation).
 - **Portable model** (root export): layers, merge, drafts, releases, bundles, formats in [`src/`](./src/) — [`model.ts`](./src/model.ts), [`merge.ts`](./src/merge.ts), [`changes.ts`](./src/changes.ts), [`releases.ts`](./src/releases.ts), [`formats.ts`](./src/formats.ts).
 - **Portable server** (`/server`, `/cloudflare`): the `fetch` handler, ports, SQL migrations and built-in passkey sign-in in [`src/server/`](./src/server/), plus [`cloudflare.ts`](./src/cloudflare.ts) (D1, R2, Access sign-in).
 - **Node** (`/node`, bin): SQLite, file snapshots, `node:http` bridge, `init` and `recover` in [`src/node/`](./src/node/).
@@ -579,6 +582,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 ## Common changes
 
 - **Layer or merge rule** — [`merge.ts`](./src/merge.ts), then check what releases pick up. Tests: [`merge.test.ts`](./tests/merge.test.ts), [`releases.test.ts`](./tests/releases.test.ts).
+- **Matching flag or translation list** — [`model.ts`](./src/model.ts), validation in [`parse.ts`](./src/server/parse.ts), bundle output in [`releases.ts`](./src/releases.ts), switches and examples in [`matching.ts`](./src/matching.ts) and [`ui/src/matching.ts`](./ui/src/matching.ts) (the UI wording). A new flag also belongs in Core's `GLOSSARY_ENTRY_FLAGS` first.
 - **Release or bundle output** — [`releases.ts`](./src/releases.ts) (`planReleases`, `buildBundle`). Reference: the "bundle loaded by PolyStella's glossary loader" tests in [`releases.test.ts`](./tests/releases.test.ts) parse the bundle with Core's [`parseGlossaryBundle`](../core/src/glossary-schema.ts) and hash it with [`hashGlossary`](../core/src/cli/glossary.ts); they also prove an untouched locale keeps its version and hash when another locale is released. Review compatibility with Core's parser and its consumers (Astro, EmDash) first, since glossary hashes feed the [cache key](../../ARCHITECTURE.md#cache-key); a shape change needs asking first.
 - **HTTP route or validation** — add the route in [`handler.ts`](./src/server/handler.ts) and input checks in [`parse.ts`](./src/server/parse.ts), with grant checks like the publish route; if trust changes, update the threat model. Reference: publish, grant and bundle tests in [`server.test.ts`](./tests/server.test.ts); then wire the screen in [`ui/src/sync.ts`](./ui/src/sync.ts) ([`sync.test.ts`](./ui/src/sync.test.ts)).
 - **Database table or column** — append a new array to `MIGRATIONS` in [`sql.ts`](./src/server/sql.ts); never edit an earlier one, and keep statements idempotent where you can (`migrate` tolerates losing a race to another isolate, so an `ALTER` is fine). Every test in [`server.test.ts`](./tests/server.test.ts) migrates a fresh SQLite database; D1 runs the same SQL.
@@ -592,8 +596,8 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - Root, `/server` and `/cloudflare` use Web APIs only; Node imports belong under `src/node/` ([boundary test](../../tests/boundaries/reusable-packages.test.ts), [workerd test](../../tests/workerd/portability.test.ts)).
 - A publish cuts one numbered release per affected content source (`planReleases`, from `changedSources`), numbered per `{project, source}`, and a release's snapshot key (`bundles/{project}/{source}/{number}-{id}`) is never reused: `publish` writes a fresh key. Pins, last fetches and bundle URLs (`/glossaries/{project}/{source}[@{N}].json`, exactly two segments) are per source; the read token stays per project. A deleted source's ids are in `retired_sources`, and the bundle route answers 410 for them, after the token check. Deleting a project retires all its sources and removes its delivery rows in the same publish.
 - Layers are `{project, source, locale}`, six per source view (`layersFor`); each source's bundle is its view. Deleting a source deletes its published entries in the same `publish` and records its id in `retired_sources`, which only the server writes; deleting a project records all its sources, so its id can't come back and `isDeletedProject` (a retired `default`) is the one check `canPublish`, the re-add refusal and the UI share; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
-- Entry states: an on or off `marker` stores only its link and state, never a copy; effective functions hide off rows unless asked for `includeOff`. Review flags (`reviews` table) are raised inside `publish`, from [`raisedReviews`](./src/reviews.ts), and cleared there when the entry is edited or reset; `POST /api/reviews/keep` is the only other way to clear one: it needs a grant on the entry's layer and deletes only the flag the client saw.
-- The bundle maps the editor's `matchCase` and `plurals` (`pluralsOn`) to PolyStella's `ignoreCase` and `inflections`, using the object form only when a flag differs from PolyStella's defaults; keep drafts, merge and bundle in agreement.
+- Entry states: an on or off `marker` stores only its link (the text and `ignoreCase` for preferred translations and Do not translate) and its state, never a copy; effective functions hide off rows unless asked for `includeOff`. Review flags (`reviews` table) are raised inside `publish`, from [`raisedReviews`](./src/reviews.ts), and cleared there when the entry is edited or reset; `POST /api/reviews/keep` is the only other way to clear one: it needs a grant on the entry's layer and deletes only the flag the client saw.
+- Entries store PolyStella's own flags (`ignoreCase`, `inflections`, `warnOnly`; [`GlossaryEntryFlags`](../core/src/glossary.ts)) and take its defaults from Core's `entryFlag`: both off, `warnOnly` following `inflections`. The bundle sends a flag only when it differs from that default and an array only for several different translations (`otherTranslations` after `translation`), so entries without any stay plain strings; keep drafts, merge and bundle in agreement. Live examples in the editor come from Core's `selectGlossaryForText` ([`matching.ts`](./src/matching.ts)), never a copy of its rules; [`matching.test.ts`](./tests/matching.test.ts) checks them against a parsed bundle.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
 - Changeset: the package is private, so Constellation-only changes get an empty changeset (`pnpm changeset add --empty`) with a one-line description; a change that also touches a public package needs that package's release entry.
@@ -842,7 +846,7 @@ Two entry points share `runTranslationPass` in `packages/astro/src/translation/r
 - `@cloudflare/polystella-astro` owns Astro hooks, filesystem and R2 access,
   cache/marker/URL policy, routing, runtime APIs, catalog loading, and its CLI.
 - `@cloudflare/polystella-constellation` (private) is a standalone central
-  glossary manager with no dependency on the other packages: portable model,
+  glossary manager that depends only on Core's root entrypoint: portable model,
   merge, releases, and HTTP API (`src/`, `src/server/`, `src/cloudflare.ts`),
   Node-only adapters and CLI (`src/node/`), and a prebuilt web UI (`ui/`).
 

@@ -10,7 +10,7 @@ const ws = workspace({
     rule("r1", "voice", GLOBAL, 'Be friendly.\n\n- Say "you"\n- No: jargon #1'),
     rule("r2", "plans", BLOG, "Keep plan names.", { send: "contains", terms: ["Pro", "true"] }),
   ],
-  dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "null", { matchCase: true })],
+  dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "null", { ignoreCase: true })],
   terms: [term("t1", SHARED_DE, "yes", "ja"), term("t2", BLOG_DE, "data center", "Rechenzentrum", { warning: "Not RZ" })],
 });
 const releases = [{ project: "blog", source: "default", number: 4, locales: ["de-DE", "ja-JP"], note: "", by: "", at: "" }];
@@ -38,30 +38,30 @@ describe("polystellaYaml", () => {
     expect(file?.content.startsWith("# blog release 5, de-DE\n")).toBe(true);
   });
 
-  it("writes PolyStella's ignoreCase and inflections for match case and plurals, and core accepts them", () => {
+  it("writes PolyStella's flags and several translations, and core accepts them", () => {
     const flagged = workspace({
       dnt: [
-        dnt("d1", GLOBAL, "Worker", { plurals: true }),
-        dnt("d2", GLOBAL, "API", { matchCase: true, plurals: true }),
+        dnt("d1", GLOBAL, "Worker", { ignoreCase: true, inflections: true }),
+        dnt("d2", GLOBAL, "API", { warnOnly: true }),
         dnt("d3", GLOBAL, "Pages"),
       ],
       terms: [
-        term("t1", SHARED_DE, "zone", "Zone", { plurals: false }),
-        term("t2", SHARED_DE, "Bot", "Bot", { matchCase: true }),
-        term("t3", SHARED_DE, "edge", "Rand"),
+        term("t1", SHARED_DE, "zone", "Zone", { ignoreCase: true }),
+        term("t2", SHARED_DE, "Bot", "Bot", { inflections: true, warnOnly: false }),
+        term("t3", SHARED_DE, "edge", "Rand", { otherTranslations: ["Kante", "Rand"] }),
       ],
     });
     const file = polystellaYaml.export?.({ workspace: flagged, releases, project: "blog", locale: "de-DE" });
     const parsed = parse(file?.content ?? "");
     expect(parsed.doNotTranslate).toEqual([
       { term: "Worker", ignoreCase: true, inflections: true },
-      { term: "API", inflections: true },
-      { term: "Pages", ignoreCase: true },
+      { term: "API", warnOnly: true },
+      "Pages",
     ]);
     expect(parsed.preferredTranslations).toEqual({
       zone: { translation: "Zone", ignoreCase: true },
-      Bot: { translation: "Bot", inflections: true },
-      edge: { translation: "Rand", ignoreCase: true, inflections: true },
+      Bot: { translation: "Bot", inflections: true, warnOnly: false },
+      edge: { translation: ["Rand", "Kante"] },
     });
     const glossary = validateGlossary(parsed, "export");
     expect(glossary.doNotTranslate).toEqual(expect.arrayContaining(parsed.doNotTranslate));
@@ -115,7 +115,7 @@ describe("polystellaYaml with YAML-special text", () => {
         rule("r2", "plans", BLOG, "x", { send: "contains", terms: [value, "ok"] }),
         rule("r3", "nums", BLOG, "y", { send: "matches", pattern: value }),
       ],
-      dnt: [dnt("d1", GLOBAL, `${value}x`), dnt("d2", GLOBAL, `${value}y`, { matchCase: true })],
+      dnt: [dnt("d1", GLOBAL, `${value}x`), dnt("d2", GLOBAL, `${value}y`, { ignoreCase: true })],
       terms: [term("t1", BLOG_DE, `${value}z`, value)],
     });
     const file = polystellaYaml.export?.({ workspace: ws, releases: [], project: "blog", locale: "de-DE" });

@@ -15,7 +15,7 @@ flowchart TD
   astro["@cloudflare/polystella-astro<br/>Astro integration"]
   astro --> core["@cloudflare/polystella-core<br/>translation, catalogs, adapters, providers, CLI"]
   emdash["@cloudflare/polystella-emdash<br/>native EmDash plugin"] --> core
-  constellation["@cloudflare/polystella-constellation<br/>central glossary manager (private)"]
+  constellation["@cloudflare/polystella-constellation<br/>central glossary manager (private)"] --> core
 ```
 
 Dependencies point toward reusable code. Core never imports Astro or
@@ -206,8 +206,11 @@ types-only and comes from [`packages/astro/client.d.ts`](./packages/astro/client
 ### Constellation
 
 [`@cloudflare/polystella-constellation`](./packages/constellation/) is a
-standalone app that produces the glossaries PolyStella projects consume. It does
-not depend on the other packages. Its root holds the model and pure logic
+standalone app that produces the glossaries PolyStella projects consume. It
+depends only on Core's root entrypoint, which is Web-API-only, so its matching
+flags, bundle shape and live examples follow Core's own glossary types and
+matcher. It never imports Core's subpaths (`/cli` is Node code) and does not
+depend on Astro or EmDash. Its root holds the model and pure logic
 ([`model.ts`](./packages/constellation/src/model.ts),
 [`merge.ts`](./packages/constellation/src/merge.ts),
 [`changes.ts`](./packages/constellation/src/changes.ts),
@@ -279,14 +282,14 @@ instead.
 
 The boundaries are executable, not only documented:
 
-| Contract                                                                                      | Enforcement                                                                                                                 |
-| :-------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
-| Package dependency graph, exports, tarball contents, and shared CLI host parity               | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
-| Core's and Constellation's portable entrypoints avoid Node and host imports                   | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
-| Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat` | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
-| End-to-end extraction behavior remains stable                                                 | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
-| Public export documentation matches manifests                                                 | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
-| Public packages version independently (Constellation is private)                              | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
+| Contract                                                                                                            | Enforcement                                                                                                                 |
+| :------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------- |
+| Package dependency graph, exports, tarball contents, and shared CLI host parity                                     | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
+| Core's and Constellation's portable entrypoints avoid Node and host imports; Constellation imports only Core's root | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
+| Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat`                       | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
+| End-to-end extraction behavior remains stable                                                                       | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
+| Public export documentation matches manifests                                                                       | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
+| Public packages version independently (Constellation is private)                                                    | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
 
 The root [`package.json`](./package.json) builds in dependency order: core,
 EmDash, Astro, then Constellation.

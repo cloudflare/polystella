@@ -84,15 +84,15 @@ describe("versions and bundles", () => {
         rule("r2", "plans", BLOG, "Keep plan names.", { send: "contains", terms: ["Pro"] }),
         rule("r3", "numbers", SHARED_DE, "Decimal comma.", { send: "matches", pattern: "\\d" }),
       ],
-      dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "API", { matchCase: true }), dnt("d3", GLOBAL, "data center")],
+      dnt: [dnt("d1", GLOBAL, "Workers"), dnt("d2", GLOBAL, "API", { ignoreCase: true }), dnt("d3", GLOBAL, "data center")],
       terms: [term("t1", SHARED_DE, "data center", "Rechenzentrum")],
     });
     const bundle = buildBundle(ws, releases, "blog", "default", 3);
     expect(Object.keys(bundle.locales)).toEqual(["de-DE", "ja-JP"]);
     expect(bundle.locales["de-DE"]).toEqual({
       version: "2",
-      doNotTranslate: [{ term: "Workers", ignoreCase: true }, "API"],
-      preferredTranslations: { "data center": { translation: "Rechenzentrum", ignoreCase: true, inflections: true } },
+      doNotTranslate: ["Workers", { term: "API", ignoreCase: true }],
+      preferredTranslations: { "data center": "Rechenzentrum" },
       styleRules: [
         { category: "voice", instruction: "Be friendly." },
         { category: "plans", instruction: "Keep plan names.", when: { terms: ["Pro"] } },
@@ -100,7 +100,7 @@ describe("versions and bundles", () => {
       ],
     });
     expect(bundle.locales["ja-JP"]?.version).toBe("1");
-    expect(bundle.locales["ja-JP"]?.doNotTranslate).toContainEqual({ term: "data center", ignoreCase: true });
+    expect(bundle.locales["ja-JP"]?.doNotTranslate).toContain("data center");
 
     // PolyStella builds load this exact shape, so it must pass their parser unchanged.
     const parsed = parseGlossaryBundle(JSON.parse(JSON.stringify(bundle)), "bundle");
@@ -136,8 +136,8 @@ describe("content sources in their bundles", () => {
     const bundle = buildBundle(ws, [], "blog", "default", 1);
     expect(Object.keys(bundle.locales)).toEqual(["de-DE", "ja-JP"]);
     expect(bundle.locales["de-DE"]?.preferredTranslations).toEqual({
-      basket: { translation: "Warenkorb", ignoreCase: true, inflections: true },
-      checkout: { translation: "Kasse", ignoreCase: true, inflections: true },
+      basket: "Warenkorb",
+      checkout: "Kasse",
     });
     expect(bundle).toMatchObject({ project: "blog", source: "default" });
   });
@@ -253,7 +253,7 @@ describe("content sources in their bundles", () => {
     expect(Object.keys(mobile.locales)).toEqual(["de-DE"]);
     expect(mobile.locales["de-DE"]?.version).toBe("2");
     expect(mobile.locales["de-DE"]?.preferredTranslations).toEqual({
-      basket: { translation: "Korb", ignoreCase: true, inflections: true },
+      basket: "Korb",
     });
     expect(buildBundle(ws, releases, "blog", "default", 1).locales["de-DE"]?.version).toBe("1");
     expect(buildBundle(ws, releases, "blog", "nope", 1).locales).toEqual({});
@@ -328,8 +328,8 @@ describe("bundle loaded by PolyStella's glossary loader", () => {
     expect(hashGlossary(glossaryOf(second, "de-DE"))).toBe(hashGlossary(glossaryOf(initial, "de-DE")));
     expect(glossaryOf(second, "ja-JP").version).toBe("2");
     expect(glossaryOf(second, "ja-JP").preferredTranslations).toEqual({
-      edge: { translation: "エッジ", ignoreCase: true, inflections: true },
-      zone: { translation: "ゾーン", ignoreCase: true, inflections: true },
+      edge: "エッジ",
+      zone: "ゾーン",
     });
     expect(hashGlossary(glossaryOf(second, "ja-JP"))).not.toBe(hashGlossary(glossaryOf(initial, "ja-JP")));
   });
@@ -357,7 +357,7 @@ describe("a non-default source's bundle loaded by PolyStella's glossary loader",
       logger: { info: vi.fn(), warn: vi.fn() },
     });
     expect([...loaded.keys()]).toEqual(["de-DE"]);
-    expect(loaded.get("de-DE")?.preferredTranslations).toEqual({ basket: { translation: "Korb", ignoreCase: true, inflections: true } });
+    expect(loaded.get("de-DE")?.preferredTranslations).toEqual({ basket: "Korb" });
   });
 });
 
@@ -374,7 +374,7 @@ describe("planReleases edge cases", () => {
   });
 
   it("hides a Do not translate entry behind terminology only in the locales that have the term", () => {
-    const before = workspace({ terms: [term("t", SHARED_DE, "workers", "Worker")] });
+    const before = workspace({ terms: [term("t", SHARED_DE, "workers", "Worker", { ignoreCase: true })] });
     const plans = publish(before, [change(null, { kind: "dnt", value: dnt("d", GLOBAL, "Workers") })]);
     expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"] }]);
   });
@@ -473,43 +473,81 @@ describe("localeVersion edge cases", () => {
     expect(localeVersion(releases, "blog", "default", "de-DE", 1)).toBe(1);
   });
 
-  it("maps match case and plurals to PolyStella's ignoreCase and inflections, sending only non-default flags", () => {
+  it("sends PolyStella's flags only where they differ from its defaults, and one translation as a plain string", () => {
     const ws = workspace({
       dnt: [
-        dnt("d1", GLOBAL, "Worker", { plurals: true }),
-        dnt("d2", GLOBAL, "Pages", { plurals: false }),
-        dnt("d3", GLOBAL, "API", { matchCase: true, plurals: true }),
-        dnt("d4", GLOBAL, "KV", { matchCase: true }),
+        dnt("d1", GLOBAL, "Worker", { ignoreCase: true, inflections: true }),
+        dnt("d2", GLOBAL, "Pages", { ignoreCase: false, inflections: false }),
+        dnt("d3", GLOBAL, "API", { warnOnly: true }),
+        dnt("d4", GLOBAL, "KV"),
+        dnt("d5", GLOBAL, "Queue", { inflections: true, warnOnly: true }),
+        dnt("d6", GLOBAL, "Cron", { inflections: true, warnOnly: false }),
       ],
       terms: [
-        term("t1", SHARED_DE, "zone", "Zone", { plurals: false }),
-        term("t2", SHARED_DE, "edge", "Edge", { plurals: true }),
-        term("t3", SHARED_DE, "Bot", "Bot", { matchCase: true }),
-        term("t4", SHARED_DE, "Cache", "Cache", { matchCase: true, plurals: false }),
+        term("t1", SHARED_DE, "zone", "Zone", { ignoreCase: true }),
+        term("t2", SHARED_DE, "edge", "Edge", { inflections: true }),
+        term("t3", SHARED_DE, "Bot", "Bot", { warnOnly: true }),
+        term("t4", SHARED_DE, "Cache", "Cache", { warnOnly: false }),
+        term("t5", SHARED_DE, "page", "Seite", { otherTranslations: ["Webseite", "Seite"], ignoreCase: true }),
       ],
     });
     const glossary = buildBundle(ws, releases, "blog", "default", 3).locales["de-DE"];
     expect(glossary?.doNotTranslate).toEqual([
       { term: "Worker", ignoreCase: true, inflections: true },
-      { term: "Pages", ignoreCase: true },
-      { term: "API", inflections: true },
+      "Pages",
+      { term: "API", warnOnly: true },
       "KV",
+      { term: "Queue", inflections: true },
+      { term: "Cron", inflections: true, warnOnly: false },
     ]);
     expect(glossary?.preferredTranslations).toEqual({
       zone: { translation: "Zone", ignoreCase: true },
-      edge: { translation: "Edge", ignoreCase: true, inflections: true },
-      Bot: { translation: "Bot", inflections: true },
+      edge: { translation: "Edge", inflections: true },
+      Bot: { translation: "Bot", warnOnly: true },
       Cache: "Cache",
+      page: { translation: ["Seite", "Webseite"], ignoreCase: true },
     });
-    const parsed = parseGlossaryBundle(JSON.parse(JSON.stringify({ locales: { "de-DE": glossary } })), "bundle").locales["de-DE"];
-    expect(parsed?.preferredTranslations).toEqual(glossary?.preferredTranslations);
-    expect(parsed?.doNotTranslate).toEqual(expect.arrayContaining(glossary?.doNotTranslate ?? []));
+  });
+
+  it("emits an array only for several different translations, first one first", () => {
+    const glossary = (extra: ReturnType<typeof term>["otherTranslations"]) =>
+      buildBundle(workspace({ terms: [term("t", SHARED_DE, "zone", "Zone", { otherTranslations: extra })] }), [], "blog", "default", 1)
+        .locales["de-DE"]?.preferredTranslations;
+    expect(glossary(undefined)).toEqual({ zone: "Zone" });
+    expect(glossary([])).toEqual({ zone: "Zone" });
+    expect(glossary(["Zone"])).toEqual({ zone: "Zone" });
+    expect(glossary(["Gebiet", "Gebiet", "Zone"])).toEqual({ zone: { translation: ["Zone", "Gebiet"] } });
+  });
+
+  it("is read by PolyStella's bundle parser with every flag and array intact", () => {
+    const ws = workspace({
+      dnt: [
+        dnt("d1", GLOBAL, "Worker", { ignoreCase: true, inflections: true }),
+        dnt("d2", GLOBAL, "API"),
+        dnt("d3", GLOBAL, "KV", { warnOnly: true }),
+      ],
+      terms: [
+        term("t1", SHARED_DE, "zone", "Zone", { otherTranslations: ["Gebiet"], ignoreCase: true }),
+        term("t2", SHARED_DE, "edge", "Rand", { inflections: true, warnOnly: false }),
+        term("t3", SHARED_DE, "bot", "Bot"),
+      ],
+    });
+    const sent = JSON.parse(JSON.stringify(buildBundle(ws, releases, "blog", "default", 3)));
+    const parsed = parseGlossaryBundle(sent, "bundle").locales["de-DE"];
+    expect(parsed?.doNotTranslate).toEqual(expect.arrayContaining(sent.locales["de-DE"].doNotTranslate));
+    expect(parsed?.doNotTranslate).toHaveLength(3);
+    expect(parsed?.preferredTranslations).toEqual(sent.locales["de-DE"].preferredTranslations);
+    expect(parsed?.preferredTranslations.zone).toEqual({ translation: ["Zone", "Gebiet"], ignoreCase: true });
   });
 });
 
-describe("plurals and match case in releases", () => {
+describe("matching flags in releases", () => {
   const everywhere = [
     { project: "blog", source: "default", locales: ["de-DE", "ja-JP"] },
+    { project: "www", source: "default", locales: ["de-DE"] },
+  ];
+  const german = [
+    { project: "blog", source: "default", locales: ["de-DE"] },
     { project: "www", source: "default", locales: ["de-DE"] },
   ];
   const edit = (before: Entity, after: Entity) =>
@@ -523,60 +561,58 @@ describe("plurals and match case in releases", () => {
   const dntEntity = (extra = {}): Entity => ({ kind: "dnt", value: dnt("d", GLOBAL, "Worker", extra) });
   const termEntity = (extra = {}): Entity => ({ kind: "term", value: term("t", SHARED_DE, "zone", "Zone", extra) });
 
-  it("bumps a locale when plurals moves off its default, and not when it is set to the default", () => {
-    expect(edit(dntEntity(), dntEntity({ plurals: true }))).toEqual(everywhere);
-    expect(edit(dntEntity(), dntEntity({ plurals: false }))).toEqual([]);
-    expect(edit(dntEntity({ plurals: true }), dntEntity())).toEqual(everywhere);
-    expect(edit(termEntity(), termEntity({ plurals: false }))).toEqual([
-      { project: "blog", source: "default", locales: ["de-DE"] },
-      { project: "www", source: "default", locales: ["de-DE"] },
-    ]);
-    expect(edit(termEntity(), termEntity({ plurals: true }))).toEqual([]);
+  it("bumps a locale when a flag moves off its default, and not when it is set to the default", () => {
+    expect(edit(dntEntity(), dntEntity({ inflections: true }))).toEqual(everywhere);
+    expect(edit(dntEntity(), dntEntity({ inflections: false }))).toEqual([]);
+    expect(edit(dntEntity({ inflections: true }), dntEntity())).toEqual(everywhere);
+    expect(edit(termEntity(), termEntity({ ignoreCase: true }))).toEqual(german);
+    expect(edit(termEntity(), termEntity({ ignoreCase: false }))).toEqual([]);
+    expect(edit(termEntity(), termEntity({ warnOnly: false }))).toEqual([]);
+    expect(edit(termEntity(), termEntity({ warnOnly: true }))).toEqual(german);
+    // warnOnly follows inflections, so spelling out the default changes nothing even then.
+    expect(edit(termEntity({ inflections: true }), termEntity({ inflections: true, warnOnly: true }))).toEqual([]);
+    expect(edit(termEntity({ inflections: true }), termEntity({ inflections: true, warnOnly: false }))).toEqual(german);
   });
 
-  it("bumps a locale when match case is turned on for a term", () => {
-    expect(edit(termEntity(), termEntity({ matchCase: true }))).toEqual([
-      { project: "blog", source: "default", locales: ["de-DE"] },
-      { project: "www", source: "default", locales: ["de-DE"] },
-    ]);
+  it("bumps a locale when a translation is added", () => {
+    expect(edit(termEntity(), termEntity({ otherTranslations: ["Gebiet"] }))).toEqual(german);
+    expect(edit(termEntity(), termEntity({ otherTranslations: ["Zone"] }))).toEqual([]);
   });
 
-  it("gives a layered term its own plurals, never the lower layer's", () => {
+  it("gives a layered term its own flags, never the lower layer's", () => {
     const glossary = (terms: ReturnType<typeof term>[]) =>
       buildBundle(workspace({ terms }), [], "blog", "default", 1).locales["de-DE"]?.preferredTranslations;
-    expect(glossary([term("a", SHARED_DE, "zone", "Zone", { plurals: false }), term("b", BLOG_DE, "zone", "Zone")])).toEqual({
-      zone: { translation: "Zone", ignoreCase: true, inflections: true },
+    expect(glossary([term("a", SHARED_DE, "zone", "Zone", { inflections: true }), term("b", BLOG_DE, "zone", "Zone")])).toEqual({
+      zone: "Zone",
     });
-    expect(glossary([term("a", SHARED_DE, "zone", "Zone"), term("b", BLOG_DE, "zone", "Zone", { plurals: false })])).toEqual({
+    expect(glossary([term("a", SHARED_DE, "zone", "Zone"), term("b", BLOG_DE, "zone", "Zone", { ignoreCase: true })])).toEqual({
       zone: { translation: "Zone", ignoreCase: true },
     });
     expect(
       glossary([
-        term("a", SHARED_DE, "zone", "Zone", { matchCase: true, plurals: false }),
-        term("b", BLOG_DE, "zone", "Zona", { matchCase: true }),
+        term("a", SHARED_DE, "zone", "Zone", { otherTranslations: ["Gebiet"] }),
+        term("b", BLOG_DE, "zone", "Zona", { inflections: true }),
       ]),
-    ).toEqual({
-      zone: { translation: "Zona", inflections: true },
-    });
+    ).toEqual({ zone: { translation: "Zona", inflections: true } });
   });
 
   it("an off marker hides an inherited Do not translate entry whatever its flags", () => {
     const ws = workspace({
-      dnt: [dnt("g", GLOBAL, "Worker", { plurals: true, matchCase: true })],
-      markers: [marker("r", BLOG, "dnt", "worker", "off")],
+      dnt: [dnt("g", GLOBAL, "Worker", { inflections: true, warnOnly: false })],
+      markers: [marker("r", BLOG, "dnt", "Worker", "off")],
     });
     expect(buildBundle(ws, [], "blog", "default", 1).locales["de-DE"]?.doNotTranslate).toEqual([]);
   });
 
-  it("keeps today's case and plural matching in PolyStella, from the bundle as it is sent", () => {
+  it("matches in PolyStella the way the flags say, from the bundle as it is sent", () => {
     const ws = workspace({
       dnt: [
-        dnt("d1", GLOBAL, "Worker", { plurals: true }),
+        dnt("d1", GLOBAL, "Worker", { inflections: true }),
         dnt("d2", GLOBAL, "Page"),
-        dnt("d3", GLOBAL, "Queue", { plurals: false }),
-        dnt("d4", GLOBAL, "API", { matchCase: true }),
+        dnt("d3", GLOBAL, "Queue", { ignoreCase: true }),
+        dnt("d4", GLOBAL, "API"),
       ],
-      terms: [term("t1", SHARED_DE, "zone", "Zone", { plurals: false }), term("t2", SHARED_DE, "edge", "Rand")],
+      terms: [term("t1", SHARED_DE, "zone", "Zone", { ignoreCase: true }), term("t2", SHARED_DE, "edge", "Rand", { inflections: true })],
     });
     const sent = JSON.parse(JSON.stringify(buildBundle(ws, [], "blog", "default", 1)));
     const glossary = parseGlossaryBundle(sent, "bundle").locales["de-DE"];
@@ -587,10 +623,37 @@ describe("plurals and match case in releases", () => {
     };
     expect(picked("Workers, Pages, Queues, zones and edges", "en")).toEqual(["Worker", "edge"]);
     expect(picked("Worker, Page, Queue, zone and edge", "en")).toEqual(["Page", "Queue", "Worker", "edge", "zone"]);
-    expect(picked("WORKERS, page, Zone and Edges, with the api", "en")).toEqual(["Page", "Worker", "edge", "zone"]);
+    expect(picked("QUEUE, ZONE, page, with the api", "en")).toEqual(["Queue", "zone"]);
     expect(picked("The API", "en")).toEqual(["API"]);
-    // Without a source language there are no plural rules, so plurals never match.
+    // Without a source language there are no inflection rules, so other forms never match.
     expect(picked("Workers and edges", undefined)).toEqual([]);
+  });
+
+  it("a marker's Ignore capitalisation changes the release only when it changes which entries it hides", () => {
+    const off = (extra = {}): Entity => ({ kind: "marker", value: marker("r", BLOG, "dnt", "worker", "off", extra) });
+    const withEntry = (flags = {}) =>
+      workspace({ dnt: [dnt("a", GLOBAL, "Worker", flags)], markers: [marker("r", BLOG, "dnt", "worker", "off")] });
+    expect(publish(withEntry(), [change(off(), off({ ignoreCase: true }))])).not.toEqual([]);
+    expect(publish(withEntry({ ignoreCase: true }), [change(off(), off({ ignoreCase: true }))])).toEqual([]);
+  });
+
+  it("bumps only on a changed list of other translations, not on repeats or the main translation again", () => {
+    const termEntity = (extra = {}): Entity => ({ kind: "term", value: term("t", SHARED_DE, "zone", "Zone", extra) });
+    const edit = (before: object, after: object) =>
+      publish(workspace({ terms: [termEntity(before).value as ReturnType<typeof term>] }), [change(termEntity(before), termEntity(after))]);
+    expect(edit({ otherTranslations: ["Gebiet"] }, { otherTranslations: ["Gebiet", "Gebiet"] })).toEqual([]);
+    expect(edit({ otherTranslations: ["Gebiet"] }, { otherTranslations: ["Zone", "Gebiet"] })).toEqual([]);
+    expect(edit({ otherTranslations: ["Gebiet"] }, { otherTranslations: ["Bereich"] })).not.toEqual([]);
+    expect(edit({ otherTranslations: ["Gebiet"] }, {})).not.toEqual([]);
+    expect(edit({ otherTranslations: ["Gebiet", "Bereich"] }, { otherTranslations: ["Bereich", "Gebiet"] })).not.toEqual([]);
+  });
+
+  it("drops a flag that equals its default in the bundle, whichever way inflections leans", () => {
+    const flags = (extra: object) =>
+      buildBundle(workspace({ dnt: [dnt("d", GLOBAL, "Worker", extra)] }), [], "blog", "default", 1).locales["de-DE"]?.doNotTranslate;
+    expect(flags({ ignoreCase: false, inflections: false, warnOnly: false })).toEqual(["Worker"]);
+    expect(flags({ inflections: true, warnOnly: true })).toEqual([{ term: "Worker", inflections: true }]);
+    expect(flags({ inflections: false, warnOnly: true })).toEqual([{ term: "Worker", warnOnly: true }]);
   });
 });
 
@@ -664,5 +727,66 @@ describe("source-level release edge cases", () => {
     expect(releaseLabel(ws, { project: "blog", source: "default", number: 4 })).toBe("Blog 4");
     expect(releaseLabel(ws, { project: "www", source: "default", number: 2 })).toBe("Www · Help center 2");
     expect(releaseLabel(ws, { project: "gone", source: "mobile", number: 1 })).toBe("gone/mobile 1");
+  });
+});
+
+describe("flag and translation edits across sources", () => {
+  const sources = [
+    { id: "default", name: "Help center" },
+    { id: "mobile", name: "Mobile app" },
+  ];
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const projectTerm = term("p", BLOG_DE, "zone", "Zone");
+  const mobileTerm = term("m", MOBILE_DE, "zone", "Zone");
+  const dntInMobile = dnt("d", MOBILE_DE, "Worker");
+  const base = workspace({
+    projects: { blog: project("blog", ["de-DE"], { sources }) },
+    terms: [projectTerm, mobileTerm],
+    dnt: [dntInMobile],
+  });
+  const edit = (before: Entity, after: Entity) => publish(base, [change(before, after)]);
+  const termEdit = (value: typeof projectTerm, extra: object): [Entity, Entity] => [
+    { kind: "term", value },
+    { kind: "term", value: { ...value, ...extra } },
+  ];
+
+  it("releases only the sources whose output a flag or a second translation changes", () => {
+    // The project's term is hidden in mobile by mobile's own term for the same text.
+    expect(edit(...termEdit(projectTerm, { ignoreCase: true }))).toEqual([{ project: "blog", source: "default", locales: ["de-DE"] }]);
+    expect(edit(...termEdit(mobileTerm, { otherTranslations: ["Gebiet"] }))).toEqual([
+      { project: "blog", source: "mobile", locales: ["de-DE"] },
+    ]);
+    expect(edit(...termEdit(mobileTerm, { warnOnly: true }))).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+    const flagged = { kind: "dnt", value: { ...dntInMobile, inflections: true } } as const;
+    expect(edit({ kind: "dnt", value: dntInMobile }, flagged)).toEqual([{ project: "blog", source: "mobile", locales: ["de-DE"] }]);
+  });
+
+  it("releases no source when the edit spells out the default or repeats a translation", () => {
+    expect(edit(...termEdit(projectTerm, { ignoreCase: false }))).toEqual([]);
+    expect(edit(...termEdit(mobileTerm, { otherTranslations: ["Zone"] }))).toEqual([]);
+    expect(edit(...termEdit(projectTerm, { warnOnly: false }))).toEqual([]);
+  });
+
+  it("sends each source's flags and several translations in a bundle Core's reader parses", () => {
+    const ws = applyChanges(base, [
+      change(...termEdit(projectTerm, { ignoreCase: true, otherTranslations: ["Bereich"] })),
+      change(...termEdit(mobileTerm, { inflections: true })),
+    ]);
+    const releases = nextReleases(
+      [],
+      [
+        { project: "blog", source: "default", locales: ["de-DE"] },
+        { project: "blog", source: "mobile", locales: ["de-DE"] },
+      ],
+      { note: "", by: "", at: "" },
+    );
+    const bundleOf = (source: string) =>
+      parseGlossaryBundle(JSON.parse(JSON.stringify(buildBundle(ws, releases, "blog", source, 1))), "bundle");
+    expect(bundleOf("default").locales["de-DE"]?.preferredTranslations.zone).toEqual({
+      translation: ["Zone", "Bereich"],
+      ignoreCase: true,
+    });
+    expect(bundleOf("mobile")).toMatchObject({ source: "mobile" });
+    expect(bundleOf("mobile").locales["de-DE"]?.preferredTranslations.zone).toEqual({ translation: "Zone", inflections: true });
   });
 });

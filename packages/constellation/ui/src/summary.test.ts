@@ -143,10 +143,21 @@ describe("summarizeSources with sources that change no glossary line", () => {
 describe("glossary lines", () => {
   it("reads like the entries people edit", () => {
     expect(glossaryLineText({ list: "doNotTranslate", entry: "Workers" })).toBe("Don't translate “Workers”");
-    expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", ignoreCase: true } })).toBe("Don't translate “KV” (any case)");
-    expect(glossaryLineText({ list: "preferredTranslations", source: "cart", entry: { translation: "Korb", inflections: true } })).toBe(
-      "“cart” → “Korb” (inflections)",
+    expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", ignoreCase: true } })).toBe(
+      "Don't translate “KV” (ignore capitalisation)",
     );
+    expect(glossaryLineText({ list: "preferredTranslations", source: "cart", entry: { translation: "Korb", inflections: true } })).toBe(
+      "“cart” → “Korb” (other forms)",
+    );
+    // Every approved translation and every flag that differs from its default is shown, not just the first.
+    expect(
+      glossaryLineText({
+        list: "preferredTranslations",
+        source: "cart",
+        entry: { translation: ["Korb", "Warenkorb"], ignoreCase: true, inflections: true, warnOnly: false },
+      }),
+    ).toBe("“cart” → “Korb / Warenkorb” (ignore capitalisation, other forms, retries)");
+    expect(glossaryLineText({ list: "doNotTranslate", entry: { term: "KV", warnOnly: true } })).toBe("Don't translate “KV” (warn only)");
     expect(glossaryLineText({ list: "styleRules", entry: { category: "tone", instruction: "Short.", when: { pattern: "^A" } } })).toBe(
       "[tone] Short. (when text matches /^A/)",
     );

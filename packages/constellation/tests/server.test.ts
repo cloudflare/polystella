@@ -32,7 +32,7 @@ const termsImport: GlossaryFormat = {
     const existing = workspace.terms.filter((t) => sameScope(t.scope, target));
     return terms.map(({ source, translation }): Entity => {
       const id = existing.find((t) => t.source.toLowerCase() === source.toLowerCase())?.id ?? crypto.randomUUID();
-      return { kind: "term", value: { id, scope: target, source, translation, matchCase: false } };
+      return { kind: "term", value: { id, scope: target, source, translation } };
     });
   },
 };
@@ -122,6 +122,42 @@ describe("server", () => {
     expect(state.sourceDelivery).toEqual([]);
   });
 
+  it("rejects malformed matching flags and translations, and trims nothing it accepts", async () => {
+    const bad = (
+      value: object,
+      kind: "dnt" | "term",
+      field: RegExp,
+      base = kind === "dnt" ? dnt("d", GLOBAL, "x") : term("t", SHARED_DE, "a", "b"),
+    ) =>
+      draft({ kind, value: { ...base, ...value } } as Entity).then((r) => {
+        expect(r.status, JSON.stringify(value)).toBe(400);
+        expect(r.body.error).toMatch(field);
+      });
+    for (const flag of ["ignoreCase", "inflections", "warnOnly"]) {
+      for (const wrong of ["true", 1, null, [], {}]) {
+        await bad({ [flag]: wrong }, "dnt", new RegExp(`dnt.${flag}`));
+        await bad({ [flag]: wrong }, "term", new RegExp(`term.${flag}`));
+      }
+    }
+    await bad({ translation: "   " }, "term", /term.translation/);
+    await bad({ translation: "x".repeat(501) }, "term", /term.translation/);
+    await bad({ translation: 5 }, "term", /term.translation/);
+    await bad({ source: "x".repeat(501) }, "term", /term.source/);
+    await bad({ term: "x".repeat(501) }, "dnt", /dnt.term/);
+    await bad({ otherTranslations: "Gebiet" }, "term", /term.otherTranslations/);
+    await bad({ otherTranslations: [5] }, "term", /term.otherTranslations\[0\]/);
+    await bad({ otherTranslations: ["ok", ""] }, "term", /term.otherTranslations\[1\]/);
+    await bad({ otherTranslations: ["x".repeat(501)] }, "term", /term.otherTranslations\[0\]/);
+    await bad({ otherTranslations: Array.from({ length: 1001 }, () => "x") }, "term", /term.otherTranslations/);
+    await bad({ otherTranslations: null }, "term", /term.otherTranslations/);
+  });
+
+  it("stores an empty otherTranslations list as none", async () => {
+    const ok = await draft({ kind: "term", value: { ...term("e", SHARED_DE, "a", "b"), otherTranslations: [] } });
+    expect(ok.status).toBe(200);
+    expect((ok.body.drafts as { after: { value: object } }[])[0]?.after.value).not.toHaveProperty("otherTranslations");
+  });
+
   it("publishes drafts into a numbered release and serves the bundle to token holders", async () => {
     const token = await seedBlog();
     const { body: state } = await call("GET", "/api/state");
@@ -191,51 +227,59 @@ describe("server", () => {
     // PolyStella compiles patterns without flags, so this is valid there.
     expect((await draft({ kind: "rule", value: rule("r", "r", GLOBAL, "x", { send: "matches", pattern: "\\-" }) })).status).toBe(200);
     expect((await draft({ kind: "term", value: term("t", GLOBAL, "a", "b") })).status).toBe(400);
-    const plurals = await draft({ kind: "term", value: { ...term("p", SHARED_DE, "a", "b"), plurals: "yes" as unknown as boolean } });
-    expect(plurals.body.error).toMatch(/term.plurals/);
-    const dntPlurals = await draft({ kind: "dnt", value: { ...dnt("d", GLOBAL, "x"), plurals: null as unknown as boolean } });
-    expect(dntPlurals.status).toBe(400);
-    expect(dntPlurals.body.error).toMatch(/dnt.plurals/);
+    const inflections = await draft({
+      kind: "term",
+      value: { ...term("p", SHARED_DE, "a", "b"), inflections: "yes" as unknown as boolean },
+    });
+    expect(inflections.body.error).toMatch(/term.inflections/);
+    const dntWarnOnly = await draft({ kind: "dnt", value: { ...dnt("d", GLOBAL, "x"), warnOnly: null as unknown as boolean } });
+    expect(dntWarnOnly.status).toBe(400);
+    expect(dntWarnOnly.body.error).toMatch(/dnt.warnOnly/);
+    const noTranslation = await draft({ kind: "term", value: term("n", SHARED_DE, "a", "") });
+    expect(noTranslation.body.error).toMatch(/term.translation/);
+    const emptyOther = await draft({ kind: "term", value: { ...term("e", SHARED_DE, "a", "b"), otherTranslations: [" "] } });
+    expect(emptyOther.body.error).toMatch(/term.otherTranslations\[0\]/);
     expect((await draft({ kind: "project", value: project("shared", ["de-DE"]) })).status).toBe(400);
     await seedBlog();
     expect((await draft({ kind: "rule", value: rule("g-voice", "voice", BLOG, "Moved") })).status).toBe(400);
   });
 
-  it("keeps plurals true, false and absent on dnt and terms from draft to bundle", async () => {
+  it("keeps each flag and several translations from draft to bundle, sending only what differs from the defaults", async () => {
     const token = await seedBlog();
     const entries: Entity[] = [
-      { kind: "dnt", value: { ...dnt("d1", GLOBAL, "Worker"), plurals: true } },
-      { kind: "dnt", value: { ...dnt("d2", GLOBAL, "Page"), plurals: false } },
+      { kind: "dnt", value: { ...dnt("d1", GLOBAL, "Worker"), ignoreCase: true, inflections: true } },
+      { kind: "dnt", value: { ...dnt("d2", GLOBAL, "Page"), inflections: false, warnOnly: true } },
       { kind: "dnt", value: dnt("d3", GLOBAL, "Queue") },
-      { kind: "term", value: { ...term("t1", SHARED_DE, "zone", "Zone"), plurals: false } },
-      { kind: "term", value: { ...term("t2", SHARED_DE, "edge", "Rand"), plurals: true } },
-      { kind: "term", value: term("t3", SHARED_DE, "bot", "Bot", { matchCase: true }) },
+      { kind: "term", value: { ...term("t1", SHARED_DE, "zone", "Zone"), ignoreCase: true } },
+      {
+        kind: "term",
+        value: { ...term("t2", SHARED_DE, "edge", "Rand"), otherTranslations: ["Kante"], inflections: true, warnOnly: false },
+      },
+      { kind: "term", value: term("t3", SHARED_DE, "bot", "Bot") },
     ];
     for (const entry of entries) expect((await draft(entry)).status).toBe(200);
-    await publishAll("plurals");
+    await publishAll("flags");
 
-    const { workspace } = (await call("GET", "/api/state")).body as { workspace: { dnt: { id: string }[]; terms: { id: string }[] } };
-    const plurals = [...workspace.dnt, ...workspace.terms].map((e) => [e.id, (e as { plurals?: boolean }).plurals]);
-    expect(plurals).toEqual([
-      ["d1", true],
-      ["d2", false],
-      ["d3", undefined],
-      ["t1", false],
-      ["t2", true],
-      ["t3", undefined],
+    const { workspace } = (await call("GET", "/api/state")).body as {
+      workspace: { dnt: Record<string, unknown>[]; terms: Record<string, unknown>[] };
+    };
+    const stored = [...workspace.dnt, ...workspace.terms].map((e) => [e.id, e.ignoreCase, e.inflections, e.warnOnly, e.otherTranslations]);
+    expect(stored).toEqual([
+      ["d1", true, true, undefined, undefined],
+      ["d2", undefined, false, true, undefined],
+      ["d3", undefined, undefined, undefined, undefined],
+      ["t1", true, undefined, undefined, undefined],
+      ["t2", undefined, true, false, ["Kante"]],
+      ["t3", undefined, undefined, undefined, undefined],
     ]);
 
     const bundle = await fetchBundle("/glossaries/blog/default.json", token);
     expect(bundle.body.locales).toMatchObject({
       "de-DE": {
-        doNotTranslate: [
-          { term: "Worker", ignoreCase: true, inflections: true },
-          { term: "Page", ignoreCase: true },
-          { term: "Queue", ignoreCase: true },
-        ],
+        doNotTranslate: [{ term: "Worker", ignoreCase: true, inflections: true }, { term: "Page", warnOnly: true }, "Queue"],
         preferredTranslations: {
-          bot: { translation: "Bot", inflections: true },
-          edge: { translation: "Rand", ignoreCase: true, inflections: true },
+          bot: "Bot",
+          edge: { translation: ["Rand", "Kante"], inflections: true, warnOnly: false },
           zone: { translation: "Zone", ignoreCase: true },
         },
       },
@@ -319,7 +363,7 @@ describe("server", () => {
 
     const response = await app.fetch(new Request("https://constellation.test/api/export?format=polystella-yaml&project=blog&locale=de-DE"));
     expect(response.headers.get("content-disposition")).toBe('attachment; filename="blog-de-DE.yaml"');
-    expect(await response.text()).toContain('"data center":\n    "translation": "Rechenzentrum"');
+    expect(await response.text()).toContain('"data center": "Rechenzentrum"');
     const { body } = await call("GET", "/api/state");
     expect(body.formats).toEqual([
       { id: "polystella-yaml", label: "PolyStella glossary (YAML)", import: false, export: true },
@@ -565,7 +609,7 @@ describe("content sources", () => {
     await call("POST", "/api/drafts", { items: [...mobileEntries, ...kept].map((after) => ({ after })) });
     await publishAll();
     const bundleBefore = (await fetchBundle("/glossaries/blog/default.json", token)).body;
-    expect(bundleBefore.locales).toMatchObject({ "de-DE": { preferredTranslations: { basket: { translation: "Warenkorb" } } } });
+    expect(bundleBefore.locales).toMatchObject({ "de-DE": { preferredTranslations: { basket: "Warenkorb" } } });
 
     // A draft made before the deletion stays, but can't be published into the deleted source.
     await draft({ kind: "rule", value: rule("m-late", "late", MOBILE_DE, "Late.") });
@@ -779,7 +823,7 @@ describe("entry states and review flags", () => {
       [marker("m", BLOG, "terms", "basket", "off"), /needs a locale/],
       [marker("m", BLOG, "rules", "not an id", "off"), /marker.key/],
       [{ ...marker("m", BLOG, "rules", "voice", "off"), state: "maybe" }, /marker.state/],
-      [{ ...marker("m", BLOG, "dnt", "Workers", "off"), matchCase: undefined }, /marker.matchCase/],
+      [{ ...marker("m", BLOG, "dnt", "Workers", "off"), ignoreCase: "yes" }, /marker.ignoreCase/],
       [{ ...marker("m", BLOG, "rules", "voice", "off"), list: "readmes" }, /marker.list/],
     ];
     for (const [value, error] of bad) {
@@ -976,7 +1020,7 @@ describe("entry states and review flags", () => {
       ["g-voice", "voice"],
       ["p-voice", "voice"],
     ]);
-    expect(workspace.markers).toEqual([marker("m-off", at("blog", "de-DE", "mobile"), "rules", "voice", "off", { matchCase: undefined })]);
+    expect(workspace.markers).toEqual([marker("m-off", at("blog", "de-DE", "mobile"), "rules", "voice", "off")]);
     expect((await fetchBundle("/glossaries/blog/default.json", token)).body.locales).toMatchObject({
       "de-DE": { styleRules: [{ instruction: "Be warm." }] },
     });
@@ -1624,10 +1668,8 @@ describe("approval previews", () => {
         project: "blog",
         source: "mobile",
         locale: "de-DE",
-        removed: [
-          { list: "preferredTranslations", source: "cart", entry: { translation: "Warenkorb", ignoreCase: true, inflections: true } },
-        ],
-        added: [{ list: "preferredTranslations", source: "cart", entry: { translation: "Korb", ignoreCase: true, inflections: true } }],
+        removed: [{ list: "preferredTranslations", source: "cart", entry: "Warenkorb" }],
+        added: [{ list: "preferredTranslations", source: "cart", entry: "Korb" }],
       },
     ]);
   });
@@ -1660,7 +1702,7 @@ describe("approval previews", () => {
 
     // The new diff replaces Einkaufswagen, not Warenkorb.
     const now = previewChanges(before.workspace, request.changes);
-    expect(now[0]?.removed).toMatchObject([{ entry: { translation: "Einkaufswagen" } }]);
+    expect(now[0]?.removed).toMatchObject([{ entry: "Einkaufswagen" }]);
     const confirm = await previewDigest(before.workspace, request.changes);
     const approved = await call("POST", `/api/requests/${request.id}/approve`, { confirm });
     expect(approved.status).toBe(200);

@@ -1,9 +1,9 @@
+import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
   type Change,
   type ContentSource,
-  type DntEntry,
   type Entity,
   type GlossaryLine,
   type ListKind,
@@ -19,10 +19,11 @@ import {
   type Version,
   type Workspace,
   entryKey,
+  ignoresCase,
   layersFor,
-  pluralsOn,
   sameScope,
   termsOverlap,
+  translationsOf,
 } from "../../src/index.js";
 
 type Projects = Record<string, Project>;
@@ -54,21 +55,29 @@ export function grantLabel(g: PublishGrant, projects: Projects): string {
   return scopeLabel({ ...g, source: g.source === "*" ? ALL_SOURCES : g.source }, projects);
 }
 
-const flagText = (e: { ignoreCase?: true; inflections?: true }): string => {
-  const flags = [...(e.ignoreCase ? ["any case"] : []), ...(e.inflections ? ["inflections"] : [])];
+/** The matching flags that differ from the defaults, in the words the editor uses. */
+function flagsText(e: GlossaryEntryFlags): string {
+  const inflections = entryFlag(e, "inflections");
+  const warnOnly = entryFlag(e, "warnOnly");
+  const flags = [
+    ...(entryFlag(e, "ignoreCase") ? ["ignore capitalisation"] : []),
+    ...(inflections ? ["other forms"] : []),
+    ...(warnOnly !== inflections ? [warnOnly ? "warn only" : "retries"] : []),
+  ];
   return flags.length > 0 ? ` (${flags.join(", ")})` : "";
-};
-
+}
 /** One effective glossary entry, as a publish preview lists it. */
 export function glossaryLineText(line: GlossaryLine): string {
   if (line.list === "doNotTranslate") {
     return typeof line.entry === "string"
       ? `Don't translate “${line.entry}”`
-      : `Don't translate “${line.entry.term}”${flagText(line.entry)}`;
+      : `Don't translate “${line.entry.term}”${flagsText(line.entry)}`;
   }
   if (line.list === "preferredTranslations") {
     const e = line.entry;
-    return typeof e === "string" ? `“${line.source}” → “${e}”` : `“${line.source}” → “${e.translation}”${flagText(e)}`;
+    if (typeof e === "string") return `“${line.source}” → “${e}”`;
+    const translations = typeof e.translation === "string" ? [e.translation] : e.translation;
+    return `“${line.source}” → “${translations.join(" / ")}”${flagsText(e)}`;
   }
   const { category, instruction, when } = line.entry;
   const condition = !when
@@ -123,12 +132,7 @@ export function readmeFile(s: Scope): string {
   return s.source === ALL_SOURCES ? `projects/${s.project}/${base}` : `projects/${s.project}/sources/${s.source}/${base}`;
 }
 
-// Plurals are mentioned only when they differ from the default: on for terminology, off for Do not translate.
-const caseText = (e: DntEntry): string => `${e.term} (${e.matchCase ? "match case" : "any case"}${pluralsOn(e) ? ", plurals" : ""})`;
-const termText = (t: Term): string => {
-  const flags = [...(t.matchCase ? ["match case"] : []), ...(pluralsOn(t) ? [] : ["no plurals"])];
-  return `${t.source} → ${t.translation}${flags.length > 0 ? ` (${flags.join(", ")})` : ""}`;
-};
+const termText = (t: Term): string => `${t.source} → ${translationsOf(t).join(" / ")}${flagsText(t)}`;
 const onOff = (on: boolean): string => (on ? "on" : "off");
 
 export const sourceLocalesText = (source: ContentSource): string =>
@@ -136,7 +140,7 @@ export const sourceLocalesText = (source: ContentSource): string =>
 
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
-  if (e.kind === "dnt") return [caseText(e.value)];
+  if (e.kind === "dnt") return [`${e.value.term}${flagsText(e.value)}`];
   if (e.kind === "term") return [termText(e.value)];
   if (e.kind === "marker") return [`Turned ${e.value.state} here`];
   if (e.kind === "readme") return e.value.body.split("\n");
@@ -195,13 +199,13 @@ export function refHere(kind: "rule" | "term" | "dnt", row: { entry: Version; ma
   return here && `marker:${here.id}`;
 }
 
-/** A marker that turns `entry` on or off in `view`, linked by its rule id, or by its text and Match case. */
+/** A marker that turns `entry` on or off in `view`, linked by its rule id, or by its text and Ignore capitalisation. */
 export const markerFor = (id: string, list: ListKind, entry: Version, view: Scope, state: Marker["state"]): Marker => ({
   id,
   scope: view,
   list,
   key: entryKey(entry),
-  matchCase: "ruleId" in entry ? undefined : entry.matchCase,
+  ignoreCase: "ruleId" in entry || !ignoresCase(entry) ? undefined : true,
   state,
 });
 
@@ -214,7 +218,7 @@ function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
   const lower = layersFor(e.value.scope).slice(1);
   const inLower = (scope: Scope) => lower.some((l) => sameScope(l, scope));
   if (e.kind === "rule") return ws.rules.some((r) => r.ruleId === e.value.ruleId && inLower(r.scope));
-  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, t.matchCase, e.value.source, e.value.matchCase));
+  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, ignoresCase(t), e.value.source, ignoresCase(e.value)));
 }
 
 /** Lines only `before` has, then lines only `after` has. Good enough to show what an edit changed. */
