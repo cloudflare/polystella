@@ -1,6 +1,6 @@
 import { Badge, Button, InputArea, Select, Switch } from "@cloudflare/kumo";
 import { useState } from "react";
-import { entityRef, languageOf } from "../../../src/index.js";
+import { type InflectionRules, entityRef, languageOf } from "../../../src/index.js";
 import { languageName } from "../describe";
 import { builtInRules, inflectionEntity, inflectionLanguages, parseSuffixes, parseWords, suffixText, wordsText } from "../inflections";
 import { useStore } from "../state";
@@ -10,6 +10,8 @@ export function InflectionRules() {
   const { draft } = useStore();
   const languages = inflectionLanguages(draft);
   const [chosen, setChosen] = useState<string | null>(null);
+  // A refused save undoes its draft, which remounts the editor; this brings back what was typed.
+  const [kept, setKept] = useState<(Lists & { language: string; at: number }) | null>(null);
   const language = chosen !== null && languages.includes(chosen) ? chosen : languages[0];
   if (language === undefined)
     return (
@@ -18,6 +20,7 @@ export function InflectionRules() {
       </Card>
     );
   const saved = draft.inflections.find((r) => r.language === language);
+  const keptHere = kept?.language === language ? kept : undefined;
   return (
     <div className="flex flex-col gap-3">
       <Card>
@@ -38,7 +41,12 @@ export function InflectionRules() {
         <UsedBy language={language} />
       </Card>
       {/* Keyed by what's saved, so a discarded or published draft resets the form. */}
-      <RulesEditor key={`${language}:${JSON.stringify(saved ?? null)}`} language={language} />
+      <RulesEditor
+        key={`${language}:${JSON.stringify(saved ?? null)}:${keptHere?.at ?? 0}`}
+        language={language}
+        kept={keptHere}
+        onSaved={(lists) => setKept(lists ? { ...lists, language, at: Date.now() } : null)}
+      />
     </div>
   );
 }
@@ -61,7 +69,21 @@ interface ListState {
   text: string;
 }
 
-function RulesEditor({ language }: { language: string }) {
+interface Lists {
+  suffixes: ListState;
+  words: ListState;
+}
+
+function RulesEditor({
+  language,
+  kept,
+  onSaved,
+}: {
+  language: string;
+  kept: Lists | undefined;
+  /** Called with what was typed when the save was refused, else with null. */
+  onSaved: (refused: Lists | null) => void;
+}) {
   const { draft, save, remove } = useStore();
   const saved = draft.inflections.find((r) => r.language === language);
   const builtIn = builtInRules(language);
@@ -69,8 +91,8 @@ function RulesEditor({ language }: { language: string }) {
     suffixes: { own: saved?.suffixes !== undefined, text: suffixText(saved?.suffixes ?? builtIn.suffixes ?? []) },
     words: { own: saved?.words !== undefined, text: wordsText(saved?.words ?? builtIn.words ?? []) },
   };
-  const [suffixes, setSuffixes] = useState<ListState>(initial.suffixes);
-  const [words, setWords] = useState<ListState>(initial.words);
+  const [suffixes, setSuffixes] = useState<ListState>(kept?.suffixes ?? initial.suffixes);
+  const [words, setWords] = useState<ListState>(kept?.words ?? initial.words);
   const [busy, setBusy] = useState(false);
 
   // Without a built-in list, an empty one means the same as none.
@@ -83,14 +105,22 @@ function RulesEditor({ language }: { language: string }) {
     used(words, builtIn.words !== undefined) ? parseWords(words.text) : undefined,
   );
   const error = suffixError ?? ("error" in entity ? entity.error : undefined);
-  const dirty = JSON.stringify([suffixes, words]) !== JSON.stringify([initial.suffixes, initial.words]);
+  const edited = JSON.stringify([suffixes, words]) !== JSON.stringify([initial.suffixes, initial.words]);
+  // An empty list saved for a language without built-in rules reads as no list, so saving deletes it.
+  const lists = (r: InflectionRules | null | undefined) => JSON.stringify([r?.suffixes ?? null, r?.words ?? null]);
+  const dirty = edited || ("value" in entity && lists(entity.value) !== lists(saved));
 
   const onSave = async () => {
     if (!("value" in entity)) return;
+    const typed = { suffixes, words };
     setBusy(true);
-    if (entity.value) await save({ kind: "inflection", value: entity.value });
-    else if (saved) await remove(entityRef({ kind: "inflection", value: saved }));
+    const ok = entity.value
+      ? await save({ kind: "inflection", value: entity.value })
+      : saved
+        ? await remove(entityRef({ kind: "inflection", value: saved }))
+        : true;
     setBusy(false);
+    onSaved(ok ? null : typed);
   };
 
   return (
@@ -119,7 +149,7 @@ function RulesEditor({ language }: { language: string }) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={!dirty}
+          disabled={!edited}
           onClick={() => {
             setSuffixes(initial.suffixes);
             setWords(initial.words);

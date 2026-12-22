@@ -122,12 +122,12 @@ describe("examples with a workspace's inflection rules", () => {
     inflectionRules,
   });
 
-  it("takes the view's project's source locale, or in shared layers the one every project shares, else English", () => {
-    expect(exampleRules(ws, { project: "blog" })).toEqual(inLanguage("pt-BR"));
+  it("takes the view's project's source language, or in shared layers the one every project shares, else English", () => {
+    expect(exampleRules(ws, { project: "blog" })).toEqual(inLanguage("pt"));
     expect(exampleRules(ws, { project: "old" }).sourceLocale).toBe("en");
     expect(exampleRules(ws, { project: "shared" }).sourceLocale).toBe("en");
-    const allPortuguese = { ...ws, projects: { blog: project("blog", [], { sourceLocale: "pt-BR" }) } };
-    expect(exampleRules(allPortuguese, { project: "shared" }).sourceLocale).toBe("pt-BR");
+    const allPortuguese = { ...ws, projects: { blog: ws.projects.blog!, www: ws.projects.www! } };
+    expect(exampleRules(allPortuguese, { project: "shared" }).sourceLocale).toBe("pt");
   });
 
   it("shows a form from the source language's rules, keyed by language so pt-BR uses pt", () => {

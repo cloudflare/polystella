@@ -118,12 +118,9 @@ describe("previewChanges", () => {
     expect(lines({ ignoreCase: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], ignoreCase: true } },
     ]);
-    // The locale's first inflected entry also brings in the rules it now matches with: here, English's built-in ones.
+    // Without stored rules, English's built-in ones apply either way, so they add no lines.
     expect(lines({ inflections: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], inflections: true } },
-      { list: "inflectionRules", rule: { language: "en", suffix: ["", "es"] } },
-      { list: "inflectionRules", rule: { language: "en", suffix: ["", "s"] } },
-      { list: "inflectionRules", rule: { language: "en", suffix: ["y", "ies"] } },
     ]);
     expect(lines({ warnOnly: true })?.[1]).toEqual([
       { list: "preferredTranslations", source: "cart", entry: { translation: ["Warenkorb", "Korb"], warnOnly: true } },

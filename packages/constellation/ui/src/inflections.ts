@@ -1,5 +1,6 @@
 import { DEFAULT_GLOSSARY_INFLECTION_RULES, glossaryInflectionRulesProblem } from "@cloudflare/polystella-core";
 import { INFLECTION_SCOPE, type InflectionRules, type Workspace, languageOf } from "../../src/index.js";
+import { parseEntity } from "../../src/server/parse.js";
 
 /** Languages people may want rules for: every project's locales and source locale, plus any that already has rules. */
 export const inflectionLanguages = (ws: Workspace): string[] =>
@@ -70,9 +71,22 @@ export function inflectionEntity(
   const lists = { ...(suffixes ? { suffixes } : {}), ...(words ? { words } : {}) };
   const repeated = (words ?? []).flat().find((word, i, all) => all.indexOf(word) !== i);
   if (repeated !== undefined) return { error: `“${repeated}” is in more than one whole-word rule; put all its forms on one line.` };
+  const value = { language, scope: INFLECTION_SCOPE, ...lists };
   const problem = glossaryInflectionRulesProblem({ [language]: lists });
-  if (!problem) return { value: { language, scope: INFLECTION_SCOPE, ...lists } };
-  // PolyStella names the rule as "en.words[1] …"; people see lists and lines.
-  const at = /^[^.]+\.(suffixes|words)\[(\d+)\] (.*)$/s.exec(problem);
-  return { error: at ? `${at[1] === "words" ? "Whole-word" : "Suffix"} rules, rule ${Number(at[2]) + 1}: ${at[3]}` : problem };
+  if (problem) return { error: readable(problem) };
+  try {
+    // The server's size limits too, so a save it would refuse never leaves the form.
+    parseEntity({ kind: "inflection", value });
+  } catch (e) {
+    return { error: readable(e instanceof Error ? e.message : String(e)) };
+  }
+  return { value };
+}
+
+/** PolyStella names a rule as "en.words[1] …"; people see lists and rules. */
+function readable(problem: string): string {
+  const at = /^[^.\s]+\.(suffixes|words)(?:\[(\d+)\])? (.*)$/s.exec(problem);
+  if (!at) return problem;
+  const rule = at[2] === undefined ? "" : `, rule ${Number(at[2]) + 1}`;
+  return `${at[1] === "words" ? "Whole-word" : "Suffix"} rules${rule}: ${at[3]}`;
 }

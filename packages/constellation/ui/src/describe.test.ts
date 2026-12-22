@@ -55,13 +55,14 @@ describe("describeChange", () => {
     expect(describeChange(change(null, { kind: "inflection", value: before }), ws)).toEqual({
       kind: "New inflection rules",
       title: "English",
-      diff: [
-        { sign: "+", text: "Suffix rule: add s" },
-        { sign: "+", text: "Suffix rule: add es" },
-        { sign: "+", text: "Suffix rule: y → ies" },
-        { sign: "+", text: "Whole-word rule: child, children" },
-      ],
+      diff: [{ sign: "+", text: "Whole-word rule: child, children" }],
     });
+    // Removing rules that replaced the built-in suffixes brings those back.
+    const replaced = inflection("en", { suffixes: [["", "s"]] });
+    expect(describeChange(change({ kind: "inflection", value: replaced }, null), ws).diff).toEqual([
+      { sign: "+", text: "Suffix rule: add es" },
+      { sign: "+", text: "Suffix rule: y → ies" },
+    ]);
     expect(describeChange(change({ kind: "inflection", value: before }, { kind: "inflection", value: after }), ws).diff).toEqual([
       { sign: "-", text: "Suffix rule: add es" },
       { sign: "+", text: "Whole-word rule: man, men" },
