@@ -136,9 +136,22 @@ describe("service account keys and machine identities", () => {
   it("refuses Bearer values that aren't keys before looking them up", async () => {
     const ci = await createAccount("CI", readGrant("blog"));
     const hash = await sha256(ci.key);
+    let lookups = 0;
+    const counting: SqlDatabase = {
+      all: (sql, params) => {
+        if (sql.includes("FROM credentials WHERE kind = 'key'")) lookups++;
+        return db.all(sql, params);
+      },
+      batch: (statements) => db.batch(statements),
+    };
+    app = createConstellation({ db: counting, snapshots: memorySnapshots(), identity: async () => user, admins: [ADMIN.email] });
     for (const value of [ci.key.slice(4), hash, `cst_${hash}`, `${ci.key}=`, ci.key.replace("cst_", "CST_")]) {
       expect((await fetchBundle("/glossaries/blog/default.json", value)).status, value).toBe(401);
     }
+    expect(lookups).toBe(0);
+    // A value shaped like a key is looked up, and an unknown one gets the same 401.
+    expect((await fetchBundle("/glossaries/blog/default.json", `cst_${"A".repeat(43)}`)).status).toBe(401);
+    expect(lookups).toBe(1);
   });
 
   it("records when a credential was last used, at most once a minute", async () => {
