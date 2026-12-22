@@ -308,6 +308,17 @@ describe("checkModelSettingsEdit", () => {
     ]);
   });
 
+  it("refuses narrowing a layer's own list away from its stored chain, even when every view overrides that chain", () => {
+    const rows = [
+      row(BLOG, { chain: ["gpt"], allowed: ["deepseek", "gpt"] }),
+      row(at("blog", ALL_LOCALES, "default"), { chain: ["deepseek"] }),
+      row(MOBILE, { chain: ["deepseek"] }),
+    ];
+    expect(checkModelSettingsEdit(catalog, ws, rows, BLOG, { chain: ["gpt"], allowed: ["deepseek"] }).problems).toEqual([
+      "The chain uses GPT, which this layer doesn't allow.",
+    ]);
+  });
+
   it("reports a view left with no models", () => {
     const rows = [row(MOBILE, { allowed: ["gpt"] })];
     const dropped = modelCatalog({ available: [{ id: "deepseek" }] });

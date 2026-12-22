@@ -331,7 +331,10 @@ export function checkModelSettingsEdit(
     if (settings.allowed?.length === 0) problems.push("Allow at least one model, or inherit the allowed models.");
     if (settings.chain?.length === 0) problems.push("A chain needs at least one model, or inherit the chain.");
     const own = effectiveModelSettings(catalog, next, scope);
-    const outside = (settings.chain ?? []).filter((id) => offered(id) && isNew(id, "chain") && !own.allowed.includes(id));
+    // A stored chain model is exempt only while a lower layer excludes it; excluded by this edit, it's flagged.
+    const outside = (settings.chain ?? []).filter(
+      (id) => offered(id) && (isNew(id, "chain") || below.includes(id)) && !own.allowed.includes(id),
+    );
     if (outside.length > 0) problems.push(`The chain uses ${outside.map(label).join(", ")}, which this layer doesn't allow.`);
     const refusing = own.chain.filter((id) => !modelAcceptsTemperature(id));
     if (typeof settings.temperature === "number" && refusing.length > 0)
