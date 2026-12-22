@@ -1,6 +1,7 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
 import type { ActivityEvent, Credential, Person, Project, ProjectDelivery, RetiredSource, ServiceAccount, Workspace } from "../model.js";
 import type { Release } from "../releases.js";
+import type { ReviewFlag } from "../reviews.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
 
 // Every JSON column holds values this module wrote, so parsing trusts their shape.
@@ -198,6 +199,20 @@ export async function lastPublish(db: SqlDatabase): Promise<number> {
 }
 
 export const insertPublish = (number: number): SqlStatement => ({ sql: "INSERT INTO publishes (number) VALUES (?)", params: [number] });
+
+export const loadReviews = async (db: SqlDatabase): Promise<ReviewFlag[]> =>
+  (await db.all("SELECT * FROM reviews ORDER BY at, ref")).map((r) => ({
+    ref: text(r.ref),
+    reason: text(r.reason) === "unmatched" ? "unmatched" : "changed",
+    at: text(r.at),
+  }));
+
+export const raiseReview = (r: ReviewFlag): SqlStatement => ({
+  sql: "INSERT INTO reviews (ref, reason, at) VALUES (?, ?, ?) ON CONFLICT(ref) DO UPDATE SET reason = excluded.reason, at = excluded.at",
+  params: [r.ref, r.reason, r.at],
+});
+
+export const clearReview = (ref: string): SqlStatement => ({ sql: "DELETE FROM reviews WHERE ref = ?", params: [ref] });
 
 const toRequest = (r: SqlRow): ApprovalRequest => ({
   id: text(r.id),

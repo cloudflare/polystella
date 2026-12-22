@@ -34,6 +34,44 @@ function stubFetch(response: () => Response) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("createTranslator", () => {
+  it("sends the configured temperature, and none when unset", async () => {
+    const reply = () => Response.json({ result: { response: "OK" }, success: true });
+    const fetchMock = stubFetch(reply);
+    await createTranslator(workers, "pt-BR").translate("system", "user");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).not.toHaveProperty("temperature");
+    await createTranslator({ ...workers, temperature: 0.2, timeoutMs: 5000 }, "pt-BR").translate("system", "user");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]!.body))).toMatchObject({ temperature: 0.2 });
+
+    const anthropicFetch = stubFetch(() => Response.json({ content: [{ type: "text", text: "OK" }] }));
+    const anthropic: CatalogProviderConfig = {
+      kind: "anthropic",
+      apiKey: "k",
+      model: "claude-sonnet-4-6",
+      maxTokens: 1024,
+      batchInputTokenBudget: 4000,
+      temperature: 0.5,
+    };
+    await expect(createTranslator(anthropic, "pt-BR").translate("system", "user")).resolves.toBe("OK");
+    expect(JSON.parse(String(anthropicFetch.mock.calls[0]![1]!.body))).toMatchObject({ temperature: 0.5 });
+  });
+});
+
+describe("createTranslator timeouts", () => {
+  it("applies timeoutMs, so a request that never answers fails with a timeout", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
+      ),
+    );
+    await expect(createTranslator({ ...workers, timeoutMs: 20 }, "pt-BR").translate("system", "user")).rejects.toThrow(
+      /did not answer within 0\.02 s/,
+    );
+  });
+});
+
 describe("createPriceLookup", () => {
   it("reads the Workers AI catalog with the Bearer token and parses the price when there is no endpoint", async () => {
     const fetchMock = stubFetch(() => Response.json({ result: [catalogEntry] }));

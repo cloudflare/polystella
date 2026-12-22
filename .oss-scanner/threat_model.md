@@ -134,13 +134,21 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   source needs a specific project. Deleting a source deletes its entries in
   the same publish, which needs grants for those entries too, and the server
   keeps its id retired so a later source can't reuse it; grants naming it stay
-  stored but cover nothing. A request stores a fingerprint of what it would
-  publish. Approval recomputes it against the current published state, and if
-  inherited entries changed the outcome, it writes nothing until the approver
-  confirms the new fingerprint; a confirmation must match the current one.
+  stored but cover nothing. Deleting a whole project retires all its sources
+  in the same publish, and its id can't be used for a project again, so no
+  stored grant for it, source or project-wide, covers anything afterwards; only
+  all-project grants still reach the entries it left behind. A request stores
+  a fingerprint of what it would publish. Approval recomputes it against the
+  current published state, and if inherited entries changed the outcome, it
+  writes nothing until the approver confirms the new fingerprint; a
+  confirmation must match the current one.
   The requested edits are never rewritten, and a draft of the same entry in
   another layer is left as it was, so it conflicts instead of moving the
   approved entry.
+  Review flags are written only by the server, inside a publish. Keeping a
+  flagged entry changes no bundle, so it applies at once, but only for people
+  whose grants cover that entry's layer (project, source and locale, with
+  retired sources covering nothing), and only for the flag they were shown.
   A service account with `glossary:draft` only submits approval requests,
   built from the published state and never from or into the shared draft.
   Its grants must cover every layer each change writes, checked before
@@ -196,8 +204,11 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   reads or drafts glossaries. `glossary:read` and `usage:read` need locale
   `*`. A bundle needs `glossary:read` on the project's `default` source, and
   a project the account can't read answers like one that doesn't exist.
-  Deleting a project stops its bundle, but grants naming it stay stored and
-  cover a new project with the same id.
+  Grants naming a deleted project or a deleted source stay stored but cover
+  nothing, for every permission, as for people; a deleted project's id can't
+  be used again. Also as for people, only an all-projects `glossary:draft`
+  grant still reaches the entries a deleted project left behind, and only to
+  ask to delete them.
 - **Passkeys:** a passkey response must match the configured origin (not
   cross-origin), the rpId hash, user presence and the stored public key
   (ES256 or RS256), and its counter must move forward. A new passkey's ID

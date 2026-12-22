@@ -40,8 +40,10 @@ invalidation.
 
 ## Temperature and deadlines
 
-`createAnthropicTranslator` takes these options. Unset, the request is
-the same as before: no temperature, one complete reply, no time limit.
+`createAnthropicTranslator` takes these options, and so do `provider` in
+Astro's options and in `polystella.config.mjs` (used by the CLI). Unset,
+the request is the same as before: no temperature, one complete reply,
+no time limit.
 
 | Option                | What it does                                                                   | Default once streamed |
 | --------------------- | ------------------------------------------------------------------------------ | --------------------- |
@@ -61,7 +63,8 @@ Claude 4.7 and later models accept only the default temperature
 ([Anthropic's migration guide](https://platform.claude.com/docs/en/api/migration-2026-10-21#sampling-parameters-are-removed)).
 Setting `temperature` for one of them, or a value outside 0 to 1, throws
 `PermanentProviderError` when the translator is built, before any
-request. `modelAcceptsTemperature(modelId)` from
+request. Astro and the CLI refuse it earlier, when the configuration
+loads, with an error that names the model. `modelAcceptsTemperature(modelId)` from
 `@cloudflare/polystella-core/providers` tells whether a model takes a
 temperature. None of these options is part of the cache key.
 

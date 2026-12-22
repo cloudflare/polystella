@@ -1,4 +1,4 @@
-import { ECDSAPublicKey, decodePKIXECDSASignature, decodeSEC1PublicKey, p256, verifyECDSASignature } from "@oslojs/crypto/ecdsa";
+import { decodePKIXECDSASignature, decodeSEC1PublicKey, p256, verifyECDSASignature } from "@oslojs/crypto/ecdsa";
 import { RSAPublicKey, decodePKIXRSAPublicKey, sha256ObjectIdentifier, verifyRSASSAPKCS1v15Signature } from "@oslojs/crypto/rsa";
 import { sha256 as sha256Bytes } from "@oslojs/crypto/sha2";
 import { decodeBase64urlIgnorePadding, encodeBase64urlNoPadding } from "@oslojs/encoding";
@@ -126,6 +126,17 @@ function clientDataOf(encoded: Uint8Array, type: ClientDataType, config: Passkey
   return data;
 }
 
+/** Both coordinates left-padded to 32 bytes; @oslojs/crypto 1.0.1's own encoder drops a leading zero of y, which corrupts the key. */
+function sec1Uncompressed(x: bigint, y: bigint): Uint8Array {
+  const bytes = new Uint8Array(65);
+  bytes[0] = 0x04;
+  for (let i = 0; i < 32; i++) {
+    bytes[32 - i] = Number((x >> BigInt(i * 8)) & 0xffn);
+    bytes[64 - i] = Number((y >> BigInt(i * 8)) & 0xffn);
+  }
+  return bytes;
+}
+
 /** Stores keys as SEC1 (ES256) or PKIX (RS256), the forms the verifiers below decode. */
 function storedKey(key: COSEPublicKey): { algorithm: number; publicKey: string } {
   try {
@@ -133,7 +144,7 @@ function storedKey(key: COSEPublicKey): { algorithm: number; publicKey: string }
     if (algorithm === coseAlgorithmES256 && key.type() === COSEKeyType.EC2) {
       const ec2 = key.ec2();
       if (ec2.curve === coseEllipticCurveP256) {
-        return { algorithm, publicKey: encodeBase64urlNoPadding(new ECDSAPublicKey(p256, ec2.x, ec2.y).encodeSEC1Uncompressed()) };
+        return { algorithm, publicKey: encodeBase64urlNoPadding(sec1Uncompressed(ec2.x, ec2.y)) };
       }
     }
     if (algorithm === coseAlgorithmRS256 && key.type() === COSEKeyType.RSA) {
