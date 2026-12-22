@@ -2,9 +2,8 @@ import { Badge, Banner, Button, Checkbox, Dialog, Input } from "@cloudflare/kumo
 import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useMemo, useState } from "react";
 import {
-  ALL_LOCALES,
   applyChanges,
-  canPublish,
+  canDeliver,
   canPublishChange,
   findConflicts,
   latestRelease,
@@ -65,7 +64,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   const authors = [...new Set(server.drafts.map((c) => personName(server, c.by)))].join(" and ");
   const pinOf = (project: string, source: string) =>
     server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
-  const canMove = (project: string, source: string) => canPublish(me.grants, { project, source, locale: ALL_LOCALES }, retired);
+  const canMove = (project: string, source: string) => canDeliver(me.grants, project, source, retired);
   const keyOf = (p: { project: string; source: string }) => `${p.project}/${p.source}`;
   const nameOf = (p: { project: string; source: string }) => {
     const project = draft.projects[p.project] ?? published.projects[p.project];

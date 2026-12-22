@@ -11,7 +11,7 @@ import {
   type Scope,
   type Project,
   allLocales,
-  canPublish,
+  canDeliver,
   isDeletedProject,
   latestRelease,
   localeVersion,
@@ -333,7 +333,7 @@ function Delivery({ project }: { project: Project }) {
   const [askRotate, setAskRotate] = useState(false);
   const published = server.workspace.projects[project.id];
   const delivery = server.delivery.find((d) => d.project === project.id);
-  const canRotate = canPublish(server.me.grants, { project: project.id, source: ALL_SOURCES, locale: ALL_LOCALES }, server.retiredSources);
+  const canRotate = canDeliver(server.me.grants, project.id, ALL_SOURCES, server.retiredSources);
 
   const rotate = async () => {
     const answer = await post<{ token: string }>(`/api/projects/${project.id}/token`, {});
@@ -362,7 +362,7 @@ function Delivery({ project }: { project: Project }) {
           key={source.id}
           project={published}
           source={source}
-          canDeliver={canPublish(server.me.grants, { project: project.id, source: source.id, locale: ALL_LOCALES }, server.retiredSources)}
+          canDeliver={canDeliver(server.me.grants, project.id, source.id, server.retiredSources)}
         />
       ))}
       {token ? (
@@ -710,8 +710,7 @@ function Releases({ project }: { project: Project }) {
   const several = new Set(releases.map((r) => r.source)).size > 1 || (publishedProject?.sources.length ?? 0) > 1;
   const locales = publishedProject ? sourceLocales(publishedProject, DEFAULT_SOURCE) : [];
   const [exportLocale, setExportLocale] = useState(locales[0] ?? "");
-  const canPin = (source: string) =>
-    canPublish(server.me.grants, { project: project.id, source, locale: ALL_LOCALES }, server.retiredSources);
+  const canPin = (source: string) => canDeliver(server.me.grants, project.id, source, server.retiredSources);
   const sourceName = (id: string) => project.sources.find((s) => s.id === id)?.name ?? id;
 
   return (
