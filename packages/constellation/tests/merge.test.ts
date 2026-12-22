@@ -1,13 +1,120 @@
 import { describe, expect, it } from "vitest";
 
 import { canPublish, effectiveDnt, effectiveRules, effectiveTerms, layersFor, scopeKey, termsOverlap } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, rule, project, term, workspace } from "./fixtures.js";
 
 describe("layersFor", () => {
-  it("orders project·locale, project, shared·locale, global and drops repeats", () => {
-    expect(layersFor(BLOG_DE).map(scopeKey)).toEqual(["blog:de-DE", "blog:global", "shared:de-DE", "shared:global"]);
-    expect(layersFor(GLOBAL).map(scopeKey)).toEqual(["shared:global"]);
-    expect(layersFor(BLOG).map(scopeKey)).toEqual(["blog:global", "shared:global"]);
+  it("orders source·locale, source, project·locale, project, shared·locale, global", () => {
+    expect(layersFor(at("blog", "de-DE", "mobile")).map(scopeKey)).toEqual([
+      "blog:mobile:de-DE",
+      "blog:mobile:global",
+      "blog:all:de-DE",
+      "blog:all:global",
+      "shared:all:de-DE",
+      "shared:all:global",
+    ]);
+    expect(layersFor(at("blog", "global", "mobile")).map(scopeKey)).toEqual(["blog:mobile:global", "blog:all:global", "shared:all:global"]);
+  });
+
+  it("drops repeats for project and shared views", () => {
+    expect(layersFor(BLOG_DE).map(scopeKey)).toEqual(["blog:all:de-DE", "blog:all:global", "shared:all:de-DE", "shared:all:global"]);
+    expect(layersFor(BLOG).map(scopeKey)).toEqual(["blog:all:global", "shared:all:global"]);
+    expect(layersFor(SHARED_DE).map(scopeKey)).toEqual(["shared:all:de-DE", "shared:all:global"]);
+    expect(layersFor(GLOBAL).map(scopeKey)).toEqual(["shared:all:global"]);
+  });
+});
+
+describe("six layers", () => {
+  const projects = {
+    blog: project("blog", ["de-DE"], {
+      sources: [
+        { id: "default", name: "Default" },
+        { id: "mobile", name: "Mobile" },
+      ],
+    }),
+  };
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  // Highest priority first, as the design decides: scope wins first, then locale within that scope.
+  const SIX = [MOBILE_DE, at("blog", "global", "mobile"), BLOG_DE, BLOG, SHARED_DE, GLOBAL];
+
+  it("a rule comes from the highest of the six layers that has it", () => {
+    const rules = SIX.map((scope, i) => rule(`r${i}`, "voice", scope, `layer ${i}`));
+    for (let top = 0; top < SIX.length; top++) {
+      const [winner] = effectiveRules(rules.slice(top), MOBILE_DE, projects);
+      expect(winner?.rule.id, `without the top ${top} layers`).toBe(`r${top}`);
+      expect(winner?.replaces.map((r) => r.id)).toEqual(rules.slice(top + 1).map((r) => r.id));
+    }
+  });
+
+  it("scope beats locale: a source-wide rule beats the project's locale rule, and the source's locale rule beats both", () => {
+    const formal = rule("formal", "tone", BLOG_DE, "Use formal German.");
+    const casual = rule("casual", "tone", at("blog", "global", "mobile"), "Be casual everywhere.");
+    expect(effectiveRules([formal, casual], MOBILE_DE, projects)[0]?.rule.id).toBe("casual");
+    const short = rule("short", "tone", MOBILE_DE, "Be brief in German.");
+    expect(effectiveRules([formal, casual, short], MOBILE_DE, projects)[0]?.rule.id).toBe("short");
+    // The project view and the default source don't see the mobile source's rule.
+    expect(effectiveRules([formal, casual], BLOG_DE, projects)[0]?.rule.id).toBe("formal");
+    expect(effectiveRules([formal, casual], at("blog", "de-DE", "default"), projects)[0]?.rule.id).toBe("formal");
+  });
+
+  it("a preferred translation comes from the source, then the project, then shared, for the view's locale", () => {
+    const terms = [
+      term("shared", SHARED_DE, "basket", "Korb"),
+      term("project", BLOG_DE, "basket", "Warenkorb"),
+      term("source", MOBILE_DE, "basket", "Korb (kurz)"),
+    ];
+    const winner = (list: typeof terms, view = MOBILE_DE) => effectiveTerms(list, view, projects).map((e) => e.term.id);
+    expect(winner(terms)).toEqual(["source"]);
+    expect(winner(terms.slice(0, 2))).toEqual(["project"]);
+    expect(winner(terms.slice(0, 1))).toEqual(["shared"]);
+    expect(winner(terms, BLOG_DE)).toEqual(["project"]);
+    expect(winner(terms, at("blog", "ja-JP", "mobile"))).toEqual([]);
+  });
+
+  it("a source removes inherited Do not translate terms, but a lower layer can't remove a source's own term", () => {
+    const result = effectiveDnt(
+      [
+        dnt("global", GLOBAL, "Workers"),
+        dnt("project", BLOG, "Pages"),
+        dnt("rm-workers", at("blog", "global", "mobile"), "Workers", { action: "remove" }),
+        dnt("rm-pages", MOBILE_DE, "Pages", { action: "remove" }),
+        dnt("source", MOBILE_DE, "R2"),
+        dnt("rm-r2", BLOG_DE, "R2", { action: "remove" }),
+      ],
+      [],
+      MOBILE_DE,
+      projects,
+    );
+    expect(result.map((r) => [r.entry.id, r.removedBy?.id])).toEqual([
+      ["global", "rm-workers"],
+      ["project", "rm-pages"],
+      ["source", undefined],
+    ]);
+  });
+
+  it("ignores sibling sources and same-named sources of other projects", () => {
+    const both = {
+      ...projects,
+      www: project("www", ["de-DE"], {
+        sources: [
+          { id: "default", name: "Default" },
+          { id: "mobile", name: "Mobile" },
+        ],
+      }),
+    };
+    const rules = [
+      rule("g", "voice", GLOBAL, "g"),
+      rule("sibling", "voice", at("blog", "de-DE", "default"), "sibling"),
+      rule("other", "voice", at("www", "de-DE", "mobile"), "other project"),
+    ];
+    expect(effectiveRules(rules, MOBILE_DE, both).map((e) => e.rule.id)).toEqual(["g"]);
+    expect(effectiveRules(rules, at("www", "de-DE", "mobile"), both).map((e) => e.rule.id)).toEqual(["other"]);
+  });
+
+  it("switching off shared rules drops only the two shared layers from a source view", () => {
+    const off = { blog: { ...projects.blog, useShared: { rules: false, dnt: true, terms: true } } };
+    const rules = SIX.map((scope, i) => rule(`r${i}`, `rule${i}`, scope, `layer ${i}`));
+    expect(effectiveRules(rules, MOBILE_DE, off).map((e) => e.rule.id)).toEqual(["r0", "r1", "r2", "r3"]);
   });
 });
 
@@ -35,7 +142,7 @@ describe("effectiveTerms", () => {
     const terms = [
       term("s1", SHARED_DE, "data center", "Rechenzentrum"),
       term("b1", BLOG_DE, "Data Center", "RZ"),
-      term("j1", { project: "shared", locale: "ja-JP" }, "data center", "データセンター"),
+      term("j1", { project: "shared", source: "all", locale: "ja-JP" }, "data center", "データセンター"),
     ];
     const result = effectiveTerms(terms, BLOG_DE, workspace().projects);
     expect(result.map((e) => [e.term.id, e.replaces.map((r) => r.id)])).toEqual([["b1", ["s1"]]]);
@@ -83,7 +190,7 @@ describe("canPublish", () => {
 
 describe("effectiveRules with overrides on several layers", () => {
   const projects = workspace().projects;
-  const SHARED_JA = { project: "shared", locale: "ja-JP" };
+  const SHARED_JA = { project: "shared", source: "all", locale: "ja-JP" };
 
   it("picks the highest layer, lists replaced versions highest first and ignores unrelated layers", () => {
     const rules = [
@@ -92,7 +199,7 @@ describe("effectiveRules with overrides on several layers", () => {
       rule("b", "voice", BLOG, "b"),
       rule("bd", "voice", BLOG_DE, "bd"),
       rule("sj", "voice", SHARED_JA, "ja"),
-      rule("w", "voice", { project: "www", locale: "global" }, "other project"),
+      rule("w", "voice", { project: "www", source: "all", locale: "global" }, "other project"),
     ];
     const [only, ...none] = effectiveRules(rules, BLOG_DE, projects);
     expect(none).toEqual([]);
@@ -222,7 +329,7 @@ describe("effectiveDnt and matchCase", () => {
 
   it("ignores terms from other locales, the all-locales view and switched-off shared terms", () => {
     const entries = [dnt("e", GLOBAL, "Workers")];
-    const ja = term("t", { project: "shared", locale: "ja-JP" }, "Workers", "ワーカー");
+    const ja = term("t", { project: "shared", source: "all", locale: "ja-JP" }, "Workers", "ワーカー");
     expect(run(entries, [ja])[0]?.beatenBy).toBeUndefined();
     expect(run(entries, [term("t", SHARED_DE, "Workers", "W")], BLOG)[0]?.beatenBy).toBeUndefined();
     const off = { blog: project("blog", ["de-DE"], { useShared: { rules: true, dnt: true, terms: false } }) };

@@ -20,7 +20,7 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, number FROM releases")).toEqual([{ project: "blog", number: 1 }]);
     expect(await db.all("SELECT project, pin FROM delivery")).toEqual([{ project: "blog", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 5 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 6 }]);
   });
 
   it("creates project columns on a fresh database and can run twice", async () => {
@@ -32,6 +32,8 @@ describe("migrate", () => {
     ]);
     expect(await db.all("SELECT project FROM delivery")).toEqual([]);
     expect(await db.all("SELECT project FROM releases")).toEqual([{ project: "blog" }]);
+    expect(await db.all("SELECT project, source FROM retired_sources")).toEqual([]);
+    expect(await db.all("SELECT number FROM publishes")).toEqual([]);
   });
 
   it("does not fail when another isolate applied the rename first", async () => {
@@ -58,7 +60,7 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 5 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 6 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {

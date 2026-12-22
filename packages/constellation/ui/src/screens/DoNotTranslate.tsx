@@ -121,7 +121,7 @@ export function DoNotTranslate() {
                       type: "application/json",
                     },
                   ),
-                  `do-not-translate.${scopeKey(view).replace(":", ".")}.json`,
+                  `do-not-translate.${scopeKey(view).replaceAll(":", ".")}.json`,
                 )
               }
             >

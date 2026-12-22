@@ -1,5 +1,15 @@
 import type { Entity } from "../changes.js";
-import { ALL_LOCALES, type ListKind, SHARED, type Scope, type SendMode, rulePattern } from "../model.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  type ContentSource,
+  DEFAULT_SOURCE,
+  type ListKind,
+  SHARED,
+  type Scope,
+  type SendMode,
+  rulePattern,
+} from "../model.js";
 
 export class HttpError extends Error {
   constructor(
@@ -61,8 +71,36 @@ export const locale = (value: unknown, at: string): string =>
 export function scope(value: unknown, at: string): Scope {
   const v = object(value, at);
   const project = v.project === SHARED ? SHARED : id(v.project, `${at}.project`);
+  const source = v.source === ALL_SOURCES ? ALL_SOURCES : id(v.source, `${at}.source`);
+  if (project === SHARED && source !== ALL_SOURCES)
+    fail(`Shared layers belong to no content source, so ${at}.source must be "${ALL_SOURCES}"`);
   const loc = v.locale === ALL_LOCALES ? ALL_LOCALES : locale(v.locale, `${at}.locale`);
-  return { project, locale: loc };
+  return { project, source, locale: loc };
+}
+
+/** Sources of one project: valid permanent ids, always the default one, and only the project's locales. */
+function sources(value: unknown, projectLocales: string[]): ContentSource[] {
+  const list: unknown[] =
+    Array.isArray(value) && value.length > 0 && value.length <= 100 ? value : fail("project.sources must be a list of 1 to 100 sources");
+  const parsed = list.map((item, i): ContentSource => {
+    const at = `project.sources[${i}]`;
+    const s = object(item, at);
+    const sourceId = id(s.id, `${at}.id`);
+    if (sourceId === ALL_SOURCES) fail(`"${ALL_SOURCES}" is reserved for the layers every source shares`);
+    const locales =
+      s.locales === undefined
+        ? undefined
+        : [...new Set(strings(s.locales, `${at}.locales`).map((l, j) => locale(l, `${at}.locales[${j}]`)))];
+    const extra = locales?.find((l) => !projectLocales.includes(l));
+    if (extra) fail(`Source ${sourceId} can't use ${extra}: add it to the project first`);
+    if (locales?.length === 0) fail(`Source ${sourceId} needs at least one locale`);
+    return { id: sourceId, name: nonEmpty(s.name, `${at}.name`, 200), locales };
+  });
+  const ids = parsed.map((s) => s.id);
+  const repeated = ids.find((sourceId, i) => ids.indexOf(sourceId) !== i);
+  if (repeated) fail(`Two sources use the id ${repeated}`);
+  if (!ids.includes(DEFAULT_SOURCE)) fail(`Every project needs its "${DEFAULT_SOURCE}" source, which can't be deleted`);
+  return parsed;
 }
 
 const SEND_MODES: SendMode[] = ["always", "contains", "matches"];
@@ -124,16 +162,18 @@ export function parseEntity(value: unknown): Entity {
       const useShared = object(v.useShared, "project.useShared");
       const projectId = id(v.id, "project.id");
       if (projectId === SHARED) fail(`"${SHARED}" is reserved for the shared layers`);
+      const locales = [...new Set(strings(v.locales, "project.locales").map((l, i) => locale(l, `project.locales[${i}]`)))];
       return {
         kind: "project",
         value: {
           id: projectId,
           name: string(v.name, "project.name", 200),
-          locales: [...new Set(strings(v.locales, "project.locales").map((l, i) => locale(l, `project.locales[${i}]`)))],
+          locales,
           useShared: Object.fromEntries(LISTS.map((list) => [list, boolean(useShared[list], `project.useShared.${list}`)])) as Record<
             ListKind,
             boolean
           >,
+          sources: sources(v.sources, locales),
         },
       };
     }

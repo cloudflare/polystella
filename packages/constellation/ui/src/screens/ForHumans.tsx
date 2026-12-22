@@ -1,8 +1,19 @@
 import { Button, InputArea, Tabs } from "@cloudflare/kumo";
 import { EyeSlashIcon } from "@phosphor-icons/react";
 import { type ReactNode, useState } from "react";
-import { ALL_LOCALES, type Release, SHARED, entityRef, localeVersion, sameScope, scopeKey } from "../../../src/index.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  DEFAULT_SOURCE,
+  type Release,
+  SHARED,
+  entityRef,
+  localeVersion,
+  sameScope,
+  scopeKey,
+} from "../../../src/index.js";
 import { formatTime, readmeFile } from "../describe";
+import { bundleLocales } from "../sources";
 import { personName, useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
 
@@ -54,8 +65,15 @@ function ReadmeEditor({ saved }: { saved: string }) {
   const [text, setText] = useState(saved);
   const [mode, setMode] = useState("edit");
   const projectLocale = view.project !== SHARED && view.locale !== ALL_LOCALES;
+  // Releases carry the default source's view, so another source's README has no release history.
+  const inReleases = view.source === ALL_SOURCES || view.source === DEFAULT_SOURCE;
   const affected = Object.values(draft.projects)
-    .filter((s) => (view.project === SHARED || s.id === view.project) && (view.locale === ALL_LOCALES || s.locales.includes(view.locale)))
+    .filter(
+      (s) =>
+        inReleases &&
+        (view.project === SHARED || s.id === view.project) &&
+        (view.locale === ALL_LOCALES || bundleLocales(s).includes(view.locale)),
+    )
     .map((s) => s.id);
   // One publish makes a release on each project at the same moment; list it once.
   const publishes = new Map<string, Release[]>();
@@ -126,7 +144,9 @@ function ReadmeEditor({ saved }: { saved: string }) {
             {projectLocale ? ` Numbers are ${view.locale}'s own versions on ${draft.projects[view.project]?.name ?? view.project}.` : ""}
           </p>
           <ul className="mt-3 flex flex-col gap-2 text-sm">
-            {history.length === 0 ? <li className="text-kumo-subtle">Nothing published yet.</li> : null}
+            {history.length === 0 ? (
+              <li className="text-kumo-subtle">{inReleases ? "Nothing published yet." : "Releases carry only the default source."}</li>
+            ) : null}
             {history.map((releases) => {
               const [first] = releases;
               if (!first) return null;

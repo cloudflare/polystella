@@ -3,6 +3,7 @@ import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-i
 import { type ReactNode, useMemo, useState } from "react";
 import { ALL_LOCALES, applyChanges, canPublish, findConflicts, latestRelease, localeVersion, planReleases } from "../../src/index.js";
 import { describeChange } from "./describe";
+import { bundleLocales } from "./sources";
 import { personName, useStore } from "./state";
 import { Diff, ScopeBadge, plural } from "./ui";
 
@@ -188,7 +189,8 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                     </Table.Row>
                   );
                 const latest = latestRelease(server.releases, project.id);
-                const all = plan.locales.length > 1 && plan.locales.length === project.locales.length;
+                const locales = bundleLocales(project);
+                const all = plan.locales.length > 1 && plan.locales.length === locales.length;
                 const pin = pinOf(project.id);
                 return (
                   <Table.Row key={project.id}>
@@ -198,7 +200,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                     </Table.Cell>
                     <Table.Cell className="tabular-nums">
                       {all
-                        ? `All ${project.locales.length} · each +1`
+                        ? `All ${locales.length} · each +1`
                         : plan.locales.length === 0
                           ? "None (README only)"
                           : plan.locales.map((l) => {
@@ -216,7 +218,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                       ) : plan.locales.length === 0 ? (
                         <span className="text-sm text-kumo-subtle">Nothing re-translates</span>
                       ) : all ? (
-                        <Badge variant="warning">Re-translates every page in {project.locales.length} locales</Badge>
+                        <Badge variant="warning">Re-translates every page in {locales.length} locales</Badge>
                       ) : (
                         `Re-translates ${plan.locales.join(", ")} pages`
                       )}

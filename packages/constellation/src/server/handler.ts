@@ -12,10 +12,14 @@ import {
 import { type GlossaryFormat, builtInFormats } from "../formats.js";
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
   type ActivityEvent,
   type Person,
+  type Project,
   type PublishGrant,
+  type RetiredSource,
   SHARED,
+  type Scope,
   type ProjectDelivery,
   type Workspace,
   canPublish,
@@ -30,7 +34,9 @@ import { SETTLED, type SqlDatabase, type SqlStatement, migrate } from "./sql.js"
 import {
   type StoredRelease,
   insertEvent,
+  insertPublish,
   insertRelease,
+  lastPublish,
   loadDelivery,
   loadDrafts,
   loadEvents,
@@ -38,8 +44,10 @@ import {
   loadPerson,
   loadReleases,
   loadRequests,
+  loadRetiredSources,
   loadWorkspace,
   publishEntity,
+  retireSource,
   saveDraft,
   savePerson,
   saveRequest,
@@ -67,6 +75,8 @@ export interface ConstellationState {
   /** `admin` people publish everywhere; their stored grants are ignored. */
   people: (Person & { admin: boolean })[];
   delivery: ProjectDelivery[];
+  /** Deleted source ids, which their projects can't use again. */
+  retiredSources: RetiredSource[];
   requests: ApprovalRequest[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
@@ -88,6 +98,30 @@ const noteOf = (body: Record<string, unknown>, field = "note"): string =>
   body[field] === undefined ? "" : string(body[field], field, 2000);
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Why an entry can't live in `scope`, or null when its project and source exist in `ws`. */
+function missingScope(ws: Workspace, scope: Scope): string | null {
+  if (scope.project === SHARED) return null;
+  const project = ws.projects[scope.project];
+  if (!project) return `There's no project ${scope.project}`;
+  if (scope.source !== ALL_SOURCES && !project.sources.some((s) => s.id === scope.source)) {
+    return `${project.name} has no source ${scope.source}`;
+  }
+  return null;
+}
+
+const reusedSource = (project: Project, retired: RetiredSource[]): string | null => {
+  const reused = project.sources.find((s) => retired.some((r) => r.project === project.id && r.source === s.id));
+  return reused ? `The source id ${reused.id} was deleted from ${project.name} and can't be used again` : null;
+};
+
+/** Sources a publish deletes from projects that still exist. */
+const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
+  Object.values(after.projects).flatMap((project) =>
+    (before.projects[project.id]?.sources ?? [])
+      .filter((old) => !project.sources.some((s) => s.id === old.id))
+      .map((old) => ({ project: project.id, source: old.id })),
+  );
 
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]+)(?:@(\d+))?\.json$/;
 const PROJECT_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/(token|pin)$/;
@@ -123,12 +157,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId });
 
   async function state(me: Person): Promise<ConstellationState> {
-    const [workspace, drafts, releases, people, delivery, requests, events] = await Promise.all([
+    const [workspace, drafts, releases, people, delivery, retiredSources, requests, events] = await Promise.all([
       loadWorkspace(db),
       loadDrafts(db),
       loadReleases(db),
       loadPeople(db),
       loadDelivery(db),
+      loadRetiredSources(db),
       loadRequests(db),
       loadEvents(db),
     ]);
@@ -140,6 +175,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       releases: releases.map(({ snapshot: _snapshot, ...release }) => release),
       people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
       delivery: delivery.map(({ tokenHash: _tokenHash, ...d }) => d),
+      retiredSources,
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
@@ -159,17 +195,53 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   function assertCanPublish(me: Person, changes: Change[]): void {
-    const denied = [...new Set(changes.filter((c) => !canPublish(me.grants, c.scope)).map((c) => scopeKey(c.scope)))];
+    // Grants name a project and locale, so that's what a refusal names.
+    const denied = [...new Set(changes.filter((c) => !canPublish(me.grants, c.scope)).map((c) => `${c.scope.project}:${c.scope.locale}`))];
     if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}. Request approval instead.`);
   }
 
-  /** Writes `changes`, cuts one release per affected project and stores their bundles, all or nothing. */
+  /**
+   * Writes `changes`, cuts one release per affected project and stores their bundles, all or nothing.
+   * Deleting a source deletes its published entries in the same write and retires its id.
+   */
   async function publish(me: Person, changes: Change[], note: string, movePins: Set<string>, extra: (titles: string) => SqlStatement[]) {
-    const [published, releases] = await Promise.all([loadWorkspace(db), loadReleases(db)]);
+    // Read before the state, so any publish that lands in between takes this number first and this one fails.
+    const sequence = await lastPublish(db);
+    const [published, releases, retired] = await Promise.all([loadWorkspace(db), loadReleases(db), loadRetiredSources(db)]);
+    const edited = applyChanges(published, changes);
+    const publishedRefs = new Set(toEntities(published).map(entityRef));
+    const problemWith = ({ ref, before, after }: Change): string | null => {
+      if (after) return after.kind === "project" ? reusedSource(after.value, retired) : missingScope(edited, after.value.scope);
+      // Deleting a published entry is always fine, even one a deleted project left behind.
+      // One already deleted with its source gets this clearer message rather than a conflict.
+      if (before && before.kind !== "project" && !publishedRefs.has(ref)) return missingScope(published, before.value.scope);
+      return null;
+    };
+    for (const change of changes) {
+      const problem = problemWith(change);
+      if (problem)
+        throw new HttpError(409, `${problem}, so these changes can't be published. Discard them, or include the change that adds it.`);
+    }
     if (findConflicts(published, changes).length > 0)
       throw new HttpError(409, "Someone published over some of these changes. Review them first.");
-    const after = applyChanges(published, changes);
-    const created = nextReleases(releases, planReleases(published, after, changes), { note, by: me.email, at: now() });
+    const removed = removedSources(published, edited);
+    const inRemoved = (scope: Scope) => removed.some((r) => r.project === scope.project && r.source === scope.source);
+    const cleanup = toEntities(edited)
+      .filter((e) => e.kind !== "project" && inRemoved(entityScope(e)))
+      .map((e): Change => ({
+        id: crypto.randomUUID(),
+        ref: entityRef(e),
+        scope: entityScope(e),
+        before: e,
+        after: null,
+        by: me.email,
+        at: now(),
+      }));
+    // Deleting a source deletes its locale entries too, so the publisher needs those layers as well.
+    assertCanPublish(me, cleanup);
+    const written = [...changes, ...cleanup];
+    const after = applyChanges(edited, cleanup);
+    const created = nextReleases(releases, planReleases(published, after, written), { note, by: me.email, at: now() });
     const allReleases = [...releases, ...created];
     // A fresh key per publish: a publish that loses the race below can't overwrite the winner's snapshot.
     const publishId = crypto.randomUUID();
@@ -184,7 +256,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
     await commit([
-      ...changes.map(publishEntity),
+      insertPublish(sequence + 1),
+      ...written.map(publishEntity),
+      ...removed.map(retireSource),
       ...stored.map(insertRelease),
       ...stored
         .filter((r) => movePins.has(r.project))
@@ -196,7 +270,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /** Adds edits to the shared draft. Each item is an entity to save, or a ref with `after: null` to delete. */
   async function draft(me: Person, items: { ref: string; after: Entity | null }[]): Promise<void> {
-    const [published, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
+    const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
     const publishedByRef = new Map(toEntities(published).map((e) => [entityRef(e), e]));
     let pending = drafts;
     const at = now();
@@ -208,6 +282,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         throw new HttpError(400, "An entry can't move to another layer; delete it and add it there");
       }
       pending = recordChange(pending, { id: crypto.randomUUID(), ref, scope: entityScope(subject), before, after, by: me.email, at });
+    }
+    const view = applyChanges(published, pending);
+    for (const { after } of items) {
+      const problem = !after ? null : after.kind === "project" ? reusedSource(after.value, retired) : missingScope(view, after.value.scope);
+      if (problem) throw new HttpError(400, problem);
     }
     const refs = new Set(items.map((i) => i.ref));
     await commit(
@@ -243,9 +322,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const target = scope(body.scope, "scope");
     const content = string(body.content, "content", 5_000_000);
     const [published, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
+    const workspace = applyChanges(published, drafts);
+    const missing = missingScope(workspace, target);
+    if (missing) throw new HttpError(400, missing);
     let entities: Entity[];
     try {
-      entities = format.import?.({ content, target, workspace: applyChanges(published, drafts) }) ?? [];
+      entities = format.import?.({ content, target, workspace }) ?? [];
     } catch (error) {
       throw new HttpError(400, `Couldn't import this file: ${error instanceof Error ? error.message : String(error)}`);
     }

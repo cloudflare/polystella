@@ -3,6 +3,8 @@ import { MagnifyingGlassIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UploadSimpl
 import { Fragment, useMemo, useRef, useState } from "react";
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
+  DEFAULT_SOURCE,
   type Entity,
   SHARED,
   type Term,
@@ -12,6 +14,7 @@ import {
   entityRef,
   pluralsOn,
   sameScope,
+  sourceLocales,
   termsOverlap,
 } from "../../../src/index.js";
 import { languageName } from "../describe";
@@ -159,7 +162,10 @@ function LocaleTerms() {
                 </DropdownMenu.Content>
               </DropdownMenu>
             ) : null}
-            <ExportMenu project={view.project} locale={view.locale} />
+            {/* Exports carry the default source's view, so another source's view offers none. */}
+            {view.source === ALL_SOURCES || view.source === DEFAULT_SOURCE ? (
+              <ExportMenu project={view.project} locale={view.locale} />
+            ) : null}
           </>
         }
       />
@@ -450,27 +456,44 @@ function AddTermsDialog({
   );
 }
 
+// Source, then project, then shared: the first term found for a source text and locale wins, as in a locale view.
+const layerRank = (t: Term): number => (t.scope.project === SHARED ? 2 : t.scope.source === ALL_SOURCES ? 1 : 0);
+
 function Coverage() {
   const { draft, view, setView, label } = useStore();
-  const project = view.project;
-  const locales = project === SHARED ? allLocales(draft) : (draft.projects[project]?.locales ?? []);
-  const usesShared = project === SHARED || draft.projects[project]?.useShared.terms !== false;
+  const { project, source: contentSource } = view;
+  const config = draft.projects[project];
+  const locales =
+    project === SHARED
+      ? allLocales(draft)
+      : !config
+        ? []
+        : contentSource === ALL_SOURCES
+          ? config.locales
+          : sourceLocales(config, contentSource);
+  const usesShared = project === SHARED || config?.useShared.terms !== false;
   const terms = useMemo(
-    () => draft.terms.filter((t) => (t.scope.project === SHARED && usesShared) || t.scope.project === project),
-    [draft.terms, project, usesShared],
+    () =>
+      draft.terms
+        .filter(
+          (t) =>
+            (t.scope.project === SHARED && usesShared) ||
+            (t.scope.project === project && (t.scope.source === ALL_SOURCES || t.scope.source === contentSource)),
+        )
+        .sort((a, b) => layerRank(a) - layerRank(b)),
+    [draft.terms, project, contentSource, usesShared],
   );
   const sources = useMemo(() => [...new Set(terms.map((t) => t.source))].sort((a, b) => a.localeCompare(b)), [terms]);
   const [missingOnly, setMissingOnly] = useState("all");
   const [query, setQuery] = useState("");
   const bySourceLocale = useMemo(() => {
     const found = new Map<string, Term>();
-    // Project entries first, so they win over shared ones.
-    for (const t of [...terms.filter((t) => t.scope.project === project), ...terms]) {
+    for (const t of terms) {
       const key = `${t.source}|${t.scope.locale}`;
       if (!found.has(key)) found.set(key, t);
     }
     return found;
-  }, [terms, project]);
+  }, [terms]);
   const lookup = (source: string, locale: string) => bySourceLocale.get(`${source}|${locale}`);
   const missing = sources.filter((source) => locales.some((l) => !lookup(source, l)));
   const rows = (missingOnly === "missing" ? missing : sources).filter((source) => source.toLowerCase().includes(query.toLowerCase()));

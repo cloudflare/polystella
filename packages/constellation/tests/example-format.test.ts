@@ -69,7 +69,7 @@ describe("plainTextDoNotTranslate", () => {
 
   it("exports an empty file with no terms, and leaves out other locales", () => {
     expect(exportFor()?.content).toBe("");
-    expect(exportFor(workspace({ dnt: [dnt("d1", { project: "blog", locale: "ja-JP" }, "Workers")] }))?.content).toBe("");
+    expect(exportFor(workspace({ dnt: [dnt("d1", { project: "blog", source: "all", locale: "ja-JP" }, "Workers")] }))?.content).toBe("");
   });
 
   it("round-trips an export back onto the same ids", () => {

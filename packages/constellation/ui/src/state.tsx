@@ -1,7 +1,7 @@
 import { Banner, Button, Loader } from "@cloudflare/kumo";
 import { WarningCircleIcon } from "@phosphor-icons/react";
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { ALL_LOCALES, type Entity, SHARED, type Scope, type Workspace, applyChanges } from "../../src/index.js";
+import { ALL_LOCALES, ALL_SOURCES, type Entity, SHARED, type Scope, type Workspace, applyChanges } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
@@ -48,7 +48,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [server, setServer] = useState<ConstellationState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("rules");
-  const [view, setView] = useState<Scope>({ project: SHARED, locale: ALL_LOCALES });
+  const [view, setView] = useState<Scope>({ project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES });
   const [publishOpen, setPublishOpen] = useState(false);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [token, setToken] = useState(() => linkToken(location.hash));

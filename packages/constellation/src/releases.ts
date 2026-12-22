@@ -1,6 +1,16 @@
 import type { Change } from "./changes.js";
 import { effectiveDnt, effectiveRules, effectiveTerms } from "./merge.js";
-import { ALL_LOCALES, type DntEntry, pluralsOn, SHARED, type Term, type Workspace } from "./model.js";
+import {
+  ALL_LOCALES,
+  ALL_SOURCES,
+  DEFAULT_SOURCE,
+  type DntEntry,
+  pluralsOn,
+  SHARED,
+  sourceLocales,
+  type Term,
+  type Workspace,
+} from "./model.js";
 
 /** Only flags that differ from PolyStella's defaults (exact case, no inflections), so entries without any stay plain strings. */
 export interface EntryFlags {
@@ -55,8 +65,8 @@ export const latestRelease = (releases: Release[], project: string): number =>
 export const localeVersion = (releases: Release[], project: string, locale: string, upToRelease = Infinity): number =>
   releases.filter((r) => r.project === project && r.number <= upToRelease && r.locales.includes(locale)).length;
 
-export function localeGlossary(ws: Workspace, project: string, locale: string): LocaleGlossary {
-  const view = { project, locale };
+export function localeGlossary(ws: Workspace, project: string, locale: string, source = DEFAULT_SOURCE): LocaleGlossary {
+  const view = { project, source, locale };
   return {
     doNotTranslate: effectiveDnt(ws.dnt, ws.terms, view, ws.projects)
       .filter((d) => !d.removedBy && !d.beatenBy)
@@ -78,9 +88,18 @@ export function localeGlossary(ws: Workspace, project: string, locale: string): 
   };
 }
 
-/** The single-request bundle a project fetches, as of `release`. `ws` must be the state published in that release. */
+/** The project's default-source locales: the ones its bundle carries. */
+const bundleLocales = (ws: Workspace, project: string): string[] => {
+  const config = ws.projects[project];
+  return config ? sourceLocales(config, DEFAULT_SOURCE) : [];
+};
+
+/**
+ * The single-request bundle a project fetches, as of `release`: its default source's view.
+ * `ws` must be the state published in that release.
+ */
 export function buildBundle(ws: Workspace, releases: Release[], project: string, release: number): GlossaryBundle {
-  const locales = ws.projects[project]?.locales ?? [];
+  const locales = bundleLocales(ws, project);
   return {
     project,
     release,
@@ -105,19 +124,21 @@ export interface ReleasePlan {
 export function planReleases(before: Workspace, after: Workspace, changes: Change[]): ReleasePlan[] {
   const plans: ReleasePlan[] = [];
   for (const project of Object.values(after.projects)) {
-    const previous = before.projects[project.id];
-    const locales = project.locales.filter(
+    const current = bundleLocales(after, project.id);
+    const previous = bundleLocales(before, project.id);
+    const locales = current.filter(
       (locale) =>
-        !previous?.locales.includes(locale) ||
+        !previous.includes(locale) ||
         JSON.stringify(localeGlossary(before, project.id, locale)) !== JSON.stringify(localeGlossary(after, project.id, locale)),
     );
     const readmeChanged = changes.some(
       (c) =>
         (c.before ?? c.after)?.kind === "readme" &&
         (c.scope.project === SHARED || c.scope.project === project.id) &&
-        (c.scope.locale === ALL_LOCALES || project.locales.includes(c.scope.locale)),
+        (c.scope.source === ALL_SOURCES || c.scope.source === DEFAULT_SOURCE) &&
+        (c.scope.locale === ALL_LOCALES || current.includes(c.scope.locale)),
     );
-    const localeRemoved = previous?.locales.some((l) => !project.locales.includes(l)) ?? false;
+    const localeRemoved = previous.some((l) => !current.includes(l));
     if (locales.length > 0 || readmeChanged || localeRemoved) plans.push({ project: project.id, locales });
   }
   return plans;

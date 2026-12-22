@@ -97,4 +97,4 @@ For example, the bookshop can keep the original article in its repository and se
 
 ## Contributor references
 
-The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. Constellation's glossary model is organised by project today; content sources are proposed and extend it. See the [Constellation README](./packages/constellation/README.md).
+The [implementation terms in `ARCHITECTURE.md`](./ARCHITECTURE.md#glossary) and the [Core `Segment` type](./packages/core/src/segment.ts) explain the implementation vocabulary. Constellation's glossary model is organised by project and content source: each source adds its own layers on top of its project's. See the [Constellation README](./packages/constellation/README.md).
