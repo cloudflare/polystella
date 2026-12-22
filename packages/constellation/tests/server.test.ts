@@ -1230,6 +1230,21 @@ describe("one bundle per content source", () => {
     expect((await draft(twoSources("blog"))).status).toBe(400);
   });
 
+  it("answers 410 for an old source of a project that was deleted and created again without it", async () => {
+    const { blog } = await setup("blog");
+    expect((await fetchBundle("/glossaries/blog/mobile.json", String(blog))).status).toBe(200);
+    expect((await remove("project:blog")).status).toBe(200);
+    expect((await publishAll()).status).toBe(200);
+    await draft({ kind: "project", value: project("blog", ["de-DE"]) });
+    await publishAll();
+    const token = String((await call("POST", "/api/projects/blog/token", {})).body.token);
+    const old = await fetchBundle("/glossaries/blog/mobile.json", token);
+    expect(old.status).toBe(410);
+    expect((await fetchBundle("/glossaries/blog/mobile@1.json", token)).status).toBe(410);
+    expect((await fetchBundle("/glossaries/blog/ghost.json", token)).status).toBe(404);
+    expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(200);
+  });
+
   it("pins per source, only to that source's own releases", async () => {
     await setup("blog");
     await addTerm("blog", "mobile", "m1", "basket", "Korb");

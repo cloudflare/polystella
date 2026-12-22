@@ -1,5 +1,5 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, SourceDelivery, Workspace } from "../model.js";
+import type { ActivityEvent, Person, Project, ProjectDelivery, RetiredSource, SourceDelivery, Workspace } from "../model.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
@@ -122,6 +122,13 @@ export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource
 
 export async function isRetired(db: SqlDatabase, project: string, source: string): Promise<boolean> {
   return (await db.all("SELECT 1 FROM retired_sources WHERE project = ? AND source = ?", [project, source])).length > 0;
+}
+
+/** The published project, or null when it doesn't exist (or was deleted). */
+export async function loadProject(db: SqlDatabase, id: string): Promise<Project | null> {
+  const [row] = await db.all("SELECT entity FROM entities WHERE ref = ?", [`project:${id}`]);
+  const entity = row ? json<Entity>(row.entity) : null;
+  return entity?.kind === "project" ? entity.value : null;
 }
 
 export const retireSource = (r: RetiredSource): SqlStatement => ({

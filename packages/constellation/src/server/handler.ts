@@ -47,6 +47,7 @@ import {
   loadEvents,
   loadPeople,
   loadPerson,
+  loadProject,
   loadReleases,
   loadRequests,
   isRetired,
@@ -620,6 +621,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     // After the token check, so only holders learn that a source was deleted.
     if (await isRetired(db, project, source)) {
       return json({ error: `${project}/${source} was deleted` }, 410);
+    }
+    // A project deleted and created again under the same id keeps its old releases, but not its old sources.
+    if (!(await loadProject(db, project))?.sources.some((s) => s.id === source)) {
+      const hadReleases = (await loadReleases(db, { project, source })).length > 0;
+      return json(
+        { error: hadReleases ? `${project}/${source} was deleted` : `${project}/${source} has no release yet` },
+        hadReleases ? 410 : 404,
+      );
     }
     const [row] = await loadSourceDelivery(db, { project, source });
     const number = pinned === undefined ? (row?.pin ?? null) : Number(pinned);
