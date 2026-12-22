@@ -192,7 +192,9 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   a project the account can't read answers like one that doesn't exist.
   Grants naming a deleted project or a deleted source stay stored but cover
   nothing, for every permission, as for people; a deleted project's id can't
-  be used again.
+  be used again. Also as for people, only an all-projects `glossary:draft`
+  grant still reaches the entries a deleted project left behind, and only to
+  ask to delete them.
 - **Passkeys:** a passkey response must match the configured origin (not
   cross-origin), the rpId hash, user presence and the stored public key
   (ES256 or RS256), and its counter must move forward. A new passkey's ID

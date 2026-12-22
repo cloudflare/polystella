@@ -2169,6 +2169,49 @@ describe("service accounts", () => {
     expect((await stateOf()).requests).toEqual([]);
   });
 
+  it("treats a deleted project like people do under an all-projects grant", async () => {
+    await seed();
+    const everywhere = await createAccount("Everywhere", [grant("*", "*", "*", ["glossary:read", "glossary:draft"])]);
+    const blogOnly = await createAccount("Blog only", [grant("blog", "*", "*", ["glossary:draft"])]);
+    await remove("project:blog");
+    await publishAll();
+    expect((await fetchBundle("/glossaries/blog.json", everywhere.token)).status).toBe(404);
+
+    // Its id can't come back, and an account whose grant named it learns nothing more.
+    const revived = add({ kind: "project", value: project("blog", ["de-DE"]) });
+    const asEverywhere = await submit(everywhere.token, [revived]);
+    expect(asEverywhere.status).toBe(400);
+    expect(asEverywhere.body.error).toMatch(/was deleted and can't be used again/);
+    expect(await submit(blogOnly.token, [revived])).toEqual({
+      status: 403,
+      body: { error: "This service account can't draft project:blog" },
+    });
+
+    // It may still ask to delete what the project left behind, but not edit it.
+    expect((await submit(everywhere.token, [{ ref: "term:blog-cart", after: null }])).status).toBe(200);
+    expect((await submit(everywhere.token, [add({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Korb") })])).status).toBe(400);
+  });
+
+  it("refuses a second marker for one entry in one layer, in a request, against what's published and when approving", async () => {
+    await seed();
+    const ci = await createAccount("CI", [grant("blog", "*", "*", ["glossary:draft"])]);
+    const toggle = (id: string, state: "on" | "off") => add({ kind: "marker", value: marker(id, BLOG, "rules", "voice", state) });
+
+    const both = await submit(ci.token, [toggle("m1", "off"), toggle("m2", "on")]);
+    expect(both.status).toBe(400);
+    expect(both.body.error).toMatch(/already turns that entry on or off/);
+
+    // Two requests can each add one, so publishing is where the second is refused.
+    const first = String((await submit(ci.token, [toggle("m1", "off")])).body.id);
+    const second = String((await submit(ci.token, [toggle("m2", "on")])).body.id);
+    expect((await call("POST", `/api/requests/${first}/approve`, {})).status).toBe(200);
+    const clash = await call("POST", `/api/requests/${second}/approve`, {});
+    expect(clash.status).toBe(409);
+    expect(clash.body.error).toMatch(/already turns that entry on or off/);
+    expect((await stateOf()).workspace.markers.map((m) => m.id)).toEqual(["m1"]);
+    expect((await submit(ci.token, [toggle("m3", "on")])).status).toBe(400);
+  });
+
   it("keeps a bot request out of the people's withdraw", async () => {
     await seed();
     const ci = await createAccount("CI", wwwGrant);

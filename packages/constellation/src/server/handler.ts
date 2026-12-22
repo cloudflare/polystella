@@ -18,6 +18,7 @@ import {
   type AccountGrant,
   type ActivityEvent,
   DEFAULT_SOURCE,
+  type Marker,
   type Person,
   type Project,
   type PublishGrant,
@@ -139,6 +140,10 @@ function missingScope(ws: Workspace, scope: Scope): string | null {
   }
   return null;
 }
+
+// Two markers for one entry in one layer would leave its state up to list order.
+const duplicateMarker = (ws: Workspace, marker: Marker): boolean =>
+  ws.markers.some((m) => m.id !== marker.id && m.list === marker.list && sameScope(m.scope, marker.scope) && sameEntry(m, marker));
 
 /** Why a saved project reuses a deleted id: the whole project's, or one of its sources'. */
 const reusedId = (project: Project, retired: RetiredSource[]): string | null => {
@@ -312,6 +317,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
     if (findConflicts(published, changes).length > 0)
       throw new HttpError(409, "Someone published over some of these changes. Review them first.");
+    // Drafts and requests are checked when made, but two requests (or a request and the draft) can each add one.
+    if (changes.some((c) => c.after?.kind === "marker" && duplicateMarker(edited, c.after.value))) {
+      throw new HttpError(409, "Another entry already turns that entry on or off in the same layer. Reset one of them first.");
+    }
     if (approval) {
       // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
       const current = await previewDigest(published, changes);
@@ -401,13 +410,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     for (const { after } of items) {
       const problem = !after ? null : after.kind === "project" ? reusedId(after.value, retired) : missingScope(view, after.value.scope);
       if (problem) throw new HttpError(400, problem);
-      // Two markers for one entry in one layer would leave its state up to list order.
-      const marker = after?.kind === "marker" ? after.value : null;
-      if (
-        marker &&
-        view.markers.some((m) => m.id !== marker.id && m.list === marker.list && sameScope(m.scope, marker.scope) && sameEntry(m, marker))
-      )
+      if (after?.kind === "marker" && duplicateMarker(view, after.value)) {
         throw new HttpError(400, "This layer already turns that entry on or off. Reset it there first.");
+      }
     }
     return pending;
   }
