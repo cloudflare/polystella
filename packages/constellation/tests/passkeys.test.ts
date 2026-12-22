@@ -81,7 +81,7 @@ class Authenticator {
     return new Authenticator(await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]), true);
   }
 
-  private async coseKey() {
+  private async coseKey(longX = false) {
     if (this.rsa) {
       const jwk = await crypto.subtle.exportKey("jwk", this.keys.publicKey);
       return cbor(
@@ -99,15 +99,15 @@ class Authenticator {
         [1, 2],
         [3, -7],
         [-1, 1],
-        [-2, raw.slice(1, 33)],
+        [-2, longX ? concat([0], raw.slice(1, 33)) : raw.slice(1, 33)],
         [-3, raw.slice(33)],
       ]),
     );
   }
 
   /** `flags` and `rpId` let tests send what a broken or hostile authenticator would. */
-  async register(options: Options, origin = ORIGIN, { flags = 0x45, rpId = options.rp?.id ?? "", authId = this.id } = {}) {
-    const coseKey = await this.coseKey();
+  async register(options: Options, origin = ORIGIN, { flags = 0x45, rpId = options.rp?.id ?? "", authId = this.id, longX = false } = {}) {
+    const coseKey = await this.coseKey(longX);
     const authData = concat(
       await digest(encode(rpId)),
       [flags],
@@ -255,6 +255,15 @@ describe("passkey sign-in", () => {
   ])("signs in with a key whose %s coordinate starts with a zero byte", async (_coordinate, jwk) => {
     const { key } = await setUp(ADMIN, "Inger", await Authenticator.fromJwk(jwk));
     expect((await signIn(key)).status).toBe(200);
+  });
+
+  it("refuses a key coordinate longer than 32 bytes instead of storing a truncated key", async () => {
+    const key = await Authenticator.create();
+    const options = optionsOf(await call("POST", "/api/auth/register/options", { email: ADMIN }));
+    const done = await call("POST", "/api/auth/register/verify", { credential: await key.register(options, ORIGIN, { longX: true }) });
+    expect(done.status).toBe(400);
+    expect(done.setCookie).toBe("");
+    expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: true });
   });
 
   it("lets only one of two people racing through setup win", async () => {
