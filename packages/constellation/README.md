@@ -212,7 +212,7 @@ Entries carry PolyStella's flags only where they differ from its defaults (exact
 
 ## Formats
 
-Formats export one project and locale, or import entries into the draft. The built-in is `polystellaYaml` (export only). Add your own, for example to import from another tool, with the `formats` option:
+Formats export one project's default source and locale, or import entries into the draft. The built-in is `polystellaYaml` (export only). Add your own, for example to import from another tool, with the `formats` option:
 
 ```ts
 import { type GlossaryFormat, builtInFormats } from "@cloudflare/polystella-constellation";

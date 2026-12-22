@@ -149,7 +149,7 @@ function ReadmeEditor({ saved }: { saved: string }) {
           <div className="font-medium">Revision history</div>
           <p className="mt-1 text-xs text-kumo-subtle">
             Releases of the sources this layer reaches, so nobody has to keep it by hand.
-            {projectLocale ? ` Numbers are ${view.locale}'s own versions on ${draft.projects[view.project]?.name ?? view.project}.` : ""}
+            {projectLocale ? ` Version numbers are ${view.locale}'s own on each source.` : ""}
           </p>
           <ul className="mt-3 flex flex-col gap-2 text-sm">
             {history.length === 0 ? <li className="text-kumo-subtle">Nothing published yet.</li> : null}
@@ -158,14 +158,16 @@ function ReadmeEditor({ saved }: { saved: string }) {
               if (!first) return null;
               return (
                 <li key={first.at}>
-                  {projectLocale && first.locales.includes(view.locale) ? (
-                    <b className="font-semibold tabular-nums">
-                      v{localeVersion(server.releases, first.project, first.source, view.locale, first.number)} ·{" "}
-                    </b>
-                  ) : null}
                   <span className="text-kumo-subtle tabular-nums">{formatTime(first.at)}</span> · {first.note || "No note"}
                   <span className="block text-xs text-kumo-subtle">
-                    {personName(server, first.by)} · {releases.map((r) => releaseLabel(draft, r)).join(", ")}
+                    {personName(server, first.by)} ·{" "}
+                    {releases
+                      .map((r) =>
+                        projectLocale && r.locales.includes(view.locale)
+                          ? `${releaseLabel(draft, r)} (v${localeVersion(server.releases, r.project, r.source, view.locale, r.number)})`
+                          : releaseLabel(draft, r),
+                      )
+                      .join(", ")}
                   </span>
                 </li>
               );

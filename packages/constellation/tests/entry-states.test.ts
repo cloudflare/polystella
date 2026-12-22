@@ -33,7 +33,7 @@ const bookshop = (useShared = true) =>
 
 const base = (extra: Partial<Workspace> = {}): Workspace => workspace({ projects: { bookshop: bookshop() }, ...extra });
 
-/** Publishes edits as the server does: the new state, the review flags it raises, changed sources and the bundle's releases. */
+/** Publishes edits as the server does: the new state, the review flags it raises, changed sources and each changed source's releases. */
 function publish(before: Workspace, ...edits: [Entity | null, Entity | null][]) {
   const changes = edits.map(([from, to]) => change(from, to));
   const after = applyChanges(before, changes);
