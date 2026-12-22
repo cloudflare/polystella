@@ -5,7 +5,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 ## Ownership
 
 - Private (`@cloudflare/polystella-constellation`), standalone apart from Core: it depends on Core's root and `/providers` entrypoints at runtime (matching flags, bundle types, the matcher behind live examples, prices, which models take a temperature) and never on Astro or EmDash. Import only those two, never `/cli` or another subpath: the boundary test enforces it and both are workerd-safe. Graph: [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md#constellation).
-- **Portable model** (root export): layers, merge, drafts, releases, bundles, formats in [`src/`](./src/) — [`model.ts`](./src/model.ts), [`merge.ts`](./src/merge.ts), [`changes.ts`](./src/changes.ts), [`releases.ts`](./src/releases.ts), [`formats.ts`](./src/formats.ts).
+- **Portable model** (root export): layers, merge, drafts, releases, bundles, formats, model settings in [`src/`](./src/) — [`model.ts`](./src/model.ts), [`merge.ts`](./src/merge.ts), [`changes.ts`](./src/changes.ts), [`releases.ts`](./src/releases.ts), [`formats.ts`](./src/formats.ts), [`models.ts`](./src/models.ts).
 - **Portable server** (`/server`, `/cloudflare`): the `fetch` handler, ports, SQL migrations and built-in passkey sign-in in [`src/server/`](./src/server/), plus [`cloudflare.ts`](./src/cloudflare.ts) (D1, R2, Access sign-in).
 - **Node** (`/node`, bin): SQLite, file snapshots, `node:http` bridge, `init` and `recover` in [`src/node/`](./src/node/).
 - **UI**: React app in [`ui/`](./ui/), built to `dist/ui`. It reuses `src/` logic so screens match the server.

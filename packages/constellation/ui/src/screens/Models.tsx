@@ -27,6 +27,7 @@ import {
   sameScope,
   scopeKey,
   settingText,
+  shownBreaks,
 } from "../../../src/index.js";
 import { languageName } from "../describe";
 import { type ModelSettingsForm, formOf, ignoredWarnings, move, priceText, settingsOf, unpickableRows } from "../models";
@@ -61,7 +62,7 @@ export function Models() {
           title="Some translations would fail"
           description={
             <ul className="list-disc pl-4">
-              {breaks.map((b, i) => (
+              {shownBreaks(breaks).map((b, i) => (
                 <li key={i}>{describeBreak(catalog, ws, b)}</li>
               ))}
             </ul>
@@ -217,7 +218,7 @@ function LayerSettings({ catalog, details }: { catalog: ModelCatalog; details: b
   const blockers = [
     ...("error" in parsed ? [parsed.error] : []),
     ...(check?.problems ?? []),
-    ...(check?.breaks.map((b) => describeBreak(catalog, ws, b, view)) ?? []),
+    ...(check ? shownBreaks(check.breaks).map((b) => describeBreak(catalog, ws, b, view)) : []),
   ];
   const changed = JSON.stringify(settings) !== JSON.stringify(current?.settings ?? {});
   const inherited = (key: (typeof MODEL_LIMIT_KEYS)[number]) => {

@@ -47,6 +47,7 @@ import {
   liveLayer,
   modelCatalog,
   modelSettingsSummary,
+  shownBreaks,
 } from "../models.js";
 import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
@@ -806,7 +807,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const edit = checkModelSettingsEdit(catalog, published, rows, target, settings);
     if (edit.problems.length > 0) throw new HttpError(400, edit.problems.join(" "));
     if (edit.breaks.length > 0) {
-      const messages = edit.breaks.map((b) => describeBreak(catalog, published, b, target));
+      const messages = shownBreaks(edit.breaks).map((b) => describeBreak(catalog, published, b, target));
       return json({ error: `This change would break model settings elsewhere. ${messages.join(" ")}`, breaks: edit.breaks }, 409);
     }
     const before = current ? modelSettingsSummary(catalog, current.settings) : "";
