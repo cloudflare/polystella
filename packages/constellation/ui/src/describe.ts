@@ -6,6 +6,7 @@ import {
   type ContentSource,
   type DntEntry,
   type Entity,
+  type InflectionRules,
   type ListKind,
   type Marker,
   type OffReason,
@@ -101,16 +102,26 @@ const onOff = (on: boolean): string => (on ? "on" : "off");
 export const sourceLocalesText = (source: ContentSource): string =>
   source.locales === undefined ? "all project locales" : source.locales.join(", ") || "no locales";
 
+/** One line per rule, so a diff shows exactly which ones changed. Unset lists keep PolyStella's built-in ones. */
+export const inflectionLines = (r: InflectionRules): string[] => [
+  ...(r.suffixes === undefined
+    ? ["Suffix rules: built-in"]
+    : r.suffixes.map(([ending, replacement]) => `Suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`)),
+  ...(r.words === undefined ? ["Whole-word rules: built-in"] : r.words.map((group) => `Whole-word rule: ${group.join(", ")}`)),
+];
+
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
   if (e.kind === "dnt") return [`${e.value.term}${flagsText(e.value)}`];
   if (e.kind === "term") return [termText(e.value)];
   if (e.kind === "marker") return [`Turned ${e.value.state} here`];
   if (e.kind === "readme") return e.value.body.split("\n");
+  if (e.kind === "inflection") return inflectionLines(e.value);
   const s = e.value;
   return [
     `Name: ${s.name}`,
     `Locales: ${s.locales.join(", ") || "none"}`,
+    `Source locale: ${s.sourceLocale ?? "not set"}`,
     `Shared rules: ${onOff(s.useShared.rules)}`,
     `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
     `Shared Terminology: ${onOff(s.useShared.terms)}`,
@@ -129,7 +140,9 @@ const titleOf = (e: Entity): string =>
           ? readmeFile(e.value.scope)
           : e.kind === "marker"
             ? e.value.key
-            : e.value.name;
+            : e.kind === "inflection"
+              ? languageName(e.value.language)
+              : e.value.name;
 
 const NOUN: Record<Entity["kind"], string> = {
   rule: "rule",
@@ -138,6 +151,7 @@ const NOUN: Record<Entity["kind"], string> = {
   readme: "README",
   project: "project",
   marker: "marker",
+  inflection: "inflection rules",
 };
 
 const LIST_NAME: Record<ListKind, string> = { rules: "Rule", dnt: "Do not translate", terms: "Preferred translation" };

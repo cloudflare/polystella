@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { INFLECTION_SCOPE } from "../../src/index.js";
+import { inflection, project, workspace } from "../../tests/fixtures.js";
+import { builtInRules, inflectionEntity, inflectionLanguages, parseSuffixes, parseWords, suffixText, wordsText } from "./inflections";
+
+describe("inflection rule lists", () => {
+  it("round-trips suffix rules and whole-word rules through their text", () => {
+    const suffixes: [string, string][] = [
+      ["", "s"],
+      ["y", "ies"],
+    ];
+    expect(suffixText(suffixes)).toBe("→ s\ny → ies");
+    expect(parseSuffixes(suffixText(suffixes))).toEqual({ value: suffixes });
+    expect(parseSuffixes(" z -> ces \n\n")).toEqual({ value: [["z", "ces"]] });
+    const words = [
+      ["child", "children"],
+      ["ir", "vá"],
+    ];
+    expect(parseWords(wordsText(words))).toEqual(words);
+    expect(parseWords(" child ,children,\n\n , \n")).toEqual([["child", "children"]]);
+  });
+
+  it("names the line of a suffix rule without an arrow", () => {
+    expect(parseSuffixes("→ s\nies")).toEqual({ error: expect.stringMatching(/^Line 2: /) });
+  });
+
+  it("builds the entity, deletes it when every list is the built-in one, and reports PolyStella's problem", () => {
+    expect(inflectionEntity("pt", [["", "s"]], undefined)).toEqual({
+      value: { language: "pt", scope: INFLECTION_SCOPE, suffixes: [["", "s"]] },
+    });
+    expect(inflectionEntity("en", [], undefined)).toEqual({ value: { language: "en", scope: INFLECTION_SCOPE, suffixes: [] } });
+    expect(inflectionEntity("en", undefined, undefined)).toEqual({ value: null });
+    expect(inflectionEntity("en", undefined, [["child"]])).toEqual({
+      error: expect.stringMatching(/en\.words\[0\] must list at least two/),
+    });
+  });
+
+  it("offers every language projects use as a locale or source locale, plus ones that have rules", () => {
+    const ws = workspace({
+      projects: {
+        blog: project("blog", ["de-DE", "pt-BR"], { sourceLocale: "en-US" }),
+        old: project("old", ["pt-PT"], { sourceLocale: undefined }),
+      },
+      inflections: [inflection("pl", { words: [["nowy", "nowa"]] })],
+    });
+    expect(inflectionLanguages(ws)).toEqual(["de", "en", "pl", "pt"]);
+  });
+
+  it("knows PolyStella's built-in lists, as copies", () => {
+    expect(builtInRules("en").suffixes).toContainEqual(["y", "ies"]);
+    expect(builtInRules("en").words).toBeUndefined();
+    expect(builtInRules("pt")).toEqual({});
+  });
+});

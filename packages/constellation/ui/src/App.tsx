@@ -21,6 +21,7 @@ import { bundleLocales, showsSources } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
+import { InflectionRules } from "./screens/InflectionRules";
 import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
 import { Terminology } from "./screens/Terminology";
@@ -32,6 +33,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
   { value: "terms", label: "Terminology" },
+  { value: "inflections", label: "Inflection rules" },
   { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
 ];
@@ -44,7 +46,8 @@ export function App() {
     (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublish(me.grants, c.scope)),
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
-  const scoped = tab !== "projects" && tab !== "activity" && !noProjects;
+  // Inflection rules belong to languages, not to a project or locale.
+  const scoped = tab !== "projects" && tab !== "activity" && tab !== "inflections" && !noProjects;
   const tabs = TABS.map((t) =>
     t.value === "activity" && pending > 0
       ? {
@@ -158,6 +161,7 @@ export function App() {
             {tab === "humans" && <ForHumans />}
             {tab === "dnt" && <DoNotTranslate />}
             {tab === "terms" && <Terminology />}
+            {tab === "inflections" && <InflectionRules />}
             {tab === "projects" && <Projects />}
             {tab === "activity" && <Activity />}
           </>

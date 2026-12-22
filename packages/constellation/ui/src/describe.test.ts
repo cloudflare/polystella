@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type DntEntry, type Entity, type Scope, type Workspace, entityRef, entityScope } from "../../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, inflection, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
   describeChange,
   describeRule,
@@ -28,6 +28,34 @@ const voice = rule("g-voice", "voice", GLOBAL, "Be friendly.");
 const ws: Workspace = workspace({ rules: [voice], terms: [term("t-de", SHARED_DE, "data center", "Rechenzentrum")] });
 
 describe("describeChange", () => {
+  it("lists each inflection rule that changed, under the language's name", () => {
+    const before = inflection("en", { words: [["child", "children"]] });
+    const after = inflection("en", {
+      suffixes: [
+        ["", "s"],
+        ["y", "ies"],
+      ],
+      words: [
+        ["child", "children"],
+        ["man", "men"],
+      ],
+    });
+    expect(describeChange(change(null, { kind: "inflection", value: before }), ws)).toEqual({
+      kind: "New inflection rules",
+      title: "English",
+      diff: [
+        { sign: "+", text: "Suffix rules: built-in" },
+        { sign: "+", text: "Whole-word rule: child, children" },
+      ],
+    });
+    expect(describeChange(change({ kind: "inflection", value: before }, { kind: "inflection", value: after }), ws).diff).toEqual([
+      { sign: "-", text: "Suffix rules: built-in" },
+      { sign: "+", text: "Suffix rule: add s" },
+      { sign: "+", text: "Suffix rule: y → ies" },
+      { sign: "+", text: "Whole-word rule: man, men" },
+    ]);
+  });
+
   it("tells new rules from overrides of a lower layer", () => {
     const fresh = describeChange(change(null, { kind: "rule", value: rule("r", "tone", BLOG, "Short.") }), ws);
     expect(fresh).toEqual({ kind: "New rule", title: "tone", diff: [{ sign: "+", text: "[tone] Short." }] });

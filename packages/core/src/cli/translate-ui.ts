@@ -22,7 +22,7 @@ import {
   type CatalogOptions,
 } from "./config.js";
 import { loadCatalogContext } from "./context-file.js";
-import { loadGlossaries } from "./glossary.js";
+import { loadGlossariesWithSources } from "./glossary.js";
 import { DEFAULT_CATALOG_BASE, errorMessage } from "./internal.js";
 import { runWithConcurrency } from "../pool.js";
 import { createPriceLookup, createTranslator } from "./provider.js";
@@ -246,9 +246,9 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
     return 1;
   }
 
-  let glossaries: Awaited<ReturnType<typeof loadGlossaries>>;
+  let glossaries: Awaited<ReturnType<typeof loadGlossariesWithSources>>;
   try {
-    glossaries = await loadGlossaries({
+    glossaries = await loadGlossariesWithSources({
       config: resolved,
       projectRoot: pathToFileURL(deps.cwd + path.sep),
       signal: deps.signal,
@@ -268,13 +268,14 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
 
   await runWithConcurrency(pending, activeConcurrency, async (job) => {
     const progress = `${progressLabel(++startedCount, pending.length)} to translate, ${progressLabel(job.position, targets.length)} total`;
+    const inflectionRules = glossaries.get(job.locale)?.inflectionRules ?? resolved.glossary?.inflectionRules;
     try {
       deps.log(
         `[polystella] translate-ui: ${progress} — starting locale ${job.locale} (${job.emptyCount} empty placeholder(s), up to ${DEFAULT_UI_STRING_BATCH_SIZE} per request) …`,
       );
       const result = await translateUiStringsForLocale({
         translator: createTranslator(provider, job.locale),
-        glossary: glossaries.get(job.locale) ?? EMPTY_GLOSSARY,
+        glossary: glossaries.get(job.locale)?.glossary ?? EMPTY_GLOSSARY,
         sourceDict,
         localeDict: job.localeDict,
         sourceLocale: resolveLocaleTag(resolved.defaultLocale, resolved.localeTags),
@@ -283,7 +284,7 @@ export async function runTranslateUi(args: TranslateUiArgs, deps: TranslateUiDep
         maxRetries: resolved.maxRetries,
         inputTokenBudget: provider.batchInputTokenBudget,
         ...(resolved.glossary?.matchInflections === undefined ? {} : { matchInflections: resolved.glossary.matchInflections }),
-        ...(resolved.glossary?.inflectionRules === undefined ? {} : { inflectionRules: resolved.glossary.inflectionRules }),
+        ...(inflectionRules === undefined ? {} : { inflectionRules }),
         messageSyntax: catalog.messageSyntax,
         ...(context === undefined ? {} : { messageContext: context.hints }),
         retryMinTimeoutMs: 250,

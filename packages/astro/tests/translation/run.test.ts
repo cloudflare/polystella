@@ -2369,3 +2369,102 @@ describe("runTranslationPass — per-format adapter settings", () => {
     });
   });
 });
+
+describe("runTranslationPass — inflection rules from a glossary bundle", () => {
+  const CHILDREN_MD = ["---", "title: Hello", "---", "", "Children play outside.", ""].join("\n");
+  const bundle = {
+    project: "blog",
+    source: "docs",
+    release: 3,
+    locales: {
+      "pt-BR": { version: "2", preferredTranslations: { child: { translation: "criança", ignoreCase: true, inflections: true } } },
+    },
+    inflectionRules: { en: { words: [["child", "children"]] } },
+  };
+  const i18n = { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] };
+
+  async function translate(hostRules: object | undefined, served: object = bundle) {
+    const { rootDir, stagingDir } = await makeProjectFixture({ files: { "content/publications/kids.md": CHILDREN_MD } });
+    const systemPrompts: string[] = [];
+    const translator = {
+      modelId: "stub/rules",
+      async translate(systemPrompt: string, userPrompt: string) {
+        systemPrompts.push(systemPrompt);
+        return [...userPrompt.matchAll(/^@@([^@\n]+?)@@$/gm)].map((m) => `@@${m[1]}@@\ntraduzido`).join("\n\n");
+      },
+    } as Translator;
+    const warnings: string[] = [];
+    const logger: Logger = { ...NULL_LOGGER, warn: (message) => warnings.push(message) };
+    vi.stubGlobal("fetch", async () => Response.json(served));
+    const resolved = resolveOptions(
+      {
+        sourceDir: "./content",
+        include: ["**/*.md"],
+        glossary: { bundle: { url: "https://example.com/blog/docs.json" }, ...(hostRules ? { inflectionRules: hostRules } : {}) },
+      },
+      i18n,
+    );
+    resolved.provider = {
+      kind: "workers-ai",
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/rules",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+    await runTranslationPass({
+      resolved,
+      rootDir,
+      stagingDir,
+      logger,
+      polystellaVersion: "0.2.0",
+      r2Override: makeInMemoryR2().client,
+      translatorOverrides: new Map([["pt-BR", translator]]),
+    });
+    return { prompt: systemPrompts.join("\n"), warnings: warnings.filter((w) => w.includes("inflectionRules")) };
+  }
+
+  it("matches terms with the bundle's rules", async () => {
+    expect((await translate(undefined)).prompt).toContain("criança");
+    const { inflectionRules: _rules, ...withoutRules } = bundle;
+    expect((await translate(undefined, withoutRules)).prompt).not.toContain("criança");
+  });
+
+  it("lets a site list replace the bundle's, with one warning", async () => {
+    const replaced = await translate({ en: { words: [["mouse", "mice"]] } });
+    expect(replaced.prompt).not.toContain("criança");
+    expect(replaced.warnings).toEqual([`glossary.inflectionRules replaces the glossary bundle's words for "en"`]);
+  });
+
+  it("keeps the bundle's list, without a warning, when the site sets another list", async () => {
+    const both = await translate({ en: { suffixes: [["", "s"]] } });
+    expect(both.prompt).toContain("criança");
+    expect(both.warnings).toEqual([]);
+  });
+
+  it("leaves cache keys and glossary hashes unchanged by the bundle's rules", async () => {
+    const { rootDir, stagingDir } = await makeProjectFixture({ files: { "content/publications/kids.md": CHILDREN_MD } });
+    async function planned(served: object) {
+      const lines: string[] = [];
+      vi.stubEnv("LOG_LEVEL", "debug");
+      vi.stubGlobal("fetch", async () => Response.json(served));
+      const resolved = resolveOptions(
+        {
+          sourceDir: "./content",
+          include: ["**/*.md"],
+          dryRun: true,
+          glossary: { bundle: { url: "https://example.com/blog/docs.json" } },
+          provider: { kind: "workers-ai", accountId: "fake", apiToken: "fake", model: "@cf/model" },
+        },
+        i18n,
+      );
+      const logger: Logger = { ...NULL_LOGGER, debug: (message) => lines.push(message) };
+      const result = await runTranslationPass({ resolved, rootDir, stagingDir, logger, polystellaVersion: "0.2.0" });
+      return { keys: lines.filter((line) => line.startsWith("would check cache for ")), hashes: result.glossaryHashByLocale };
+    }
+    const { inflectionRules: _rules, ...withoutRules } = bundle;
+    const withRules = await planned(bundle);
+    expect(withRules.keys).toHaveLength(1);
+    expect(withRules).toEqual(await planned(withoutRules));
+  });
+});

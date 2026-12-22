@@ -11,7 +11,7 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, rule, project, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, inflection, marker, rule, project, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -1134,5 +1134,85 @@ describe("server edge cases", () => {
       (p) => p.email === EDITOR.email,
     );
     expect(person?.grants).toEqual([{ project: "blog", locale: "*" }]);
+  });
+});
+
+describe("inflection rules", () => {
+  const saveRules = (value: object) => draft({ kind: "inflection", value } as Entity);
+  const refused = async (value: object, message: RegExp) => {
+    const { status, body } = await saveRules(value);
+    expect(status).toBe(400);
+    expect(body.error).toMatch(message);
+  };
+
+  it("drafts and publishes one language's rules in the shared layer, keyed by language", async () => {
+    await seedBlog();
+    const pt = inflection("pt", {
+      suffixes: [
+        ["", "s"],
+        ["ão", "ões"],
+      ],
+      words: [["ir", "vá"]],
+    });
+    expect((await saveRules(pt)).status).toBe(200);
+    expect((await publishAll()).status).toBe(200);
+    const { body } = await call("GET", "/api/state");
+    expect((body.workspace as { inflections: unknown[] }).inflections).toEqual([pt]);
+    expect((await remove("inflection:pt")).status).toBe(200);
+    expect((await publishAll()).status).toBe(200);
+    expect(((await call("GET", "/api/state")).body.workspace as { inflections: unknown[] }).inflections).toEqual([]);
+  });
+
+  it("checks rules with PolyStella's own validator", async () => {
+    await refused(inflection("en", { suffixes: [["Y", "ies"]] }), /Inflection rules: en\.suffixes\[0\] must be \[ending, replacement\]/);
+    await refused(inflection("en", { words: [["child"]] }), /en\.words\[0\] must list at least two/);
+    await refused(inflection("en", { words: [["New York", "New Yorks"]] }), /single words/);
+    await refused(inflection("en"), /need suffix rules, whole-word rules or both/);
+  });
+
+  it("takes a language code, never a locale or a code PolyStella would read as another language", async () => {
+    for (const language of ["pt-BR", "PT", "iw", "und", "", "portuguese"]) {
+      await refused(inflection(language, { suffixes: [["", "s"]] }), /inflection.language must be/);
+    }
+  });
+
+  it("keeps rules in the shared layer for all locales", async () => {
+    await refused({ ...inflection("pt", { suffixes: [["", "s"]] }), scope: SHARED_DE }, /shared layer for all locales/);
+    await refused({ ...inflection("pt", { suffixes: [["", "s"]] }), scope: BLOG }, /shared layer for all locales/);
+  });
+
+  it("limits how many rules a language has and how long they are", async () => {
+    const pairs = (n: number) => Array.from({ length: n }, (_, i): [string, string] => ["", "s".repeat(i + 1)]);
+    expect((await saveRules(inflection("es", { suffixes: pairs(12) }))).status).toBe(200);
+    await refused(inflection("es", { suffixes: pairs(13) }), /inflection.suffixes must be a list of at most 12 items/);
+    await refused(inflection("es", { suffixes: [["", "s".repeat(31)]] }), /at most 30 characters/);
+    await refused(inflection("es", { words: [Array.from({ length: 9 }, (_, i) => "a".repeat(i + 1))] }), /at most 8 items/);
+    await refused(inflection("es", { words: Array.from({ length: 1001 }, () => ["a", "b"]) }), /at most 1000 items/);
+    await refused(
+      inflection("es", {
+        words: [
+          ["casa", "casas"],
+          ["casa", "casinha"],
+        ],
+      }),
+      /"casa" is in more than one whole-word rule/,
+    );
+  });
+
+  it("refuses rules over the size limit", async () => {
+    const letters = (i: number) => [...i.toString(26).padStart(4, "0")].map((c) => String.fromCharCode(97 + parseInt(c, 26))).join("");
+    const words = Array.from({ length: 1000 }, (_, i) => Array.from({ length: 8 }, (__, j) => `${letters(i * 8 + j)}${"x".repeat(10)}`));
+    await refused(inflection("es", { words }), /can't exceed 100000 characters/);
+  });
+
+  it("needs a project's source locale when it is saved", async () => {
+    const { sourceLocale: _sourceLocale, ...withoutSource } = project("blog", ["de-DE"]);
+    const missing = await draft({ kind: "project", value: withoutSource });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/source locale/);
+    expect((await draft({ kind: "project", value: project("blog", ["de-DE"], { sourceLocale: "english" }) })).status).toBe(400);
+    expect((await draft({ kind: "project", value: project("blog", ["de-DE"], { sourceLocale: "en-us" }) })).status).toBe(200);
+    const { body } = await call("GET", "/api/state");
+    expect((body.drafts as { after: { value: Project } }[])[0]?.after.value.sourceLocale).toBe("en-US");
   });
 });

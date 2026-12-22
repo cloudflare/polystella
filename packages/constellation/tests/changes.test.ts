@@ -13,7 +13,7 @@ import {
   toEntities,
   toWorkspace,
 } from "../src/index.js";
-import { BLOG_DE, GLOBAL, dnt, rule, project, term, workspace } from "./fixtures.js";
+import { BLOG_DE, GLOBAL, dnt, inflection, rule, project, term, workspace } from "./fixtures.js";
 
 const voice = rule("g-voice", "voice", GLOBAL, "Be friendly.");
 const dates = rule("g-dates", "dates", GLOBAL, "ISO dates.");
@@ -144,6 +144,7 @@ describe("applyChanges sequences", () => {
       dnt: [dnt("d", GLOBAL, "Workers")],
       terms: [term("t", BLOG_DE, "edge", "Rand")],
       readmes: [{ scope: GLOBAL, body: "Hi" }],
+      inflections: [inflection("pt", { words: [["ir", "vá"]] })],
     });
     expect(toWorkspace(toEntities(full))).toEqual(full);
     expect(toEntities(full).map(entityRef)).toEqual([
@@ -153,7 +154,9 @@ describe("applyChanges sequences", () => {
       "dnt:d",
       "term:t",
       "readme:shared:all:global",
+      "inflection:pt",
     ]);
+    expect(entityScope({ kind: "inflection", value: inflection("pt") })).toEqual(GLOBAL);
     expect(currentEntity(full, "term:t")).toMatchObject({ kind: "term" });
     expect(currentEntity(full, "term:missing")).toBeNull();
     expect(entityScope({ kind: "project", value: project("blog", []) })).toEqual({ project: "blog", source: "all", locale: "global" });

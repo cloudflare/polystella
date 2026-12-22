@@ -130,6 +130,9 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   Keeping a flagged entry changes no bundle, so it applies at once, but only
   for people whose grants cover that entry's layer, and only for the flag they
   were shown.
+  Inflection rules change matching for every project, so publishing them
+  needs a grant on Shared · all locales; the server caps their size so a bundle
+  can't make glossary matching slow.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),

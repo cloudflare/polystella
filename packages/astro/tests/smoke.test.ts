@@ -442,6 +442,36 @@ describe("smoke: polystella(options) integration end-to-end", () => {
     }
   });
 
+  it("gives the runtime bridge each locale's bundle rules, whether the translation pass ran or not", async () => {
+    const bundle = {
+      locales: { "pt-BR": { version: "1" } },
+      inflectionRules: { en: { words: [["child", "children"]] }, pt: { suffixes: [["", "s"]] } },
+    };
+    let bundleFetches = 0;
+    globalThis.fetch = (async () => {
+      bundleFetches++;
+      return Response.json(bundle);
+    }) as typeof fetch;
+    const options = {
+      sourceDir: "./content",
+      include: ["**/*.md"],
+      dryRun: true,
+      glossary: { bundle: { url: "https://example.com/blog.json" }, inflectionRules: { pt: { words: [["ir", "vá"]] } } },
+    };
+    const expected = { ...bundle.inflectionRules, pt: { suffixes: [["", "s"]], words: [["ir", "vá"]] } };
+
+    // The pass runs and the bridge reuses what it loaded.
+    await (await makeSmokeFixture({ options })).configSetup("build");
+    expect(bundleFetches).toBe(1);
+    expect(getRuntimeBridge()?.inflectionRulesByLocale.get("pt-BR")).toEqual(expected);
+
+    // runOn leaves dev out, so the bridge loads the bundle itself.
+    setRuntimeBridge(null);
+    await (await makeSmokeFixture({ options })).configSetup("dev");
+    expect(bundleFetches).toBe(2);
+    expect(getRuntimeBridge()?.inflectionRulesByLocale.get("pt-BR")).toEqual(expected);
+  });
+
   it("fails fast with a clear error when UI-strings dictionaries drift", async () => {
     const harness = await makeSmokeFixture({
       files: {

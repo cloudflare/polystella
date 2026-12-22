@@ -2,6 +2,7 @@ import {
   ALL_LOCALES,
   ALL_SOURCES,
   type DntEntry,
+  type InflectionRules,
   type Marker,
   type Readme,
   type Rule,
@@ -18,7 +19,8 @@ export type Entity =
   | { kind: "term"; value: Term }
   | { kind: "readme"; value: Readme }
   | { kind: "marker"; value: Marker }
-  | { kind: "project"; value: Project };
+  | { kind: "project"; value: Project }
+  | { kind: "inflection"; value: InflectionRules };
 
 export type EntityKind = Entity["kind"];
 
@@ -36,7 +38,8 @@ export interface Change {
   at: string;
 }
 
-const entityId = (e: Entity): string => (e.kind === "readme" ? scopeKey(e.value.scope) : e.value.id);
+const entityId = (e: Entity): string =>
+  e.kind === "readme" ? scopeKey(e.value.scope) : e.kind === "inflection" ? e.value.language : e.value.id;
 
 export const entityRef = (e: Entity): string => `${e.kind}:${entityId(e)}`;
 
@@ -57,7 +60,7 @@ export function recordChange(pending: Change[], change: Change): Change[] {
   return sameEntity(merged.before, merged.after) ? rest : [...rest, merged];
 }
 
-/** Every entity in `ws`, projects first, then rules, DNT, terms, READMEs and markers, each in list order. */
+/** Every entity in `ws`, projects first, then rules, DNT, terms, READMEs, markers and inflection rules, each in list order. */
 export const toEntities = (ws: Workspace): Entity[] => [
   ...Object.values(ws.projects).map((value): Entity => ({ kind: "project", value })),
   ...ws.rules.map((value): Entity => ({ kind: "rule", value })),
@@ -65,16 +68,18 @@ export const toEntities = (ws: Workspace): Entity[] => [
   ...ws.terms.map((value): Entity => ({ kind: "term", value })),
   ...ws.readmes.map((value): Entity => ({ kind: "readme", value })),
   ...ws.markers.map((value): Entity => ({ kind: "marker", value })),
+  ...ws.inflections.map((value): Entity => ({ kind: "inflection", value })),
 ];
 
 export function toWorkspace(entities: Entity[]): Workspace {
-  const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [], markers: [] };
+  const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [], markers: [], inflections: [] };
   for (const e of entities) {
     if (e.kind === "project") ws.projects[e.value.id] = e.value;
     else if (e.kind === "rule") ws.rules.push(e.value);
     else if (e.kind === "dnt") ws.dnt.push(e.value);
     else if (e.kind === "term") ws.terms.push(e.value);
     else if (e.kind === "marker") ws.markers.push(e.value);
+    else if (e.kind === "inflection") ws.inflections.push(e.value);
     else ws.readmes.push(e.value);
   }
   return ws;

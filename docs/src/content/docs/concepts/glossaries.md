@@ -126,9 +126,11 @@ YAML files below:
 - The bundle replaces local glossary files. Use `overridesDir` or
   `prompt.context` for site-local control.
 - Entries can carry `ignoreCase`, `inflections` and `warnOnly` flags and
-  [translation arrays](#several-approved-translations), but
-  [inflection rules](#inflections) and `matchInflections` stay in the
-  site config, next to `bundle`.
+  [translation arrays](#several-approved-translations). `matchInflections`
+  stays in the site config, next to `bundle`.
+- An optional top-level `inflectionRules` gives
+  [inflection rules](#inflections) for every locale, in the same shape as
+  the site config's. Invalid rules fail the build.
 
 `GlossaryBundle` and `parseGlossaryBundle` are exported from
 `@cloudflare/polystella-core` for services that produce bundles.
@@ -373,10 +375,19 @@ inflected renderings when [checking the translation](#checking-the-translation).
 and the other is kept: `en: { words: [...] }` keeps the English
 suffixes, and `en: { suffixes: [] }` turns them off. A language with no
 rules matches exactly. The EmDash plugin takes the same value as
-`glossaryInflectionRules`. Inflection rules and `matchInflections` are
-site config, not glossary content, so changing them doesn't change the
-cache key: pages already in the cache keep their translations until
-their source changes (or you bump the glossary's `version`).
+`glossaryInflectionRules`.
+
+A [glossary bundle](#one-bundle-for-every-locale) can carry rules too.
+They sit between the built-in rules and the site config's, list by list:
+with `en: { words: [...] }` in the bundle and `en: { suffixes: [] }` in
+the site config, both apply. When the site config replaces a list the
+bundle sets, the build warns once, naming the language and the list.
+
+Inflection rules and `matchInflections` don't change the cache key:
+pages already in the cache keep their translations until their source
+changes (or the glossary's `version` changes). A service that produces
+bundles should change the `version` of each locale whose matching the
+new rules affect.
 
 For inflected source languages, where endings change in too many ways
 to list (German "des Rechenzentrums"), `glossary.matchInflections: true`

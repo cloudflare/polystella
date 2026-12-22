@@ -32,6 +32,15 @@ function parseLocales(text: string): { locales: string[]; localeError: string | 
   };
 }
 
+/** The canonical source locale, or the reason there isn't one: it's required. */
+function parseSourceLocale(text: string): { sourceLocale: string | null; sourceError: string | undefined } {
+  const sourceLocale = canonicalLocale(text.trim());
+  if (sourceLocale) return { sourceLocale, sourceError: undefined };
+  return { sourceLocale: null, sourceError: text.trim() === "" ? "Required." : `“${text.trim()}” isn't a locale tag like en-US.` };
+}
+
+const SOURCE_LOCALE_HELP = "The locale the content is written in; picks its inflection rules.";
+
 export function Projects() {
   const { server, draft } = useStore();
   const projects = Object.values(draft.projects);
@@ -90,8 +99,10 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [localesText, setLocalesText] = useState("");
+  const [sourceText, setSourceText] = useState("");
   const [busy, setBusy] = useState(false);
   const { locales, localeError } = parseLocales(localesText);
+  const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const idError =
     id === ""
       ? undefined
@@ -102,7 +113,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
           : draft.projects[id]
             ? "A project with this id already exists."
             : undefined;
-  const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError;
+  const valid = id !== "" && !idError && name.trim() !== "" && locales.length > 0 && !localeError && sourceLocale !== null;
 
   return (
     <Card>
@@ -120,16 +131,22 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
           {...(idError ? { error: idError } : {})}
         />
         <Input label="Name" placeholder="Blog" value={name} onChange={(e) => setName(e.target.value)} />
-        <div className="sm:col-span-2">
-          <Input
-            label="Locales"
-            description="Comma-separated locale tags, e.g. de-DE, ja-JP."
-            placeholder="de-DE, ja-JP"
-            value={localesText}
-            onChange={(e) => setLocalesText(e.target.value)}
-            {...(localeError ? { error: localeError } : {})}
-          />
-        </div>
+        <Input
+          label="Source locale"
+          description={SOURCE_LOCALE_HELP}
+          placeholder="en-US"
+          value={sourceText}
+          onChange={(e) => setSourceText(e.target.value)}
+          {...(sourceText !== "" && sourceError ? { error: sourceError } : {})}
+        />
+        <Input
+          label="Locales"
+          description="Comma-separated locale tags, e.g. de-DE, ja-JP."
+          placeholder="de-DE, ja-JP"
+          value={localesText}
+          onChange={(e) => setLocalesText(e.target.value)}
+          {...(localeError ? { error: localeError } : {})}
+        />
       </div>
       <div className="mt-4 flex justify-end gap-2">
         {canCancel ? (
@@ -150,6 +167,7 @@ function AddProject({ canCancel, onDone }: { canCancel: boolean; onDone: (id?: s
                 id,
                 name: name.trim(),
                 locales,
+                ...(sourceLocale ? { sourceLocale } : {}),
                 useShared: { rules: true, dnt: true, terms: true },
                 sources: [{ id: DEFAULT_SOURCE, name: "Default" }],
               },
@@ -169,11 +187,14 @@ function ProjectSettings({ project }: { project: Project }) {
   const { server, save, setView, setTab } = useStore();
   const [name, setName] = useState(project.name);
   const [localesText, setLocalesText] = useState(project.locales.join(", "));
+  const [sourceText, setSourceText] = useState(project.sourceLocale ?? "");
   const { locales, localeError } = parseLocales(localesText);
+  const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const dropped = localeError ? [] : project.locales.filter((l) => !locales.includes(l));
   const narrowedDropped = project.sources.filter((src) => src.locales?.some((l) => dropped.includes(l)));
   const emptied = trimSources(project.sources, locales).filter((src) => src.locales?.length === 0);
-  const dirty = name.trim() !== project.name || locales.join() !== project.locales.join();
+  const dirty =
+    name.trim() !== project.name || locales.join() !== project.locales.join() || sourceLocale !== (project.sourceLocale ?? null);
   const allShared = LISTS.every((l) => !project.useShared[l.kind]);
   const exampleLocale = project.locales[0] ?? ALL_LOCALES;
 
@@ -220,8 +241,17 @@ function ProjectSettings({ project }: { project: Project }) {
         sub={`${project.locales.length} locale${project.locales.length === 1 ? "" : "s"} · bundle id ${project.id}`}
         actions={server.workspace.projects[project.id] ? null : <Badge variant="warning">Not published yet</Badge>}
       />
-      <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_2fr]">
+      <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_2fr]">
         <Input size="sm" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+        <Input
+          size="sm"
+          label="Source locale"
+          description={SOURCE_LOCALE_HELP}
+          placeholder="en-US"
+          value={sourceText}
+          onChange={(e) => setSourceText(e.target.value)}
+          {...(sourceError ? { error: sourceError } : {})}
+        />
         <Input
           size="sm"
           label="Locales"
@@ -250,6 +280,7 @@ function ProjectSettings({ project }: { project: Project }) {
           onClick={() => {
             setName(project.name);
             setLocalesText(project.locales.join(", "));
+            setSourceText(project.sourceLocale ?? "");
           }}
         >
           Reset
@@ -257,9 +288,13 @@ function ProjectSettings({ project }: { project: Project }) {
         <Button
           size="xs"
           variant="primary"
-          disabled={!dirty || name.trim() === "" || Boolean(localeError) || emptied.length > 0}
+          disabled={!dirty || name.trim() === "" || Boolean(localeError) || sourceLocale === null || emptied.length > 0}
           onClick={() =>
-            save({ kind: "project", value: { ...project, name: name.trim(), locales, sources: trimSources(project.sources, locales) } })
+            sourceLocale &&
+            save({
+              kind: "project",
+              value: { ...project, name: name.trim(), locales, sourceLocale, sources: trimSources(project.sources, locales) },
+            })
           }
         >
           Save to draft

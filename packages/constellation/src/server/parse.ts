@@ -1,15 +1,19 @@
-import { GLOSSARY_ENTRY_FLAGS, type GlossaryEntryFlags } from "@cloudflare/polystella-core";
+import { GLOSSARY_ENTRY_FLAGS, type GlossaryEntryFlags, glossaryInflectionRulesProblem } from "@cloudflare/polystella-core";
 import type { Entity } from "../changes.js";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
   type ContentSource,
   DEFAULT_SOURCE,
+  INFLECTION_SCOPE,
+  type InflectionRules,
   type ListKind,
   SHARED,
   type Scope,
   type SendMode,
+  languageOf,
   rulePattern,
+  sameScope,
 } from "../model.js";
 
 export class HttpError extends Error {
@@ -114,6 +118,50 @@ function sources(value: unknown, projectLocales: string[]): ContentSource[] {
   return parsed;
 }
 
+// PolyStella checks every rule for every entry with inflections on, so these keep a batch's matching under about 50 ms.
+const MAX_SUFFIXES = 12;
+const MAX_WORD_GROUPS = 1000;
+const MAX_GROUP_WORDS = 8;
+const MAX_RULE_TEXT = 30;
+// Keeps a draft (before and after) far below a database value limit, and a bundle of many languages below PolyStella's 8 MiB.
+const MAX_RULES_CHARACTERS = 100_000;
+
+const ruleTexts = (value: unknown, at: string, max: number): string[] =>
+  Array.isArray(value) && value.length <= max && value.every((s) => typeof s === "string" && s.length <= MAX_RULE_TEXT)
+    ? (value as string[])
+    : fail(`${at} must be a list of at most ${max} items, each at most ${MAX_RULE_TEXT} characters`);
+
+const ruleList = <T>(value: unknown, at: string, max: number, item: (v: unknown, at: string) => T): T[] | undefined =>
+  value === undefined
+    ? undefined
+    : Array.isArray(value) && value.length <= max
+      ? value.map((v, i) => item(v, `${at}[${i}]`))
+      : fail(`${at} must be a list of at most ${max} items`);
+
+/** One language's rules, checked by PolyStella's own validator after the size limits. */
+function inflectionRules(v: Fields): InflectionRules {
+  const language = string(v.language, "inflection.language", 8);
+  if (language === "" || languageOf(language) !== language || language !== language.toLowerCase())
+    fail(`inflection.language must be a language code like "pt", not a locale like pt-BR`);
+  if (!sameScope(scope(v.scope, "inflection.scope"), INFLECTION_SCOPE)) fail("Inflection rules belong to the shared layer for all locales");
+  const suffixes = ruleList(v.suffixes, "inflection.suffixes", MAX_SUFFIXES, (pair, at) => ruleTexts(pair, at, 2) as [string, string]);
+  const words = ruleList(v.words, "inflection.words", MAX_WORD_GROUPS, (group, at) => ruleTexts(group, at, MAX_GROUP_WORDS));
+  if (!suffixes && !words)
+    fail("Inflection rules need suffix rules, whole-word rules or both; delete them to use PolyStella's built-in ones");
+  const rules = { language, scope: INFLECTION_SCOPE, suffixes, words };
+  const problem = glossaryInflectionRulesProblem({ [language]: { ...(suffixes ? { suffixes } : {}), ...(words ? { words } : {}) } });
+  if (problem) fail(`Inflection rules: ${problem}`);
+  // One group per word: a word in several groups would multiply the forms PolyStella checks.
+  const seen = new Set<string>();
+  for (const word of (words ?? []).flatMap((group) => [...new Set(group)])) {
+    if (seen.has(word)) fail(`"${word}" is in more than one whole-word rule; put all its forms in one`);
+    seen.add(word);
+  }
+  if (JSON.stringify(rules).length > MAX_RULES_CHARACTERS)
+    fail(`A language's inflection rules can't exceed ${MAX_RULES_CHARACTERS} characters`);
+  return rules;
+}
+
 const SEND_MODES: SendMode[] = ["always", "contains", "matches"];
 const LISTS: ListKind[] = ["rules", "dnt", "terms"];
 
@@ -195,6 +243,9 @@ export function parseEntity(value: unknown): Entity {
           id: projectId,
           name: string(v.name, "project.name", 200),
           locales,
+          sourceLocale:
+            canonicalLocale(string(v.sourceLocale ?? "", "project.sourceLocale", 35)) ??
+            fail("Set the project's source locale, such as en-US"),
           useShared: Object.fromEntries(LISTS.map((list) => [list, boolean(useShared[list], `project.useShared.${list}`)])) as Record<
             ListKind,
             boolean
@@ -203,7 +254,9 @@ export function parseEntity(value: unknown): Entity {
         },
       };
     }
+    case "inflection":
+      return { kind: "inflection", value: inflectionRules(v) };
     default:
-      return fail("entity.kind must be rule, dnt, term, readme, marker or project");
+      return fail("entity.kind must be rule, dnt, term, readme, marker, project or inflection");
   }
 }

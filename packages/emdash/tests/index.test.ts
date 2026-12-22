@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   createPlugin,
@@ -316,6 +316,25 @@ describe("polystellaEmdash", () => {
     expect(() => validatePolystellaEmdashOptions({ ...options, glossaryInflectionRules: { es: [["", "s"]] } })).toThrow(
       "options.glossaryInflectionRules: es must be an object with suffixes and/or words",
     );
+    const fromBundle = { en: { suffixes: [["", "s"]], words: [["mouse", "mice"]] } } as const;
+    const glossaryDefaults = {
+      "ja-JP": { version: "1", doNotTranslate: [], preferredTranslations: {}, styleRules: [], notes: "", inflectionRules: fromBundle },
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const withBundle = polystellaEmdash({ ...options, glossaryDefaults }).options;
+      if (withBundle === undefined) throw new Error("descriptor options are missing");
+      expect(deserializeOptions(withBundle).glossaryDefaults?.["ja-JP"]?.inflectionRules).toEqual(fromBundle);
+      expect(warn.mock.calls).toEqual([[`[polystella-emdash] glossaryInflectionRules replaces the glossary bundle's words for "en"`]]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(() =>
+      validatePolystellaEmdashOptions({
+        ...options,
+        glossaryDefaults: { "ja-JP": { ...glossaryDefaults["ja-JP"], inflectionRules: { en: { words: [["mouse"]] } } } },
+      }),
+    ).toThrow("options.glossaryDefaults.ja-JP.inflectionRules: en.words[0]");
     expect(() => validatePolystellaEmdashOptions({ ...options, glossaryPluralRules: { es: [["", "s"]] } })).toThrow(
       "options.glossaryPluralRules was renamed to glossaryInflectionRules",
     );
