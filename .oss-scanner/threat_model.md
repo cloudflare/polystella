@@ -41,7 +41,7 @@ policy; and AI spend.
 | Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                     |
 | EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                         |
 | EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                  |
-| Constellation signed-in people              | Read state and edit the shared draft; publish only where a grant covers every change.                                                                                                                                                               |
+| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                         |
 | Constellation admins                        | Named by the deployment; publish everywhere and manage grants. With built-in sign-in, also invite people and remove access.                                                                                                                         |
 | Constellation operator                      | Trusted. Picks the identity and `admins`, and holds the database, snapshots and server or Workers account.                                                                                                                                          |
 | Project builds                              | One bearer token per project, for that project's bundles.                                                                                                                                                                                           |
@@ -123,13 +123,32 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   and the row is skipped.
 - **Constellation:** everyone shares one draft. A publish that includes any
   change outside the publisher's grants writes nothing; a lost release race
-  writes nothing. Grants name a project and locale, so a project grant covers
-  every content source in it. Deleting a source deletes its entries in the
-  same publish, and the server keeps its id retired so a later source can't
-  reuse it. Review flags are written only by the server, inside a publish.
-  Keeping a flagged entry changes no bundle, so it applies at once, but only
-  for people whose grants cover that entry's layer, and only for the flag they
-  were shown.
+  writes nothing. Approving needs the same coverage; asking for changes needs
+  coverage of the requested changes. Coverage counts every layer a change
+  writes, including its earlier entry's.
+  Grants name a project, a content source and a locale, each allowing `*`.
+  Only source `*` covers a project's own layers and the shared layers, so a
+  grant for one source can't publish a sibling source, its project's layers,
+  project settings or delivery. The grant `*` is never the same as the
+  project-wide source value `all`, which grants can't name, and a specific
+  source needs a specific project. Deleting a source deletes its entries in
+  the same publish, which needs grants for those entries too, and the server
+  keeps its id retired so a later source can't reuse it; grants naming it stay
+  stored but cover nothing. Deleting a whole project retires all its sources
+  in the same publish, and its id can't be used for a project again, so no
+  stored grant for it, source or project-wide, covers anything afterwards; only
+  all-project grants still reach the entries it left behind. A request stores
+  a fingerprint of what it would publish. Approval recomputes it against the
+  current published state, and if inherited entries changed the outcome, it
+  writes nothing until the approver confirms the new fingerprint; a
+  confirmation must match the current one.
+  The requested edits are never rewritten, and a draft of the same entry in
+  another layer is left as it was, so it conflicts instead of moving the
+  approved entry.
+  Review flags are written only by the server, inside a publish. Keeping a
+  flagged entry changes no bundle, so it applies at once, but only for people
+  whose grants cover that entry's layer (project, source and locale, with
+  retired sources covering nothing), and only for the flag they were shown.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
@@ -187,7 +206,8 @@ Tests: [server](../packages/constellation/tests/server.test.ts),
 [Access](../packages/constellation/tests/cloudflare.test.ts),
 [passkeys](../packages/constellation/tests/passkeys.test.ts),
 [Node handler](../packages/constellation/tests/node-http.test.ts),
-[grants](../packages/constellation/tests/merge.test.ts).
+[grants](../packages/constellation/tests/merge.test.ts),
+[approval previews](../packages/constellation/tests/preview.test.ts).
 
 ## Code-only observations
 

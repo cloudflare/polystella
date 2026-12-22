@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ALL_SOURCES,
   type DntEntry,
   type Marker,
   type OffReason,
@@ -198,11 +199,74 @@ describe("effectiveDnt", () => {
 });
 
 describe("canPublish", () => {
-  it("matches wildcards per project and locale", () => {
-    expect(canPublish([{ project: "*", locale: "*" }], BLOG_DE)).toBe(true);
-    expect(canPublish([{ project: "shared", locale: "de-DE" }], SHARED_DE)).toBe(true);
-    expect(canPublish([{ project: "shared", locale: "de-DE" }], GLOBAL)).toBe(false);
-    expect(canPublish([{ project: "blog", locale: "*" }], BLOG_DE)).toBe(true);
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const MOBILE_ALL = at("blog", "global", "mobile");
+  const DOCS_DE = at("blog", "de-DE", "docs");
+  const grant = (project: string, source: string, locale: string) => [{ project, source, locale }];
+
+  it("matches wildcards per project, source and locale", () => {
+    expect(canPublish(grant("*", "*", "*"), BLOG_DE, [])).toBe(true);
+    expect(canPublish(grant("*", "*", "*"), MOBILE_DE, [])).toBe(true);
+    expect(canPublish(grant("shared", "*", "de-DE"), SHARED_DE, [])).toBe(true);
+    expect(canPublish(grant("shared", "*", "de-DE"), GLOBAL, [])).toBe(false);
+    expect(canPublish(grant("blog", "*", "*"), BLOG_DE, [])).toBe(true);
+  });
+
+  it("lets a project grant cover the project's own layers and every one of its sources", () => {
+    for (const scope of [BLOG, BLOG_DE, MOBILE_DE, MOBILE_ALL, DOCS_DE]) expect(canPublish(grant("blog", "*", "*"), scope, [])).toBe(true);
+    expect(canPublish(grant("blog", "*", "*"), at("www", "de-DE", "mobile"), [])).toBe(false);
+    expect(canPublish(grant("blog", "*", "*"), SHARED_DE, [])).toBe(false);
+  });
+
+  it("keeps a source grant to that source's own layers", () => {
+    const mobile = grant("blog", "mobile", "*");
+    expect(canPublish(mobile, MOBILE_DE, [])).toBe(true);
+    expect(canPublish(mobile, MOBILE_ALL, [])).toBe(true);
+    // Not a sibling source, the project's layers, shared layers, or the same source id in another project.
+    expect(canPublish(mobile, DOCS_DE, [])).toBe(false);
+    expect(canPublish(mobile, BLOG_DE, [])).toBe(false);
+    expect(canPublish(mobile, BLOG, [])).toBe(false);
+    expect(canPublish(mobile, SHARED_DE, [])).toBe(false);
+    expect(canPublish(mobile, GLOBAL, [])).toBe(false);
+    expect(canPublish(mobile, at("www", "de-DE", "mobile"), [])).toBe(false);
+  });
+
+  it("never treats ALL_SOURCES in a grant as covering project or shared layers", () => {
+    expect(canPublish(grant("blog", ALL_SOURCES, "*"), BLOG_DE, [])).toBe(false);
+    expect(canPublish(grant("shared", ALL_SOURCES, "*"), SHARED_DE, [])).toBe(false);
+    expect(canPublish(grant("*", ALL_SOURCES, "*"), GLOBAL, [])).toBe(false);
+  });
+
+  it("keeps a one-locale grant off other locales and the all-locales layer", () => {
+    const german = grant("blog", "*", "de-DE");
+    expect(canPublish(german, BLOG_DE, [])).toBe(true);
+    expect(canPublish(german, MOBILE_DE, [])).toBe(true);
+    expect(canPublish(german, at("blog", "ja-JP"), [])).toBe(false);
+    expect(canPublish(german, BLOG, [])).toBe(false);
+    expect(canPublish(grant("blog", "mobile", "de-DE"), MOBILE_ALL, [])).toBe(false);
+  });
+
+  it("covers nothing with a grant for a deleted source, or a stored grant without a source", () => {
+    const retired = [{ project: "blog", source: "mobile" }];
+    expect(canPublish(grant("blog", "mobile", "*"), MOBILE_DE, retired)).toBe(false);
+    expect(canPublish(grant("blog", "mobile", "*"), MOBILE_ALL, retired)).toBe(false);
+    // Retiring blog's mobile doesn't touch other sources or another project's mobile.
+    expect(canPublish(grant("www", "mobile", "*"), at("www", "de-DE", "mobile"), retired)).toBe(true);
+    expect(canPublish(grant("blog", "*", "*"), DOCS_DE, retired)).toBe(true);
+    const legacy = [{ project: "*", locale: "*" }] as unknown as Parameters<typeof canPublish>[0];
+    expect(canPublish(legacy, BLOG_DE, [])).toBe(false);
+    expect(canPublish(legacy, MOBILE_DE, [])).toBe(false);
+  });
+
+  it("covers nothing in a deleted project, whose sources are all retired, except with an all-projects grant", () => {
+    const gone = [
+      { project: "blog", source: "default" },
+      { project: "blog", source: "mobile" },
+    ];
+    expect(canPublish(grant("blog", "*", "*"), BLOG_DE, gone)).toBe(false);
+    expect(canPublish(grant("blog", "*", "*"), MOBILE_DE, gone)).toBe(false);
+    expect(canPublish(grant("*", "*", "*"), BLOG_DE, gone)).toBe(true);
+    expect(canPublish(grant("www", "*", "*"), at("www", "de-DE"), gone)).toBe(true);
   });
 });
 

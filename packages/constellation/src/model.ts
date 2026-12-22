@@ -159,9 +159,13 @@ export interface RetiredSource {
   source: string;
 }
 
-/** "*" matches any project or locale. */
+/**
+ * "*" matches any project, source or locale. Source "*" is the only one that covers ALL_SOURCES layers,
+ * so a source grant never reaches its project's or the shared layers. A specific source needs a specific project.
+ */
 export interface PublishGrant {
   project: string;
+  source: string;
   locale: string;
 }
 
@@ -173,9 +177,28 @@ export interface Person {
   grants: PublishGrant[];
 }
 
-/** Grants don't name sources yet: a project grant covers all of its sources. */
-export const canPublish = (grants: PublishGrant[], scope: Pick<Scope, "project" | "locale">): boolean =>
-  grants.some((g) => (g.project === "*" || g.project === scope.project) && (g.locale === "*" || g.locale === scope.locale));
+/** A grant naming a source covers only that source's own layers, and nothing once the source is deleted. */
+const coversSource = (g: PublishGrant, scope: Scope, retired: RetiredSource[]): boolean =>
+  g.source === "*" ||
+  (scope.source !== ALL_SOURCES &&
+    g.source === scope.source &&
+    !retired.some((r) => r.project === scope.project && r.source === scope.source));
+
+/** Whether `project` was deleted: every project keeps its default source, so only deleting the project retires it. */
+export const isDeletedProject = (project: string, retired: RetiredSource[]): boolean =>
+  retired.some((r) => r.project === project && r.source === DEFAULT_SOURCE);
+
+/**
+ * Whether a grant covers `scope`. `retired` are the deleted sources: grants naming one of them, or a deleted
+ * project, stay stored but cover nothing.
+ */
+export const canPublish = (grants: PublishGrant[], scope: Scope, retired: RetiredSource[]): boolean =>
+  grants.some(
+    (g) =>
+      (g.project === "*" || (g.project === scope.project && !isDeletedProject(g.project, retired))) &&
+      coversSource(g, scope, retired) &&
+      (g.locale === "*" || g.locale === scope.locale),
+  );
 
 export type ActivityType = "publish" | "request" | "delivery" | "people";
 

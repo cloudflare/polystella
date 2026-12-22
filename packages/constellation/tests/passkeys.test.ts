@@ -383,7 +383,7 @@ describe("passkey sign-in", () => {
     await call(
       "POST",
       "/api/people",
-      { email: "roberta@example.com", name: "Roberta", grants: [{ project: "*", locale: "*" }] },
+      { email: "roberta@example.com", name: "Roberta", grants: [{ project: "*", source: "*", locale: "*" }] },
       admin.cookie,
     );
     const revoked = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
@@ -636,7 +636,7 @@ describe("operator recovery", () => {
 
   it("keeps the admin's name and grants unless a new name is sent, and cancels links another admin made for them", async () => {
     const { admin, lead } = await team();
-    const grants = [{ project: "*", locale: "*" }];
+    const grants = [{ project: "*", source: "*", locale: "*" }];
     await call("POST", "/api/people", { email: SECOND_ADMIN, name: "Lead", grants }, admin.cookie);
     const person = async () => (await rows("people", "email = ?", [SECOND_ADMIN]))[0];
     const before = await person();

@@ -9,7 +9,7 @@ import {
   SHARED,
   type Scope,
   allLocales,
-  canPublish,
+  canPublishChange,
   layersFor,
   localeVersion,
   sameScope,
@@ -41,7 +41,7 @@ export function App() {
   const me = server.me;
   const locales = allLocales(draft);
   const pending = server.requests.filter(
-    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublish(me.grants, c.scope)),
+    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublishChange(me.grants, c, server.retiredSources)),
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
   const scoped = tab !== "projects" && tab !== "activity" && !noProjects;

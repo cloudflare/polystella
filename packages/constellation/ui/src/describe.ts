@@ -1,11 +1,11 @@
-import { entryFlag } from "@cloudflare/polystella-core";
+import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
   type Change,
   type ContentSource,
-  type DntEntry,
   type Entity,
+  type GlossaryLine,
   type ListKind,
   type Marker,
   type OffReason,
@@ -13,6 +13,7 @@ import {
   type Rule,
   SHARED,
   type Scope,
+  type SourceLocaleDiff,
   type Project,
   type Term,
   type Version,
@@ -39,11 +40,58 @@ export function scopeLabel(s: Scope, projects: Projects): string {
 }
 
 export function grantLabel(g: PublishGrant, projects: Projects): string {
+  // Stored grants without a valid source cover nothing, so they mustn't read like the wildcards below.
+  if (typeof g.source !== "string" || g.source === ALL_SOURCES) {
+    const who = g.project === "*" ? "All projects" : g.project === SHARED ? "Shared" : projectName(projects, g.project);
+    return `${who} · no valid source`;
+  }
   if (g.project === "*" && g.locale === "*") return "Everything";
   if (g.project === "*") return `All projects · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
-  if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${projectName(projects, g.project)}, every locale`;
-  return scopeLabel({ ...g, source: ALL_SOURCES }, projects);
+  const where =
+    g.source === "*"
+      ? projectName(projects, g.project)
+      : `${projectName(projects, g.project)} · ${sourceName(projects, g.project, g.source)}`;
+  if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${where}, every locale`;
+  return scopeLabel({ ...g, source: g.source === "*" ? ALL_SOURCES : g.source }, projects);
 }
+
+/** The matching flags that differ from the defaults, in the words the editor uses. */
+function flagsText(e: GlossaryEntryFlags): string {
+  const inflections = entryFlag(e, "inflections");
+  const warnOnly = entryFlag(e, "warnOnly");
+  const flags = [
+    ...(entryFlag(e, "ignoreCase") ? ["ignore capitalisation"] : []),
+    ...(inflections ? ["other forms"] : []),
+    ...(warnOnly !== inflections ? [warnOnly ? "warn only" : "retries"] : []),
+  ];
+  return flags.length > 0 ? ` (${flags.join(", ")})` : "";
+}
+/** One effective glossary entry, as a publish preview lists it. */
+export function glossaryLineText(line: GlossaryLine): string {
+  if (line.list === "doNotTranslate") {
+    return typeof line.entry === "string"
+      ? `Don't translate “${line.entry}”`
+      : `Don't translate “${line.entry.term}”${flagsText(line.entry)}`;
+  }
+  if (line.list === "preferredTranslations") {
+    const e = line.entry;
+    if (typeof e === "string") return `“${line.source}” → “${e}”`;
+    const translations = typeof e.translation === "string" ? [e.translation] : e.translation;
+    return `“${line.source}” → “${translations.join(" / ")}”${flagsText(e)}`;
+  }
+  const { category, instruction, when } = line.entry;
+  const condition = !when
+    ? ""
+    : "terms" in when
+      ? ` (when text contains ${when.terms.join(", ")})`
+      : ` (when text matches /${when.pattern}/)`;
+  return `[${category}] ${instruction}${condition}`;
+}
+
+export const glossaryDiff = (d: SourceLocaleDiff): DiffLine[] => [
+  ...d.removed.map((l): DiffLine => ({ sign: "-", text: glossaryLineText(l) })),
+  ...d.added.map((l): DiffLine => ({ sign: "+", text: glossaryLineText(l) })),
+];
 
 const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
 
@@ -84,17 +132,6 @@ export function readmeFile(s: Scope): string {
   return s.source === ALL_SOURCES ? `projects/${s.project}/${base}` : `projects/${s.project}/sources/${s.source}/${base}`;
 }
 
-/** The matching flags that differ from the defaults, in the words the editor uses. */
-function flagsText(e: DntEntry | Term): string {
-  const inflections = entryFlag(e, "inflections");
-  const warnOnly = entryFlag(e, "warnOnly");
-  const flags = [
-    ...(entryFlag(e, "ignoreCase") ? ["ignore capitalisation"] : []),
-    ...(inflections ? ["other forms"] : []),
-    ...(warnOnly !== inflections ? [warnOnly ? "warn only" : "retries"] : []),
-  ];
-  return flags.length > 0 ? ` (${flags.join(", ")})` : "";
-}
 const termText = (t: Term): string => `${t.source} → ${translationsOf(t).join(" / ")}${flagsText(t)}`;
 const onOff = (on: boolean): string => (on ? "on" : "off");
 
