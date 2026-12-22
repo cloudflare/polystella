@@ -2142,6 +2142,32 @@ describe("service accounts", () => {
     expect((await call("POST", `/api/requests/${id}/approve`, {})).status).toBe(200);
   });
 
+  it("rebases only drafts saved after a service account's request when approving it, so older ones conflict", async () => {
+    await seed();
+    await draft({ kind: "rule", value: rule("old", "old", BLOG, "Published") });
+    await draft({ kind: "rule", value: rule("new", "new", BLOG, "Published") });
+    await publishAll();
+    const ci = await createAccount("Blog CI", [grant("blog", "*", "*", ["glossary:draft"])]);
+    const setAt = (ref: string, at: string) => db.batch([{ sql: "UPDATE drafts SET at = ? WHERE ref = ?", params: [at, ref] }]);
+    await draft({ kind: "rule", value: rule("old", "old", BLOG, "Mine, from before") });
+    await setAt("rule:old", "2000-01-01T00:00:00.000Z");
+    const items = ["old", "new"].map((id) => add({ kind: "rule", value: rule(id, id, BLOG, "From CI") }));
+    const id = String((await submit(ci.token, items)).body.id);
+    await draft({ kind: "rule", value: rule("new", "new", BLOG, "Mine, from after") });
+    await setAt("rule:new", "2999-01-01T00:00:00.000Z");
+
+    const approved = await call("POST", `/api/requests/${id}/approve`, {});
+    expect(approved.status).toBe(200);
+    expect((approved.body as unknown as ConstellationState).drafts).toMatchObject([
+      { ref: "rule:old", before: { value: { instruction: "Published" } } },
+      { ref: "rule:new", before: { value: { instruction: "From CI" } } },
+    ]);
+    const old = await call("POST", "/api/publish", { refs: ["rule:old"] });
+    expect(old.status).toBe(409);
+    expect(old.body.error).toMatch(/Someone published over/);
+    expect((await call("POST", "/api/publish", { refs: ["rule:new"] })).status).toBe(200);
+  });
+
   it("records each newly fetched release once, attributed to the account, and serves the pinned release", async () => {
     await seed();
     const ci = await createAccount("Blog build", [grant("*", "*", "*", ["glossary:read"])]);

@@ -638,11 +638,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const note = noteOf(body) || request.note;
     const confirmed = body.confirm === undefined ? undefined : string(body.confirm, "confirm", 100);
     // Drafts made while the request waited were based on the old published entry; rebase them onto what this publishes.
+    // A person's request took its drafts out, but a service account's left older ones, which must conflict instead.
     const drafts = await loadDrafts(db);
+    const waited = (d: Change): boolean => !isServiceAccount(request.by) || d.at > request.at;
     const rebased = request.changes.flatMap((change) => {
       const newer = drafts.find((d) => d.ref === change.ref);
       // A draft of the same id in another layer stays unrebased, so publishing it conflicts instead of moving the entry.
-      if (!newer || scopeKey(newer.scope) !== scopeKey(change.scope)) return [];
+      if (!newer || !waited(newer) || scopeKey(newer.scope) !== scopeKey(change.scope)) return [];
       const [kept] = recordChange([], { ...newer, before: change.after });
       return [kept ? saveDraft(kept) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [change.ref] }];
     });
