@@ -3,7 +3,7 @@ import { type Change, type Entity, type Release, entityRef, entityScope } from "
 import { BLOG_DE, GLOBAL, at, project, term, workspace } from "../../tests/fixtures.js";
 import { glossaryDiff, glossaryLineText } from "./describe";
 import { deadGrant, grantSources } from "./sources";
-import { summarizeSources } from "./summary";
+import { outcome, summarizeSources } from "./summary";
 
 const SOURCES = [
   { id: "default", name: "Help center" },
@@ -41,7 +41,7 @@ describe("summarizeSources", () => {
   it("shows a project edit reaching the default source's release and every source that inherits it", () => {
     const summary = summarizeSources(published, [add({ kind: "term", value: term("p-box", BLOG_DE, "box", "Karton") })], releases);
     expect(summary.rows.map((r) => [r.source, r.release, r.diffs.map((d) => d.locale)])).toEqual([
-      ["default", { number: 5, locales: ["de-DE"] }, ["de-DE"]],
+      ["default", { number: 5, locales: ["de-DE"], dropped: [] }, ["de-DE"]],
       ["mobile", null, ["de-DE"]],
     ]);
   });
@@ -49,9 +49,9 @@ describe("summarizeSources", () => {
   it("names a one-source project by itself and marks a deleted source", () => {
     const global = summarizeSources(published, [add({ kind: "readme", value: { scope: GLOBAL, body: "Hi" } })], releases);
     expect(global.rows.map((r) => [r.name, r.release])).toEqual([
-      ["Bookshop · Help center", { number: 5, locales: [] }],
+      ["Bookshop · Help center", { number: 5, locales: [], dropped: [] }],
       ["Bookshop · Mobile app", null],
-      ["Website", { number: 1, locales: [] }],
+      ["Website", { number: 1, locales: [], dropped: [] }],
     ]);
     const withoutMobile = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: SOURCES.slice(0, 1) });
     const deleted = summarizeSources(published, [add({ kind: "project", value: withoutMobile })], releases);
@@ -59,6 +59,18 @@ describe("summarizeSources", () => {
       ["Bookshop · Help center", false],
       ["Bookshop · Mobile app", true],
     ]);
+  });
+});
+
+describe("outcome", () => {
+  it("says which locales a release changes or drops, and README only when neither", () => {
+    const lines = (changes: Change[]) => summarizeSources(published, changes, releases).rows.map(outcome);
+    const withoutJa = project("blog", ["de-DE"], { name: "Bookshop", sources: SOURCES });
+    expect(lines([add({ kind: "project", value: withoutJa })])[0]).toBe("Gets release 5: drops ja-JP");
+    const both = [add({ kind: "project", value: withoutJa }), add({ kind: "term", value: term("p-box", BLOG_DE, "box", "Karton") })];
+    expect(lines(both)[0]).toBe("Gets release 5: de-DE change; drops ja-JP");
+    expect(lines([add({ kind: "readme", value: { scope: GLOBAL, body: "Hi" } })])[0]).toBe("Gets release 5: README only");
+    expect(lines([add({ kind: "term", value: term("m", MOBILE_DE, "cart", "Korb") })])).toEqual(["Unchanged", "de-DE change"]);
   });
 });
 
