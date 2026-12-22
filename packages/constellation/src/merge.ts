@@ -221,7 +221,9 @@ export function effectiveDnt(
     const key = lower(r.entry.term);
     const beatenBy = localTerms.get(key)?.find((t) => termsOverlap(r.entry.term, ignoresCase(r.entry), t.source, ignoresCase(t)));
     if (beatenBy) r.beatenBy = beatenBy;
-    const duplicate = byTerm.get(key)?.find((o) => o.entry.term !== r.entry.term && (ignoresCase(o.entry) || ignoresCase(r.entry)));
+    const duplicate = byTerm
+      .get(key)
+      ?.find((o) => !o.offBy && o.entry.term !== r.entry.term && (ignoresCase(o.entry) || ignoresCase(r.entry)));
     if (duplicate) r.duplicateOf = duplicate.entry.term;
   }
   return applying(rows, options);

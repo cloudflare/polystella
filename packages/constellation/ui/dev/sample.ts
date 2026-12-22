@@ -733,7 +733,7 @@ const DNT: DntEntry[] = [
 ];
 
 const MARKERS: Marker[] = [
-  { id: "marker-blog-spectrum", scope: BLOG, list: "dnt", key: "Spectrum", ignoreCase: true, state: "off" },
+  { id: "marker-blog-spectrum", scope: BLOG, list: "dnt", key: "Spectrum", state: "off" },
   { id: "marker-app-voice", scope: WWW_APP, list: "rules", key: "voice", state: "off" },
 ];
 

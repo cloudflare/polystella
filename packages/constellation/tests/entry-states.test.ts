@@ -410,51 +410,61 @@ describe("changedSources edge cases", () => {
 
 describe("off markers and Ignore capitalisation", () => {
   const projects = base().projects;
-  // [entry ignoreCase, marker ignoreCase, is "Acme" off for the marker "acme"?]
-  const cases: [boolean, boolean, boolean][] = [
-    [false, false, false],
-    [true, false, true],
-    [false, true, true],
-    [true, true, true],
+  // Two entries "Acme" and "ACME" (and an unrelated "Zeta"), both with the same `ignoreCase`, against one marker.
+  // [entries ignoreCase, marker key, marker ignoreCase, which of "a" (Acme) and "b" (ACME) it turns off]
+  const cases: [boolean, string, boolean, string[]][] = [
+    [false, "acme", false, []],
+    [false, "Acme", false, ["a"]],
+    [false, "ACME", false, ["b"]],
+    [false, "acme", true, ["a", "b"]],
+    [false, "Acme", true, ["a", "b"]],
+    [true, "acme", false, ["a", "b"]],
+    [true, "ACME", false, ["a", "b"]],
   ];
 
-  it("a Do not translate marker turns off exactly the entry it names, with Ignore capitalisation set and unset", () => {
-    for (const [entryIgnores, markerIgnores, off] of cases) {
-      const entries = [dnt("a", GLOBAL, "Acme", { ignoreCase: entryIgnores }), dnt("z", GLOBAL, "Zeta")];
-      const markers = [marker("o", BOOKSHOP, "dnt", "acme", "off", { ignoreCase: markerIgnores })];
+  it("a Do not translate marker turns off exactly the entries it names, with Ignore capitalisation set and unset", () => {
+    for (const [entriesIgnore, key, markerIgnores, off] of cases) {
+      const entries = [
+        dnt("a", GLOBAL, "Acme", { ignoreCase: entriesIgnore }),
+        dnt("b", GLOBAL, "ACME", { ignoreCase: entriesIgnore }),
+        dnt("z", GLOBAL, "Zeta"),
+      ];
+      const markers = [marker("o", BOOKSHOP, "dnt", key, "off", { ignoreCase: markerIgnores })];
       const rows = effectiveDnt(entries, [], MOBILE_FR, projects, markers, { includeOff: true });
       expect(
-        rows.map((r) => [r.entry.id, r.offBy !== undefined]),
-        `entry ${entryIgnores}, marker ${markerIgnores}`,
-      ).toEqual([
-        ["a", off],
-        ["z", false],
-      ]);
+        rows.filter((r) => r.offBy).map((r) => r.entry.id),
+        `entries ${entriesIgnore}, marker ${key} ${markerIgnores}`,
+      ).toEqual(off);
+      expect(rows.map((r) => r.entry.id)).toContain("z");
     }
   });
 
   it("a preferred translation marker turns off exactly the term it names, with Ignore capitalisation set and unset", () => {
-    for (const [entryIgnores, markerIgnores, off] of cases) {
-      const terms = [term("a", SHARED_FR, "Acme", "Acmé", { ignoreCase: entryIgnores }), term("z", SHARED_FR, "Zeta", "Zêta")];
-      const markers = [marker("o", MOBILE_FR, "terms", "acme", "off", { ignoreCase: markerIgnores })];
+    for (const [entriesIgnore, key, markerIgnores, off] of cases) {
+      // Two terms that can match the same text are one entry in a layer, so only "Acme" is listed then.
+      const terms = [
+        term("a", SHARED_FR, "Acme", "Acmé", { ignoreCase: entriesIgnore }),
+        term("b", SHARED_FR, "ACME", "ACMÉ", { ignoreCase: entriesIgnore }),
+        term("z", SHARED_FR, "Zeta", "Zêta"),
+      ];
+      const markers = [marker("o", MOBILE_FR, "terms", key, "off", { ignoreCase: markerIgnores })];
       const rows = effectiveTerms(terms, MOBILE_FR, projects, markers, { includeOff: true });
+      const listed = entriesIgnore ? off.filter((id) => id === "a") : off;
       expect(
-        rows.map((r) => [r.term.id, r.offBy !== undefined]),
-        `term ${entryIgnores}, marker ${markerIgnores}`,
-      ).toEqual([
-        ["a", off],
-        ["z", false],
-      ]);
+        rows.filter((r) => r.offBy).map((r) => r.term.id),
+        `terms ${entriesIgnore}, marker ${key} ${markerIgnores}`,
+      ).toEqual(listed);
+      expect(rows.map((r) => r.term.id)).toContain("z");
     }
   });
 
-  it("an off marker only reaches the bundle through the entries it names", () => {
+  it("the bundle drops exactly the entries an off marker names, in the source it sits in", () => {
     const ws = base({
-      dnt: [dnt("a", GLOBAL, "Acme", { ignoreCase: true }), dnt("b", GLOBAL, "ACME")],
+      dnt: [dnt("a", GLOBAL, "Acme", { ignoreCase: true }), dnt("b", GLOBAL, "ACMEs"), dnt("c", GLOBAL, "Beta")],
       markers: [marker("o", MOBILE, "dnt", "acme", "off", { ignoreCase: true })],
     });
-    expect(glossary(ws, "mobile").doNotTranslate).toEqual([]);
-    expect(glossary(ws, "default").doNotTranslate).toEqual([{ term: "Acme", ignoreCase: true }, "ACME"]);
+    expect(glossary(ws, "mobile").doNotTranslate).toEqual(["ACMEs", "Beta"]);
+    expect(glossary(ws, "default").doNotTranslate).toEqual([{ term: "Acme", ignoreCase: true }, "ACMEs", "Beta"]);
   });
 });
 
