@@ -1017,6 +1017,33 @@ describe("runTranslationPass — early returns", () => {
   });
 });
 
+describe("runTranslationPass — model settings", () => {
+  it("leaves cache keys and glossary hashes unchanged when temperature or timeouts change", async () => {
+    const { rootDir, stagingDir } = await makeProjectFixture({ files: { "content/publications/sample.md": SAMPLE_MD } });
+    const i18n = { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] };
+    const glossary = { inline: { "pt-BR": { version: "1", doNotTranslate: ["PolyStella"], preferredTranslations: {}, notes: "" } } };
+    const provider = { kind: "workers-ai", accountId: "fake", apiToken: "fake", model: "@cf/model" };
+
+    async function planned(settings: Record<string, number>) {
+      const lines: string[] = [];
+      const logger: Logger = { ...NULL_LOGGER, debug: (message) => lines.push(message) };
+      vi.stubEnv("LOG_LEVEL", "debug");
+      const resolved = resolveOptions(
+        { sourceDir: "./content", include: ["**/*.md"], dryRun: true, glossary, provider: { ...provider, ...settings } },
+        i18n,
+      );
+      const result = await runTranslationPass({ resolved, rootDir, stagingDir, logger, polystellaVersion: "0.2.0" });
+      return { keys: lines.filter((line) => line.startsWith("would check cache for ")), hashes: result.glossaryHashByLocale };
+    }
+
+    const plain = await planned({});
+    const tuned = await planned({ temperature: 0.3, timeoutMs: 120_000, firstTokenTimeoutMs: 20_000, idleTimeoutMs: 10_000 });
+    expect(plain.keys).toHaveLength(1);
+    expect(tuned.keys).toEqual(plain.keys);
+    expect(tuned.hashes).toEqual(plain.hashes);
+  });
+});
+
 describe("runTranslationPass — URL rewriting", () => {
   // End-to-end: prove the pipeline ties `markdown.urls` /
   // `noPrefixUrls` config to staged-bytes URL rewriting. Each test

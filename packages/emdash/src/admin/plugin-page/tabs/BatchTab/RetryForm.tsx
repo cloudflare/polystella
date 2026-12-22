@@ -46,7 +46,10 @@ export function RetryForm({
   const count = picked ?? failed + notRun + (redo ? written : 0);
   return (
     <div style={stackStyle}>
-      <span style={mutedStyle}>Change these for this retry only. Anything left empty uses the translation settings.</span>
+      <span style={mutedStyle}>
+        Change these for this retry only. Anything left empty uses the translation settings. Temperature and timeouts the original run set
+        aren't carried over.
+      </span>
       <JobSettingsFields value={settings} disabled={working} onChange={setSettings} />
       {picked === undefined ? null : (
         <span style={mutedStyle}>

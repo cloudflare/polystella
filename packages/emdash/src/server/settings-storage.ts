@@ -1,10 +1,9 @@
 import { PluginRouteError, type SettingsAccess } from "emdash";
 
 import {
+  DEFAULT_MAX_TOKENS,
   isCustomizationMode,
   MAX_COLLECTION_POLICY_FIELDS,
-  MAX_MAX_TOKENS,
-  MIN_MAX_TOKENS,
   type CollectionPolicy,
   type CollectionSettingsResponse,
   type CustomizationMode,
@@ -12,9 +11,15 @@ import {
   type TranslationSettingsResponse,
 } from "../contracts.js";
 import { glossaryTerms, resolveInstructions, runtimeOverrideSettingKey } from "../settings.js";
+import {
+  deploymentModelSettings,
+  modelSettingLimits,
+  parseStoredModelSettings,
+  readModelSettings,
+  type ModelSettingValues,
+} from "./model-settings.js";
 import type { GlossaryDefault, PolystellaEmdashOptions } from "./options.js";
 import { codeDefaultThinking, codeFallbackModel, isReasoningEffort, targetLocales } from "./options.js";
-import { MAX_TOKENS } from "./routes/provider.js";
 import {
   isAllowedCollectionSlug,
   isAllowedFieldSlug,
@@ -162,6 +167,7 @@ export async function translationSettingsView(
 ): Promise<Omit<TranslationSettingsResponse, "localeTags">> {
   const versioned = await settings.getVersioned<unknown>(TRANSLATION_SETTINGS_KEY);
   const stored = parseTranslationSettings(options, versioned?.value);
+  const deployment = deploymentModelSettings(options);
   const locales = targetLocales(options).map((locale) => {
     const settings = stored.locales[locale];
     if (settings === undefined) throw PluginRouteError.internal(`translation settings for ${locale} are unavailable`);
@@ -182,6 +188,15 @@ export async function translationSettingsView(
     debugEnabled: stored.debugEnabled,
     maxTokens: stored.maxTokens,
     defaultMaxTokens: defaultMaxTokens(options),
+    temperature: stored.temperature,
+    timeoutMs: stored.timeoutMs,
+    firstTokenTimeoutMs: stored.firstTokenTimeoutMs,
+    idleTimeoutMs: stored.idleTimeoutMs,
+    defaultTemperature: deployment.temperature,
+    defaultTimeoutMs: deployment.timeoutMs,
+    defaultFirstTokenTimeoutMs: deployment.firstTokenTimeoutMs,
+    defaultIdleTimeoutMs: deployment.idleTimeoutMs,
+    limits: modelSettingLimits(options),
     clearAiFlagOnEdit: stored.clearAiFlagOnEdit,
     translateSeoWhenPublished: stored.translateSeoWhenPublished,
     agentsMayPublish: stored.agentsMayPublish,
@@ -229,10 +244,7 @@ export async function saveTranslationSettings(
   const agentsMayPublish = input.agentsMayPublish === undefined ? false : readBoolean(input.agentsMayPublish, "agentsMayPublish");
   const agentsMayUpdateExisting =
     input.agentsMayUpdateExisting === undefined ? false : readBoolean(input.agentsMayUpdateExisting, "agentsMayUpdateExisting");
-  const maxTokens = input.maxTokens === undefined || input.maxTokens === null ? null : input.maxTokens;
-  if (maxTokens !== null && !isMaxTokens(maxTokens)) {
-    throw PluginRouteError.badRequest(`maxTokens must be null or an integer from ${MIN_MAX_TOKENS} to ${MAX_MAX_TOKENS}`);
-  }
+  const modelSettings = readModelSettings(options, input, "", options.models.allowed);
   const globalModel = readModelChoice(options, input.model, input.reasoning, "");
   const localeInput = readRecord(input.locales, "locales");
   const configuredLocales = targetLocales(options);
@@ -273,7 +285,7 @@ export async function saveTranslationSettings(
 
   await compareAndSetSetting(settings, TRANSLATION_SETTINGS_KEY, expectedRevision, {
     debugEnabled,
-    maxTokens,
+    ...modelSettings,
     clearAiFlagOnEdit,
     translateSeoWhenPublished,
     agentsMayPublish,
@@ -326,9 +338,8 @@ export interface StoredLocaleSettings {
   glossaryText: string;
 }
 
-export interface StoredTranslationSettings {
+export interface StoredTranslationSettings extends ModelSettingValues {
   debugEnabled: boolean;
-  maxTokens: number | null;
   /** Remove the AI-translated flag as soon as an AI-written field is saved with other text. */
   clearAiFlagOnEdit: boolean;
   /** EmDash saves a patched SEO title or description at once, so on a published entry it goes live before review. */
@@ -374,7 +385,7 @@ function parseTranslationSettings(options: PolystellaEmdashOptions, stored: unkn
   const instructionText = typeof storedInstructions.text === "string" ? storedInstructions.text : "";
   return {
     debugEnabled: storedRoot.debugEnabled === true,
-    maxTokens: isMaxTokens(storedRoot.maxTokens) ? storedRoot.maxTokens : null,
+    ...parseStoredModelSettings(options, storedRoot),
     clearAiFlagOnEdit: storedRoot.clearAiFlagOnEdit === true,
     translateSeoWhenPublished: storedRoot.translateSeoWhenPublished === true,
     agentsMayPublish: storedRoot.agentsMayPublish === true,
@@ -421,11 +432,7 @@ export async function aiFlagClearsOnEdit(settings: SettingsAccess): Promise<bool
 }
 
 export function defaultMaxTokens(options: PolystellaEmdashOptions): number {
-  return options.provider.maxTokens ?? MAX_TOKENS;
-}
-
-export function isMaxTokens(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= MIN_MAX_TOKENS && value <= MAX_MAX_TOKENS;
+  return options.provider.maxTokens ?? DEFAULT_MAX_TOKENS;
 }
 
 export async function runtimeLocales(options: PolystellaEmdashOptions, settings: SettingsAccess): Promise<string[]> {

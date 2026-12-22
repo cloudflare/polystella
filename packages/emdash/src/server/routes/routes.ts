@@ -27,8 +27,6 @@ import {
   isSeoField,
   MAX_SANDBOX_CHARACTERS,
   MAX_JOB_INSTRUCTION_CHARACTERS,
-  MAX_MAX_TOKENS,
-  MIN_MAX_TOKENS,
   type AiTranslationStatus,
   type BatchJobSettings,
   type CollectionPolicy,
@@ -53,6 +51,7 @@ import {
   type PendingAiTranslation,
 } from "../../ai-translations.js";
 import { resolveGlossary, resolveInstructions } from "../../settings.js";
+import { assertTemperatureAccepted, layerModelSettings, readModelSettings, storedJobModelSettings } from "../model-settings.js";
 import type { PolystellaEmdashOptions } from "../options.js";
 import { catalogIgnoreKey, localeTag, targetLocales } from "../options.js";
 import { modelPrice, reasoningCapability, type ReasoningCapability } from "../reasoning.js";
@@ -60,7 +59,6 @@ import {
   defaultMaxTokens,
   effectiveModelChoice,
   enabledCollectionPolicy,
-  isMaxTokens,
   storedTranslationSettings,
   MAX_GLOSSARY_CHARACTERS,
   MAX_INSTRUCTION_CHARACTERS,
@@ -823,13 +821,17 @@ async function translationSettings(
     throw PluginRouteError.badRequest(`translation instructions cannot exceed ${MAX_INSTRUCTION_CHARACTERS} characters`);
   }
   const promptInstruction = [configuredInstruction, overrides?.instructions?.trim() ?? ""].filter((text) => text.length > 0).join("\n");
-  const maxTokens = overrides?.maxTokens ?? storedSettings.maxTokens ?? defaultMaxTokens(options);
+  const jobSettings = storedJobModelSettings(options, overrides);
+  const maxTokens = jobSettings.maxTokens ?? storedSettings.maxTokens ?? defaultMaxTokens(options);
   // An admin's thinking choice goes with the model they picked; the code default comes from `models.params`.
   const effort = overrides?.reasoning ?? (model === choice.model ? choice.reasoning : null);
   const thinking = await reasoningInput(options, env, model, effort, dependencies, log);
   // After `reasoningInput`, so a settled catalog lookup is reused instead of fetched twice.
   const price = await modelPrice(options, env, model, dependencies);
-  const translator = createTranslator(options, env, model, locale, log, dependencies, maxTokens, thinking);
+  const modelSettings = layerModelSettings(storedSettings, jobSettings);
+  // A model chosen at run time may differ from the one that was checked when the temperature was saved.
+  if (modelSettings.temperature !== undefined) assertTemperatureAccepted([model], "temperature");
+  const translator = createTranslator(options, env, model, locale, log, dependencies, maxTokens, thinking, modelSettings);
   return {
     translator,
     requestInput: workersAIRequestParams(translatorParams(options, model, locale, thinking), model) ?? null,
@@ -864,14 +866,11 @@ async function readJobSettingsInput(
     if (capability?.has(reasoning) !== true)
       throw PluginRouteError.badRequest(`settings.reasoning is not a thinking effort ${model} accepts`);
   }
-  const maxTokens = input.maxTokens === undefined || input.maxTokens === null ? null : input.maxTokens;
-  if (maxTokens !== null && !isMaxTokens(maxTokens)) {
-    throw PluginRouteError.badRequest(`settings.maxTokens must be null or an integer from ${MIN_MAX_TOKENS} to ${MAX_MAX_TOKENS}`);
-  }
+  const modelSettings = readModelSettings(options, input, "settings.", model === null ? options.models.allowed : [model]);
   const instructions =
     input.instructions === undefined ? "" : readText(input.instructions, "settings.instructions", MAX_JOB_INSTRUCTION_CHARACTERS).trim();
-  if (model === null && maxTokens === null && instructions.length === 0) return null;
-  return { model, reasoning, maxTokens, instructions };
+  if (model === null && instructions.length === 0 && Object.values(modelSettings).every((value) => value === null)) return null;
+  return { model, reasoning, ...modelSettings, instructions };
 }
 
 /** Catalog failures become a 503 so callers can tell them apart from "no switch". */

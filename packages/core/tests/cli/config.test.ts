@@ -21,6 +21,36 @@ describe("resolveCatalogConfig", () => {
     ).toThrow("provider.model.default: must be a non-empty model id string");
   });
 
+  it("reads provider temperature and timeouts, and leaves them out when unset", () => {
+    const workers = { kind: "workers-ai", accountId: "a", apiToken: "t", model: "@cf/m" };
+    const anthropic = { kind: "anthropic", apiKey: "k", model: "claude-sonnet-4-6" };
+    const settings = { temperature: 0.3, timeoutMs: 120_000, firstTokenTimeoutMs: 20_000, idleTimeoutMs: 10_000 };
+    for (const provider of [workers, anthropic]) {
+      expect(resolveCatalogConfig({ provider: { ...provider, ...settings } }, i18n).provider).toMatchObject(settings);
+      const plain = resolveCatalogConfig({ provider }, i18n).provider;
+      for (const key of Object.keys(settings)) expect(plain).not.toHaveProperty(key);
+    }
+  });
+
+  it("rejects a bad temperature or timeout, and a temperature a configured model refuses", () => {
+    const workers = { kind: "workers-ai", accountId: "a", apiToken: "t", model: "@cf/m" };
+    const anthropic = { kind: "anthropic", apiKey: "k", model: "claude-sonnet-4-6" };
+    const resolve = (provider: unknown) => () => resolveCatalogConfig({ provider }, i18n);
+    expect(resolve({ ...workers, temperature: -0.1 })).toThrow("provider.temperature: must be a number greater than or equal to 0");
+    expect(resolve({ ...anthropic, temperature: 1.1 })).toThrow("provider.temperature: must be a number from 0 to 1");
+    expect(resolve({ ...workers, temperature: "hot" })).toThrow("provider.temperature");
+    for (const key of ["timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"]) {
+      expect(resolve({ ...workers, [key]: 0 })).toThrow(`provider.${key}: must be an integer greater than or equal to 1`);
+    }
+    expect(resolve({ ...anthropic, model: "claude-opus-4-8", temperature: 0.5 })).toThrow(
+      'provider.temperature: model "claude-opus-4-8" does not accept a temperature',
+    );
+    expect(resolve({ ...anthropic, model: { default: "claude-sonnet-4-6", "pt-BR": "claude-opus-4-8" }, temperature: 0.5 })).toThrow(
+      'model "claude-opus-4-8"',
+    );
+    expect(resolve({ ...anthropic, model: "claude-opus-4-8" })).not.toThrow();
+  });
+
   it("applies catalog defaults and ignores unrelated integration options", () => {
     const resolved = resolveCatalogConfig(
       {

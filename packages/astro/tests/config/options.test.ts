@@ -729,3 +729,44 @@ describe("resolveOptions — provider.batchInputTokenBudget", () => {
     expect(() => resolveOptions({ provider: { ...baseProvider, batchInputTokenBudget: 1.5 } }, HAPPY_I18N)).toThrowError();
   });
 });
+
+describe("resolveOptions — provider model settings", () => {
+  const workersAi = { kind: "workers-ai", accountId: "acct", apiToken: "tok", model: "@cf/meta/llama-3.1-8b-instruct" };
+  const anthropic = { kind: "anthropic", apiKey: "sk-ant-test", model: "claude-sonnet-4-6" };
+
+  it("leaves temperature and timeouts unset by default", () => {
+    for (const provider of [workersAi, anthropic]) {
+      const resolved = resolveOptions({ provider }, HAPPY_I18N).provider;
+      expect(resolved).not.toHaveProperty("temperature");
+      expect(resolved).not.toHaveProperty("timeoutMs");
+    }
+  });
+
+  it("accepts temperature and the three timeouts on both providers", () => {
+    const settings = { temperature: 0.2, timeoutMs: 120_000, firstTokenTimeoutMs: 20_000, idleTimeoutMs: 10_000 };
+    for (const provider of [workersAi, anthropic]) {
+      expect(resolveOptions({ provider: { ...provider, ...settings } }, HAPPY_I18N).provider).toMatchObject(settings);
+    }
+  });
+
+  it("rejects an out-of-range temperature and non-positive timeouts", () => {
+    expect(() => resolveOptions({ provider: { ...workersAi, temperature: -1 } }, HAPPY_I18N)).toThrow(/provider\.temperature/);
+    expect(() => resolveOptions({ provider: { ...anthropic, temperature: 1.5 } }, HAPPY_I18N)).toThrow(/provider\.temperature/);
+    for (const key of ["timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"]) {
+      expect(() => resolveOptions({ provider: { ...workersAi, [key]: 0 } }, HAPPY_I18N)).toThrow(new RegExp(`provider\\.${key}`));
+    }
+  });
+
+  it("refuses a temperature for a model that rejects it, naming the model", () => {
+    expect(() => resolveOptions({ provider: { ...anthropic, model: "claude-opus-4-8", temperature: 0.5 } }, HAPPY_I18N)).toThrow(
+      /provider\.temperature: model "claude-opus-4-8" \(default\) does not accept a temperature/,
+    );
+    expect(() =>
+      resolveOptions(
+        { provider: { ...anthropic, model: { default: "claude-sonnet-4-6", "pt-BR": "claude-opus-4-8" }, temperature: 0.5 } },
+        HAPPY_I18N,
+      ),
+    ).toThrow(/model "claude-opus-4-8" \(locale pt-BR\)/);
+    expect(resolveOptions({ provider: { ...anthropic, model: "claude-opus-4-8" } }, HAPPY_I18N).provider).toBeDefined();
+  });
+});

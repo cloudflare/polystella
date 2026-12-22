@@ -13,6 +13,14 @@ export const MAX_SANDBOX_CHARACTERS = 30_000;
 export const USE_CODE_DEFAULT_MODEL = "__polystella_code_default__";
 export const MIN_MAX_TOKENS = 256;
 export const MAX_MAX_TOKENS = 131_072;
+export const DEFAULT_MAX_TOKENS = 8192;
+export const DEFAULT_TIMEOUT_MS = 200_000;
+// Core's defaults for a streamed reply, shown as what an empty field means.
+export const DEFAULT_FIRST_TOKEN_TIMEOUT_MS = 60_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+export const MIN_TIMEOUT_MS = 1_000;
+export const MAX_TIMEOUT_MS = 600_000;
+export const MAX_TEMPERATURE = 2;
 export const MAX_LOCALE_LENGTH = 64;
 export const EMDASH_LOCALE_PATTERN = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
 export const MAX_ENTRY_ID_LENGTH = 128;
@@ -103,6 +111,24 @@ export interface TranslationSettingsResponse extends WithLocaleTags {
   maxTokens: number | null;
   /** From deployment configuration (`provider.maxTokens`) or PolyStella's built-in default. */
   defaultMaxTokens: number;
+  /** Administrator override for the sampling temperature; `null` uses `defaultTemperature`. */
+  temperature: number | null;
+  /** Administrator override for how long to wait for one model reply, in milliseconds; `null` uses `defaultTimeoutMs`. */
+  timeoutMs: number | null;
+  /** Administrator override for how long a streamed reply may send no first token; `null` uses `defaultFirstTokenTimeoutMs`. */
+  firstTokenTimeoutMs: number | null;
+  /** Administrator override for how long a streamed reply may go quiet between tokens; `null` uses `defaultIdleTimeoutMs`. */
+  idleTimeoutMs: number | null;
+  /** From `provider.temperature`; `null` leaves the temperature to the model. */
+  defaultTemperature: number | null;
+  /** From `provider.timeoutMs` or PolyStella's built-in default. */
+  defaultTimeoutMs: number;
+  /** From `provider.firstTokenTimeoutMs` or PolyStella's built-in default. */
+  defaultFirstTokenTimeoutMs: number;
+  /** From `provider.idleTimeoutMs` or PolyStella's built-in default. */
+  defaultIdleTimeoutMs: number;
+  /** Highest value each setting accepts here or in a job: the deployment's `provider.limits`, else PolyStella's ceiling. */
+  limits: ModelSettingLimits;
   /** Off by default: edited AI text keeps its flag until an editor keeps or removes it in the panel. */
   clearAiFlagOnEdit: boolean;
   /** Off by default: SEO text is translated only on entries that aren't published. */
@@ -384,6 +410,15 @@ export type BatchJobOutcome = "created" | "updated" | "skipped" | "failed";
 
 export const MAX_JOB_INSTRUCTION_CHARACTERS = 2000;
 
+/** Highest values for the settings that cost time and tokens; no Translation setting or job may go above them. */
+export interface ModelSettingLimits {
+  maxTokens: number;
+  temperature: number;
+  timeoutMs: number;
+  firstTokenTimeoutMs: number;
+  idleTimeoutMs: number;
+}
+
 /** One job's changes to Translation settings; `null` or `""` keeps the setting. */
 export interface BatchJobSettings {
   /** Used for every locale of the job. */
@@ -391,6 +426,14 @@ export interface BatchJobSettings {
   /** Thinking effort for `model`; `null` uses Translation settings' choice when it picks the same model, else the model's default. */
   reasoning: string | null;
   maxTokens: number | null;
+  /** Sampling temperature; `null` or absent keeps Translation settings'. Not listed in job views. */
+  temperature?: number | null | undefined;
+  /** Milliseconds to wait for one model reply; `null` or absent keeps Translation settings'. Not listed in job views. */
+  timeoutMs?: number | null | undefined;
+  /** Milliseconds a streamed reply may send no first token; `null` or absent keeps Translation settings'. Not listed in job views. */
+  firstTokenTimeoutMs?: number | null | undefined;
+  /** Milliseconds a streamed reply may go quiet between tokens; `null` or absent keeps Translation settings'. Not listed in job views. */
+  idleTimeoutMs?: number | null | undefined;
   /** Added after the configured translation instructions. */
   instructions: string;
 }
