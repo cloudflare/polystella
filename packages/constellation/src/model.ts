@@ -181,7 +181,7 @@ export const canPublish = (grants: PublishGrant[], scope: Scope, retired: Retire
       (g.locale === "*" || g.locale === scope.locale),
   );
 
-export type ActivityType = "publish" | "request" | "delivery" | "people";
+export type ActivityType = "publish" | "request" | "delivery" | "people" | "models";
 
 export interface ActivityEvent {
   id: string;

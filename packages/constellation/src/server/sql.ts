@@ -60,6 +60,13 @@ const MIGRATIONS: string[][] = [
     // What a request would publish when it was made, so approving can tell when inherited entries moved under it.
     `ALTER TABLE requests ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
   ],
+  [
+    // Model settings apply at once, without drafts. revision is the model_setting_changes number that wrote the row.
+    `CREATE TABLE IF NOT EXISTS model_settings (project TEXT NOT NULL, source TEXT NOT NULL, locale TEXT NOT NULL, settings TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (project, source, locale))`,
+    // One row per settings change. Two changes from the same state take the same number, so only one writes; publish is
+    // the publish the change was checked against, and NULL (failing the write) when another publish landed in between.
+    `CREATE TABLE IF NOT EXISTS model_setting_changes (number INTEGER PRIMARY KEY, publish INTEGER NOT NULL)`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

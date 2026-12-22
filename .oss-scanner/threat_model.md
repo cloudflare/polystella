@@ -17,12 +17,12 @@ provider, credentials, locales and per-locale model resolution (including in
 the shared CLI). See
 [package boundaries](../ARCHITECTURE.md#package-boundaries).
 
-| Package                                               | Runs                                    | Owns                                                                                                 |
-| :---------------------------------------------------- | :-------------------------------------- | :--------------------------------------------------------------------------------------------------- |
-| [Core](../packages/core/)                             | Inside the other hosts and Node.js CLIs | Prompts, parsing and validation of model replies, format adapters, provider transports               |
-| [Astro](../packages/astro/)                           | Site builds and the `polystella` CLI    | Build config, R2 cache reads and writes, overrides, routing and runtime lookup                       |
-| [EmDash](../packages/emdash/)                         | Plugin inside a deployed EmDash site    | Provider, model allowlist, locales, collection policy, agent switches, drafts, catalog overrides     |
-| [Constellation](../packages/constellation/) (private) | Worker or Node.js app                   | Shared glossary drafts, publish grants, approvals, releases, project bundle tokens, built-in sign-in |
+| Package                                               | Runs                                    | Owns                                                                                                                           |
+| :---------------------------------------------------- | :-------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
+| [Core](../packages/core/)                             | Inside the other hosts and Node.js CLIs | Prompts, parsing and validation of model replies, format adapters, provider transports                                         |
+| [Astro](../packages/astro/)                           | Site builds and the `polystella` CLI    | Build config, R2 cache reads and writes, overrides, routing and runtime lookup                                                 |
+| [EmDash](../packages/emdash/)                         | Plugin inside a deployed EmDash site    | Provider, model allowlist, locales, collection policy, agent switches, drafts, catalog overrides                               |
+| [Constellation](../packages/constellation/) (private) | Worker or Node.js app                   | Shared glossary drafts, publish grants, approvals, releases, project bundle tokens, built-in sign-in, model settings per layer |
 
 The internet-reachable surfaces are EmDash plugin routes and MCP tools, and the
 Constellation app. Build-time code runs on machines the site developer
@@ -43,7 +43,7 @@ policy; and AI spend.
 | EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                  |
 | Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                         |
 | Constellation admins                        | Named by the deployment; publish everywhere and manage grants. With built-in sign-in, also invite people and remove access.                                                                                                                         |
-| Constellation operator                      | Trusted. Picks the identity and `admins`, and holds the database, snapshots and server or Workers account.                                                                                                                                          |
+| Constellation operator                      | Trusted. Picks the identity, `admins` and `models`, and holds the database, snapshots and server or Workers account.                                                                                                                                |
 | Project builds                              | One bearer token per project, for that project's bundles.                                                                                                                                                                                           |
 | Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation bundle paths, which need a project token. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
@@ -145,6 +145,34 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
 [Constellation server](../packages/constellation/tests/server.test.ts).
+
+### Model settings (Constellation)
+
+- The deployment's `models` option owns the models people may choose and the
+  limits (output tokens, temperature, timeouts); a bad option stops the app at
+  startup. No route accepts a model the deployment doesn't offer, a provider
+  or a credential, and no setting or request passes a limit.
+- Changing a layer's model settings needs the same publish grant as
+  publishing to that layer, including retired sources covering nothing. It
+  applies at once, without drafts or approval, and is recorded in activity.
+  It creates no release and never changes a bundle.
+- A layer's allowed models may only narrow what the layers below it allow,
+  and the effective list is the intersection of every layer's, so a
+  source-only grant can't widen its project's list. An edit that would leave
+  another project, source or locale with a chain outside its allowed list, no
+  model, or a temperature its model refuses is rejected with what breaks.
+- A settings write is checked against the last publish and the last settings
+  change it read; if either moved, it writes nothing, so a project a publish
+  deleted (whose id can be created again) never gets settings back. A publish
+  deleting a project or source deletes its settings in the same write.
+- The resolver never substitutes a model: an explicit model outside the
+  effective list, a chain model the deployment no longer offers, or a
+  temperature for a model that refuses it is an error. A stored value above
+  a limit the deployment lowered later is ignored in favour of the next
+  layer's (code only: there's no translation route yet).
+
+Tests: [model settings](../packages/constellation/tests/models.test.ts),
+[routes](../packages/constellation/tests/model-settings-server.test.ts).
 
 ### Identity and tokens (Constellation)
 

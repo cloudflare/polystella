@@ -1,0 +1,87 @@
+import type { ModelPrice } from "@cloudflare/polystella-core";
+import {
+  MIN_MAX_TOKENS,
+  MIN_TIMEOUT_MS,
+  MODEL_SETTING_NAMES,
+  type ModelLimitKey,
+  type ModelLimits,
+  type ModelSettings,
+  isTimeout,
+  withinLimit,
+} from "../../src/index.js";
+
+// Cents always show; smaller fractions only when the price has them.
+const usd = (n: number): string => `$${Number.isInteger(Math.round(n * 1e6) / 1e4) ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
+
+/** "$0.27 in · $1.1 out per million tokens", or null when the deployment gives no price. */
+export const priceText = (price: ModelPrice | undefined): string | null =>
+  price ? `${usd(price.inputPerMillion)} in · ${usd(price.outputPerMillion)} out per million tokens` : null;
+
+const TIMEOUTS = ["timeoutMs", "firstTokenTimeoutMs", "idleTimeoutMs"] as const;
+
+/** A layer's settings as the form edits them: null lists and empty fields inherit, and timeouts are in seconds. */
+export interface ModelSettingsForm {
+  chain: string[] | null;
+  allowed: string[] | null;
+  /** Send no temperature, overriding an inherited one. */
+  noTemperature: boolean;
+  fields: Record<ModelLimitKey, string>;
+}
+
+export function formOf(settings: ModelSettings | undefined): ModelSettingsForm {
+  const s = settings ?? {};
+  const text = (key: ModelLimitKey): string => {
+    const value = s[key];
+    if (value === undefined || value === null) return "";
+    return isTimeout(key) ? String(value / 1000) : String(value);
+  };
+  return {
+    chain: s.chain ?? null,
+    allowed: s.allowed ?? null,
+    noTemperature: s.temperature === null,
+    fields: {
+      maxTokens: text("maxTokens"),
+      temperature: text("temperature"),
+      timeoutMs: text("timeoutMs"),
+      firstTokenTimeoutMs: text("firstTokenTimeoutMs"),
+      idleTimeoutMs: text("idleTimeoutMs"),
+    },
+  };
+}
+
+/** The settings the form describes, or the first value outside the deployment's limits. */
+export function settingsOf(form: ModelSettingsForm, limits: ModelLimits): { settings: ModelSettings } | { error: string } {
+  const settings: ModelSettings = {};
+  if (form.chain) settings.chain = form.chain;
+  if (form.allowed) settings.allowed = form.allowed;
+  for (const key of ["maxTokens", "temperature", ...TIMEOUTS] as const) {
+    const text = form.fields[key].trim();
+    if (key === "temperature" && form.noTemperature) {
+      settings.temperature = null;
+      continue;
+    }
+    if (text === "") continue;
+    const timeout = isTimeout(key);
+    const value = timeout ? Math.round(Number(text) * 1000) : Number(text);
+    if (!withinLimit(key, value, limits)) {
+      const range =
+        key === "temperature"
+          ? `a number from 0 to ${limits.temperature}`
+          : timeout
+            ? `from ${MIN_TIMEOUT_MS / 1000} to ${limits[key] / 1000} seconds`
+            : `a whole number from ${MIN_MAX_TOKENS} to ${limits[key]}`;
+      return { error: `${MODEL_SETTING_NAMES[key]} must be ${range}.` };
+    }
+    settings[key] = value;
+  }
+  return { settings };
+}
+
+/** `list` with the item at `index` moved one place up (-1) or down (1). */
+export function move<T>(list: T[], index: number, delta: -1 | 1): T[] {
+  const to = index + delta;
+  if (to < 0 || to >= list.length) return list;
+  const next = [...list];
+  [next[index], next[to]] = [next[to] as T, next[index] as T];
+  return next;
+}

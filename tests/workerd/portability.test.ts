@@ -17,6 +17,7 @@ import { buildTranslateFn, formatMessage } from "@cloudflare/polystella-core/cat
 import { extractTokens, translateCatalogEntries } from "@cloudflare/polystella-core/catalog/translate";
 import { createWorkersAIBindingTranslator, createWorkersAIHttpTranslator } from "@cloudflare/polystella-core/providers/workers-ai";
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
+import { modelCatalog, resolveModelSettings } from "@cloudflare/polystella-constellation";
 import { type Constellation, createConstellation } from "@cloudflare/polystella-constellation/server";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -402,6 +403,29 @@ describe("constellation in workerd", () => {
         body: JSON.stringify(body),
       }),
     );
+
+  it("resolves model settings, refusing a temperature for a model Core says rejects it", () => {
+    const catalog = modelCatalog({ available: [{ id: "@cf/openai/gpt-oss-120b" }, { id: "claude-opus-4-7" }] });
+    const workspace = {
+      projects: {
+        blog: {
+          id: "blog",
+          name: "Blog",
+          locales: ["de-DE"],
+          useShared: { rules: true, dnt: true, terms: true },
+          sources: [{ id: "default", name: "Default" }],
+        },
+      },
+      rules: [],
+      dnt: [],
+      terms: [],
+      readmes: [],
+    };
+    const settings = [{ scope: { project: "shared", source: "all", locale: "global" }, settings: { temperature: 0.2 }, revision: 1 }];
+    const view = { catalog, settings, workspace, project: "blog", source: "default", locale: "de-DE" };
+    expect(resolveModelSettings(view)).toEqual({ chain: ["@cf/openai/gpt-oss-120b"], temperature: 0.2 });
+    expect(() => resolveModelSettings({ ...view, request: { model: "claude-opus-4-7" } })).toThrow("doesn't accept a temperature");
+  });
 
   it("publishes on D1 and serves the bundle from R2", async () => {
     const app = createConstellation({
