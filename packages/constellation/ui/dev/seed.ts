@@ -1,5 +1,5 @@
 import type { Constellation } from "../../src/server/index.js";
-import { DRAFTS, PEOPLE, PUBLISHED } from "./sample.js";
+import { DRAFTS, LATER, PEOPLE, PUBLISHED } from "./sample.js";
 
 const ADMIN = "inger@example.com";
 
@@ -22,5 +22,7 @@ export async function seed(as: (email: string) => Constellation): Promise<void> 
   for (const person of PEOPLE) await post(admin, "/api/people", person);
   const { drafts } = await post<{ drafts: { ref: string }[] }>(admin, "/api/drafts", { items: PUBLISHED.map((after) => ({ after })) });
   await post(admin, "/api/publish", { refs: drafts.map((d) => d.ref), note: "Sample data" });
+  const later = await post<{ drafts: { ref: string }[] }>(admin, "/api/drafts", { items: LATER.map((after) => ({ after })) });
+  await post(admin, "/api/publish", { refs: later.drafts.map((d) => d.ref), note: "Reworded the Bookshop tone and returns rules" });
   for (const { by, after } of DRAFTS) await post(as(by), "/api/drafts", { items: [{ after }] });
 }
