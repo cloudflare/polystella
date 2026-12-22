@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type DntEntry, type Entity, type Scope, type Workspace, entityRef, entityScope } from "../../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, rule, project, term, workspace } from "../../tests/fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
   describeChange,
   describeRule,
+  entryStateAction,
   formatTime,
   grantLabel,
   languageName,
+  markerFor,
+  offText,
   readmeFile,
+  refHere,
   scopeLabel,
   projectName,
   sourceLocalesText,
@@ -52,13 +56,18 @@ describe("describeChange", () => {
     expect(describeChange(change({ kind: "rule", value: voice }, null), ws).kind).toBe("Removed rule");
   });
 
-  it("names Do not translate removals by what they do", () => {
-    const removal: Entity = { kind: "dnt", value: dnt("x", BLOG, "Spectrum", { action: "remove" }) };
-    expect(describeChange(change(null, removal), ws)).toMatchObject({ kind: "New removal", title: "Translate “Spectrum” here" });
-    expect(describeChange(change(removal, null), ws)).toMatchObject({
-      kind: "Removed removal",
-      title: "Keep “Spectrum” untranslated again",
+  it("names markers by what they turn on or off, and rule markers by the rule's name", () => {
+    const off: Entity = { kind: "marker", value: marker("x", BLOG, "dnt", "Spectrum", "off") };
+    expect(describeChange(change(null, off), ws)).toEqual({
+      kind: "Turned off",
+      title: "Do not translate: Spectrum",
+      diff: [{ sign: "+", text: "Turned off here" }],
     });
+    expect(describeChange(change(off, null), ws)).toMatchObject({ kind: "Reset", diff: [{ sign: "-", text: "Turned off here" }] });
+    const on: Entity = { kind: "marker", value: marker("y", BLOG, "rules", "voice", "on") };
+    expect(describeChange(change(null, on), ws)).toMatchObject({ kind: "Turned on", title: "Rule: voice" });
+    const gone: Entity = { kind: "marker", value: marker("z", BLOG, "rules", "deleted-rule", "off") };
+    expect(describeChange(change(null, gone), ws).title).toBe("Rule: deleted-rule");
   });
 
   it("lists only the project settings that changed", () => {
@@ -151,8 +160,9 @@ describe("content source helpers", () => {
         term("w", { ...MOBILE, project: "www", locale: "de-DE" }, "a", "b"),
       ],
       readmes: [{ scope: MOBILE, body: "Notes" }],
+      markers: [marker("m", MOBILE, "rules", "voice", "off")],
     });
-    expect(entriesIn(ws, "blog", "mobile")).toBe(4);
+    expect(entriesIn(ws, "blog", "mobile")).toBe(5);
     expect(entriesIn(ws, "blog", "default")).toBe(0);
     const pending = [
       change(null, { kind: "rule", value: rule("r", "r", MOBILE, "x") }),
@@ -168,6 +178,8 @@ describe("content source helpers", () => {
     const DEFAULT_DE = { project: "blog", source: "default", locale: "de-DE" };
     expect(showsSources(workspace({ rules: [rule("r", "r", DEFAULT_DE, "x")] }), alone)).toBe(true);
     expect(showsSources(workspace({ rules: [rule("r", "r", BLOG_DE, "x")] }), alone)).toBe(false);
+    // A marker left in a lone source's layer must stay reachable, so it can be reset.
+    expect(showsSources(workspace({ markers: [marker("m", DEFAULT_DE, "dnt", "Acme", "off")] }), alone)).toBe(true);
   });
 
   it("gives the bundle the default source's locales", () => {
@@ -196,13 +208,24 @@ describe("describeChange for every entity kind", () => {
     expect(describeChange(change({ kind: "dnt", value: entry }, null), ws).kind).toBe("Removed term");
   });
 
-  it("labels an edited removal and shows its text", () => {
-    const removal = dnt("x", BLOG, "Spectrum", { action: "remove" });
-    const edited = describeChange(change({ kind: "dnt", value: removal }, { kind: "dnt", value: { ...removal, ignoreCase: true } }), ws);
-    expect(edited).toMatchObject({ kind: "Edited removal", title: "Translate “Spectrum” here" });
-    expect(describeChange(change(null, { kind: "dnt", value: removal }), ws).diff).toEqual([
-      { sign: "+", text: "“Spectrum” is translated here" },
-    ]);
+  it("tells what a row can do in the open layer, and builds the marker for it", () => {
+    const g = rule("g", "voice", GLOBAL, "Be friendly.");
+    expect(entryStateAction({ entry: g, markers: [] }, GLOBAL)).toBeNull();
+    expect(entryStateAction({ entry: g, markers: [] }, BLOG)).toEqual({ kind: "off" });
+    expect(entryStateAction({ entry: g, markers: [], offBy: "useShared" }, BLOG)).toEqual({ kind: "on" });
+    const lower = marker("m", BLOG, "rules", "voice", "off");
+    expect(entryStateAction({ entry: g, markers: [lower], offBy: lower }, BLOG_DE)).toEqual({ kind: "on" });
+    expect(entryStateAction({ entry: g, markers: [lower], offBy: lower }, BLOG)).toEqual({ kind: "reset", marker: lower });
+    expect(markerFor("id", "rules", g, BLOG, "off")).toEqual(marker("id", BLOG, "rules", "voice", "off"));
+    const d = dnt("d", GLOBAL, "Workers", { ignoreCase: true });
+    expect(markerFor("id", "dnt", d, BLOG, "on")).toEqual(marker("id", BLOG, "dnt", "Workers", "on", { ignoreCase: true }));
+    const exact = dnt("e", GLOBAL, "Workers");
+    expect(markerFor("id", "dnt", exact, BLOG, "on")).toEqual(marker("id", BLOG, "dnt", "Workers", "on"));
+    expect(offText("useShared", ws.projects)).toBe("Off: this project doesn't use the shared list");
+    expect(offText(lower, ws.projects)).toBe("Turned off in blog · all locales");
+    expect(refHere("rule", { entry: g, markers: [lower] }, GLOBAL)).toBe("rule:g");
+    expect(refHere("rule", { entry: g, markers: [lower] }, BLOG)).toBe("marker:m");
+    expect(refHere("rule", { entry: g, markers: [lower] }, BLOG_DE)).toBeUndefined();
   });
 
   it("labels terms and shows the ignore-capitalisation flag", () => {

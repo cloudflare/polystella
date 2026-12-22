@@ -20,11 +20,11 @@ import {
   termsOverlap,
   translationsOf,
 } from "../../../src/index.js";
-import { languageName } from "../describe";
+import { languageName, offText, refHere } from "../describe";
 import { MatchingSection } from "../MatchingControls";
 import { editedTerm } from "../terms";
 import { newId, useStore } from "../state";
-import { Card, ExportMenu, ScopeBadge, SectionHeader, Stat } from "../ui";
+import { Card, EntryStateButton, ExportMenu, ReviewNote, ScopeBadge, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "attention" | "dnt" | "same";
 
@@ -38,12 +38,14 @@ export function Terminology() {
 function LocaleTerms() {
   const { server, draft, view, label: labelOf, save, remove, edit, act } = useStore();
   const label = labelOf(view);
-  const rows = useMemo(() => effectiveTerms(draft.terms, view, draft.projects), [draft, view]);
+  const rows = useMemo(() => effectiveTerms(draft.terms, view, draft.projects, draft.markers, { includeOff: true }), [draft, view]);
   const beatingDnt = useMemo(() => {
-    const dnt = effectiveDnt(draft.dnt, draft.terms, view, draft.projects).filter((d) => !d.removedBy);
+    const dnt = effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers);
     return new Set(
       rows
-        .filter(({ term: t }) => dnt.some((d) => termsOverlap(d.entry.term, ignoresCase(d.entry), t.source, ignoresCase(t))))
+        .filter(
+          ({ term: t, offBy }) => !offBy && dnt.some((d) => termsOverlap(d.entry.term, ignoresCase(d.entry), t.source, ignoresCase(t))),
+        )
         .map((r) => r.term.id),
     );
   }, [draft, view, rows]);
@@ -58,17 +60,19 @@ function LocaleTerms() {
   const same = (t: Term) => translationsOf(t).every((translation) => translation.toLowerCase() === t.source.toLowerCase());
   const attention = (t: Term) => same(t) || t.warning !== undefined;
   const own = (t: Term) => sameScope(t.scope, view);
+  // Off rows still show under All, so they can be turned back on, but never count or need attention.
+  const applying = rows.filter((r) => !r.offBy);
   const counts: Record<Filter, number> = {
-    all: rows.length,
-    attention: rows.filter((r) => attention(r.term)).length,
-    dnt: rows.filter((r) => beatsDnt(r.term)).length,
-    same: rows.filter((r) => same(r.term)).length,
+    all: applying.length,
+    attention: applying.filter((r) => attention(r.term)).length,
+    dnt: applying.filter((r) => beatsDnt(r.term)).length,
+    same: applying.filter((r) => same(r.term)).length,
   };
-  const shown = rows.filter(({ term: t }) => {
+  const shown = rows.filter(({ term: t, offBy }) => {
     if (query && !`${t.source} ${translationsOf(t).join(" ")}`.toLowerCase().includes(query.toLowerCase())) return false;
-    if (filter === "attention") return attention(t);
+    if (filter === "attention") return !offBy && attention(t);
     if (filter === "dnt") return beatsDnt(t);
-    if (filter === "same") return same(t);
+    if (filter === "same") return !offBy && same(t);
     return true;
   });
   const ownMatch = (source: string, ignoreCase: boolean) => findOwnTerm(draft.terms, view, source.trim(), ignoreCase);
@@ -85,7 +89,7 @@ function LocaleTerms() {
   });
 
   const moveToDnt = (t: Term) => {
-    const listed = draft.dnt.some((d) => sameScope(d.scope, view) && d.action === "add" && d.term === t.source);
+    const listed = draft.dnt.some((d) => sameScope(d.scope, view) && d.term === t.source);
     void edit([
       { ref: termRef(t), after: null },
       ...(listed
@@ -101,7 +105,6 @@ function LocaleTerms() {
                   ignoreCase: t.ignoreCase,
                   inflections: t.inflections,
                   warnOnly: t.warnOnly,
-                  action: "add",
                 },
               },
             } as const,
@@ -223,57 +226,66 @@ function LocaleTerms() {
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {shown.map(({ term: t, replaces }) => (
-              <Table.Row key={t.id}>
-                <Table.Cell className="font-medium">{t.source}</Table.Cell>
-                <Table.Cell>
-                  {translationsOf(t).join(" · ")}
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {beatsDnt(t) ? <Badge variant="info">Beats Do not translate</Badge> : null}
-                    {same(t) ? <Badge variant="warning">Same as source</Badge> : null}
-                    {t.warning ? <Badge variant="warning">{t.warning}</Badge> : null}
-                  </div>
-                  {same(t) && own(t) && replaces[0] ? (
-                    <p className="mt-1 text-xs text-kumo-subtle">
-                      Can't move to Do not translate: this overrides {labelOf(replaces[0].scope)}, whose translation would come back and
-                      win.
-                    </p>
-                  ) : null}
-                </Table.Cell>
-                <Table.Cell>
-                  {own(t) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={t.scope} />}
-                </Table.Cell>
-                <Table.Cell className="text-right whitespace-nowrap">
-                  {same(t) && own(t) ? (
-                    <Button size="xs" variant="ghost" disabled={replaces.length > 0} onClick={() => moveToDnt(t)}>
-                      Move to Do not translate
-                    </Button>
-                  ) : null}
-                  <EditTermDialog
-                    term={t}
-                    label={own(t) ? "Edit" : `Override for ${label}`}
-                    locale={view.locale}
-                    onSave={(translations, flags) =>
-                      save(termEntity(own(t) ? t : ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, translations, flags))
-                    }
-                  />
-                  {own(t) ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      shape="square"
-                      icon={<TrashIcon />}
-                      aria-label={`Delete ${t.source}`}
-                      onClick={() => remove(termRef(t))}
+            {shown.map((r) => {
+              const { term: t, replaces, offBy } = r;
+              const row = { entry: t, markers: r.markers, offBy };
+              return (
+                <Table.Row key={t.id}>
+                  <Table.Cell className={`font-medium ${offBy ? "text-kumo-subtle line-through" : ""}`}>{t.source}</Table.Cell>
+                  <Table.Cell>
+                    <span className={offBy ? "text-kumo-subtle line-through" : ""}>{translationsOf(t).join(" · ")}</span>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {beatsDnt(t) ? <Badge variant="info">Beats Do not translate</Badge> : null}
+                      {same(t) ? <Badge variant="warning">Same as source</Badge> : null}
+                      {t.warning ? <Badge variant="warning">{t.warning}</Badge> : null}
+                      {offBy ? <Badge variant="neutral">{offText(offBy, draft.projects)}</Badge> : null}
+                    </div>
+                    <ReviewNote flagRef={refHere("term", row, view)} />
+                    {same(t) && own(t) && replaces[0] ? (
+                      <p className="mt-1 text-xs text-kumo-subtle">
+                        Can't move to Do not translate: this overrides {labelOf(replaces[0].scope)}, whose translation would come back and
+                        win.
+                      </p>
+                    ) : null}
+                  </Table.Cell>
+                  <Table.Cell>
+                    {own(t) ? <span className="text-sm text-kumo-subtle">This layer</span> : <ScopeBadge scope={t.scope} />}
+                  </Table.Cell>
+                  <Table.Cell className="text-right whitespace-nowrap">
+                    {same(t) && own(t) ? (
+                      <Button size="xs" variant="ghost" disabled={replaces.length > 0} onClick={() => moveToDnt(t)}>
+                        Move to Do not translate
+                      </Button>
+                    ) : null}
+                    <EditTermDialog
+                      term={t}
+                      label={own(t) ? "Edit" : `Override for ${label}`}
+                      locale={view.locale}
+                      onSave={(translations, flags) =>
+                        save(termEntity(own(t) ? t : ownMatch(t.source, entryFlag(flags, "ignoreCase")), t.source, translations, flags))
+                      }
                     />
-                  ) : null}
-                </Table.Cell>
-              </Table.Row>
-            ))}
+                    {own(t) ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        shape="square"
+                        icon={<TrashIcon />}
+                        aria-label={`${replaces.length > 0 ? "Reset" : "Delete"} ${t.source}`}
+                        onClick={() => remove(termRef(t))}
+                      />
+                    ) : (
+                      <EntryStateButton list="terms" row={row} />
+                    )}
+                  </Table.Cell>
+                </Table.Row>
+              );
+            })}
           </Table.Body>
         </Table>
         {shown.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No terms match.</p> : null}
       </div>
+      {filter === "all" ? <UnmatchedMarkers list="terms" rows={rows} /> : null}
       <p className="mt-2 text-xs text-kumo-subtle">
         Terms match in their exact capitalisation, and without other forms, unless you change that under Matching. Import adds drafts;
         Export reads what's published.
@@ -528,45 +540,38 @@ function AddTermsDialog({
   );
 }
 
-// Source, then project, then shared: the first term found for a source text and locale wins, as in a locale view.
-const layerRank = (t: Term): number => (t.scope.project === SHARED ? 2 : t.scope.source === ALL_SOURCES ? 1 : 0);
-
 function Coverage() {
   const { draft, view, setView, label } = useStore();
   const { project, source: contentSource } = view;
-  const config = draft.projects[project];
-  const locales =
-    project === SHARED
-      ? allLocales(draft)
-      : !config
-        ? []
-        : contentSource === ALL_SOURCES
-          ? config.locales
-          : sourceLocales(config, contentSource);
-  const usesShared = project === SHARED || config?.useShared.terms !== false;
-  const terms = useMemo(
+  const locales = useMemo(() => {
+    const config = draft.projects[project];
+    if (project === SHARED) return allLocales(draft);
+    if (!config) return [];
+    return contentSource === ALL_SOURCES ? config.locales : sourceLocales(config, contentSource);
+  }, [draft, project, contentSource]);
+  // Each locale's own view, so overrides, offs and switched-off shared terms show as they do there.
+  const byLocale = useMemo(
     () =>
-      draft.terms
-        .filter(
-          (t) =>
-            (t.scope.project === SHARED && usesShared) ||
-            (t.scope.project === project && (t.scope.source === ALL_SOURCES || t.scope.source === contentSource)),
-        )
-        .sort((a, b) => layerRank(a) - layerRank(b)),
-    [draft.terms, project, contentSource, usesShared],
+      new Map(
+        locales.map((l) => [
+          l,
+          new Map(
+            effectiveTerms(draft.terms, { ...view, locale: l }, draft.projects, draft.markers, { includeOff: true }).map((e) => [
+              e.term.source,
+              e,
+            ]),
+          ),
+        ]),
+      ),
+    [draft, view, locales],
   );
-  const sources = useMemo(() => [...new Set(terms.map((t) => t.source))].sort((a, b) => a.localeCompare(b)), [terms]);
+  const sources = useMemo(
+    () => [...new Set([...byLocale.values()].flatMap((found) => [...found.keys()]))].sort((a, b) => a.localeCompare(b)),
+    [byLocale],
+  );
   const [missingOnly, setMissingOnly] = useState("all");
   const [query, setQuery] = useState("");
-  const bySourceLocale = useMemo(() => {
-    const found = new Map<string, Term>();
-    for (const t of terms) {
-      const key = `${t.source}|${t.scope.locale}`;
-      if (!found.has(key)) found.set(key, t);
-    }
-    return found;
-  }, [terms]);
-  const lookup = (source: string, locale: string) => bySourceLocale.get(`${source}|${locale}`);
+  const lookup = (source: string, locale: string) => byLocale.get(locale)?.get(source);
   const missing = sources.filter((source) => locales.some((l) => !lookup(source, l)));
   const rows = (missingOnly === "missing" ? missing : sources).filter((source) => source.toLowerCase().includes(query.toLowerCase()));
 
@@ -583,7 +588,7 @@ function Coverage() {
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {locales.map((l) => {
-            const n = sources.filter((source) => lookup(source, l)).length;
+            const n = sources.filter((source) => lookup(source, l) && !lookup(source, l)?.offBy).length;
             return <Meter key={l} label={l} value={n} max={Math.max(1, sources.length)} customValue={`${n} / ${sources.length}`} />;
           })}
         </div>
@@ -630,7 +635,7 @@ function Coverage() {
                   return (
                     <Table.Cell key={l}>
                       {t ? (
-                        translationsOf(t).join(" · ")
+                        <span className={t.offBy ? "text-kumo-subtle line-through" : ""}>{translationsOf(t.term).join(" · ")}</span>
                       ) : (
                         <button
                           type="button"

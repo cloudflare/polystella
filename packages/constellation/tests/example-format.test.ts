@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entity } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, workspace } from "./fixtures.js";
 
 // The template imports the package by name, which resolves to dist: run the library build first.
 import { plainTextDoNotTranslate as format } from "../template/common/src/example-format.js";
@@ -14,9 +14,9 @@ describe("plainTextDoNotTranslate", () => {
   it("dedupes, trims, skips blanks and handles CRLF", () => {
     const entities = importInto("  Workers \r\n\r\nR2\r\nWorkers\n\n   \nR2\n");
     expect(terms(entities)).toEqual(["Workers", "R2"]);
-    expect(entities.map((e) => e.kind === "dnt" && [e.value.scope, e.value.ignoreCase, e.value.action])).toEqual([
-      [BLOG_DE, undefined, "add"],
-      [BLOG_DE, undefined, "add"],
+    expect(entities.map((e) => e.kind === "dnt" && [e.value.scope, e.value.ignoreCase])).toEqual([
+      [BLOG_DE, undefined],
+      [BLOG_DE, undefined],
     ]);
   });
 
@@ -37,8 +37,8 @@ describe("plainTextDoNotTranslate", () => {
         dnt("other-locale", SHARED_DE, "R2"),
         dnt("other-project", BLOG, "Pages"),
         dnt("global", GLOBAL, "KV"),
-        dnt("removal", BLOG_DE, "Zaraz", { action: "remove" }),
       ],
+      markers: [marker("removal", BLOG_DE, "dnt", "Zaraz", "off")],
     });
     const ids = new Map(
       importInto("WORKERS\nR2\nPages\nKV\nZaraz", ws).flatMap((e) => (e.kind === "dnt" ? [[e.value.term, e.value.id] as const] : [])),
@@ -55,7 +55,7 @@ describe("plainTextDoNotTranslate", () => {
     const [entity] = importInto("worker\nR2", ws);
     expect(entity).toEqual({
       kind: "dnt",
-      value: { id: "mine", scope: BLOG_DE, term: "worker", ignoreCase: true, inflections: true, action: "add" },
+      value: { id: "mine", scope: BLOG_DE, term: "worker", ignoreCase: true, inflections: true },
     });
   });
 

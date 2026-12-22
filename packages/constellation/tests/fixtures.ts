@@ -1,8 +1,14 @@
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type Change,
   DEFAULT_SOURCE,
+  type Entity,
+  entityRef,
+  entityScope,
   type DntEntry,
+  type ListKind,
+  type Marker,
   type Rule,
   SHARED,
   type Scope,
@@ -34,7 +40,23 @@ export const dnt = (id: string, scope: Scope, term: string, extra: Partial<DntEn
   id,
   scope,
   term,
-  action: "add",
+  ...extra,
+});
+
+/** An on or off marker. Preferred translation and Do not translate markers link by exact capitalisation unless `ignoreCase` is set. */
+export const marker = (
+  id: string,
+  scope: Scope,
+  list: ListKind,
+  key: string,
+  state: Marker["state"],
+  extra: Partial<Marker> = {},
+): Marker => ({
+  id,
+  scope,
+  list,
+  key,
+  state,
   ...extra,
 });
 
@@ -55,11 +77,18 @@ export const project = (id: string, locales: string[], extra: Partial<Project> =
   ...extra,
 });
 
+export const change = (before: Entity | null, after: Entity | null): Change => {
+  const subject = after ?? before;
+  if (!subject) throw new Error("change needs an entity");
+  return { id: entityRef(subject), ref: entityRef(subject), scope: entityScope(subject), before, after, by: "inger", at: "" };
+};
+
 export const workspace = (extra: Partial<Workspace> = {}): Workspace => ({
   projects: { blog: project("blog", ["de-DE", "ja-JP"]), www: project("www", ["de-DE"]) },
   rules: [],
   dnt: [],
   terms: [],
   readmes: [],
+  markers: [],
   ...extra,
 });

@@ -4,6 +4,7 @@ import {
   ALL_SOURCES,
   type DntEntry,
   type Entity,
+  type Marker,
   type Person,
   type Readme,
   type Rule,
@@ -228,9 +229,9 @@ export const RULES: Rule[] = [
       "  - German words only: write as one word (`Netzwerksicherheit`).",
       "  - With a common English loanword: one word (`Cloudspeicher`); with an uncommon one: a hyphen (`Edge-Standort`).",
       "  - Long compounds: add a hyphen where it helps reading (`Zugriffskontroll-Richtlinie`).",
-      "- Plurals of English loanwords end in -ys (`Proxys`), not -ies.",
+      "- Plural forms of English loanwords end in -ys (`Proxys`), not -ies.",
       "- Use “von” for possessives with product names (`die Funktionen von R2`).",
-      "- Use gender-neutral forms where possible: plurals or participles such as `Mitarbeitende` and `Lesende`.",
+      "- Use gender-neutral forms where possible: plural forms or participles such as `Mitarbeitende` and `Lesende`.",
     ),
   ),
   rule(
@@ -320,7 +321,7 @@ export const RULES: Rule[] = [
       "- Address readers with `vous`.",
       "- Use `nous` for the company; avoid `on`.",
       "- Use sentence case everywhere: body text, headings, and UI labels. Capitalize only the first word and proper nouns.",
-      "- Prefer inclusive wording through plurals and epicene nouns (`les personnes`, `les membres`).",
+      "- Prefer inclusive wording through plural forms and epicene nouns (`les personnes`, `les membres`).",
       "- Avoid optional plural markers such as `serveur(s)`; pick the plural.",
       "- Write words in full (`application`, not `appli`).",
       "- Use the present tense by default, the future only for things that will really happen later, and the passé composé for past events.",
@@ -492,7 +493,7 @@ export const RULES: Rule[] = [
       "- Address readers informally with `tú`, and `vosotros` for groups.",
       "- Use the imperative for steps (`Selecciona el archivo`) and leave out “por favor”.",
       "- Add articles where Spanish needs them, even when the English has none.",
-      "- Prefer **gender-neutral nouns** and plurals over gendered forms.",
+      "- Prefer **gender-neutral nouns** and plural forms over gendered forms.",
       "- Write words in full (`aplicación`, not `app`).",
       "- Use sentence case for headings, titles, and labels.",
       "- Use the plural when the number is unclear, not forms like `archivo(s)`.",
@@ -687,11 +688,10 @@ const READMES: Readme[] = [
 
 const slug = (s: string): string => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-const dnt = (term: string, scope: Scope = G, action: DntEntry["action"] = "add", flags: GlossaryEntryFlags = {}): DntEntry => ({
-  id: `dnt-${scope.project}-${scope.locale}-${action}-${slug(term)}`,
+const dnt = (term: string, scope: Scope = G, flags: GlossaryEntryFlags = {}): DntEntry => ({
+  id: `dnt-${scope.project}-${scope.locale}-${slug(term)}`,
   scope,
   term,
-  action,
   ...flags,
 });
 
@@ -723,14 +723,18 @@ const DNT: DntEntry[] = [
     "Load Balancing",
   ].map((t) => dnt(t)),
   // These differ only in capitalisation from a plain entry, so the editor flags them as duplicates.
-  ...["Cache Analytics", "IdP", "Phishnet", "Acme Warp"].map((t) => dnt(t, G, "add", IGNORE_CASE)),
+  ...["Cache Analytics", "IdP", "Phishnet", "Acme Warp"].map((t) => dnt(t, G, IGNORE_CASE)),
   dnt("Asset Management"),
   dnt("Tunnel"),
-  dnt("Anycast", DE, "add", { inflections: true, warnOnly: false }),
+  dnt("Anycast", DE, { inflections: true, warnOnly: false }),
   dnt("Workers Launchpad", BLOG),
   dnt("Developer Week", BLOG),
   dnt("Birthday Week", BLOG),
-  dnt("Spectrum", BLOG, "remove", IGNORE_CASE),
+];
+
+const MARKERS: Marker[] = [
+  { id: "marker-blog-spectrum", scope: BLOG, list: "dnt", key: "Spectrum", ignoreCase: true, state: "off" },
+  { id: "marker-app-voice", scope: WWW_APP, list: "rules", key: "voice", state: "off" },
 ];
 
 const term = (
@@ -864,4 +868,5 @@ export const PUBLISHED: Entity[] = [
   ...DNT.map((value): Entity => ({ kind: "dnt", value })),
   ...TERMS.map((value): Entity => ({ kind: "term", value })),
   ...READMES.map((value): Entity => ({ kind: "readme", value })),
+  ...MARKERS.map((value): Entity => ({ kind: "marker", value })),
 ];

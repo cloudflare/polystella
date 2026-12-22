@@ -56,6 +56,10 @@ const MIGRATIONS: string[][] = [
     // One row per publish. Two publishes checked against the same state take the same number, so the later one writes nothing.
     `CREATE TABLE IF NOT EXISTS publishes (number INTEGER PRIMARY KEY)`,
   ],
+  [
+    // Review flags on edited entries and off markers whose parent changed. Raised by publishes, never by drafts.
+    `CREATE TABLE IF NOT EXISTS reviews (ref TEXT PRIMARY KEY, reason TEXT NOT NULL, at TEXT NOT NULL)`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {
