@@ -388,7 +388,9 @@ export function serializeOptions(options: PolystellaEmdashOptions): SerializedPo
                 styleRules: structuredClone(glossary.styleRules),
                 notes: glossary.notes,
                 ...(glossary.source === undefined ? {} : { source: glossary.source }),
-                ...(glossary.inflectionRules === undefined ? {} : { inflectionRules: structuredClone(glossary.inflectionRules) }),
+                ...(glossary.inflectionRules === undefined
+                  ? {}
+                  : { inflectionRules: usableInflectionRules(options, locale, glossary.inflectionRules) }),
               },
             ]),
           ),
@@ -453,6 +455,22 @@ export function deserializeOptions(runtimeOptions: unknown): PolystellaEmdashOpt
   }
   validatePolystellaEmdashOptions(options);
   return options;
+}
+
+const languageOf = (tag: string): string => {
+  try {
+    return new Intl.Locale(tag).language;
+  } catch {
+    return "";
+  }
+};
+
+// A bundle repeats every language's rules on each locale; translating into one locale uses only its own and the source's.
+function usableInflectionRules(options: PolystellaEmdashOptions, locale: string, rules: GlossaryInflectionRules): GlossaryInflectionRules {
+  const usable = new Set([localeTag(options, locale), localeTag(options, options.catalogs.defaultLocale)].map(languageOf));
+  return Object.fromEntries(
+    Object.entries(rules).flatMap(([language, list]) => (usable.has(language) ? [[language, structuredClone(list)]] : [])),
+  );
 }
 
 /**

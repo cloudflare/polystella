@@ -118,8 +118,9 @@ function sources(value: unknown, projectLocales: string[]): ContentSource[] {
   return parsed;
 }
 
-// PolyStella checks every rule for every entry with inflections on, so these keep a batch's matching under about 50 ms.
-const MAX_SUFFIXES = 12;
+// A term pays only for the suffix rules its ending meets. With 1,000 inflected entries on 10k characters, 40 mixed
+// rules and 300 word groups match in about 25 ms; every cap reached at once, which no real language needs, takes about 350 ms.
+const MAX_SUFFIXES = 60;
 const MAX_WORD_GROUPS = 1000;
 const MAX_GROUP_WORDS = 8;
 const MAX_RULE_TEXT = 30;

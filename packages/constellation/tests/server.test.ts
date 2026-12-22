@@ -1182,9 +1182,10 @@ describe("inflection rules", () => {
   });
 
   it("limits how many rules a language has and how long they are", async () => {
-    const pairs = (n: number) => Array.from({ length: n }, (_, i): [string, string] => ["", "s".repeat(i + 1)]);
-    expect((await saveRules(inflection("es", { suffixes: pairs(12) }))).status).toBe(200);
-    await refused(inflection("es", { suffixes: pairs(13) }), /inflection.suffixes must be a list of at most 12 items/);
+    const pairs = (n: number) =>
+      Array.from({ length: n }, (_, i): [string, string] => ["", String.fromCharCode(97 + (i % 26)) + "s".repeat(1 + Math.floor(i / 26))]);
+    expect((await saveRules(inflection("es", { suffixes: pairs(60) }))).status).toBe(200);
+    await refused(inflection("es", { suffixes: pairs(61) }), /inflection.suffixes must be a list of at most 60 items/);
     await refused(inflection("es", { suffixes: [["", "s".repeat(31)]] }), /at most 30 characters/);
     await refused(inflection("es", { words: [Array.from({ length: 9 }, (_, i) => "a".repeat(i + 1))] }), /at most 8 items/);
     await refused(inflection("es", { words: Array.from({ length: 1001 }, () => ["a", "b"]) }), /at most 1000 items/);
