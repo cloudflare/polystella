@@ -91,6 +91,7 @@ const segmentCases: Array<Case & Partial<Omit<TranslateSegmentsOptions, "transla
   { name: "a missed preferred translation", codes: ["GLOSSARY_MISMATCH"], source: "Basket", answer: "Carrinho", glossary: basket },
   { name: "a host's blocking finding", codes: ["BLOCKED_BY_VALIDATOR"], answer: "Guardar", validator: blockAll },
   { name: "a prompt over the ceiling", codes: ["SEGMENT_TOO_LARGE"], maxPromptTokens: 1 },
+  { name: "a deadline that has passed", codes: ["DEADLINE_EXCEEDED"], deadline: 0 },
   {
     name: "a missed preferred translation and lost markup at once",
     codes: ["GLOSSARY_MISMATCH", "MARKUP_MISMATCH"],
