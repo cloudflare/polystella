@@ -2,6 +2,7 @@ import { applicableBySegment } from "./applicable-glossary.js";
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "./batch.js";
 import type { TokenUsage } from "./cost.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
+import { isDeadlineExceededError, withDeadline, type Deadline } from "./deadline.js";
 import { checkGlossaryOutput, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
@@ -48,6 +49,13 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
    * own, which is not sent. Cancellation, `PermanentProviderError` and a validator that throws still throw.
    */
   partialResults?: boolean | undefined;
+  /**
+   * When to stop, in epoch milliseconds like `Date.now()`; several calls can share one. No provider call starts after it
+   * and running ones are cancelled. Finished translations are kept and unfinished segments fail with `DEADLINE_EXCEEDED`,
+   * or without `partialResults` the call throws. Checks still run on replies that came in time, `validator` included,
+   * which gets only `signal`: a slow validator holds the call past the deadline.
+   */
+  deadline?: number | undefined;
 }
 
 /** Translation map and number of provider batches used. */
@@ -75,7 +83,14 @@ interface SegmentProblem {
   correction: TranslationCorrection;
 }
 
-export async function translateSegments(options: TranslateSegmentsOptions): Promise<TranslateSegmentsResult> {
+export async function translateSegments({ deadline, ...options }: TranslateSegmentsOptions): Promise<TranslateSegmentsResult> {
+  return withDeadline(deadline, options.signal, (running) => translateSegmentsUntil(running, options));
+}
+
+async function translateSegmentsUntil(
+  deadline: Deadline | undefined,
+  options: Omit<TranslateSegmentsOptions, "deadline">,
+): Promise<TranslateSegmentsResult> {
   const {
     segments,
     groups,
@@ -152,11 +167,13 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     corrections: readonly TranslationCorrection[],
     requestSignal: AbortSignal | undefined,
   ): Promise<void> => {
-    requestSignal?.throwIfAborted();
+    signal?.throwIfAborted();
     // A resend split to fit the prompt ceiling can find its batch's budget spent; its segments keep their problems.
     if (budget.used >= budget.total) return;
-    batchCount += 1;
     try {
+      deadline?.throwIfPassed();
+      requestSignal?.throwIfAborted();
+      batchCount += 1;
       await translateBatchPerRequest(
         {
           ...rest,
@@ -176,8 +193,10 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
         },
       );
     } catch (error) {
-      if (!partialResults || requestSignal?.aborted === true || isPermanentProviderError(error)) throw error;
-      const failure = requestFailure(error);
+      // Aborted by the caller or by a parallel batch that ended the call; the deadline alone only fails this batch.
+      const stopped = signal?.aborted === true || (requestSignal?.aborted === true && !isDeadlineExceededError(requestSignal.reason));
+      if (!partialResults || stopped || isPermanentProviderError(error)) throw error;
+      const failure = requestFailure(error, deadline);
       for (const { id } of batch) if (!translations.has(id)) requestFailures.set(id, failure);
     }
   };
@@ -197,13 +216,14 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       },
     );
   const runRequests = async (requests: PlannedRequest[], corrections: readonly TranslationCorrection[]): Promise<void> => {
+    const callSignal = deadline?.signal ?? signal;
     if (concurrency <= 1) {
-      for (const request of requests) await runRequest(request, corrections, signal);
+      for (const request of requests) await runRequest(request, corrections, callSignal);
       return;
     }
     // The first failure that ends the call cancels batches still in flight instead of paying for answers nobody reads.
     const failed = new AbortController();
-    const batchSignal = signal === undefined ? failed.signal : AbortSignal.any([signal, failed.signal]);
+    const batchSignal = callSignal === undefined ? failed.signal : AbortSignal.any([callSignal, failed.signal]);
     await runWithConcurrency(requests, concurrency, async (request) => {
       try {
         await runRequest(request, corrections, batchSignal);
@@ -245,7 +265,10 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
   const findingsById = new Map<string, TranslationFinding[]>();
   let requests = batches
     .flatMap((batch) => fitPromptCeiling(batch, []))
-    .map((batch): PlannedRequest => ({ batch, budget: createAttemptBudget(rest.maxRetries, rest.translator, rest.fallbackTranslators) }));
+    .map((batch): PlannedRequest => ({
+      batch,
+      budget: createAttemptBudget(rest.maxRetries, rest.translator, rest.fallbackTranslators, deadline),
+    }));
   const budgetOf = new Map(requests.flatMap(({ batch, budget }) => batch.map(({ id }): [string, AttemptBudget] => [id, budget])));
   let corrections: TranslationCorrection[] = [];
   let resent = false;
