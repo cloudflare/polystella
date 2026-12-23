@@ -281,6 +281,21 @@ describe("external glossaries", () => {
     }
   });
 
+  it("still fails on broken glossary YAML, without a warning", async () => {
+    const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    try {
+      await expect(
+        loadGlossaries({
+          config: { locales: ["pt-BR"], glossary: { http: { url: "https://example.com/{locale}.yaml" } } },
+          fetch: async () => new Response("notes: !unknown Private text\nterms: [unclosed\n"),
+        }),
+      ).rejects.toThrow(/failed to parse glossary YAML/);
+      expect(emitWarning).not.toHaveBeenCalled();
+    } finally {
+      emitWarning.mockRestore();
+    }
+  });
+
   it("retries one transient HTTP failure", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

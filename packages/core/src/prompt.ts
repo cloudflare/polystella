@@ -216,7 +216,7 @@ export function parseReply(rawText: string, segments: readonly Pick<Segment, "id
   });
   const result = new Map<string, string>();
   for (const [index, { id, source, textStart }] of answers.entries()) {
-    const value = ownText(cleaned.slice(textStart, answers[index + 1]?.start).trim(), id, source);
+    const value = ownText(cleaned.slice(textStart, answers[index + 1]?.start), id, source);
     if (value.length === 0) {
       throw new IncompleteReplyError(`[polystella] model returned an empty translation for segment "${id}"`);
     }
@@ -251,16 +251,16 @@ export function parseReply(rawText: string, segments: readonly Pick<Segment, "id
 function ownText(value: string, id: string, source: string): string {
   const allowed = [...source.matchAll(MARKER_LINE_RE)].length;
   const markers = [...value.matchAll(MARKER_LINE_RE)];
-  if (allowed === 0) return value.slice(0, markers[0]?.index).trimEnd();
+  if (allowed === 0) return value.slice(0, markers[0]?.index).trim();
   let end = value.length;
   while (markers.length > allowed) {
     const last = markers.pop();
     if (last === undefined || value.slice(last.index + last[0].length, end).trim().length > 0) {
       throw new IncompleteReplyError(`[polystella] segment "${id}" came back with more marker-like lines than its source has`);
     }
-    end = value.slice(0, last.index).trimEnd().length;
+    end = last.index;
   }
-  return value.slice(0, end);
+  return value.slice(0, end).trim();
 }
 
 function stripCodeFences(text: string): string {

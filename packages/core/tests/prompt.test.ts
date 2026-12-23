@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import { isIncompleteReplyError } from "../src/incomplete-reply.js";
-import { buildPrompt, EMPTY_GLOSSARY, parseResponse, translateBatch, type Glossary, type Segment } from "../src/index.js";
+import {
+  buildPrompt,
+  EMPTY_GLOSSARY,
+  parseResponse,
+  translateBatch,
+  translateSegments,
+  type Glossary,
+  type Segment,
+} from "../src/index.js";
 import { scriptedTranslator } from "./fixtures/engine/fakes.js";
 
 const segments: Segment[] = [
@@ -205,6 +213,10 @@ describe("repeated markers", () => {
   });
 });
 
+it("keeps an indented first line that only looks like a marker", () => {
+  expect([...parseResponse("@@1@@\n  @@x@@\nfoo", ["1"])]).toEqual([["1", "@@x@@\nfoo"]]);
+});
+
 describe("marker-like lines in the source text", () => {
   const HUNK = "@@ -1,3 +1,3 @@";
   const translate = (texts: string[], replies: string[]) => {
@@ -242,6 +254,67 @@ describe("marker-like lines in the source text", () => {
     expect(isIncompleteReplyError(error)).toBe(true);
     expect(String(error)).toContain('segment "1"');
     expect(String(error)).not.toMatch(/Antes|Depois|-1,3|Notes|formal/);
+  });
+
+  it.each([
+    [
+      "Windows line breaks in source and reply",
+      `Before.\r\n${HUNK}\r\nAfter.`,
+      `@@1@@\r\nAntes.\r\n${HUNK}\r\nDepois.\r\n@@END@@\r\n`,
+      `Antes.\r\n${HUNK}\r\nDepois.`,
+    ],
+    [
+      "code fences around the reply",
+      `Before.\n${HUNK}\nAfter.`,
+      `\`\`\`\n@@1@@\nAntes.\n${HUNK}\nDepois.\n\`\`\``,
+      `Antes.\n${HUNK}\nDepois.`,
+    ],
+    ["fewer than the source has", `A\n${HUNK}\nB\n@@ -9 +9 @@\nC`, `@@1@@\nA\n${HUNK}\nB C`, `A\n${HUNK}\nB C`],
+    ["several, all kept", `A\n${HUNK}\nB\n@@ -9 +9 @@\nC`, `@@1@@\nA\n${HUNK}\nB\n@@ -9 +9 @@\nC`, `A\n${HUNK}\nB\n@@ -9 +9 @@\nC`],
+    ["two extras at the end", `A\n${HUNK}\nB`, `@@1@@\nA\n${HUNK}\nB\n@@Notes@@\n@@END@@`, `A\n${HUNK}\nB`],
+    [
+      "several, one extra at the end",
+      `A\n${HUNK}\nB\n@@ -9 +9 @@\nC`,
+      `@@1@@\nA\n${HUNK}\nB\n@@ -9 +9 @@\nC\n@@Notes@@`,
+      `A\n${HUNK}\nB\n@@ -9 +9 @@\nC`,
+    ],
+  ])("keeps what the source has: %s", async (_name, source, reply, expected) => {
+    expect(await translate([source], [reply])).toEqual([expected]);
+  });
+
+  it.each([
+    ["with text after it", `@@1@@\nA\n${HUNK}\nB\n@@Notes@@\nKept formal.`],
+    ["in the middle", `@@1@@\nA\n${HUNK}\n@@Notes@@\nB`],
+  ])("rejects an extra one %s", async (_name, reply) => {
+    const error: unknown = await translate([`A\n${HUNK}\nB`], [reply]).catch((caught: unknown) => caught);
+    expect(isIncompleteReplyError(error)).toBe(true);
+    expect(String(error)).not.toMatch(/Notes|formal/);
+  });
+
+  it("decides per segment when only a later source has the line", async () => {
+    const texts = ["Plain.", `Before.\n${HUNK}\nAfter.`];
+    const reply = `@@1@@\nSimples.\n@@ invented @@\nGone.\n\n@@2@@\nAntes.\n${HUNK}\nDepois.`;
+    expect(await translate(texts, [reply])).toEqual(["Simples.", `Antes.\n${HUNK}\nDepois.`]);
+  });
+
+  it.each(["\n", "\r\n"])("skips a segment invented before the first marker and after the last, with %j line breaks", async (eol) => {
+    const reply = ["@@fm:first@@", "Invented.", "", "@@1@@", "A", "", "@@fm:last@@", "Invented."].join(eol);
+    expect(await translate(["One"], [reply])).toEqual(["A"]);
+  });
+
+  it("keeps the line through placeholders of masked Markdown segments", async () => {
+    const source = `Read **this**.\n${HUNK}\nSee [docs](https://example.com).`;
+    const translator = scriptedTranslator([
+      "@@a@@\n{{ps_1}}Leia isto{{ps_2}}.\n@@ -1,3 +1,3 @@\nVeja {{ps_3}}a documentação{{ps_4}}.\n@@END@@",
+    ]);
+    const result = await translateSegments({
+      translator,
+      segments: [{ id: "a", text: source, markup: "markdown" }],
+      glossary: EMPTY_GLOSSARY,
+      sourceLocale: "en",
+      targetLocale: "pt-PT",
+    });
+    expect(result.translations.get("a")).toBe(`**Leia isto**.\n${HUNK}\nVeja [a documentação](https://example.com).`);
   });
 
   it("fails, rather than loses text, when a source line equals an id of the request", async () => {

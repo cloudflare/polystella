@@ -6,10 +6,12 @@ import {
   markdownAdapter,
   parseMarkdown,
   parseMdx,
+  MDX_RULES_VERSION,
   remarkMarkdownParser,
   splitMarkdownText,
   yamlAdapter,
   type MarkdownParser,
+  type NormalizedMdxRules,
 } from "../../src/adapters/index.js";
 import { parseResponse } from "../../src/index.js";
 
@@ -161,9 +163,44 @@ describe("frontmatter keys that look like a path or a marker", () => {
     });
   });
 
+  const oddKeys = [
+    'say "hi"',
+    "back\\slash",
+    "tab\there",
+    "line\nbreak",
+    "bell\u0007",
+    '["a"]b',
+    '["tags"][0]',
+    "a@b@@c",
+    "x\\u0040y",
+    "",
+    "[0]",
+  ];
+
+  it("writes the translation of an empty key back to it", () => {
+    const { ids, frontmatter } = translate('---\n{"": "one", "a": "two"}\n---\n', ["", "a"]);
+    expect(ids).toEqual(["fm:", "fm:a"]);
+    expect(frontmatter).toEqual({ "": "X one", a: "X two" });
+  });
+
+  type Entry = (key: string) => Record<string, string | string[]>;
+  it.each<[string, Entry, Entry]>([
+    ["a string", (key: string) => ({ [key]: "one" }), (key: string) => ({ [key]: "X one" })],
+    ["a list", (key: string) => ({ [key]: ["one", "two"] }), (key: string) => ({ [key]: ["X one", "X two"] })],
+  ])("gives each odd key its own id, with %s", (_name, value, expected) => {
+    const data = Object.assign({ tags: ["t"] }, ...oddKeys.map(value));
+    const { ids, frontmatter } = translate(`---\n${JSON.stringify(data)}\n---\n`, ["tags", ...oddKeys]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.every((id) => !/[@\n]/.test(id))).toBe(true);
+    expect(frontmatter).toEqual(Object.assign({ tags: ["X t"] }, ...oddKeys.map(expected)));
+  });
+
   it("keeps the ids of keys that already worked", () => {
-    const { ids } = translate('---\na.b: x\n"x[y]": x\n"c]": x\n"*": x\nog title: [x]\n---\n', ["a.b", "x[y]", "c]", "*", "og title"]);
-    expect(ids).toEqual(["fm:a.b", "fm:x[y]", "fm:c]", "fm:*", "fm:og title[0]"]);
+    const { ids } = translate(
+      '---\na.b: x\n"x[y]": x\n"c]": x\n"*": x\nog title: [x]\n"[0]": x\n"a[b[0]": x\n"t\\tb": x\n"end ": [x]\n---\n',
+      ["a.b", "x[y]", "c]", "*", "og title", "[0]", "a[b[0]", "t\tb", "end "],
+    );
+    expect(ids).toEqual(["fm:a.b", "fm:x[y]", "fm:c]", "fm:*", "fm:og title[0]", "fm:[0]", "fm:a[b[0]", "fm:t\tb", "fm:end [0]"]);
   });
 });
 
@@ -193,6 +230,65 @@ describe("byte order mark", () => {
     expect(marked.output).toBe(BOM + plain.output);
     expect(marked.marked).toBe(BOM + plain.marked);
     expect(marked.untouched).toBe(BOM + source);
+  });
+
+  it.each([
+    ["only front matter", "docs/a.md", "---\ntitle: Hi\n---\n"],
+    ["only front matter, no final line break", "docs/a.md", "---\ntitle: Hi\n---"],
+  ])("reads and writes a file with %s", (_name, sourcePath, source) => {
+    const plain = apply(source, sourcePath);
+    const marked = apply(BOM + source, sourcePath);
+    expect(marked.segments).toEqual([{ id: "fm:title", text: "Hi" }]);
+    expect(marked.output).toBe(BOM + plain.output);
+    expect(marked.output).toContain("title: X Hi");
+    expect(marked.marked).toBe(BOM + plain.marked);
+  });
+
+  it("adds front matter after the mark when the file had none", () => {
+    expect(apply(`${BOM}Hello\n`, "docs/a.md").marked).toBe(`${BOM}---\naiTranslated: true\n---\n\nX Hello\n`);
+  });
+
+  it("reads MDX attributes and static data at the right places", () => {
+    const rules: NormalizedMdxRules = {
+      version: MDX_RULES_VERSION,
+      htmlAttributes: { "*": ["alt"] },
+      components: { Callout: { props: ["title"] } },
+      data: { "docs/**": { features: ["[].title"] } },
+    };
+    const source = [
+      "export const features = [",
+      '  { title: "Fast setup", icon: "rocket" },',
+      "];",
+      "",
+      '<img alt="Diagram" src="/d.png" />',
+      '<Callout title="Notice" type="warning" />',
+      "",
+      'Hello <img alt="Inline" src="/i.png" /> you',
+      "",
+    ].join("\n");
+    const run = (text: string) => {
+      const parsed = markdownAdapter.parse(text, "docs/a.mdx");
+      const options = { sourcePath: "docs/a.mdx", translatableKeys: {}, mdxRules: rules };
+      const segments = markdownAdapter.extractSegments(parsed, text, options);
+      const translations = new Map(segments.map(({ id, text: value }) => [id, `X ${value}`]));
+      return { segments, output: markdownAdapter.applyTranslations(parsed, text, translations, options) };
+    };
+    const plain = run(source);
+    const marked = run(BOM + source);
+    expect(plain.segments.length).toBeGreaterThanOrEqual(5);
+    expect(marked.segments).toEqual(plain.segments);
+    expect(marked.output).toBe(BOM + plain.output);
+    expect(marked.output).toContain('title: "X Fast setup"');
+    expect(marked.output).toContain('alt="X Diagram"');
+  });
+
+  it("treats a mark that is not first as text", () => {
+    const source = `Hello\n\n${BOM}World\n`;
+    const parsed = markdownAdapter.parse(source, "docs/a.md");
+    const segments = markdownAdapter.extractSegments(parsed, source, { sourcePath: "docs/a.md", translatableKeys: {} });
+    expect(segments.map(({ text }) => text)).toEqual(["Hello", `${BOM}World`]);
+    const translations = new Map(segments.map(({ id, text }) => [id, `X ${text}`]));
+    expect(markdownAdapter.applyTranslations(parsed, source, translations, { sourcePath: "docs/a.md" })).toBe(`X Hello\n\nX ${BOM}World\n`);
   });
 
   it("hands an injected parser the text the offsets are read against", () => {

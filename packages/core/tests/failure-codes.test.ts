@@ -484,10 +484,12 @@ describe("every segment ends translated or failed with a code", () => {
   const segments = texts.map((text, index): Segment => ({ id: `s${index}`, text: text.replace(/0>/g, "b>"), markup: "html" }));
   const entries = texts.map((source, index) => ({ key: `k${index}`, source }));
 
+  // Thousands of translations: a slow CI runner can need more than the default 5 seconds.
+  const everyOrder = "across every order of four replies, with retries and a fallback model, on both paths, with %s";
   it.each([
     ["one batch", 1, false],
     ["a ceiling that splits the batch and can stop a resend, two requests at once", 2, true],
-  ])("across every order of four replies, with retries and a fallback model, on both paths, with %s", async (_name, concurrency, tight) => {
+  ])(everyOrder, { timeout: 30_000 }, async (_name, concurrency, tight) => {
     const sizing = scriptedTranslator([prefixReply("PT:"), prefixReply("PT:")]);
     await translateSegments({ ...base, segments, translator: sizing });
     await translateCatalogEntries({ ...base, entries, translator: sizing });
