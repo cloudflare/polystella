@@ -1,5 +1,5 @@
 // Root /llms.txt — sectioned index for AI agents.
-import { getIndexedTopLevel } from "nimbus-docs";
+import { getIndexedTopLevel } from "@cloudflare/nimbus-docs";
 import { config } from "virtual:nimbus/config";
 
 export const prerender = true;
@@ -17,7 +17,7 @@ export async function GET() {
     const description = leaf.description ? ` — ${leaf.description}` : "";
     rows.push({
       key: leaf.url,
-      line: `- [${leaf.title}](${new URL(leaf.markdownUrl, config.site).href})${description}`,
+      line: `- [${leaf.title}](${new URL(leaf.markdownUrl ?? leaf.url, config.site).href})${description}`,
     });
   }
 
