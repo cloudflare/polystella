@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { jsonAdapter, tomlAdapter, yamlAdapter, type FileAdapter } from "../../src/adapters/index.js";
 
@@ -151,5 +151,49 @@ describe("`**` and quoted keys in YAML and TOML", () => {
     const all = select(tomlAdapter as FileAdapter<unknown>, source, ["**"]);
     expect(all.segments.map(({ id }) => id)).toEqual(['["a.b"]', "a.b"]);
     expect(tomlAdapter.parse(all.apply("PT:"))).toEqual({ "a.b": "PT:dotted", a: { b: "PT:nested" } });
+  });
+});
+
+describe("values nobody asked to translate", () => {
+  it("keeps every kind of TOML date and time, at the top level, in tables and in arrays", () => {
+    const source = [
+      "day = 1979-05-27",
+      "hour = 07:32:00.000",
+      "local = 1979-05-27T07:32:00.000",
+      "offset = 1979-05-27T00:32:00.000-07:00",
+      "utc = 1979-05-27T07:32:00.000Z",
+      "days = [ 1979-05-27, 1979-05-28 ]",
+      "",
+      "[event]",
+      'title = "Launch"',
+      "day = 1979-05-27",
+      "",
+      "[[event.slots]]",
+      "at = 09:00:00.000",
+      "",
+    ].join("\n");
+    const parsed = tomlAdapter.parse(source);
+    const translations = new Map([["event.title", "Lançamento"]]);
+    const apply = () => tomlAdapter.applyTranslations(parsed, source, translations, { topLevelAdditions: { aiTranslated: true } });
+    const expected = source
+      .replace("Launch", "Lançamento")
+      .replace("day = 1979-05-27\n\n[[", "day = 1979-05-27\naiTranslated = true\n\n[[");
+    expect(apply()).toBe(expected);
+    expect(apply()).toBe(expected);
+    expect(parsed.day).not.toHaveProperty("aiTranslated");
+    expect(tomlAdapter.extractSegments(parsed, source, { sourcePath: "a", translatableKeys: { a: ["event.title"] } })).toEqual([
+      { id: "event.title", text: "Launch" },
+    ]);
+  });
+
+  it.each(["title: !unknown Private text\n", "? [Private, text]\n: value\n"])("never prints YAML content as a warning: %j", (source) => {
+    const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    try {
+      yamlAdapter.parse(source);
+      expect(emitWarning).not.toHaveBeenCalled();
+    } finally {
+      emitWarning.mockRestore();
+    }
+    expect(() => yamlAdapter.parse("title: [unclosed\n")).toThrow();
   });
 });

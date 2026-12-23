@@ -182,29 +182,46 @@ export function buildScopedPrompt(input: BuildPromptInput, applicable?: Readonly
 }
 
 export function parseResponse(rawText: string, expectedIds: string[]): Map<string, string> {
+  return parseReply(
+    rawText,
+    expectedIds.map((id) => ({ id, text: "" })),
+  );
+}
+
+/** `parseResponse`, told each segment's source text, so the marker-like lines it has are kept. Not exported from the package. */
+export function parseReply(rawText: string, segments: readonly Pick<Segment, "id" | "text">[]): Map<string, string> {
+  const expectedIds = segments.map(({ id }) => id);
   assertUniqueSegmentIds(expectedIds);
   const cleaned = stripCodeFences(rawText.trim());
-  const parts = cleaned.split(MARKER_LINE_RE);
+  const markers = [...cleaned.matchAll(MARKER_LINE_RE)];
 
   // Models sometimes drop the only marker line; with one segment the whole reply is its translation.
   const [onlyId] = expectedIds;
-  if (parts.length < 3 && expectedIds.length === 1 && onlyId !== undefined && cleaned.length > 0 && !cleaned.includes(MARKER)) {
+  if (markers.length === 0 && expectedIds.length === 1 && onlyId !== undefined && cleaned.length > 0 && !cleaned.includes(MARKER)) {
     return new Map([[onlyId, cleaned]]);
   }
-  if (parts.length < 3) {
+  if (markers.length === 0) {
     throw new IncompleteReplyError(
       `[polystella] no segment markers in the model response. Expected ${expectedIds.length} markers of the form "${MARKER}<id>${MARKER}". Total length: ${rawText.length} chars.\nRaw response was:\n${truncateRaw(rawText)}`,
     );
   }
 
-  const expected = new Set(expectedIds);
+  // shortcut: a source line equal to one of the request's ids reads as that marker, so the reply fails as a repeat. Text
+  // is still lost when the first marker is missing or both texts are equal; match the prompt's marker order if it matters.
+  const sources = new Map(segments.map(({ id, text }) => [id, text]));
+  const answers = markers.flatMap((marker) => {
+    const id = (marker[1] ?? "").trim();
+    const source = sources.get(id);
+    return source === undefined ? [] : [{ id, source, start: marker.index, textStart: marker.index + marker[0].length }];
+  });
   const result = new Map<string, string>();
-  for (let index = 1; index + 1 < parts.length; index += 2) {
-    const id = (parts[index] ?? "").trim();
-    const value = (parts[index + 1] ?? "").trim();
-    if (id.length === 0 || !expected.has(id)) continue;
+  for (const [index, { id, source, textStart }] of answers.entries()) {
+    const value = ownText(cleaned.slice(textStart, answers[index + 1]?.start).trim(), id, source);
     if (value.length === 0) {
       throw new IncompleteReplyError(`[polystella] model returned an empty translation for segment "${id}"`);
+    }
+    if ((result.get(id) ?? value) !== value) {
+      throw new IncompleteReplyError(`[polystella] model answered segment "${id}" twice with different text`);
     }
     result.set(id, value);
   }
@@ -225,6 +242,25 @@ export function parseResponse(rawText: string, expectedIds: string[]): Map<strin
   }
 
   return result;
+}
+
+/**
+ * The part of a reply that answers `source`. Models invent whole segments, so a marker-like line ends the answer unless
+ * `source` has such lines: then as many stay, wording aside, and extra ones may only close the answer.
+ */
+function ownText(value: string, id: string, source: string): string {
+  const allowed = [...source.matchAll(MARKER_LINE_RE)].length;
+  const markers = [...value.matchAll(MARKER_LINE_RE)];
+  if (allowed === 0) return value.slice(0, markers[0]?.index).trimEnd();
+  let end = value.length;
+  while (markers.length > allowed) {
+    const last = markers.pop();
+    if (last === undefined || value.slice(last.index + last[0].length, end).trim().length > 0) {
+      throw new IncompleteReplyError(`[polystella] segment "${id}" came back with more marker-like lines than its source has`);
+    }
+    end = value.slice(0, last.index).trimEnd().length;
+  }
+  return value.slice(0, end);
 }
 
 function stripCodeFences(text: string): string {

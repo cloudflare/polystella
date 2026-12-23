@@ -10,7 +10,7 @@ import {
   type GlossaryStats,
 } from "./glossary.js";
 import { createAttemptBudget, splitOnOutputExhaustion, switchModelAfter, takeCall, type AttemptBudget } from "./output-exhaustion.js";
-import { buildScopedPrompt, parseResponse, type BuiltPrompt } from "./prompt.js";
+import { buildScopedPrompt, parseReply, type BuiltPrompt } from "./prompt.js";
 import type { Segment } from "./segment.js";
 import { isOutputExhaustedError, isPermanentProviderError, type ProviderResponseInfo, type Translator } from "./translator.js";
 
@@ -243,7 +243,6 @@ async function sendBatch(
     inflectionRules: options.inflectionRules,
   };
   const { systemPrompt, userPrompt, glossaryStats } = buildBatchPromptFor(promptOptions, applicable ?? applicablePerSegment(promptOptions));
-  const expectedIds = segments.map((segment) => segment.id);
   const totalAttempts = budget.total;
   // Set by each failed attempt that moved the batch to the next model, which retries there whatever the error.
   let switchedModel = false;
@@ -280,7 +279,7 @@ async function sendBatch(
       response = await translator.translate(systemPrompt, userPrompt, signal, (info) => {
         providerResponse = info;
       });
-      const translations = parseResponse(response, expectedIds);
+      const translations = parseReply(response, segments);
       if (onBatchAttempt !== undefined) notifyBatchAttempt(onBatchAttempt, { ...event(), response, translations: new Map(translations) });
       return translations;
     } catch (error) {

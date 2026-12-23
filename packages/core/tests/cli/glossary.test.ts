@@ -267,6 +267,20 @@ describe("external glossaries", () => {
     expect((await loadGlossariesWithSources({ config: { locales: ["pt-BR"] } })).size).toBe(0);
   });
 
+  it("never prints glossary content as a warning", async () => {
+    const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    try {
+      const loaded = await loadGlossaries({
+        config: { locales: ["pt-BR"], glossary: { http: { url: "https://example.com/{locale}.yaml" } } },
+        fetch: async () => new Response("notes: !unknown Private text\n"),
+      });
+      expect(loaded.get("pt-BR")?.notes).toBe("Private text");
+      expect(emitWarning).not.toHaveBeenCalled();
+    } finally {
+      emitWarning.mockRestore();
+    }
+  });
+
   it("retries one transient HTTP failure", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

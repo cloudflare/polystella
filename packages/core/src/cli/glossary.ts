@@ -5,11 +5,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { S3mini } from "s3mini";
-import { parse as parseYaml } from "yaml";
 
 import { canonicalTermEntry, entryFlags, parseGlossaryBundle, validateGlossary } from "../glossary-schema.js";
 import { doNotTranslateTerm, EMPTY_GLOSSARY, type Glossary, type GlossaryInflectionRules, type StyleRule } from "../glossary.js";
 import type { Logger } from "../logger.js";
+import { parseYaml } from "../parse-yaml.js";
 
 import type { CatalogGlossaryConfig } from "./config.js";
 import { errorMessage, isNotFound } from "./internal.js";

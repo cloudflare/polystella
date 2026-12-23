@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { buildPrompt, EMPTY_GLOSSARY, parseResponse, type Glossary, type Segment } from "../src/index.js";
+import { isIncompleteReplyError } from "../src/incomplete-reply.js";
+import { buildPrompt, EMPTY_GLOSSARY, parseResponse, translateBatch, type Glossary, type Segment } from "../src/index.js";
+import { scriptedTranslator } from "./fixtures/engine/fakes.js";
 
 const segments: Segment[] = [
   { id: "fm:title", text: "Hello" },
@@ -192,5 +194,60 @@ describe("parseResponse", () => {
   it("reports likely truncation without dumping an unbounded response", () => {
     const longResponse = `@@fm:title@@\n${"x".repeat(3000)}`;
     expect(() => parseResponse(longResponse, expectedIds)).toThrow(/Response appears truncated.*truncated middle/s);
+  });
+});
+
+describe("repeated markers", () => {
+  it("accepts a repeated marker only when nothing is lost", () => {
+    expect([...parseResponse("@@1@@\nA\n@@1@@\nA", ["1"])]).toEqual([["1", "A"]]);
+    expect(() => parseResponse("@@1@@\nDraft\n@@1@@\nFinal", ["1"])).toThrow(/segment "1" twice with different text/);
+    expect(() => parseResponse("@@1@@\nA\n@@1@@", ["1"])).toThrow(/empty translation/);
+  });
+});
+
+describe("marker-like lines in the source text", () => {
+  const HUNK = "@@ -1,3 +1,3 @@";
+  const translate = (texts: string[], replies: string[]) => {
+    const translator = scriptedTranslator(replies);
+    const segments = texts.map((text, index) => ({ id: String(index + 1), text }));
+    const result = translateBatch({ translator, segments, glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-PT" });
+    return result.then((translations) => [...translations.values()]);
+  };
+
+  it.each([
+    ["kept", `@@1@@\nAntes.\n${HUNK}\nDepois.`, `Antes.\n${HUNK}\nDepois.`],
+    ["reworded", "@@1@@\nAntes.\n@@ linhas 1 a 3 @@\nDepois.", "Antes.\n@@ linhas 1 a 3 @@\nDepois."],
+    ["left at the end", `@@1@@\nAntes. Depois.\n${HUNK}`, `Antes. Depois.\n${HUNK}`],
+    ["followed by a closing marker", `@@1@@\nAntes.\n${HUNK}\nDepois.\n@@END@@`, `Antes.\n${HUNK}\nDepois.`],
+  ])("keeps one that is %s", async (_name, reply, expected) => {
+    expect(await translate([`Before.\n${HUNK}\nAfter.`], [reply])).toEqual([expected]);
+  });
+
+  it("counts them per segment of a batch", async () => {
+    const texts = [`Before.\n${HUNK}\nAfter.`, "Plain."];
+    expect(await translate(texts, [`@@1@@\nAntes.\n${HUNK}\nDepois.\n\n@@2@@\nSimples.`])).toEqual([
+      `Antes.\n${HUNK}\nDepois.`,
+      "Simples.",
+    ]);
+  });
+
+  it("still ignores segments the model invents when the source has no such line", async () => {
+    const reply = "@@1@@\nA\n\n@@fm:abstract@@\nInvented.\n\n@@2@@\nB\n@@END@@";
+    expect(await translate(["One", "Two"], [reply])).toEqual(["A", "B"]);
+  });
+
+  it("rejects more of them than the source has, without quoting the reply", async () => {
+    const reply = `@@1@@\nAntes.\n${HUNK}\nDepois.\n@@Notes@@\nI kept it formal.`;
+    const error: unknown = await translate([`Before.\n${HUNK}\nAfter.`], [reply]).catch((caught: unknown) => caught);
+    expect(isIncompleteReplyError(error)).toBe(true);
+    expect(String(error)).toContain('segment "1"');
+    expect(String(error)).not.toMatch(/Antes|Depois|-1,3|Notes|formal/);
+  });
+
+  it("fails, rather than loses text, when a source line equals an id of the request", async () => {
+    await expect(translate(["Before.\n@@1@@\nAfter."], ["@@1@@\nAntes.\n@@1@@\nDepois."])).rejects.toThrow(/segment "1" twice/);
+    await expect(translate(["A", "Before.\n@@1@@\nAfter."], ["@@1@@\nA\n@@2@@\nAntes.\n@@1@@\nDepois."])).rejects.toThrow(
+      /segment "1" twice/,
+    );
   });
 });

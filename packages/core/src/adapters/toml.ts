@@ -27,15 +27,25 @@ export const tomlAdapter: FileAdapter<TomlData> = {
   },
 
   applyTranslations(parsed, _source, translations, options = {}) {
-    const output = structuredClone(parsed) as TomlData;
+    const output = cloneToml(parsed) as TomlData;
     for (const [id, translation] of translations) {
       writeAtPath(output, parsePath(id).segments as PathSegment[], translation);
     }
     if (options.topLevelAdditions !== undefined) {
       for (const entry of Object.values(output)) {
-        if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) Object.assign(entry, options.topLevelAdditions);
+        if (isTable(entry)) Object.assign(entry, options.topLevelAdditions);
       }
     }
     return stringifyToml(output);
   },
 };
+
+function isTable(value: unknown): value is TomlData {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date);
+}
+
+/** Keeps the parser's own date objects, which know which of TOML's four kinds they are; `structuredClone` makes them plain dates. */
+function cloneToml(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cloneToml);
+  return isTable(value) ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, cloneToml(entry)])) : value;
+}

@@ -1,14 +1,15 @@
 import type { Segment } from "../../segment.js";
 import type { Root, Yaml } from "mdast";
-import { parse as parseYaml } from "yaml";
 
+import { parseYaml } from "../../parse-yaml.js";
+import { formatFrontmatterPath } from "./frontmatter-ids.js";
 import { collectMdxJsxAttributeSegments } from "./mdx-jsx-attributes.js";
 import type { InlineMdxPlaceholder } from "./mdx-placeholders.js";
 import { protectInlineMdxJsx } from "./mdx-placeholders.js";
 import { collectMdxStaticDataSegments } from "./mdx-static-data.js";
 import type { NormalizedMdxRules } from "./mdx-rules.js";
 import { getPatternMatcher } from "./mdx-utils.js";
-import { inlineSpan, visitTranslatableBlocks } from "./traverse.js";
+import { byteOrderMark, inlineSpan, visitTranslatableBlocks } from "./traverse.js";
 
 export interface ExtractOptions {
   sourcePath: string;
@@ -30,7 +31,8 @@ export function extractSegments(ast: Root, options: ExtractOptions, source: stri
   return collectMarkdownSegments(ast, options, source).map((entry) => entry.segment);
 }
 
-export function collectMarkdownSegments(ast: Root, options: ExtractOptions, source: string): MarkdownCollectedSegment[] {
+export function collectMarkdownSegments(ast: Root, options: ExtractOptions, fileText: string): MarkdownCollectedSegment[] {
+  const source = fileText.slice(byteOrderMark(fileText).length);
   const segments: MarkdownCollectedSegment[] = [];
   const placeholderSegments: MarkdownCollectedSegment[] = [];
 
@@ -73,11 +75,11 @@ export function collectMarkdownSegments(ast: Root, options: ExtractOptions, sour
       for (const key of keys) {
         const value = data[key];
         if (typeof value === "string" && value.length > 0) {
-          segments.push({ segment: { id: `fm:${key}`, text: value }, kind: "frontmatter" });
+          segments.push({ segment: { id: `fm:${formatFrontmatterPath(key)}`, text: value }, kind: "frontmatter" });
         } else if (Array.isArray(value)) {
           value.forEach((item, index) => {
             if (typeof item === "string" && item.length > 0) {
-              segments.push({ segment: { id: `fm:${key}[${index}]`, text: item }, kind: "frontmatter" });
+              segments.push({ segment: { id: `fm:${formatFrontmatterPath(key, index)}`, text: item }, kind: "frontmatter" });
             }
           });
         }
