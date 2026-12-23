@@ -102,7 +102,7 @@
   },
   "dependencies": {
     "@cloudflare/polystella-core": "workspace:^",
-    "acorn": "^8.19.0",
+    "acorn": "^8.19.2",
     "p-retry": "^9.0.0",
     "picomatch": "^4.0.7",
     "s3mini": "^1.0.3",
@@ -114,7 +114,7 @@
     "@types/mdast": "^4.0.4",
     "@types/picomatch": "^4.0.0",
     "@types/react": "^19.3.3",
-    "astro": "^7.4.7",
+    "astro": "^7.5.1",
     "react": "^19.3.1",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
