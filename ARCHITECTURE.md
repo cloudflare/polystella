@@ -801,6 +801,8 @@ models occasionally echo context segments back as translation markers
 without it. Catalog callers pass the same `documentContext` option for
 what a call's messages are about together; there too it decides which
 glossary entries and conditional style rules apply.
+It is sent as plain text, not escaped: like the text to translate, it can
+imitate a prompt section, so Core relies on its checks of the reply.
 
 **Segment context.** A `Segment` can carry `context`, a short hint on
 what its text means (two "Save" buttons: one saves a draft, one stores
