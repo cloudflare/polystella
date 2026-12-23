@@ -5,11 +5,17 @@ import { formatCorrections, type TranslationCorrection } from "./corrections.js"
 import { checkGlossaryOutput, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
-import { createAttemptLedger, failureReason, type TranslationOutcome } from "./outcomes.js";
+import {
+  createAttemptLedger,
+  requestFailure,
+  type RequestFailure,
+  type TranslationFailureCode,
+  type TranslationOutcome,
+} from "./outcomes.js";
 import { createAttemptBudget, type AttemptBudget } from "./output-exhaustion.js";
 import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
-import { buildBatchPromptFor, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
+import { buildBatchPromptFor, splitToPromptCeiling, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { isPermanentProviderError } from "./translator.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
@@ -38,8 +44,8 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
   validator?: TranslationValidator | undefined;
   /**
    * Report failed segments in `outcomes` instead of throwing. A segment still failing when its batch's budget is spent,
-   * or whose batch's provider call still fails, is left out of `translations`. Cancellation, `PermanentProviderError`,
-   * `PromptTooLargeError` and a validator that throws still throw.
+   * or whose batch's provider call still fails, is left out of `translations`, and so is one over `maxPromptTokens` on its
+   * own, which is not sent. Cancellation, `PermanentProviderError` and a validator that throws still throw.
    */
   partialResults?: boolean | undefined;
 }
@@ -63,9 +69,9 @@ interface PlannedRequest {
   budget: AttemptBudget;
 }
 
-/** A problem one segment still has after its last check; the kind picks the error a call without partial results throws. */
+/** A problem one segment still has after its last check; the code picks the error a call without partial results throws. */
 interface SegmentProblem {
-  kind: "markup" | "glossary" | "blocked";
+  code: Extract<TranslationFailureCode, "MARKUP_MISMATCH" | "GLOSSARY_MISMATCH" | "BLOCKED_BY_VALIDATOR">;
   correction: TranslationCorrection;
 }
 
@@ -138,8 +144,8 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     );
   };
   const translations = new Map<string, string>();
-  // With partialResults: why each segment of a batch whose provider call still failed has no translation.
-  const batchFailures = new Map<string, string>();
+  // With partialResults: why each segment whose batch's provider call still failed, or that is too large to send, has no translation.
+  const requestFailures = new Map<string, RequestFailure>();
   let batchCount = 0;
   const runRequest = async (
     { batch, budget }: PlannedRequest,
@@ -171,21 +177,25 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       );
     } catch (error) {
       if (!partialResults || requestSignal?.aborted === true || isPermanentProviderError(error)) throw error;
-      const reason = failureReason(error);
-      for (const { id } of batch) if (!translations.has(id)) batchFailures.set(id, reason);
+      const failure = requestFailure(error);
+      for (const { id } of batch) if (!translations.has(id)) requestFailures.set(id, failure);
     }
   };
   // Sized from the exact prompt each request sends, so a split half is measured with its own instructions.
-  const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): Segment[][] => {
-    const instruction = instructionFor(batch, corrections);
-    const prompt = buildBatchPromptFor({ ...rest, segments: batch, documentContext, promptInstruction: instruction }, applicable);
-    const tokens = estimatePromptTokens(prompt);
-    if (tokens <= maxPromptTokens) return [batch];
-    const [only] = batch;
-    if (batch.length === 1 && only !== undefined) throw new PromptTooLargeError(only.id, tokens, maxPromptTokens);
-    const middle = Math.ceil(batch.length / 2);
-    return [...fitPromptCeiling(batch.slice(0, middle), corrections), ...fitPromptCeiling(batch.slice(middle), corrections)];
-  };
+  const fitPromptCeiling = (batch: Segment[], corrections: readonly TranslationCorrection[]): Segment[][] =>
+    splitToPromptCeiling(
+      batch,
+      maxPromptTokens,
+      (segments) => {
+        const promptInstruction = instructionFor(segments, corrections);
+        return estimatePromptTokens(buildBatchPromptFor({ ...rest, segments, documentContext, promptInstruction }, applicable));
+      },
+      ({ id }, tokens) => {
+        const error = new PromptTooLargeError(id, tokens, maxPromptTokens);
+        if (!partialResults) throw error;
+        requestFailures.set(id, { code: "SEGMENT_TOO_LARGE", reason: error.message });
+      },
+    );
   const runRequests = async (requests: PlannedRequest[], corrections: readonly TranslationCorrection[]): Promise<void> => {
     if (concurrency <= 1) {
       for (const request of requests) await runRequest(request, corrections, signal);
@@ -263,12 +273,12 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     );
     for (const id of answeredIds) findingsById.delete(id);
     for (const finding of checked.findings) findingsById.set(finding.id, [...(findingsById.get(finding.id) ?? []), finding]);
-    const add = (kind: SegmentProblem["kind"], list: TranslationCorrection[]) => {
-      for (const correction of list) problems.set(correction.id, [...(problems.get(correction.id) ?? []), { kind, correction }]);
+    const add = (code: SegmentProblem["code"], list: TranslationCorrection[]) => {
+      for (const correction of list) problems.set(correction.id, [...(problems.get(correction.id) ?? []), { code, correction }]);
     };
-    add("glossary", rejections);
-    add("markup", markup);
-    add("blocked", checked.corrections);
+    add("GLOSSARY_MISMATCH", rejections);
+    add("MARKUP_MISMATCH", markup);
+    add("BLOCKED_BY_VALIDATOR", checked.corrections);
     corrections = mergeCorrections(rejections, markup, checked.corrections);
     const toResend = sent.filter(({ id }) => {
       const budget = budgetOf.get(id);
@@ -288,16 +298,16 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
     );
   }
 
-  const isAccepted = (id: string) => translations.has(id) && !problems.has(id) && !batchFailures.has(id);
+  const isAccepted = (id: string) => translations.has(id) && !problems.has(id) && !requestFailures.has(id);
   const kept = new Map([...translations].filter(([id]) => isAccepted(id)));
   if (!partialResults && problems.size > 0) {
-    const ofKind = (...kinds: Array<SegmentProblem["kind"]>) =>
-      sent.flatMap(({ id }) => (problems.get(id) ?? []).filter(({ kind }) => kinds.includes(kind)).map(({ correction }) => correction));
+    const withCode = (wanted: SegmentProblem["code"]) =>
+      sent.flatMap(({ id }) => (problems.get(id) ?? []).filter(({ code }) => code === wanted).map(({ correction }) => correction));
     // Every segment still failing is listed, so a caller keeping the rest never leaves one out unreported.
-    const stillFailed = mergeCorrections(ofKind("markup"), ofKind("glossary"));
-    if (ofKind("markup").length > 0) throw new InlineMarkupError(stillFailed);
+    const stillFailed = mergeCorrections(withCode("MARKUP_MISMATCH"), withCode("GLOSSARY_MISMATCH"));
+    if (withCode("MARKUP_MISMATCH").length > 0) throw new InlineMarkupError(stillFailed);
     if (stillFailed.length > 0) throw new GlossaryMismatchError(stillFailed);
-    const blocked = ofKind("blocked");
+    const blocked = withCode("BLOCKED_BY_VALIDATOR");
     const [first] = blocked;
     throw new Error(
       `[polystella] translation validator blocked ${blocked.length} segment(s)${resent ? " after a resend" : ""}${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`,
@@ -324,13 +334,12 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
       outcomes.set(id, { status: "translated", translation, modelId: ledger.repliedBy.get(id) ?? rest.translator.modelId, ...details });
       continue;
     }
-    const failure = batchFailures.get(id);
-    const reasons = [
-      ...(problems.get(id) ?? []).flatMap(({ correction }) => correction.problems),
-      ...(failure === undefined ? [] : [failure]),
-    ];
+    const unresolved = problems.get(id) ?? [];
+    const failure = requestFailures.get(id);
+    const codes = new Set([...unresolved.map(({ code }) => code), ...(failure === undefined ? [] : [failure.code])]);
+    const reasons = [...unresolved.flatMap(({ correction }) => correction.problems), ...(failure === undefined ? [] : [failure.reason])];
     const modelId = ledger.lastModel.get(id);
-    outcomes.set(id, { status: "failed", reasons, ...(modelId === undefined ? {} : { modelId }), ...details });
+    outcomes.set(id, { status: "failed", codes: [...codes], reasons, ...(modelId === undefined ? {} : { modelId }), ...details });
   }
   return { translations: kept, batchCount, outcomes, usage: ledger.usage };
 }

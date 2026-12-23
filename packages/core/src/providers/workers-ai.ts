@@ -1,4 +1,5 @@
 import type { ModelPrice, ModelPriceLookup } from "../cost.js";
+import { IncompleteReplyError } from "../incomplete-reply.js";
 import { resolveModelChoice, type ModelChoiceSpec, type ProviderResponseInfo, type Translator } from "../translator.js";
 
 import { createProviderHttpError } from "./http-error.js";
@@ -463,7 +464,7 @@ function normalizeValue(value: unknown): string | undefined {
 function unexpectedResponseError(providerName: string, modelId: string, detail: string, data: unknown): Error {
   const serialized = safeStringify(data);
   const preview = serialized.length > 800 ? `${serialized.slice(0, 800)}\n... [truncated, total length ${serialized.length}]` : serialized;
-  return new Error(
+  return new IncompleteReplyError(
     `[polystella] unexpected ${providerName} response shape (model="${modelId}"): ${detail}. Raw response was:\n${firstChoiceSummary(data)}${preview}`,
   );
 }
