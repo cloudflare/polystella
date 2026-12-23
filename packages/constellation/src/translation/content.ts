@@ -179,13 +179,7 @@ function selectedTexts(data: unknown, fields: string[]): Segment[] {
  * `products.*.name` would read a key like "a.b" as two keys. This asks for the same fields in a form Core quotes.
  */
 function concretePaths(field: string, data: unknown): string[] {
-  const { segments, hasWildcard } = parsePath(field);
-  const value = hasWildcard ? undefined : readAtPath(data, segments);
-  // A TOML date is an object too, but holds no text.
-  if (typeof value === "object" && value !== null && !(value instanceof Date)) {
-    const all = segments.length === 0 ? "**" : `${cut(field)}.**`;
-    refuseField(`The field ${cut(field)} is a list or an object in this content. Use ${all} to translate every text in it`);
-  }
+  const { segments } = parsePath(field);
   let paths: string[];
   if (segments.length === 0 || segments.at(-1) === "**" || field.includes('["')) {
     paths = expandPath(field, data);
@@ -199,35 +193,47 @@ function concretePaths(field: string, data: unknown): string[] {
       return parts.length === segments.length && segments.every((s, i) => s === "*" || s === parts[i]);
     });
   }
-  refuseUnreachable(segments, data);
+  refuseUnplanned(field, segments, data);
   return paths;
 }
 
+const QUOTED_KEY = /\["(?:[^"\\]|\\.)*"\]/g;
+
 /**
- * Refuses content with a selected text Core can't address. Core leaves those out, and the caller must hear about it.
+ * Refuses a selection the plan would leave out: a path to a list or an object, or a text Core can't address.
  * Runs after Core walked the same fields, so content that loops back on itself never gets here.
  */
-// shortcut: a quoted key named "*" counts as a wildcard here, so it can refuse too much; needs Core to tell them apart.
-function refuseUnreachable(segments: (string | number)[], data: unknown): void {
+function refuseUnplanned(field: string, segments: (string | number)[], data: unknown): void {
+  // `parsePath` reads the key ["*"] like the wildcard, so look for wildcards with every quoted key replaced.
+  const wildcards = parsePath(field.replace(QUOTED_KEY, '["key"]')).segments.map((s) => (s === "*" || s === "**" ? s : null));
   const pending: { node: unknown; depth: number; path: string; reserved: string | null }[] = [
     { node: data, depth: 0, path: "", reserved: null },
   ];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const { node, depth, path, reserved } = next;
-    const segment = segments[depth];
-    if (typeof node === "string" && (segment === undefined || segment === "**") && reserved !== null && !isBlank(node)) {
+    const atEnd = depth === segments.length;
+    const wildcard = wildcards[depth];
+    if (typeof node === "string" && (atEnd || wildcard === "**") && reserved !== null && !isBlank(node)) {
       invalid(
         `content has text to translate under "${cut(reserved)}", and keys named ${RESERVED_KEYS.join(", ")} can't be translated. Rename the key, or choose fields that leave it out`,
       );
     }
-    if (segment === undefined || typeof node !== "object" || node === null) continue;
+    if (typeof node !== "object" || node === null) continue;
+    if (atEnd) {
+      // A last `*` means the texts at that level. A TOML date is an object too, but holds no text.
+      if (wildcards.at(-1) === "*" || node instanceof Date) continue;
+      const all = segments.length === 0 ? "**" : `${cut(field)}.**`;
+      refuseField(`The field ${cut(field)} is a list or an object in this content. Use ${all} to translate every text in it`);
+    }
     if (node instanceof Map) invalid(`content has a YAML !!omap at "${cut(path)}", which can't be translated. Use a plain mapping`);
+    const segment = segments[depth];
     for (const [key, value] of Object.entries(node)) {
-      if (segment !== "**" && segment !== "*" && String(segment) !== key) continue;
+      const matches = typeof segment === "number" ? Array.isArray(node) && String(segment) === key : segment === key;
+      if (!wildcard && !matches) continue;
       const below = path === "" ? key : `${path}.${key}`;
       pending.push({
         node: value,
-        depth: segment === "**" ? depth : depth + 1,
+        depth: wildcard === "**" ? depth : depth + 1,
         path: below,
         reserved: reserved ?? (RESERVED_KEYS.includes(key) ? below : null),
       });

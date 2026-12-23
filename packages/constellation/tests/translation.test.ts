@@ -447,6 +447,14 @@ describe("fields", () => {
         message: "The field tags is a list or an object in this content. Use tags.** to translate every text in it",
       });
     expect(refusal(request({ a: "Hi" }, json(["."]))).message).toContain("Use ** to");
+    // A wildcard before the last name changes nothing; a last one means the texts at that level.
+    for (const field of ["products.*.tags", "*.desk.tags"])
+      expect(refusal(request(CONTENT, json(["products.*.name", field])))).toMatchObject({
+        code: "INVALID_FIELDS",
+        message: expect.stringContaining(`Use ${field}.** to`),
+      });
+    expect(code(request([[[SECRET]]], json(["*[0]"])))).toBe("INVALID_FIELDS");
+    expect(texts(CONTENT, json(["products.desk.*"]))).toEqual(["Desk"]);
     expect(texts({ title: "Hi", tags: ["a"] }, json(["title", "tags.**", "*"]))).toEqual(["Hi", "a"]);
   });
 
@@ -524,6 +532,15 @@ describe("fields", () => {
       expect(message).not.toContain(SECRET);
     }
     expect(code(request("constructor: Ferrari", { format: "yaml", fields: ["**"] }))).toBe("INVALID_CONTENT");
+  });
+
+  it("reads quoted wildcards as keys and positions as list items, also in content that loops", () => {
+    const content = { "*": "star", "**": "stars", constructor: SECRET, a: { "0": { constructor: SECRET } } };
+    expect(texts(content, json(['["*"]', '["**"]', "*[0].*"]))).toEqual(["star", "stars"]);
+    expect(texts({ x: { "*": "in", b: { constructor: SECRET } } }, json(['*["*"]']))).toEqual(["in"]);
+    const yaml = (field: string) => ({ format: "yaml", fields: ["title", field] });
+    for (const field of ['["**"]', 'a["**"]', "a.b.b.c"]) expect(texts("title: Hi\na: &a {b: *a}\n", yaml(field))).toEqual(["Hi"]);
+    expect(code(request("title: Hi\na: &a {b: *a}\n", yaml("a.**")))).toBe("INVALID_CONTENT");
   });
 
   it("ignores a reserved key whose text isn't selected", () => {
