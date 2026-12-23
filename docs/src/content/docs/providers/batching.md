@@ -215,8 +215,12 @@ included. When they conflict with something else in the prompt:
 |                            | Corrections of a failed answer                    |
 
 The checks on each translation stay the same whatever the instructions
-say: if they ask the model to drop a placeholder and it does, that text
-still fails. They are sent as one quoted line, so their text can't pass
+say: if they ask the model to drop a catalog message's placeholder or a
+segment's inline markup and it does, that text still fails. Core doesn't
+check tokens such as `{{name}}` in plain segment text, with or without
+instructions, so pass a `validator` if your segments have them.
+
+The instructions are sent as one quoted line, so their text can't pass
 for another part of the prompt, and they never bring in glossary entries.
 
 Neither text is in a cache key, so add both to your own key if you store
