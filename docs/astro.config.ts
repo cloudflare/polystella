@@ -1,6 +1,6 @@
 import { defineConfig } from "astro/config";
 import icon from "astro-icon";
-import nimbus, { defineConfig as defineNimbusConfig } from "nimbus-docs";
+import nimbus, { defineConfig as defineNimbusConfig } from "@cloudflare/nimbus-docs";
 import polystellaPackage from "../packages/astro/package.json";
 
 const nimbusConfig = defineNimbusConfig({
