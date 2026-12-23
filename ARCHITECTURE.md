@@ -864,8 +864,9 @@ rules, a catalog call that sets it sends Core's own message rules
 among the style rules. That order is only a request to the model: the checks on
 its reply never read the instructions, and neither does glossary
 selection. Blank text is the same as none, and without it the prompt
-keeps its exact bytes. Like `documentContext` it is in no cache key, so
-Astro, EmDash and the CLIs don't expose it.
+keeps its exact bytes. It is in no cache key, so Astro, EmDash and the CLIs, whose
+caches would return a result written for other instructions, don't
+expose it. Core sets no length limit of its own.
 
 **Per-batch retry isolation.** Each batch has its own budget of
 `maxRetries + 1` provider calls, made once after packing and the

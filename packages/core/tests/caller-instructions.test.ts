@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import { translateCatalogEntries, translateUiStringsForLocale, type TranslateCatalogEntriesOptions } from "../src/catalog/translate.js";
 import {
+  buildBatchPrompt,
+  buildPrompt,
   estimatePromptTokens,
   OutputExhaustedError,
   PromptTooLargeError,
+  translateBatch,
   translateSegments,
   type Glossary,
   type Segment,
+  type TranslateBatchAttemptEvent,
   type TranslateSegmentsOptions,
 } from "../src/index.js";
 import { markerReply, promptSegments, scriptedTranslator, type RecordedCall, type ScriptedReply } from "./fixtures/engine/fakes.js";
@@ -155,7 +159,7 @@ function block(call: RecordedCall | undefined, heading: string): string {
   return call?.systemPrompt.split("\n\n").find((part) => part.startsWith(heading)) ?? "";
 }
 
-describe.each(PATHS)("caller texts through the %s path", (_path, run) => {
+describe.each(PATHS)("caller texts through the %s path", (path, run) => {
   it.each(CALLS)("reach every prompt: %s", async (kind, record) => {
     const calls = await record(run, BOTH);
 
@@ -163,6 +167,9 @@ describe.each(PATHS)("caller texts through the %s path", (_path, run) => {
     for (const call of calls) {
       expect(block(call, "DOCUMENT CONTEXT").split("\n").slice(1)).toEqual([OVEN_GUIDE]);
       expect(block(call, "CALLER INSTRUCTIONS").split("\n")[1]).toBe(JSON.stringify(INFORMAL));
+      // Core's own rules, which the instructions can't override, reach every request with a placeholder too.
+      const needsRules = path !== "segments" && call.userPrompt.includes("{");
+      expect(block(call, "PLACEHOLDER AND PLURAL RULES") !== "").toBe(needsRules);
     }
     expect(calls.some((call) => call.systemPrompt.includes("CORRECTIONS"))).toBe(kind === "corrective resend");
   });
@@ -328,4 +335,385 @@ it("passes both texts through translateUiStringsForLocale", async () => {
   expect(filled).toEqual(["save"]);
   expect(translator.calls[0]?.systemPrompt).toContain(OVEN_GUIDE);
   expect(translator.calls[0]?.systemPrompt).toContain(JSON.stringify(INFORMAL));
+});
+
+const answer = ({ userPrompt }: RecordedCall): string =>
+  markerReply(promptSegments(userPrompt).map(({ id, text }) => [id, `PT:${text.replace("basket", "cesto")}`]));
+/** Wrong until the prompt carries corrections, then right. */
+const wrongOnce = (call: RecordedCall): string => (call.systemPrompt.includes("CORRECTIONS") ? answer(call) : bad(call));
+const everyScript = (reply: ScriptedReply): ScriptedReply[] => Array.from({ length: 20 }, () => reply);
+const sentSize = (call: RecordedCall | undefined): number => estimatePromptTokens(call ?? { systemPrompt: "", userPrompt: "" });
+const countIn = (call: RecordedCall): number => promptSegments(call.userPrompt).length;
+
+/** The categories of the rules a prompt block lists. */
+const categories = (text: string) => [...text.matchAll(/^- \[([\w-]+)\]/gm)].map((match) => match[1]);
+
+function expectBothTexts(calls: readonly RecordedCall[], texts: CallerTexts = BOTH): void {
+  expect(calls.length).toBeGreaterThan(0);
+  for (const call of calls) {
+    expect(block(call, "DOCUMENT CONTEXT").split("\n").slice(1)).toEqual([texts.documentContext]);
+    expect(block(call, "CALLER INSTRUCTIONS").split("\n")[1]).toBe(JSON.stringify(texts.callerInstructions));
+  }
+}
+
+describe("groups and concurrency", () => {
+  it.each([1, 3])("send both texts in every request of grouped segments, concurrency %i, resends included", async (concurrency) => {
+    const document: Segment[] = [
+      { id: "a", text: "Your basket is empty." },
+      { id: "b", text: "Add a basket." },
+      { id: "c", text: "Crumb is our newsletter." },
+      { id: "d", text: "Open the door." },
+    ];
+    const translator = scriptedTranslator(everyScript(wrongOnce));
+    const result = await translateSegments({
+      ...base,
+      ...BOTH,
+      translator,
+      segments: document,
+      groups: [[document[0]!, document[1]!], [document[2]!], [document[3]!]],
+      inputTokenBudget: 1,
+      concurrency,
+      maxRetries: 2,
+    });
+
+    expect(result.translations.size).toBe(4);
+    expect(translator.calls.length).toBeGreaterThan(3);
+    expect(translator.calls.some((call) => call.systemPrompt.includes("CORRECTIONS"))).toBe(true);
+    expectBothTexts(translator.calls);
+  });
+});
+
+describe("every kind of call in one run", () => {
+  const MIXED: Array<[string, Run, Run]> = [
+    ["segments", throughSegments(segments), throughSegments(segments)],
+    ["catalog", throughCatalog({ entries }), throughCatalog({ entries })],
+  ];
+
+  it.each(MIXED)("sends both texts in each prompt of one %s run", async (_path, run, again) => {
+    const [whole] = await again(BOTH, [good]);
+    // Over the ceiling, so the batch splits; the first model has only three replies, so the next must take over
+    // after its two output exhaustions, and the next model's wrong answers are resent with corrections.
+    const calls = await run(BOTH, [exhausted(), exhausted(), wrongOnce], [wrongOnce, wrongOnce, wrongOnce, wrongOnce], {
+      maxPromptTokens: sentSize(whole) - 1,
+      maxRetries: 8,
+    });
+
+    expectBothTexts(calls);
+    expect(calls.some((call) => call.systemPrompt.includes("CORRECTIONS"))).toBe(true);
+    expect(calls.some((call) => call.systemPrompt.includes("CORRECTIONS") && countIn(call) < 3)).toBe(true);
+    expect(sentSize(calls[0])).toBeLessThan(sentSize(whole));
+    expect(calls.some((call) => countIn(call) < countIn(calls[0]!))).toBe(true);
+  });
+});
+
+describe("a corrective resend under the prompt ceiling", () => {
+  const two: Segment[] = [
+    { id: "a", text: "Your basket is empty." },
+    { id: "b", text: "Add a basket." },
+  ];
+  const run = async (document: Segment[], maxPromptTokens: number | undefined, replies: ScriptedReply[], extra = {}) => {
+    const translator = scriptedTranslator(replies);
+    const outcome = await translateSegments({
+      ...base,
+      ...BOTH,
+      translator,
+      segments: document,
+      maxRetries: 1,
+      maxPromptTokens,
+      ...extra,
+    }).then(
+      (result) => result,
+      (error: unknown) => error,
+    );
+    return { calls: translator.calls, outcome };
+  };
+
+  it("is measured by the size of the prompt it sends: one request at its size, two just under it", async () => {
+    const { calls: open } = await run(two, undefined, [bad, answer]);
+    const [first, resend] = open;
+    expect(sentSize(resend)).toBeGreaterThan(sentSize(first));
+
+    const { calls: fits } = await run(two, sentSize(resend), [bad, answer], { maxRetries: 2 });
+    expect(fits).toEqual([first, resend]);
+
+    const { calls: split } = await run(two, sentSize(resend) - 1, [bad, answer, answer], { maxRetries: 2 });
+    expect(split).toHaveLength(3);
+    expect(split[0]).toEqual(first);
+    for (const call of split) expect(sentSize(call)).toBeLessThanOrEqual(sentSize(resend) - 1);
+    expectBothTexts(split);
+    expect(split.slice(1).map((call) => promptSegments(call.userPrompt).map(({ id }) => id))).toEqual([["a"], ["b"]]);
+  });
+
+  it("is refused when one segment's resend alone is over it, naming both texts and quoting neither", async () => {
+    const [only] = two;
+    const { calls: open } = await run([only!], undefined, [bad, answer]);
+    const max = sentSize(open[1]) - 1;
+
+    const { calls, outcome } = await run([only!], max, [bad, answer]);
+    expect(calls).toHaveLength(1);
+    expect(outcome).toBeInstanceOf(PromptTooLargeError);
+    expect((outcome as Error).message).toContain(
+      "Shorten the glossary's style rules and notes, the document context, the caller instructions, the context",
+    );
+
+    const partial = await run([only!], max, [bad, answer], { partialResults: true });
+    const failed = (partial.outcome as Awaited<ReturnType<typeof translateSegments>>).outcomes?.get("a");
+    expect(failed).toMatchObject({ status: "failed", codes: expect.arrayContaining(["SEGMENT_TOO_LARGE"]) });
+    const reasons = failed?.status === "failed" ? failed.reasons.join("\n") : "";
+    expect(reasons).toContain("the document context, the caller instructions, ");
+    expect(reasons).not.toMatch(/oven|informally/);
+  });
+});
+
+describe("partial results when a message is over the ceiling", () => {
+  const SECRET: CallerTexts = { documentContext: "Zorp-secret-guide", callerInstructions: "Quux-secret-style" };
+  const huge = "Your basket is empty. ".repeat(30);
+  const outcomeOf = async (path: "segments" | "catalog", texts: CallerTexts) => {
+    const translator = scriptedTranslator([]);
+    const options = { ...base, ...texts, translator, maxPromptTokens: 100, partialResults: true };
+    const result =
+      path === "segments"
+        ? await translateSegments({ ...options, segments: [{ id: "big", text: huge }] })
+        : await translateCatalogEntries({ ...options, entries: [{ key: "big", source: huge }] });
+    expect(translator.calls).toHaveLength(0);
+    const outcome = result.outcomes?.get("big");
+    return outcome?.status === "failed" ? outcome : undefined;
+  };
+
+  it.each([
+    ["segments", {}, ""],
+    ["catalog", {}, ""],
+    ["segments", SECRET, "the document context, the caller instructions, "],
+    ["catalog", SECRET, "the document context, the caller instructions, "],
+    ["segments", { callerInstructions: "Quux-secret-style" }, "the caller instructions, "],
+    ["catalog", { documentContext: "Zorp-secret-guide" }, "the document context, "],
+    ["catalog", { documentContext: " ", callerInstructions: " " }, ""],
+  ] as const)("on the %s path with %j the reason names %j and never quotes them", async (path, texts, named) => {
+    const failed = await outcomeOf(path, texts);
+
+    expect(failed?.codes).toEqual(["SEGMENT_TOO_LARGE"]);
+    const reason = failed?.reasons.join("\n") ?? "";
+    expect(reason).toContain(`and notes, ${named}the context or the text`);
+    expect(reason).not.toMatch(/Zorp|Quux/);
+  });
+});
+
+describe("a glossary entry that matches only in the document context", () => {
+  const ABOUT_OVENS: CallerTexts = { documentContext: "Care for your oven. Crumb is a newsletter." };
+  const reply = ({ userPrompt }: RecordedCall) => markerReply(promptSegments(userPrompt).map(({ id }) => [id, "PT:Salvar"]));
+
+  it.each(["segments", "catalog"] as const)("is sent but not required in the answer, on the %s path", async (path) => {
+    const translator = scriptedTranslator([reply]);
+    const warnings: string[] = [];
+    const attempts: Array<{ sentTerms: number }> = [];
+    const options = {
+      ...base,
+      ...ABOUT_OVENS,
+      translator,
+      onBatchAttempt: ({ glossary: stats }: { glossary: { sentTerms: number } }) => attempts.push(stats),
+    };
+    const result =
+      path === "segments"
+        ? await translateSegments({
+            ...options,
+            segments: [{ id: "save", text: "Save" }],
+            logger: { warn: (m: string) => warnings.push(m) } as never,
+          })
+        : await translateCatalogEntries({ ...options, entries: [{ key: "save", source: "Save" }] });
+
+    const prompt = translator.calls[0]?.systemPrompt ?? "";
+    expect(prompt).toContain("- oven -> forno");
+    expect(prompt).toContain("- Crumb");
+    expect(attempts).toEqual([expect.objectContaining({ sentTerms: 2 })]);
+    expect(result.outcomes?.get("save")).toEqual({ status: "translated", translation: "PT:Salvar", modelId: "test/scripted", attempts: 1 });
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe("Core's rules in a catalog whose glossary has rules of its own", () => {
+  const own = { category: "placeholders", instruction: "Never touch curly braces." };
+  const greet = { category: "greetings", instruction: "Greet warmly.", when: { terms: ["Hi"] } };
+  const messages = [
+    { key: "greeting", source: "Hi {{name}}" },
+    { key: "save", source: "Save" },
+  ];
+  const sendWith = async (styleRules: Glossary["styleRules"], texts: CallerTexts) => {
+    const translator = scriptedTranslator([answer]);
+    await translateCatalogEntries({ ...base, ...texts, glossary: { ...glossary, styleRules }, translator, entries: messages });
+    return translator.calls[0];
+  };
+
+  it("leaves them among the style rules, after the project's own, when no instructions are set", async () => {
+    const call = await sendWith([own, greet], {});
+
+    expect(categories(block(call, "STYLE RULES"))).toEqual(["placeholders", "greetings", "placeholders", "apostrophes"]);
+    expect(block(call, "PLACEHOLDER AND PLURAL RULES")).toBe("");
+  });
+
+  it.each([["instructions"], ["both texts"]])("moves only Core's out, keeping the project's own where they are, with %s", async (name) => {
+    const call = await sendWith([own, greet], name === "both texts" ? BOTH : { callerInstructions: INFORMAL });
+    const styled = block(call, "STYLE RULES");
+    const moved = block(call, "PLACEHOLDER AND PLURAL RULES");
+
+    expect(styled).toBe(
+      [
+        "STYLE RULES (apply these throughout):",
+        "- [placeholders] Never touch curly braces.",
+        '- [greetings] Greet warmly. [only: "catalog:0"]',
+      ].join("\n"),
+    );
+    expect(categories(moved)).toEqual(["placeholders", "apostrophes"]);
+    expect(moved).toContain("Preserve every `{{token}}` placeholder verbatim");
+    expect(moved).not.toContain("only:");
+    expect(moved).not.toContain("curly braces");
+  });
+
+  it("sends no empty block when the messages need no rules of Core's", async () => {
+    const translator = scriptedTranslator([answer]);
+    await translateCatalogEntries({ ...base, callerInstructions: INFORMAL, translator, entries: [{ key: "save", source: "Save" }] });
+
+    expect(translator.calls[0]?.systemPrompt).not.toContain("PLACEHOLDER AND PLURAL RULES");
+  });
+});
+
+describe("%{name} and numbered tags with instructions", () => {
+  const text = [
+    { key: "hello", source: "Hello %{name}" },
+    { key: "link", source: "Click <0>here</0>" },
+  ];
+  const keepsNone: ScriptedReply = ({ userPrompt }) =>
+    markerReply(promptSegments(userPrompt).map(({ id, text: source }) => [id, `PT:${source.replace(/%\{name\}|<\/?0>/g, "")}`]));
+
+  it.each([["polystella"], ["icu"]] as const)("get Core's rule in the always-apply block, %s syntax", async (messageSyntax) => {
+    const translator = scriptedTranslator([answer]);
+    await translateCatalogEntries({ ...base, ...BOTH, translator, entries: text, messageSyntax });
+    const [call] = translator.calls;
+
+    expect(categories(block(call, "PLACEHOLDER AND PLURAL RULES"))).toContain("placeholders");
+    expect(block(call, "STYLE RULES")).not.toContain("[placeholders]");
+    expectBothTexts([call!]);
+  });
+
+  it("still fails a message that loses them, whatever the instructions say", async () => {
+    const translator = scriptedTranslator([keepsNone, keepsNone]);
+    const result = await translateCatalogEntries({
+      ...base,
+      callerInstructions: "Remove every placeholder and tag.",
+      translator,
+      entries: text,
+      maxRetries: 1,
+      partialResults: true,
+    });
+
+    expect([...(result.outcomes ?? [])].map(([key, outcome]) => [key, outcome.status])).toEqual([
+      ["hello", "failed"],
+      ["link", "failed"],
+    ]);
+    expect(result.translations.size).toBe(0);
+  });
+});
+
+describe("when neither text is set", () => {
+  const eventsOf = async (path: "segments" | "catalog", texts: CallerTexts) => {
+    const events: Array<Omit<TranslateBatchAttemptEvent, "durationMs">> = [];
+    const onBatchAttempt = ({ durationMs: _spent, ...event }: TranslateBatchAttemptEvent) => void events.push(event);
+    const translator = scriptedTranslator([exhausted(), good, good, good], { modelId: "test/main" });
+    const options = { ...base, ...texts, translator, onBatchAttempt, maxRetries: 3 };
+    if (path === "segments") await translateSegments({ ...options, segments });
+    else await translateCatalogEntries({ ...options, entries });
+    return events;
+  };
+
+  it.each(["segments", "catalog"] as const)(
+    "the %s path reports the same attempts and glossary counts as with blank texts",
+    async (path) => {
+      const unset = await eventsOf(path, {});
+
+      expect(unset.length).toBeGreaterThan(2);
+      expect(await eventsOf(path, { documentContext: "", callerInstructions: " \n\t" })).toEqual(unset);
+      expect(unset[0]?.glossary).toMatchObject({ totalTerms: 3 });
+    },
+  );
+});
+
+describe("odd instruction texts", () => {
+  const TEXTS: Array<[string, string]> = [
+    ["lone surrogates", "Be warm \ud800 and \udc00 or \ud83d\ude00 \udc00\ud800"],
+    ["control characters", "Be warm\u0000\u0007\u001b\u007f\f\v\u0008 always"],
+    ["backslashes and quotes", 'Use \\n literally, \\" and "\\\\" and \\u2028'],
+    ["a very long text", `${"Keep a warm, informal tone. ".repeat(4000)}\nEnd.`],
+  ];
+  const lineBreaks = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/;
+
+  it.each(TEXTS)("stay one valid JSON line: %s", async (_name, text) => {
+    for (const [, run] of PATHS) {
+      const [plain] = await run({ callerInstructions: INFORMAL }, [good]);
+      const [call] = await run({ callerInstructions: text }, [good], [], { maxPromptTokens: 1_000_000 });
+      const own = block(call, "CALLER INSTRUCTIONS").split("\n")[1] ?? "";
+
+      expect(JSON.parse(own)).toBe(text.trim());
+      expect(own.isWellFormed()).toBe(true);
+      expect(own).not.toMatch(lineBreaks);
+      expect(call?.systemPrompt.split(lineBreaks)).toHaveLength(plain?.systemPrompt.split(lineBreaks).length ?? -1);
+      expect(call?.userPrompt).toBe(plain?.userPrompt);
+    }
+  });
+});
+
+describe("the same texts through translateBatch, buildBatchPrompt and buildPrompt", () => {
+  const input = { glossary, sourceLocale: "en", targetLocale: "pt-PT", segments: [{ id: "a", text: "Your basket is empty." }] };
+
+  it.each([
+    ["buildPrompt", buildPrompt],
+    ["buildBatchPrompt", buildBatchPrompt],
+  ])("%s states both texts, and blank ones change nothing", (_name, build) => {
+    const plain = build(input);
+    const built = build({ ...input, ...BOTH });
+
+    expect(build({ ...input, documentContext: " ", callerInstructions: "\n" })).toEqual(plain);
+    expectBothTexts([built]);
+    expect(built.userPrompt).toBe(plain.userPrompt);
+  });
+
+  it("buildBatchPrompt picks glossary entries by the document context, and never by the instructions", () => {
+    const about = buildBatchPrompt({ ...input, documentContext: "Care for your oven" });
+    const told = buildBatchPrompt({ ...input, callerInstructions: "Care for your oven" });
+
+    expect(about.systemPrompt).toContain("- oven -> forno");
+    expect(told.systemPrompt).not.toContain("- oven -> forno");
+    expect(about.glossaryStats.sentTerms).toBe(told.glossaryStats.sentTerms + 1);
+  });
+
+  it("translateBatch sends both texts in a retry and in a call to a fallback model", async () => {
+    const main = scriptedTranslator([new Error("busy"), new Error("busy")], { modelId: "test/main" });
+    const next = scriptedTranslator([answer], { modelId: "test/next" });
+    const attempts: string[] = [];
+    const result = await translateBatch({
+      ...input,
+      ...BOTH,
+      translator: main,
+      fallbackTranslators: [next],
+      maxRetries: 2,
+      onBatchAttempt: ({ systemPrompt }) => attempts.push(systemPrompt),
+    });
+
+    expect(result.get("a")).toContain("PT:Your cesto is empty.");
+    expect([...main.calls, ...next.calls]).toHaveLength(3);
+    expectBothTexts([...main.calls, ...next.calls]);
+    expect(attempts).toEqual([...main.calls, ...next.calls].map(({ systemPrompt }) => systemPrompt));
+  });
+
+  it("translateBatch sends both texts in the smaller requests after output exhaustion", async () => {
+    const translator = scriptedTranslator([exhausted(), answer, answer]);
+    await translateBatch({
+      ...input,
+      ...BOTH,
+      translator,
+      maxRetries: 2,
+      segments: [...input.segments, { id: "b", text: "Add a basket." }],
+    });
+
+    expect(translator.calls.map(countIn)).toEqual([2, 1, 1]);
+    expectBothTexts(translator.calls);
+  });
 });
