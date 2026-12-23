@@ -131,6 +131,12 @@ describe("request shape", () => {
     expect(refusal(request({ [long]: 1 }, { format: "catalog" })).message.length).toBeLessThan(200);
   });
 
+  it("answers a list with more problems than zod can collect, and never cuts a character in half", () => {
+    expect(code({ content: "Hello", targetLocales: Array(300_000).fill(1) })).toBe("INVALID_REQUEST");
+    const option = `${"x".repeat(59)}😀 and more`;
+    expect(refusal(request("Hello", { [option]: 1 })).message).toBe(`Unknown options: ${"x".repeat(59)}…`);
+  });
+
   it("describes every option in the JSON Schema the API document will use", () => {
     const schema = z.toJSONSchema(translationRequestSchema, { io: "input" });
     expect(schema.required).toEqual(["content", "targetLocales"]);
@@ -441,6 +447,14 @@ describe("fields", () => {
         message: "The field tags is a list or an object in this content. Use tags.** to translate every text in it",
       });
     expect(refusal(request({ a: "Hi" }, json(["."]))).message).toContain("Use ** to");
+    // A wildcard before the last name changes nothing; a last one means the texts at that level.
+    for (const field of ["products.*.tags", "*.desk.tags"])
+      expect(refusal(request(CONTENT, json(["products.*.name", field])))).toMatchObject({
+        code: "INVALID_FIELDS",
+        message: expect.stringContaining(`Use ${field}.** to`),
+      });
+    expect(code(request([[[SECRET]]], json(["*[0]"])))).toBe("INVALID_FIELDS");
+    expect(texts(CONTENT, json(["products.desk.*"]))).toEqual(["Desk"]);
     expect(texts({ title: "Hi", tags: ["a"] }, json(["title", "tags.**", "*"]))).toEqual(["Hi", "a"]);
   });
 
@@ -474,6 +488,28 @@ describe("fields", () => {
     expect(segments({ "me@@home": "x" }, json(["me@@home"]))).toEqual([['["me\\u0040\\u0040home"]', "x"]]);
   });
 
+  it("reads the right text when a field has only wildcards and positions", () => {
+    expect(texts({ "a.b": ["Hi"], a: { b: ["Other"] } }, json(["*[0]"]))).toEqual(["Hi"]);
+    expect(texts([{ "a.b": "Hi", c: 1 }, { d: "No" }], json(["[0].*"]))).toEqual(["Hi"]);
+    expect(segments({ " k": ["Hi"], "me@@home": ["You", "No"] }, json(["*[0]"]))).toEqual([
+      ['[" k"][0]', "Hi"],
+      ['["me\\u0040\\u0040home"][0]', "You"],
+    ]);
+    expect(texts({ " k": ["Hi"], l: ["Yo"] }, json(["*[0]", "**", "l.0", "l[0]"]))).toEqual(["Hi", "Yo"]);
+  });
+
+  it("refuses text in a YAML !!omap, which Core can't address, only when it is selected", () => {
+    const yaml = (...fields: string[]) => ({ format: "yaml", fields });
+    const content = `title: Hi\nmenu: !!omap\n  - a: ${SECRET}\n`;
+    for (const field of ["**", "menu.**", "*.a", "menu.a"]) {
+      const { code, message } = refusal(request(content, yaml("title", field)));
+      expect(code).toBe("INVALID_CONTENT");
+      expect(message).toContain('"menu"');
+      expect(message).not.toContain(SECRET);
+    }
+    expect(texts(content, yaml("title", "*"))).toEqual(["Hi"]);
+  });
+
   it("refuses fields naming a reserved key", () => {
     for (const field of ["constructor", "a.__proto__.b", '["prototype"]'])
       expect(code(request({ a: "Hi" }, json([field])))).toBe("INVALID_FIELDS");
@@ -496,6 +532,15 @@ describe("fields", () => {
       expect(message).not.toContain(SECRET);
     }
     expect(code(request("constructor: Ferrari", { format: "yaml", fields: ["**"] }))).toBe("INVALID_CONTENT");
+  });
+
+  it("reads quoted wildcards as keys and positions as list items, also in content that loops", () => {
+    const content = { "*": "star", "**": "stars", constructor: SECRET, a: { "0": { constructor: SECRET } } };
+    expect(texts(content, json(['["*"]', '["**"]', "*[0].*"]))).toEqual(["star", "stars"]);
+    expect(texts({ x: { "*": "in", b: { constructor: SECRET } } }, json(['*["*"]']))).toEqual(["in"]);
+    const yaml = (field: string) => ({ format: "yaml", fields: ["title", field] });
+    for (const field of ['["**"]', 'a["**"]', "a.b.b.c"]) expect(texts("title: Hi\na: &a {b: *a}\n", yaml(field))).toEqual(["Hi"]);
+    expect(code(request("title: Hi\na: &a {b: *a}\n", yaml("a.**")))).toBe("INVALID_CONTENT");
   });
 
   it("ignores a reserved key whose text isn't selected", () => {
@@ -521,8 +566,400 @@ describe("fields", () => {
       for (const field of ["seo.title", "*", "**", "tags[0]", '["tags[0]"]'])
         expect(code(request(content, { format, fields: [field] }))).toBe("INVALID_FIELDS");
     }
+    const nested = `---\nseo: {title: ${SECRET}}\nfaq: [ok, {q: ${SECRET}}]\nyear: 2026\n---\n\nBody\n`;
+    for (const field of ["seo", "faq"]) {
+      const { code, message } = refusal(request(nested, { format: "markdown", fields: [field] }));
+      expect([code, message]).toEqual(["INVALID_FIELDS", expect.stringContaining(`The front matter field ${field} holds nested values`)]);
+    }
+    expect(texts(nested, { format: "mdx", fields: ["year"] })).toEqual(["Body"]);
     const saved = { workspace: shop({ format: "markdown", fields: ["title"] }) };
     expect(texts(content, {}, saved)).toEqual(["Body", "Front"]);
     expect(texts(content, { fields: [] }, saved)).toEqual(["Body"]);
+  });
+});
+
+describe("grants combined across locales, sources and projects", () => {
+  const SOURCES = ["default", "mobile"].map((id) => ({ id, name: id }));
+  const two = workspace({ projects: { shop: project("shop", LOCALES, { sources: SOURCES }), www: project("www", LOCALES) } });
+  const reach = (grants: AccountGrant[], extra: Record<string, unknown> = {}) => {
+    try {
+      const planned = plan(request("Hello", { project: "shop", ...extra }), { account: account(grants), workspace: two });
+      return `${planned.source}:${planned.targetLocales.join(",")}`;
+    } catch (error) {
+      if (error instanceof TranslationRequestError) return error.code;
+      throw error;
+    }
+  };
+  const targets = (...locales: string[]) => ({ targetLocales: locales });
+
+  it.each<[string, AccountGrant[], Record<string, unknown>, string]>([
+    [
+      "grants for two locales add up",
+      [grant("shop", "*", "de-DE"), grant("shop", "*", "ja-JP")],
+      targets("de-DE", "ja-JP"),
+      "default:de-DE,ja-JP",
+    ],
+    ["one granted and one not refuses both", [grant("shop", "*", "de-DE")], targets("de-DE", "ja-JP"), "TARGET_NOT_AVAILABLE"],
+    [
+      "a locale of another source",
+      [grant("shop", "default", "de-DE"), grant("shop", "mobile", "ja-JP")],
+      { source: "mobile", ...targets("de-DE") },
+      "TARGET_NOT_AVAILABLE",
+    ],
+    [
+      "a locale of the same source",
+      [grant("shop", "default", "de-DE"), grant("shop", "mobile", "ja-JP")],
+      { source: "mobile", ...targets("ja-JP") },
+      "mobile:ja-JP",
+    ],
+    [
+      "the default source when several fit, and its locales",
+      [grant("shop", "default", "de-DE"), grant("shop", "mobile", "ja-JP")],
+      targets("de-DE"),
+      "default:de-DE",
+    ],
+    [
+      "the default source when several fit, not the locales of another",
+      [grant("shop", "default", "de-DE"), grant("shop", "mobile", "ja-JP")],
+      targets("ja-JP"),
+      "TARGET_NOT_AVAILABLE",
+    ],
+    ["a locale of another project", [grant("www", "*", "de-DE"), grant("shop", "*", "ja-JP")], targets("de-DE"), "TARGET_NOT_AVAILABLE"],
+    ["any project, one locale", [grant("*", "*", "ja-JP")], targets("ja-JP"), "default:ja-JP"],
+    ["any project, another locale", [grant("*", "*", "ja-JP")], targets("de-DE"), "TARGET_NOT_AVAILABLE"],
+    [
+      "a locale only another permission covers",
+      [grant("shop", "*", "*", ["glossary:read"]), grant("shop", "*", "de-DE")],
+      targets("ja-JP"),
+      "TARGET_NOT_AVAILABLE",
+    ],
+    [
+      "a locale with several permissions",
+      [grant("shop", "*", "de-DE", ["glossary:draft", "translate"])],
+      targets("de-DE"),
+      "default:de-DE",
+    ],
+    ["every locale, spelled in any case", [grant("shop", "*", "pt-BR")], targets("PT-br"), "default:pt-BR"],
+    ["the All-locales layer alone, which no target belongs to", [grant("shop", "*", "global")], targets("de-DE"), "SOURCE_NOT_AVAILABLE"],
+    [
+      "the All-locales layer next to a locale",
+      [grant("shop", "*", "global"), grant("shop", "*", "de-DE")],
+      targets("de-DE"),
+      "default:de-DE",
+    ],
+    ["the All-locales layer named as a target", [grant("shop", "*", "*")], targets("global"), "INVALID_REQUEST"],
+  ])("%s", (_name, grants, extra, expected) => expect(reach(grants, extra)).toBe(expected));
+
+  it("doesn't reveal a source to an account that can use none of its locales", () => {
+    const quiet = workspace({ projects: { shop: project("shop", LOCALES), quiet: project("quiet", ["de-DE"]) } });
+    for (const locale of ["ja-JP", "global"]) {
+      const answers = ["quiet", "ghost"].map((name) =>
+        refusal(request("Hello", { project: name, targetLocales: ["ja-JP"] }), {
+          account: account([grant("*", "*", locale)]),
+          workspace: quiet,
+        }),
+      );
+      expect(answers[0]).toEqual(answers[1]);
+      expect(answers[0]?.code).toBe("SOURCE_NOT_AVAILABLE");
+    }
+  });
+
+  it("lists every refused target, canonical, and no granted one", () => {
+    const { message } = refusal(request("Hello", { targetLocales: ["sv-se", "de-DE", "pt-pt"] }), {
+      account: account([grant("shop", "*", "de-DE")]),
+    });
+    expect(message).toBe("This service account can't translate this content source into sv-SE, pt-PT");
+  });
+
+  it("gives empty names and names of Object.prototype the one answer for a name that doesn't exist", () => {
+    for (const named of [
+      { project: "" },
+      { source: "" },
+      ...["__proto__", "toString", "hasOwnProperty"].flatMap((n) => [{ project: n }, { source: n }]),
+    ])
+      expect(code(request("Hello", named))).toBe("SOURCE_NOT_AVAILABLE");
+  });
+});
+
+describe("the order of the checks", () => {
+  const NO_SOURCE_LOCALE = { workspace: shop({}, { sourceLocale: undefined }) };
+  const DE_ONLY = { account: account([grant("shop", "*", "de-DE")]) };
+  const broken = "a: b: c";
+
+  it.each<[string, unknown, Setup | undefined, string]>([
+    ["an unknown option before any other shape problem", { content: "x", targetLocales: [], bogus: 1 }, undefined, "UNKNOWN_OPTION"],
+    ["the shape before the source", request("x", { targetLocales: ["de_DE"], project: "ghost" }), undefined, "INVALID_REQUEST"],
+    ["the source before the targets", request("x", { targetLocales: ["sv-SE"], project: "ghost" }), undefined, "SOURCE_NOT_AVAILABLE"],
+    ["the targets before the source locale", request("x", { targetLocales: ["sv-SE"] }), NO_SOURCE_LOCALE, "TARGET_NOT_AVAILABLE"],
+    [
+      "not granted before the same locale, so nothing is learned about the source's",
+      request("x", { targetLocales: ["en"] }),
+      DE_ONLY,
+      "TARGET_NOT_AVAILABLE",
+    ],
+    ["the source locale before the format", request({ a: "x" }), NO_SOURCE_LOCALE, "SOURCE_LOCALE_REQUIRED"],
+    ["the same locale before the format", request({ a: "x" }, { targetLocales: ["en"] }), undefined, "SAME_LOCALE"],
+    ["the format before fields and syntax", request({ a: "x" }, { fields: ["a..b"], messageSyntax: "icu" }), undefined, "FORMAT_REQUIRED"],
+    [
+      "the syntax before the fields",
+      request({ a: "x" }, { format: "json", fields: ["a..b"], messageSyntax: "icu" }),
+      undefined,
+      "OPTION_NOT_ALLOWED",
+    ],
+    ["fields not allowed before the content", request({ a: "x" }, { format: "text", fields: ["a"] }), undefined, "OPTION_NOT_ALLOWED"],
+    [
+      "fields not allowed before the content, in a catalog",
+      request("x", { format: "catalog", fields: [] }),
+      undefined,
+      "OPTION_NOT_ALLOWED",
+    ],
+    ["a bad field before the content", request(broken, { format: "yaml", fields: ["x..y"] }), undefined, "INVALID_FIELDS"],
+    ["a reserved field before the content", request(broken, { format: "yaml", fields: ["constructor"] }), undefined, "INVALID_FIELDS"],
+    ["a bad field before the kind of content", request("text", { format: "json", fields: ["x..y"] }), undefined, "INVALID_FIELDS"],
+    ["missing fields before unreadable YAML", request(broken, { format: "yaml" }), undefined, "FIELDS_REQUIRED"],
+    ["missing fields before the kind of content", request("text", { format: "json" }), undefined, "FIELDS_REQUIRED"],
+    [
+      "a field to a list before nothing else to translate",
+      request({ a: [1] }, { format: "json", fields: ["a"] }),
+      undefined,
+      "INVALID_FIELDS",
+    ],
+  ])("%s", (_name, body, setup, expected) => expect(code(body, setup)).toBe(expected));
+});
+
+describe("saved settings for each format", () => {
+  const outcome = (content: unknown, extra: Record<string, unknown>, settings: Partial<ContentSource>): string => {
+    try {
+      const read = plan(request(content, extra), { workspace: shop(settings) }).content;
+      return `${read.format}:${("segments" in read ? read.segments.map((s) => s.text) : []).join("|")}`;
+    } catch (error) {
+      if (error instanceof TranslationRequestError) return error.code;
+      throw error;
+    }
+  };
+  const FRONT = "---\ntitle: Front\n---\n\nBody\n";
+
+  it.each<[string, Partial<ContentSource>, unknown, Record<string, unknown>, string]>([
+    ["saved YAML fields", { format: "yaml", fields: ["title"] }, "title: Hi\nbody: No", {}, "yaml:Hi"],
+    ["the same format named", { format: "yaml", fields: ["title"] }, "title: Hi\nbody: No", { format: "yaml" }, "yaml:Hi"],
+    ["the same format, fields replaced", { format: "yaml", fields: ["title"] }, "title: Hi\nbody: No", { fields: ["body"] }, "yaml:No"],
+    [
+      "the same format, fields emptied",
+      { format: "yaml", fields: ["title"] },
+      "title: Hi",
+      { format: "yaml", fields: [] },
+      "FIELDS_REQUIRED",
+    ],
+    [
+      "another format, the fields aren't carried over",
+      { format: "yaml", fields: ["title"] },
+      'title = "Hi"',
+      { format: "toml" },
+      "FIELDS_REQUIRED",
+    ],
+    [
+      "another format with its own fields",
+      { format: "yaml", fields: ["title"] },
+      'title = "Hi"\nb = "No"',
+      { format: "toml", fields: ["b"] },
+      "toml:No",
+    ],
+    ["saved TOML fields", { format: "toml", fields: ["**"] }, 'a = "Hi"\nb = 1', {}, "toml:Hi"],
+    ["saved MDX fields", { format: "mdx", fields: ["title"] }, FRONT, {}, "mdx:Body|Front"],
+    ["saved MDX, Markdown asked for", { format: "mdx", fields: ["title"] }, FRONT, { format: "markdown" }, "markdown:Body"],
+    ["saved Markdown, MDX asked for", { format: "markdown", fields: ["title"] }, FRONT, { format: "mdx" }, "mdx:Body"],
+    ["saved Markdown, Markdown named", { format: "markdown", fields: ["title"] }, FRONT, { format: "markdown" }, "markdown:Body|Front"],
+    ["saved Markdown, fields emptied", { format: "markdown", fields: ["title"] }, FRONT, { fields: [] }, "markdown:Body"],
+    ["saved text", { format: "text" }, "Hi", {}, "text:"],
+    ["saved text, content that isn't text", { format: "text" }, { a: "Hi" }, {}, "INVALID_CONTENT"],
+    ["saved text, fields sent", { format: "text" }, "Hi", { fields: ["a"] }, "OPTION_NOT_ALLOWED"],
+    ["saved catalog, text", { format: "catalog" }, "Hi", {}, "INVALID_CONTENT"],
+    [
+      "saved catalog, JSON asked for without fields",
+      { format: "catalog", messageSyntax: "icu" },
+      { a: "Hi" },
+      { format: "json" },
+      "FIELDS_REQUIRED",
+    ],
+    ["saved JSON, text asked for", { format: "json", fields: ["a"] }, "Hi", { format: "text" }, "text:"],
+    [
+      "saved format, other options only",
+      { format: "json", fields: ["a"] },
+      { a: "Hi", b: "No" },
+      { sourceLocale: "fr", cache: "bypass" },
+      "json:Hi",
+    ],
+  ])("%s", (_name, settings, content, extra, expected) => expect(outcome(content, extra, settings)).toBe(expected));
+
+  it("keeps the saved message syntax for the saved catalog format named, and drops it for another", () => {
+    const icu = { workspace: shop({ format: "catalog", messageSyntax: "icu" }) };
+    expect(plan(request({ a: "Hi" }, { format: "catalog" }), icu).content).toMatchObject({ messageSyntax: "icu" });
+    expect(code(request({ a: "Hi" }, { format: "json", messageSyntax: "icu", fields: ["**"] }), icu)).toBe("OPTION_NOT_ALLOWED");
+    expect(plan(request("Hi", { format: "text" }), icu).content).toEqual({ format: "text", text: "Hi" });
+  });
+});
+
+describe("content that is easy to get wrong", () => {
+  const writeBack = (content: unknown, extra: Record<string, unknown>): string => {
+    const read = plan(request(content, extra)).content;
+    if (!("adapter" in read)) throw new Error("Not a document");
+    const translations = new Map(read.segments.map(({ id, text }) => [id, `<${text}>`]));
+    return read.adapter.applyTranslations(read.parsed, read.text, translations, { sourcePath: read.sourcePath });
+  };
+
+  it("refuses more content that has nothing to translate", () => {
+    const all = { fields: ["**"] };
+    const cases: [string, unknown, Record<string, unknown>][] = [
+      ["text", "\uFEFF\u00a0", {}],
+      ["catalog", { a: {} }, {}],
+      ["json", [], all],
+      ["json", { a: [], b: {} }, all],
+      ["json", { a: {} }, { fields: ["a.**"] }],
+      ["json", { a: "  " }, { fields: ["a"] }],
+      ["yaml", "- 1\n- true\n- null\n", all],
+      ["yaml", "# only a comment\n", all],
+      ["toml", "", all],
+      ["toml", "day = 2026-01-02\nat = 10:00:00\n", { fields: ["day", "at", "**"] }],
+      ["markdown", "---\ntitle: Front\n---\n", {}],
+      ["markdown", "---\ntitle: Front\n---\n", { fields: [] }],
+      ["markdown", "---\ntitle: 3\nflag: true\nnone:\n---\n", { fields: ["title", "flag", "none"] }],
+      ["mdx", "---\ntitle: Front\n---\n", { fields: ["missing"] }],
+    ];
+    for (const [format, content, extra] of cases) expect(code(request(content, { format, ...extra }))).toBe("NOTHING_TO_TRANSLATE");
+  });
+
+  it("refuses content that is only the wrong kind of value", () => {
+    for (const content of [1, true, "Hi"]) expect(code(request(content, { format: "json", fields: ["**"] }))).toBe("INVALID_CONTENT");
+    for (const content of [null, 1, "Hi"]) expect(code(request(content, { format: "catalog" }))).toBe("INVALID_CONTENT");
+  });
+
+  it("keeps a lone surrogate, Windows line breaks and a byte order mark, where they can be written back", () => {
+    expect(texts({ a: "bad \ud800 x" }, { format: "json", fields: ["**"] })).toEqual(["bad \ud800 x"]);
+    expect(messages({ a: "bad \ud800 x" })).toEqual([["a", "bad \ud800 x"]]);
+    expect(plan(request("bad \ud800", {})).content).toEqual({ format: "text", text: "bad \ud800" });
+    expect(texts("Hi \ud800 there\n", { format: "markdown" })).toEqual(["Hi \ud800 there"]);
+    expect(JSON.parse(writeBack({ a: "bad \ud800 x" }, { format: "json", fields: ["**"] }))).toEqual({ a: "<bad \ud800 x>" });
+    expect(writeBack("\uFEFFa: Hi\r\nb: There\r\n", { format: "yaml", fields: ["**"] })).toMatch(/a: <Hi>\s+b: <There>/);
+    expect(writeBack('\uFEFFa = "Hi"\r\nb = "There"\r\n', { format: "toml", fields: ["**"] })).toMatch(/a = "<Hi>"\s+b = "<There>"/);
+    expect(plan(request("\uFEFFHi\r\nthere")).content).toEqual({ format: "text", text: "\uFEFFHi\r\nthere" });
+    expect(code(request("\uFEFF", {}))).toBe("NOTHING_TO_TRANSLATE");
+  });
+
+  it("writes every selected text back to its own place", () => {
+    const cases: [string, string, Record<string, unknown>, (string | RegExp)[]][] = [
+      ["yaml", "- a\n- b: c\n", { fields: ["**"] }, ["- <a>", "b: <c>"]],
+      ["yaml", "Hello", { fields: ["**"] }, ["<Hello>"]],
+      ["yaml", "a: Hi\n\nb:\n  - There\n  - n: 1\n", { fields: ["a", "b.**"] }, ["a: <Hi>", "- <There>", "n: 1"]],
+      ["yaml", "1: One\ntrue: Yes\n", { fields: ["**"] }, [/1"?: <One>/, /true"?: <Yes>/]],
+      ["yaml", "base: &b {name: Base}\nchild:\n  <<: *b\n  extra: Ex\n", { fields: ["**"] }, ["name: <Base>", "extra: <Ex>", /<<: \*\w+/]],
+      ["yaml", "base: &b {name: Base}\nchild:\n  <<: *b\n  extra: Ex\n", { fields: ["child.extra"] }, ["name: Base", "extra: <Ex>"]],
+      [
+        "toml",
+        '[[items]]\nname = "A"\n[[items]]\nname = "B"\nn = 2\n',
+        { fields: ["items.*.name"] },
+        ['name = "<A>"', 'name = "<B>"', "n = 2"],
+      ],
+      ["toml", '[[items]]\nname = "A"\n[[items]]\nname = "B"\n', { fields: ["items[1].name"] }, ['name = "A"', 'name = "<B>"']],
+      ["toml", 'items = [{name = "A"}, {name = "B"}]\n', { fields: ["items.*.name"] }, ['name = "<A>"', 'name = "<B>"']],
+      ["toml", '"a.b" = "x"\n[t]\n"c d" = "y"\n', { fields: ["**"] }, ['"a.b" = "<x>"', '"c d" = "<y>"']],
+      ["markdown", "---\ntitle: Front\nother: Keep\n---\n", { fields: ["title"] }, ["title: <Front>", "other: Keep"]],
+      ["mdx", "---\ntitle: Front\n---\n", { fields: ["title"] }, ["title: <Front>"]],
+      ["markdown", "# Hi\n\nPara\n", { fields: ["title"] }, ["# <Hi>", "<Para>"]],
+      ["markdown", "\uFEFF---\ntitle: Front\n---\n\nBody\n", { fields: ["title"] }, ["title: <Front>\n---\n\n<Body>\n"]],
+      ["mdx", "\uFEFFBody\n\nTwo\n", {}, ["<Body>\n\n<Two>\n"]],
+      ["markdown", "---\ntitle: a: b\n---\n\nBody\n", {}, ["title: a: b", "<Body>"]],
+      ["mdx", "---\ntitle: a: b\n---\n\nBody\n", {}, ["title: a: b", "<Body>"]],
+      [
+        "markdown",
+        "---\r\ntitle: Front\r\n---\r\n\r\nBody\r\nmore\r\n\r\nTwo\r\n",
+        { fields: ["title"] },
+        ["title: <Front>", "<Body\r\nmore>", "<Two>"],
+      ],
+    ];
+    for (const [format, content, extra, written] of cases) {
+      const output = writeBack(content, { format, ...extra });
+      for (const part of written)
+        expect(output).toMatch(typeof part === "string" ? new RegExp(part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) : part);
+    }
+  });
+
+  it("writes JSON back with every text where it was, whatever its key looks like", () => {
+    const content = {
+      "a.b": "dotted",
+      a: { b: "nested" },
+      "": "empty",
+      'q"r': "quote",
+      "me@@home": "at",
+      "x[0]": ["list", { n: 1, t: "deep" }, ["inner"]],
+      "*": "star",
+      keep: false,
+    };
+    const mark = (value: unknown): unknown =>
+      typeof value === "string"
+        ? `<${value}>`
+        : Array.isArray(value)
+          ? value.map(mark)
+          : typeof value === "object" && value !== null
+            ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, mark(inner)]))
+            : value;
+    expect(JSON.parse(writeBack(content, { format: "json", fields: ["**"] }))).toEqual(mark(content));
+    expect(JSON.parse(writeBack(content, { format: "json", fields: ['["a.b"]', "a.b"] }))).toEqual({
+      ...content,
+      "a.b": "<dotted>",
+      a: { b: "<nested>" },
+    });
+  });
+
+  it("reads reserved key names only where they would be selected", () => {
+    const reserved: unknown = JSON.parse('{"cars":{"x":{"constructor":{"n":"Deep"},"title":"Hi"}},"__proto__":3,"b":"Bye"}');
+    expect(texts(reserved, { format: "json", fields: ["cars.*.*"] })).toEqual(["Hi"]);
+    expect(texts(reserved, { format: "json", fields: ["b", "cars.*.title"] })).toEqual(["Bye", "Hi"]);
+    expect(texts(JSON.parse('{"__proto__":["", " "],"b":"Bye"}'), { format: "json", fields: ["**"] })).toEqual(["Bye"]);
+    expect(texts("---\nconstructor: Ferrari\n---\n\nHi\n", { format: "markdown" })).toEqual(["Hi"]);
+
+    const refused: [unknown, Record<string, unknown>, string][] = [
+      [{ cars: { x: { constructor: SECRET } } }, { format: "json", fields: ["cars.*.*"] }, '"cars.x.constructor"'],
+      ['[a]\nprototype = "x"\n', { format: "toml", fields: ["**"] }, '"a.prototype"'],
+      ["a:\n  __proto__: x\n", { format: "yaml", fields: ["a.*"] }, '"a.__proto__"'],
+      [{ ["k".repeat(500)]: { constructor: SECRET } }, { format: "json", fields: ["**"] }, `"${"k".repeat(60)}…"`],
+    ];
+    for (const [content, extra, key] of refused) {
+      const { code, message } = refusal(request(content, extra));
+      expect(code).toBe("INVALID_CONTENT");
+      expect(message).toContain(key);
+      expect(message.length).toBeLessThan(300);
+      expect(message).not.toContain(SECRET);
+    }
+    expect(messages(JSON.parse('{"__proto__":{"a":"x"}}'))).toEqual([["__proto__.a", "x"]]);
+  });
+
+  it("cuts a long field wherever the message about it repeats it", () => {
+    const long = `${"word ".repeat(100)}*`;
+    for (const [format, field] of [
+      ["json", `a..${long}`],
+      ["yaml", `a.**.${long}`],
+      ["markdown", `a.${long}`],
+    ] as const) {
+      const { code, message } = refusal(request({ a: "x" }, { format, fields: [field] }));
+      expect(code).toBe("INVALID_FIELDS");
+      expect(message).toMatch(/^fields\[0\]: /);
+      expect(message).not.toContain("word ".repeat(20));
+    }
+    for (const field of [`["${"word ".repeat(60)}\\q"]`, `a[${"word ".repeat(60)}]`])
+      expect(refusal(request({ a: "x" }, { format: "json", fields: [field] })).message.length).toBeLessThan(130);
+  });
+
+  it("finds a collision between a dotted key and nested groups at any depth", () => {
+    for (const content of [
+      { a: { b: { c: SECRET } }, "a.b": { c: "" } },
+      { "a.b.c": SECRET, a: { "b.c": "x" } },
+      { a: { "b.c": "x" }, "a.b": { c: SECRET } },
+    ]) {
+      const { code, message } = refusal(request(content, { format: "catalog" }));
+      expect(code).toBe("INVALID_CONTENT");
+      expect(message).toContain('"a.b.c"');
+      expect(message).not.toContain(SECRET);
+    }
+    expect(messages({ a: {}, b: "x" })).toEqual([["b", "x"]]);
   });
 });

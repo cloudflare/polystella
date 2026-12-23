@@ -41,7 +41,8 @@ export class TranslationRequestError extends Error {
 const MAX_LISTED = 10;
 
 /** A caller's text cut short for an error message: it may be content sent in the wrong place. */
-export const cut = (text: string, max = 60): string => (text.length > max ? `${text.slice(0, max)}…` : text);
+export const cut = (text: string, max = 60): string =>
+  text.length > max ? `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "")}…` : text;
 
 export const listed = (names: string[]): string =>
   names
@@ -56,7 +57,8 @@ export const translationRequestSchema = z.strictObject({
     .describe(
       "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. " +
         "catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. " +
-        "Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are.",
+        "Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. " +
+        "In markdown and mdx, code, HTML blocks and component attributes stay as they are.",
     ),
   targetLocales: z
     .array(z.string())
@@ -85,7 +87,8 @@ export const translationRequestSchema = z.strictObject({
       "The property paths to translate, such as products.*.name, or ** for every text. They replace the content source's own for this request. " +
         "json, yaml and toml need them from one of the two; in markdown and mdx they pick top-level front matter fields. " +
         "A path the content doesn't have is skipped, and so is a number, true, false or null. " +
-        "In json, yaml and toml a path to a list or an object is refused: add .** for every text in it.",
+        "In json, yaml and toml a path that ends in a name or a position and finds a list or an object is refused: add .** for every text in it. " +
+        "A front matter field takes a text or a list of texts.",
     ),
   messageSyntax: z.enum(MESSAGE_SYNTAXES).optional().describe("How a catalog's messages write placeholders. Only for the catalog format."),
   cache: z
@@ -105,10 +108,20 @@ const issuePath = (path: PropertyKey[]): string =>
 
 const localeTag = (value: string, at: string): string => canonicalLocale(value) ?? invalid(`${at} must be a locale tag like pt-PT`);
 
+function checkShape(body: unknown) {
+  try {
+    // Workers forbid building code at run time, which zod otherwise does for speed.
+    return translationRequestSchema.safeParse(body, { jitless: true });
+  } catch (error) {
+    // zod collects every problem before it answers, and overflows the stack on a list with too many.
+    if (error instanceof RangeError) return invalid("The request has too many problems to name one");
+    throw error;
+  }
+}
+
 /** Reads a request on its own, so nothing here can reveal what exists. Locales come back in canonical form. */
 export function parseTranslationRequest(body: unknown): TranslationRequest {
-  // Workers forbid building code at run time, which zod otherwise does for speed.
-  const parsed = translationRequestSchema.safeParse(body, { jitless: true });
+  const parsed = checkShape(body);
   if (!parsed.success) {
     const { issues } = parsed.error;
     const unknown = issues.find((issue) => issue.code === "unrecognized_keys");
