@@ -37,6 +37,12 @@ const refuse = (code: TranslationRequestErrorCode, message: string): never => {
   throw new TranslationRequestError(code, message);
 };
 
+const refuseSource = (): never =>
+  refuse("SOURCE_NOT_AVAILABLE", "Name a project and a content source that this service account may translate");
+
+/** A longer path may be content sent in the wrong place, and explaining it would repeat parts of it. */
+const MAX_EXPLAINED_FIELD = 60;
+
 /**
  * Checks a whole request or throws a `TranslationRequestError`. The order matters: what the caller sent, then what the
  * account may use, and only then checks whose answers depend on stored settings, so a refusal reveals nothing.
@@ -50,15 +56,15 @@ export function planTranslation(
   const resolved = resolveSource(account, "translate", request, workspace, retired);
   const project = resolved && workspace.projects[resolved.project];
   const source = project?.sources.find((s) => s.id === resolved?.source);
-  if (!project || !source)
-    return refuse("SOURCE_NOT_AVAILABLE", "Name a project and a content source that this service account may translate");
+  if (!project || !source) return refuseSource();
 
   const defaultSourceLocale = sourceLocaleOf(project, source.id);
-  const supported = [...sourceLocales(project, source.id), project.sourceLocale, defaultSourceLocale];
-  const unavailable = request.targetLocales.filter(
-    (locale) =>
-      !supported.includes(locale) || !accountCan(account, "translate", { project: project.id, source: source.id, locale }, retired),
+  const usable = [...sourceLocales(project, source.id), project.sourceLocale, defaultSourceLocale].filter(
+    (locale) => locale !== undefined && accountCan(account, "translate", { project: project.id, source: source.id, locale }, retired),
   );
+  // A grant can reach a source without covering a locale it uses; another answer would reveal that the source exists.
+  if (usable.length === 0) return refuseSource();
+  const unavailable = request.targetLocales.filter((locale) => !usable.includes(locale));
   if (unavailable.length > 0)
     refuse("TARGET_NOT_AVAILABLE", `This service account can't translate this content source into ${listed(unavailable)}`);
 
@@ -97,15 +103,8 @@ function selection(format: ContentFormat, requested: string[] | undefined, saved
   const fields = requested ?? saved ?? [];
   for (const [i, field] of fields.entries()) {
     const problem = fieldProblem(field, format);
-    // The problem repeats the path, which may be content sent in the wrong place.
-    if (problem !== null)
-      refuse(
-        "INVALID_FIELDS",
-        `fields[${i}]: ${cut(
-          problem.replaceAll(field, () => cut(field)),
-          300,
-        )}`,
-      );
+    const reason = field.length > MAX_EXPLAINED_FIELD ? `"${cut(field)}" isn't a property path this format can use` : problem;
+    if (problem !== null) refuse("INVALID_FIELDS", `fields[${i}]: ${reason}`);
   }
   if (fields.length === 0 && !hasFrontMatter(format))
     refuse(

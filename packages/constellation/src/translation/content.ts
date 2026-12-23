@@ -35,7 +35,7 @@ export type ReadContent =
       /** Writes translations back: `applyTranslations(parsed, text, translations, { sourcePath })`. */
       adapter: FileAdapter;
       parsed: unknown;
-      /** The content as sent; empty for JSON, which arrives parsed and whose adapter never reads it. */
+      /** The content without a byte order mark; empty for JSON, which arrives parsed and whose adapter never reads it. */
       text: string;
       /** Tells the Markdown adapter whether it reads MDX. */
       sourcePath: string;
@@ -56,6 +56,10 @@ const RESERVED_KEYS = ["__proto__", "prototype", "constructor"];
 
 const invalid = (message: string): never => {
   throw new TranslationRequestError("INVALID_CONTENT", message);
+};
+
+const refuseField = (message: string): never => {
+  throw new TranslationRequestError("INVALID_FIELDS", message);
 };
 
 const isBlank = (text: string): boolean => text.trim() === "";
@@ -110,16 +114,21 @@ function readDocument(format: DocumentFormat, content: unknown, fields: string[]
   if (format === "json" && (typeof content !== "object" || content === null)) {
     return invalid("content must be an object or a list when the format is json, not JSON written as text");
   }
-  const text = format === "json" ? "" : requireText(content, format);
+  // Core's Markdown reader skips a byte order mark but not in its offsets, so translations would land one character off.
+  const text = format === "json" ? "" : requireText(content, format).replace(/^\uFEFF/, "");
   const adapter = ADAPTERS[format];
   const sourcePath = `content.${format}`;
   let parsed: unknown;
   let segments: Segment[];
   try {
     parsed = format === "json" ? content : adapter.parse(text, sourcePath);
-    segments = hasFrontMatter(format)
-      ? adapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": fields.map(frontMatterKey) } })
-      : selectedTexts(parsed, fields);
+    if (hasFrontMatter(format)) {
+      const keys = fields.map((field) => String(parsePath(field).segments[0]));
+      checkFrontMatter(parsed, keys);
+      segments = adapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
+    } else {
+      segments = selectedTexts(parsed, fields);
+    }
   } catch (error) {
     if (error instanceof TranslationRequestError) throw error;
     // Even a bug of ours becomes INVALID_CONTENT: passing an unknown error on could put content in the server log.
@@ -128,7 +137,18 @@ function readDocument(format: DocumentFormat, content: unknown, fields: string[]
   return { format, adapter, parsed, text, sourcePath, segments: requireSomething(segments.filter((s) => !isBlank(s.text))) };
 }
 
-const frontMatterKey = (field: string): string => String(parsePath(field).segments[0]);
+/** Core reads a text or a list of texts from a front matter field, and skips anything nested without a word. */
+function checkFrontMatter(root: unknown, keys: string[]): void {
+  if (keys.length === 0) return;
+  const node = (root as { children: { type: string; value?: string }[] }).children.find((child) => child.type === "yaml");
+  const data: unknown = yamlAdapter.parse(node?.value ?? "");
+  if (!isObject(data)) return;
+  for (const key of keys) {
+    const value = Object.hasOwn(data, key) ? data[key] : undefined;
+    if ((Array.isArray(value) ? value : [value]).some((item) => typeof item === "object" && item !== null))
+      refuseField(`The front matter field ${cut(key)} holds nested values, and only a text or a list of texts can be translated`);
+  }
+}
 
 /** Parsers quote the text around a problem, so only its line is passed on. */
 function unreadable(format: DocumentFormat, error: unknown): string {
@@ -143,11 +163,15 @@ function unreadable(format: DocumentFormat, error: unknown): string {
 }
 
 function selectedTexts(data: unknown, fields: string[]): Segment[] {
-  const ids = new Set(fields.flatMap((field) => concretePaths(field, data)));
-  return [...ids].flatMap((id) => {
-    const text = readAtPath(data, parsePath(id).segments);
-    return typeof text === "string" ? [{ id, text }] : [];
-  });
+  const found = new Map<string, Segment>();
+  for (const id of new Set(fields.flatMap((field) => concretePaths(field, data)))) {
+    const { segments } = parsePath(id);
+    const text = readAtPath(data, segments);
+    // `list.0` and `list[0]` are one text.
+    const place = JSON.stringify(segments.map(String));
+    if (typeof text === "string" && !found.has(place)) found.set(place, { id, text });
+  }
+  return [...found.values()];
 }
 
 /**
@@ -156,47 +180,48 @@ function selectedTexts(data: unknown, fields: string[]): Segment[] {
  */
 function concretePaths(field: string, data: unknown): string[] {
   const { segments, hasWildcard } = parsePath(field);
-  const quoted = segments.length === 0 || segments.at(-1) === "**" || field.includes('["');
-  const paths = quoted
-    ? expandPath(field, data)
-    : segments.every((segment) => segment === "*")
-      ? expandPath("**", data).filter((path) => parsePath(path).segments.length === segments.length)
-      : expandPath(segments.map((s) => (s === "*" ? "[*]" : `[${JSON.stringify(s)}]`)).join(""), data);
-  if (!hasWildcard) {
-    const value = readAtPath(data, segments);
-    // A TOML date is an object too, but holds no text.
-    if (typeof value === "object" && value !== null && !(value instanceof Date)) {
-      const all = segments.length === 0 ? "**" : `${cut(field)}.**`;
-      throw new TranslationRequestError(
-        "INVALID_FIELDS",
-        `The field ${cut(field)} is a list or an object in this content. Use ${all} to translate every text in it`,
-      );
-    }
-    return paths;
+  const value = hasWildcard ? undefined : readAtPath(data, segments);
+  // A TOML date is an object too, but holds no text.
+  if (typeof value === "object" && value !== null && !(value instanceof Date)) {
+    const all = segments.length === 0 ? "**" : `${cut(field)}.**`;
+    refuseField(`The field ${cut(field)} is a list or an object in this content. Use ${all} to translate every text in it`);
   }
-  const reserved = reservedKeyOverText(segments, data);
-  if (reserved !== null) {
-    invalid(
-      `content has text to translate under "${cut(reserved)}", and keys named ${RESERVED_KEYS.join(", ")} can't be translated. Rename the key, or choose fields that leave it out`,
-    );
+  let paths: string[];
+  if (segments.length === 0 || segments.at(-1) === "**" || field.includes('["')) {
+    paths = expandPath(field, data);
+  } else if (segments.some((segment) => typeof segment === "string" && segment !== "*")) {
+    const parts = segments.map((s) => (s === "*" ? "[*]" : typeof s === "number" ? `[${s}]` : `[${JSON.stringify(s)}]`));
+    paths = expandPath(parts.join(""), data);
+  } else {
+    // Without a name there is nothing to quote, so pick from every text by position.
+    paths = expandPath("**", data).filter((path) => {
+      const parts = parsePath(path).segments;
+      return parts.length === segments.length && segments.every((s, i) => s === "*" || s === parts[i]);
+    });
   }
+  refuseUnreachable(segments, data);
   return paths;
 }
 
 /**
- * The first reserved key above a text the wildcard path selects. Core leaves those out, and the caller must hear about it.
+ * Refuses content with a selected text Core can't address. Core leaves those out, and the caller must hear about it.
  * Runs after Core walked the same fields, so content that loops back on itself never gets here.
  */
 // shortcut: a quoted key named "*" counts as a wildcard here, so it can refuse too much; needs Core to tell them apart.
-function reservedKeyOverText(segments: (string | number)[], data: unknown): string | null {
+function refuseUnreachable(segments: (string | number)[], data: unknown): void {
   const pending: { node: unknown; depth: number; path: string; reserved: string | null }[] = [
     { node: data, depth: 0, path: "", reserved: null },
   ];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const { node, depth, path, reserved } = next;
     const segment = segments[depth];
-    if (typeof node === "string" && (segment === undefined || segment === "**") && reserved !== null && !isBlank(node)) return reserved;
+    if (typeof node === "string" && (segment === undefined || segment === "**") && reserved !== null && !isBlank(node)) {
+      invalid(
+        `content has text to translate under "${cut(reserved)}", and keys named ${RESERVED_KEYS.join(", ")} can't be translated. Rename the key, or choose fields that leave it out`,
+      );
+    }
     if (segment === undefined || typeof node !== "object" || node === null) continue;
+    if (node instanceof Map) invalid(`content has a YAML !!omap at "${cut(path)}", which can't be translated. Use a plain mapping`);
     for (const [key, value] of Object.entries(node)) {
       if (segment !== "**" && segment !== "*" && String(segment) !== key) continue;
       const below = path === "" ? key : `${path}.${key}`;
@@ -208,5 +233,4 @@ function reservedKeyOverText(segments: (string | number)[], data: unknown): stri
       });
     }
   }
-  return null;
 }
