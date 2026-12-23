@@ -23,6 +23,7 @@ import {
   type Version,
   type Workspace,
   entryKey,
+  hasFrontMatter,
   ignoresCase,
   layersFor,
   sameScope,
@@ -204,7 +205,7 @@ export const contentSummary = (s: ContentSource): string =>
 const contentSettingsText = (s: ContentSource): string[] => [
   ...(s.sourceLocale ? [`source locale: ${s.sourceLocale}`] : []),
   ...(s.format ? [`format: ${FORMAT_LABEL[s.format]}`] : []),
-  ...(s.fields ?? []).map((field) => `field: ${field}`),
+  ...(s.fields ?? []).map((field) => `${hasFrontMatter(s.format) ? "front matter field" : "field"}: ${field}`),
   ...(s.messageSyntax ? [`message syntax: ${SYNTAX_LABEL[s.messageSyntax]}`] : []),
 ];
 

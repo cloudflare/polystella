@@ -972,8 +972,13 @@ describe("content sources", () => {
       { format: "json", fields: Array.from({ length: 250 }, (_, i) => `k${i}`.padEnd(450, "x")) },
       /can't exceed 100000 characters/,
     );
-    for (const format of ["text", "catalog", "markdown", "mdx", undefined])
-      await refused({ format, fields: ["title"] }, /fields needs .*format to be one of json, yaml, toml/);
+    for (const format of ["text", "catalog", undefined])
+      await refused({ format, fields: ["title"] }, /fields needs .*format to be one of json, yaml, toml, markdown, mdx/);
+    for (const format of ["markdown", "mdx"]) {
+      for (const path of ["seo.title", "tags[0]", "*", "[*]", "**", "tags.*", "[0]", "."])
+        await refused({ format, fields: ["title", path] }, /isn't a top-level front matter field.*Nested fields and wildcards don't work/);
+      await refused({ format, fields: ["a..b"] }, /malformed key path/);
+    }
     await refused({ format: "catalog", messageSyntax: "gettext" }, /messageSyntax must be one of polystella, icu/);
     for (const format of ["json", undefined]) await refused({ format, messageSyntax: "icu" }, /messageSyntax needs .*format to be catalog/);
     expect((await stateOf()).drafts).toEqual([]);
@@ -985,6 +990,15 @@ describe("content sources", () => {
         value: { sources: [DEFAULT, { ...MOBILE, sourceLocale: "fr-FR", format, fields: ["products.*.name", '["a.b"]', "**"] }] },
       });
     }
+    for (const format of ["markdown", "mdx"] as const) {
+      const fields = ["title", "tags", '["og.title"]', '["*"]'];
+      const saved = await draft(blog([DEFAULT, { ...MOBILE, format, fields }]));
+      expect((saved.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+        value: { sources: [DEFAULT, { ...MOBILE, format, fields }] },
+      });
+    }
+    // Fields only another format allows are refused, not dropped, when the format changes.
+    await refused({ format: "markdown", fields: ["products.*.name"] }, /top-level front matter field/);
     // No fields chosen is the same as leaving them out.
     const none = await draft(blog([DEFAULT, { ...MOBILE, format: "markdown", fields: [] }]));
     expect((none.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
@@ -1012,6 +1026,8 @@ describe("content sources", () => {
       { format: "json", fields: ["**"] },
       { format: "catalog" },
       { format: "catalog", messageSyntax: "icu" },
+      { format: "markdown" },
+      { format: "markdown", fields: ["title"] },
       {},
     ] satisfies Partial<ContentSource>[]) {
       await draft(blog([DEFAULT, { ...MOBILE, ...settings }]));
@@ -1079,6 +1095,206 @@ describe("content sources", () => {
       ((await fetchBundle(`/glossaries/blog/${source}.json`, key)).body.locales as Record<string, object>)["de-DE"];
     expect(await german("mobile")).toMatchObject({ doNotTranslate: ["Acme"], preferredTranslations: {} });
     expect(await german("default")).toMatchObject({ doNotTranslate: ["Acme"], preferredTranslations: { basket: "Warenkorb" } });
+  });
+
+  describe("written in another language than the project", () => {
+    const GUIDES: ContentSource = { id: "guides", name: "Guides", sourceLocale: "fr-FR" };
+    const LEGAL: ContentSource = { id: "legal", name: "Legal", sourceLocale: "en-US" };
+    const shop = (sources: ContentSource[] = [DEFAULT, GUIDES, LEGAL], extra: Partial<Project> = {}): Entity => ({
+      kind: "project",
+      value: project("blog", ["de-DE"], { sourceLocale: "en-GB", sources, ...extra }),
+    });
+    const GUIDES_DE = at("blog", "de-DE", "guides");
+    const GRANT = [{ project: "blog", source: "*", locale: "*" }];
+    const german = async (source: string, key: string) =>
+      ((await fetchBundle(`/glossaries/blog/${source}.json`, key)).body.locales as Record<string, { preferredTranslations: object }>)[
+        "de-DE"
+      ]?.preferredTranslations;
+    const seed = async () => {
+      await draft(shop());
+      await draft({ kind: "term", value: term("project", BLOG_DE, "basket", "Warenkorb") });
+      await draft({ kind: "term", value: term("shared", SHARED_DE, "cart", "Wagen") });
+      await draft({ kind: "term", value: term("own", GUIDES_DE, "panier", "Korb") });
+      await publishAll();
+      return (await createAccount("Reader", readGrant("blog", "*"))).key;
+    };
+    const asEditor = async <T>(run: () => Promise<T>): Promise<T> => {
+      user = EDITOR;
+      try {
+        return await run();
+      } finally {
+        user = ADMIN;
+      }
+    };
+    const requestOf = (state: ConstellationState) => state.requests.find((r) => r.status === "pending");
+
+    it("moves each source with its own locale when the project's changes, end to end through request, approval and release", async () => {
+      const key = await seed();
+      await call("POST", "/api/people", { email: EDITOR.email, name: EDITOR.name, grants: GRANT });
+      const before = { default: await german("default", key), guides: await german("guides", key), legal: await german("legal", key) };
+      expect(before).toEqual({
+        default: { basket: "Warenkorb", cart: "Wagen" },
+        guides: { panier: "Korb" },
+        legal: { basket: "Warenkorb", cart: "Wagen" },
+      });
+      const defaultBytes = JSON.stringify((await fetchBundle("/glossaries/blog/default.json", key)).body);
+
+      await asEditor(async () => {
+        await draft(shop(undefined, { sourceLocale: "fr-CA" }));
+        expect((await call("POST", "/api/requests", { refs: ["project:blog"], note: "Now French" })).status).toBe(200);
+      });
+      const { workspace, releases, ...rest } = await stateOf();
+      const request = requestOf({ workspace, releases, ...rest } as ConstellationState);
+      // Guides now matches the project, and Legal no longer does; Help center follows the project, so it stays as it is.
+      expect(previewChanges(workspace, request?.changes ?? []).map((d) => [d.source, d.removed.length, d.added.length])).toEqual([
+        ["guides", 0, 2],
+        ["legal", 2, 0],
+      ]);
+      expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(200);
+
+      const after = await stateOf();
+      expect(after.releases.filter((r) => r.number > 1).map((r) => [r.source, r.locales])).toEqual([
+        ["guides", ["de-DE"]],
+        ["legal", ["de-DE"]],
+      ]);
+      expect({ default: await german("default", key), guides: await german("guides", key), legal: await german("legal", key) }).toEqual({
+        default: before.default,
+        guides: { basket: "Warenkorb", cart: "Wagen", panier: "Korb" },
+        legal: {},
+      });
+      expect(JSON.stringify((await fetchBundle("/glossaries/blog/default.json", key)).body)).toBe(defaultBytes);
+
+      // Clearing Guides' own locale makes it follow the project again, which changes nothing now that they agree.
+      await draft(shop([DEFAULT, { id: "guides", name: "Guides" }, LEGAL], { sourceLocale: "fr-CA" }));
+      await publishAll();
+      expect((await stateOf()).releases).toHaveLength(after.releases.length);
+    });
+
+    it("asks the approver to confirm again when the project's locale changed after the request was made", async () => {
+      const key = await seed();
+      await call("POST", "/api/people", { email: EDITOR.email, name: EDITOR.name, grants: GRANT });
+      await asEditor(async () => {
+        await draft({ kind: "term", value: term("later", BLOG_DE, "shelf", "Regal") });
+        expect((await call("POST", "/api/requests", { refs: ["term:later"], note: "Shelf" })).status).toBe(200);
+      });
+      const requested = await stateOf();
+      const request = requestOf(requested);
+      // Guides ignores the project's terms now, but won't once the project is French.
+      await draft(shop(undefined, { sourceLocale: "fr-CA" }));
+      await publishAll();
+      const published = await stateOf();
+
+      const refused = await call("POST", `/api/requests/${request?.id}/approve`, {});
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatch(/changed since this request was made/);
+      expect((await stateOf()).releases).toEqual(published.releases);
+      expect(requestOf(await stateOf())?.id).toBe(request?.id);
+
+      const lines = previewChanges(published.workspace, request?.changes ?? []).map((d) => [
+        d.source,
+        d.added.flatMap((l) => (l.list === "preferredTranslations" ? [l.source] : [])),
+      ]);
+      expect(lines).toContainEqual(["guides", ["shelf"]]);
+      const confirm = await previewDigest(published.workspace, request?.changes ?? [], null);
+      expect((await call("POST", `/api/requests/${request?.id}/approve`, { confirm })).status).toBe(200);
+      expect(await german("guides", key)).toMatchObject({ shelf: "Regal", basket: "Warenkorb" });
+    });
+
+    it("keeps content settings when a locale is removed, and a setting changed and put back is no draft", async () => {
+      await draft({
+        kind: "project",
+        value: project("blog", ["de-DE", "ja-JP"], {
+          sourceLocale: "en-GB",
+          sources: [DEFAULT, { ...GUIDES, format: "json", fields: ["title"] }],
+        }),
+      });
+      await draft({ kind: "term", value: term("own", at("blog", "ja-JP", "guides"), "panier", "かご") });
+      await publishAll();
+      const published = (await stateOf()).workspace.projects.blog;
+      const settings: ContentSource = { ...GUIDES, format: "json", fields: ["title"] };
+      const without = { ...published, locales: ["de-DE"] } as Project;
+      expect((await draft({ kind: "project", value: without })).status).toBe(200);
+      expect((await publishAll()).status).toBe(200);
+      const after = await stateOf();
+      expect(after.workspace.projects.blog?.sources[1]).toEqual(settings);
+      expect(after.workspace.terms).toEqual([]);
+      expect(after.releases.filter((r) => r.source === "guides").at(-1)).toMatchObject({ dropped: ["ja-JP"] });
+
+      const edit = (format: ContentSource["format"]) =>
+        draft({ kind: "project", value: { ...without, sources: [DEFAULT, { ...settings, format }] } });
+      expect((await edit("yaml")).body.drafts).toHaveLength(1);
+      expect((await edit("json")).body.drafts).toEqual([]);
+      await draft({ kind: "project", value: { ...without, sources: [DEFAULT, { ...settings, sourceLocale: "pt-PT" }] } });
+      expect((await draft({ kind: "project", value: without })).body.drafts).toEqual([]);
+    });
+  });
+
+  it("stops a project's fields at exactly 100,000 characters as stored, counting every source", async () => {
+    const settled = (a: string[], b: string[]): ContentSource[] => [
+      { ...DEFAULT, format: "json", fields: a },
+      { ...MOBILE, format: "yaml", fields: b },
+      { id: "plain", name: "Plain" },
+    ];
+    const length = (sources: ContentSource[]) => JSON.stringify(sources.map((s) => s.fields)).length;
+    /** Key paths spread over two sources until the stored lists are `target` characters long. */
+    const sourcesOf = (target: number): ContentSource[] => {
+      const lists: string[][] = [["first"], ["second"]];
+      for (let n = 0; target - length(settled(...(lists as [string[], string[]]))) > 503; n++) lists[n % 2]?.push(`k${n}`.padEnd(400, "x"));
+      const gap = target - length(settled(...(lists as [string[], string[]])));
+      // A comma and two quotes come with each path.
+      lists[1]?.push("z".repeat(gap - 3));
+      return settled(...(lists as [string[], string[]]));
+    };
+    const exact = sourcesOf(100_000);
+    expect(length(exact)).toBe(100_000);
+    const accepted = await draft(blog(exact));
+    expect(accepted.body.error).toBeUndefined();
+    expect(accepted.status).toBe(200);
+    const over = sourcesOf(100_001);
+    expect(length(over)).toBe(100_001);
+    const refused = await draft(blog(over));
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatch(/can't exceed 100000 characters/);
+    // Each source's own list stays at 1,000 paths of 500 characters, whatever the total.
+    for (const fields of [Array.from({ length: 1001 }, (_, i) => `k${i}`), [`k${"x".repeat(500)}`]])
+      expect((await draft(blog([DEFAULT, { ...MOBILE, format: "json", fields }]))).status).toBe(400);
+  });
+
+  it("needs the whole project's grant to change content settings, for people and for service accounts", async () => {
+    await seedBlog();
+    await draft(blog([DEFAULT, MOBILE], ["de-DE"]));
+    await publishAll();
+    const stored = (await stateOf()).workspace.projects.blog;
+    const withSettings = (settings: Partial<ContentSource>): Entity => ({
+      kind: "project",
+      value: { ...stored, sources: [DEFAULT, { ...MOBILE, ...settings }] } as Project,
+    });
+    const narrow = [
+      { project: "blog", source: "mobile", locale: "*" },
+      { project: "blog", source: "*", locale: "de-DE" },
+    ];
+    for (const grants of narrow) {
+      await call("POST", "/api/people", { email: EDITOR.email, name: EDITOR.name, grants: [grants] });
+      user = EDITOR;
+      await draft(withSettings({ sourceLocale: "fr-FR" }));
+      expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(403);
+      user = ADMIN;
+      await call("POST", "/api/drafts", { items: [{ ref: "project:blog", after: null }] });
+    }
+
+    const grant = (project: string, source: string, locale: string) => ({ project, source, locale, permissions: ["glossary:draft"] });
+    const items = (settings: Partial<ContentSource>) => [{ after: withSettings(settings) }];
+    const submit = async (grants: object[], settings: Partial<ContentSource>) => {
+      const bot = await createAccount(`Bot ${Math.random()}`, grants);
+      return call("POST", "/api/v1/requests", { items: items(settings) }, { authorization: `Bearer ${bot.key}` });
+    };
+    expect((await submit([grant("blog", "mobile", "*")], { format: "json" })).status).toBe(403);
+    expect((await submit([grant("blog", "*", "de-DE")], { format: "json" })).status).toBe(403);
+    // A request through the machine route is checked like a draft.
+    const whole = [grant("blog", "*", "*")];
+    expect((await submit(whole, { format: "docx" as ContentSource["format"] })).status).toBe(400);
+    expect((await submit(whole, { format: "json", fields: ["a..b"] })).status).toBe(400);
+    expect((await submit(whole, { format: "json", fields: ["title"] })).status).toBe(200);
   });
 
   it("renames a source, but never reuses a deleted source's id in its project", async () => {
@@ -2460,7 +2676,7 @@ describe("service accounts", () => {
 
   it("keeps several accounts in one project apart", async () => {
     await seed();
-    const reader = await createAccount("Reader", readGrant("blog", "*"));
+    const reader = await createAccount("Reader", readGrant("blog"));
     const both = [grant("blog", "*", "*", ["glossary:read", "glossary:draft"])];
     const drafter = await createAccount("Drafter", both);
     const translator = await createAccount("Translator", [grant("*", "*", "*", ["translate"])]);

@@ -107,6 +107,68 @@ describe("a content source written in another language than its project", () => 
   });
 });
 
+describe("several markers and settings at once", () => {
+  // The project's own layer (Basket) and the shared one (Chat) both feed Guides, which is French in an English project.
+  const noShared = { ...base, projects: { blog: blog({ useShared: { rules: true, dnt: true, terms: false } }) } };
+  const stacks: [string, ReturnType<typeof marker>[], string[], string[]][] = [
+    // [name, markers, Help center (English), Guides (French)]
+    ["none", [], ["Basket"], ["panier"]],
+    [
+      "the source's on beats the project's off",
+      [marker("a", GUIDES_DE, "terms", "Chat", "on"), marker("b", BLOG_DE, "terms", "Chat", "off")],
+      ["Basket"],
+      ["Chat", "panier"],
+    ],
+    [
+      "the source's off beats the project's on",
+      [marker("a", GUIDES_DE, "terms", "Chat", "off"), marker("b", BLOG_DE, "terms", "Chat", "on")],
+      ["Basket", "Chat"],
+      ["panier"],
+    ],
+    [
+      "a project on alone brings the shared one back for English only",
+      [marker("a", BLOG_DE, "terms", "Chat", "on")],
+      ["Basket", "Chat"],
+      ["panier"],
+    ],
+    ["a shared on alone changes nothing", [marker("a", SHARED_DE, "terms", "Chat", "on")], ["Basket"], ["panier"]],
+    [
+      "a source's on stays on under project and shared ones",
+      [
+        marker("a", GUIDES_DE, "terms", "Chat", "on"),
+        marker("b", BLOG_DE, "terms", "Chat", "off"),
+        marker("c", SHARED_DE, "terms", "Chat", "on"),
+      ],
+      ["Basket"],
+      ["Chat", "panier"],
+    ],
+  ];
+
+  it.each(stacks)("lets the highest marker decide when shared is off: %s", (_name, markers, help, guides) => {
+    const ws = { ...noShared, markers };
+    expect([preferred(ws, "default").sort(), preferred(ws, "guides").sort()]).toEqual([help, guides]);
+  });
+
+  it("changes nothing for a project that never set a source locale, whatever its sources say", () => {
+    const legacy = { ...base, projects: { blog: blog({ sourceLocale: undefined }) } };
+    const everyone = ["Basket", "Chat", "panier"];
+    expect(preferred(legacy, "default")).toEqual(["Basket", "Chat"]);
+    expect(preferred(legacy, "guides")).toEqual(everyone);
+    expect(reasons(legacy)).toEqual([
+      ["project", undefined],
+      ["shared", undefined],
+      ["own", undefined],
+    ]);
+    expect(localeGlossary(legacy, "blog", "de-DE", "guides").doNotTranslate).toEqual(["Acme"]);
+    // Without a project language, the host may write in any of the source's locales' languages.
+    const rulesOf = (source: string) =>
+      Object.keys(
+        buildBundle({ ...legacy, inflections: [inflection("de", { suffixes: [["", "s"]] })] }, [], "blog", source, 1).inflectionRules ?? {},
+      );
+    expect([rulesOf("default"), rulesOf("guides")]).toEqual([["de"], ["de"]]);
+  });
+});
+
 describe("changing a source locale", () => {
   const plan = (ws: Workspace, changes: Change[]) => planReleases(ws, applyChanges(ws, changes), changes).map((p) => [p.source, p.locales]);
   const lines = (ws: Workspace, changes: Change[]) =>
@@ -124,6 +186,13 @@ describe("changing a source locale", () => {
       ["guides", [], ["Basket", "Chat"]],
     ]);
     expect(raisedReviews(inherits, applyChanges(inherits, toFrench))).toEqual([]);
+  });
+
+  it("lists the Do not translate entry that applies again beside the preferred translations that leave", () => {
+    const inherits = { ...base, projects: { blog: blog({ sources: [HELP, { id: "guides", name: "Guides" }] }) } };
+    const [diff] = previewChanges(inherits, saveProject(inherits, blog()));
+    const listed = (lines: NonNullable<typeof diff>["added"]) => lines.flatMap((l) => (l.list === "doNotTranslate" ? [l.entry] : []));
+    expect([diff?.source, listed(diff?.added ?? []), listed(diff?.removed ?? [])]).toEqual(["guides", ["Chat"], []]);
   });
 
   it("releases nothing for another region of the same language, or for making the project's explicit", () => {

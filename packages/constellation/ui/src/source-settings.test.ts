@@ -27,9 +27,23 @@ describe("a content source's form", () => {
 
   it("leaves out settings the format can't use", () => {
     const json: ContentSource = { ...GUIDES, format: "json", fields: ["title"] };
-    expect(save(json, { format: "markdown" })).toEqual({ source: { ...GUIDES, format: "markdown" } });
     expect(save(json, { format: "text", fields: "a..b" })).toEqual({ source: { ...GUIDES, format: "text" } });
     expect(save({ ...GUIDES, format: "catalog", messageSyntax: "icu" }, { format: undefined })).toEqual({ source: GUIDES });
+  });
+
+  it("keeps fields both formats allow, and asks to fix the ones only the old format did", () => {
+    const json: ContentSource = { ...GUIDES, format: "json", fields: ["title", '["og.title"]'] };
+    const markdown: ContentSource = { ...json, format: "markdown" };
+    expect(save(json, { format: "markdown" })).toEqual({ source: markdown });
+    expect(save(markdown, { format: "json" })).toEqual({ source: json });
+    const nested = { ...json, fields: ["title", "seo.title"] };
+    expect(save(nested, { format: "mdx" })).toEqual({
+      errors: {
+        fields:
+          "Line 2: \"seo.title\" isn't a top-level front matter field, such as title. Nested fields and wildcards don't work in front matter",
+      },
+    });
+    expect(save(nested, { format: "mdx", fields: "" })).toEqual({ source: { ...GUIDES, format: "mdx" } });
   });
 
   it("names the line and PolyStella's reason for a field it can't read", () => {

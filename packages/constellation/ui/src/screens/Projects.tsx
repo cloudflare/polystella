@@ -20,6 +20,7 @@ import {
   accountGrantProblem,
   allLocales,
   canDeliver,
+  hasFrontMatter,
   isDeletedProject,
   latestRelease,
   localeVersion,
@@ -838,7 +839,11 @@ function ContentSettings({
         <InputArea
           size="sm"
           label="Fields to translate"
-          description={'One per line, such as products.*.name. ** selects every string, and ["a.b"] a key with a dot in it.'}
+          description={
+            hasFrontMatter(form.format)
+              ? "Front matter fields to translate, one per line, such as title. Leave empty to translate only the text."
+              : 'One per line, such as products.*.name. ** selects every string, and ["a.b"] a key with a dot in it.'
+          }
           className="font-mono"
           rows={4}
           value={form.fields}

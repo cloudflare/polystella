@@ -110,6 +110,7 @@ describe("describeChange", () => {
       "- Source guides, field: body",
       "+ Source guides, field: **",
     ]);
+    expect(diff({ format: "markdown" }, { format: "markdown", fields: ["title"] })).toEqual(["+ Source guides, front matter field: title"]);
     expect(diff({ format: "catalog" }, { format: "catalog", messageSyntax: "icu" })).toEqual([
       "+ Source guides, message syntax: ICU, like {name}",
     ]);

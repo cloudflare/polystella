@@ -6,6 +6,7 @@ import {
   ALL_SOURCES,
   type AccountGrant,
   CONTENT_FORMATS,
+  type ContentFormat,
   type ContentSource,
   DEFAULT_SOURCE,
   FIELD_FORMATS,
@@ -16,6 +17,7 @@ import {
   PERMISSIONS,
   type PublishGrant,
   accountGrantProblem,
+  hasFrontMatter,
   SHARED,
   type Scope,
   type SendMode,
@@ -144,11 +146,14 @@ export function scope(value: unknown, at: string): Scope {
   return { project, source, locale: loc };
 }
 
-/** Why PolyStella can't read a key path, or null when it can. */
-export function fieldProblem(path: string): string | null {
+/** Why a format can't take a key path, or null when it can. */
+export function fieldProblem(path: string, format: ContentFormat | undefined): string | null {
   try {
-    parsePath(path);
-    return null;
+    const { segments, hasWildcard } = parsePath(path);
+    const oneKey = segments.length === 1 && typeof segments[0] === "string" && !hasWildcard;
+    return hasFrontMatter(format) && !oneKey
+      ? `"${path}" isn't a top-level front matter field, such as title. Nested fields and wildcards don't work in front matter`
+      : null;
   } catch (e) {
     return (e instanceof Error ? e.message : String(e)).replace(/^\[polystella\] /, "");
   }
@@ -163,7 +168,7 @@ function contentSettings(s: Fields, at: string): Pick<ContentSource, "sourceLoca
   const fields = s.fields === undefined ? [] : [...new Set(strings(s.fields, `${at}.fields`))];
   if (fields.length > 0 && !(format && FIELD_FORMATS.includes(format)))
     fail(`${at}.fields needs ${at}.format to be one of ${FIELD_FORMATS.join(", ")}`);
-  const problem = fields.map(fieldProblem).find((p) => p !== null);
+  const problem = fields.map((path) => fieldProblem(path, format)).find((p) => p !== null);
   if (problem) fail(`${at}.fields: ${problem}`);
   const messageSyntax = oneOf(s.messageSyntax, `${at}.messageSyntax`, MESSAGE_SYNTAXES);
   if (messageSyntax && format !== "catalog") fail(`${at}.messageSyntax needs ${at}.format to be catalog`);

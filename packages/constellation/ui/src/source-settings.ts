@@ -48,7 +48,7 @@ export function sourceFromForm(id: string, form: SourceForm): { source: ContentS
   if (sourceLocale === null) errors.sourceLocale = `“${tag}” isn't a locale tag like en-US.`;
   const lines = takesFields(form.format) ? form.fields.split("\n").map((line) => line.trim()) : [];
   for (const [i, line] of lines.entries()) {
-    const problem = line === "" ? null : fieldProblem(line);
+    const problem = line === "" ? null : fieldProblem(line, form.format);
     if (problem) errors.fields ??= `Line ${i + 1}: ${problem}`;
   }
   if (Object.keys(errors).length > 0) return { errors };
