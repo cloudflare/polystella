@@ -691,19 +691,38 @@ call left; the others are kept. `translateSegments`,
 `translateCatalogEntries` and `translateUiStringsForLocale` return
 `outcomes`, one [`TranslationOutcome`](./UBIQUITOUS_LANGUAGE.md#translation-outcome)
 per segment or catalog key: `translated` with the text and the model
-whose reply was kept, or `failed` with readable `reasons`; both carry
+whose reply was kept, or `failed` with `codes` and readable `reasons`; both carry
 `attempts` (provider calls that carried it, across retries, splits and
 resends), glossary `warnings` and validator `findings`. `usage` sums
 token usage per model over every call. A provider error becomes the
 first line of its message, so response bodies and raw replies stay out.
 By default a failure still throws as before. With `partialResults`
 ([partial result](./UBIQUITOUS_LANGUAGE.md#partial-result)), a segment
-still failing when its budget is spent, or a batch whose provider call
-still fails, becomes a failed outcome and the rest is returned.
-Cancellation, `PermanentProviderError`, `PromptTooLargeError` and a
+still failing when its budget is spent, a batch whose provider call
+still fails, or a segment over the [prompt ceiling](#translation-batching)
+on its own becomes a failed outcome and the rest is returned.
+Cancellation, `PermanentProviderError` and a
 validator that throws or returns invalid findings throw either way.
 The catalog fill leaves failed messages out with or without it; the
-flag only stops a provider failure from throwing away other batches.
+flag only stops a provider failure from throwing away other batches,
+and applies the prompt ceiling.
+
+**Failure codes.** A failed outcome's `codes`
+([failure code](./UBIQUITOUS_LANGUAGE.md#failure-code),
+`TRANSLATION_FAILURE_CODES` in `outcomes.ts`) name each kind of problem
+in `reasons` once, for a program to act on. `reasons` and `warnings`
+can quote the glossary; codes never do. The check or error class that
+finds a problem sets its code, never the wording of a message: each
+output check has its own, `OutputExhaustedError` gives
+`OUTPUT_TOO_LONG`, the internal `IncompleteReplyError` (thrown by
+`parseResponse`, and by the built-in providers for a reply with no text)
+gives `INCOMPLETE_REPLY`, and any other error of the call gives
+`PROVIDER_ERROR`. A failed call gives its code to every segment of its
+batch still without an answer. A segment whose corrective resend fails
+keeps the codes of its last check and adds the resend's. Codes are not
+on `TokenValidationIssue`, because EmDash returns those to its clients.
+Glossary `warnings` and validator `findings` are separate fields, so a
+kept translation needs no code.
 
 **Model resolution.** `resolveModelId(spec, locale)` returns either the
 string `spec` directly or `spec[locale] ?? spec.default`. The result
@@ -945,6 +964,13 @@ packing by `batchInputTokenBudget`, a batch over the ceiling is split
 in half until it fits, each part measured from the exact prompt it
 sends, with its own instructions and context; a single segment over it throws
 `PromptTooLargeError` instead of sending a prompt the model may not fit.
+With `partialResults` that segment fails alone with `SEGMENT_TOO_LARGE`,
+unsent. The rest of its group is still translated, in the smaller
+requests the split leaves, with the glossary chosen for the whole group.
+When only its corrective resend is over the ceiling, it keeps its last
+check's codes too. The catalog fill applies the ceiling only with
+`partialResults`, at the default, before each batch's first call; its
+corrective retries aren't measured.
 The EmDash plugin caps only the administrator-typed glossary text
 (10,000 characters); code-defined `glossaryDefaults` get a 1,000,000-
 character sanity bound, like the file loader.
@@ -1256,7 +1282,8 @@ retries leaves the key empty and reports it — a broken `{{year}}`
 placeholder breaks the page at runtime, so "obviously untranslated" is
 safer than "subtly broken". With `partialResults`, a batch whose
 provider call still fails keeps the messages it already accepted and
-reports the rest as failed outcomes instead of throwing; the CLI does
+reports the rest as failed outcomes instead of throwing, and a message
+over the [prompt ceiling](#translation-batching) fails alone; the CLI does
 not set it, so `translate-ui` behaves as before.
 
 **Parallel locale execution.** `translate-ui` first scans every target

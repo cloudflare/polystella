@@ -96,6 +96,9 @@ headings and segments. A batch over it is split until it fits, and each
 part is measured with its own instructions. A single segment that is
 still over it fails with "prompt for segment … is about N tokens, over
 maxPromptTokens"; shorten the style rules or notes, or raise the ceiling.
+Callers of Core that pass `partialResults: true` get that segment back as
+a failed outcome with the code `SEGMENT_TOO_LARGE`, and every other
+segment, the rest of its section included, is still translated.
 
 None of these settings changes the cache key.
 

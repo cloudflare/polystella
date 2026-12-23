@@ -1,3 +1,4 @@
+import { IncompleteReplyError } from "../incomplete-reply.js";
 import type { ProviderResponseInfo, Translator } from "../translator.js";
 
 import { createProviderHttpError } from "./http-error.js";
@@ -71,7 +72,7 @@ export function createAnthropicTranslator(options: AnthropicTranslatorOptions): 
         );
         if (typeof text === "string") return text;
       }
-      throw new Error("[polystella] unexpected Anthropic response shape: no text content block");
+      throw new IncompleteReplyError("[polystella] unexpected Anthropic response shape: no text content block");
     },
   };
 }
