@@ -17,7 +17,8 @@ interface Env {
 }
 
 function identity(env: Env): Identity {
-  const audience = env.ACCESS_AUD.split(",")
+  const audience = (env.ACCESS_AUD ?? "")
+    .split(",")
     .map((aud) => aud.trim())
     .filter(Boolean);
   const signedIn = access({ teamDomain: env.ACCESS_TEAM_DOMAIN, audience });
@@ -36,7 +37,8 @@ export default {
       db: d1(env.DB),
       snapshots: r2(env.SNAPSHOTS),
       identity: identity(env),
-      admins: env.ADMINS.split(",")
+      admins: (env.ADMINS ?? "")
+        .split(",")
         .map((email) => email.trim())
         .filter(Boolean),
       formats: [...builtInFormats, plainTextDoNotTranslate],

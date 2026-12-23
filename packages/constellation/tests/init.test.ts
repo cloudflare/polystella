@@ -47,8 +47,12 @@ describe("init", () => {
     expect(manifest.dependencies["@cloudflare/polystella-constellation"]).toBe(`^${version}`);
     expect(read("wrangler.jsonc")).toContain(`"compatibility_date": "${new Date().toISOString().slice(0, 10)}"`);
     expect(read("wrangler.jsonc")).toContain('"bucket_name": "my-glossary-snapshots"');
+    // Otherwise the static assets answer both with the start page, whatever state the app is in.
+    expect(read("wrangler.jsonc")).toContain('"run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"]');
     for (const file of ["README.md", "package.json", "wrangler.jsonc", "src/worker.ts"]) expect(read(file)).not.toMatch(/\{\{/);
     expect(read("src/worker.ts")).toContain('import { models } from "./models.js"');
+    // An unset variable must reach /health and /ready, not throw before the app is made.
+    for (const name of ["ADMINS", "ACCESS_AUD"]) expect(read("src/worker.ts")).toContain(`(env.${name} ?? "")`);
   });
 
   it("takes --name, and refuses bad names and non-empty directories", () => {

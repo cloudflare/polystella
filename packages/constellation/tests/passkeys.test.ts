@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sqlite } from "../src/node/index.js";
 import { issueRecoveryLink, runRecover } from "../src/node/recover.js";
@@ -177,6 +177,7 @@ async function call(method: string, path: string, body?: unknown, cookie?: strin
   const setCookie = response.headers.get("set-cookie") ?? "";
   return {
     status: response.status,
+    requestId: response.headers.get("x-request-id"),
     body: (await response.json()) as Record<string, unknown> & { error?: string; options?: Options },
     setCookie,
     cookie: setCookie.split(";")[0] ?? "",
@@ -353,6 +354,28 @@ describe("passkey sign-in", () => {
     const out = await call("POST", "/api/auth/sign-out", {}, admin.cookie);
     expect(out.setCookie).toContain("Max-Age=0");
     expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(401);
+  });
+
+  it("gives sign-in and setup answers a request id next to their session cookie, and logs neither", async () => {
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
+    const key = await Authenticator.create();
+    const options = optionsOf(await call("POST", "/api/auth/register/options", { email: ADMIN }));
+    const done = await call("POST", "/api/auth/register/verify", { credential: await key.register(options) });
+    const again = await signIn(key);
+    const refused = await signIn(await Authenticator.create());
+    log.mockRestore();
+
+    expect([done.status, again.status, refused.status]).toEqual([200, 200, 401]);
+    for (const answer of [done, again]) expect(answer.setCookie).toContain("HttpOnly");
+    expect(refused.setCookie).toBe("");
+    expect(refused.body.requestId).toBe(refused.requestId);
+    const records = lines.map((line) => JSON.parse(line) as { requestId: string; route: string; status: number });
+    expect(records.map((r) => r.requestId)).toEqual(expect.arrayContaining([done.requestId, again.requestId, refused.requestId]));
+    expect(records.find((r) => r.requestId === refused.requestId)).toMatchObject({ route: "/api/auth/sign-in/verify", status: 401 });
+    for (const text of [done.cookie.split("=")[1] ?? "?", again.cookie.split("=")[1] ?? "?", ADMIN]) {
+      expect(lines.join("\n")).not.toContain(text);
+    }
   });
 
   it("uses a plain cookie on http://localhost", async () => {

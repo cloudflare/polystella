@@ -62,16 +62,22 @@ const ROUTES = [
 /** An error for the log: its name, message and stack frames. */
 export function errorDetail(error: unknown): string {
   if (!(error instanceof Error)) return "Something that isn't an Error was thrown";
+  const message = String(error.message);
   // A SyntaxError quotes what it failed to parse, which may be glossary text. Elsewhere, mask addresses and key-like runs.
-  const message =
+  const shown =
     error.name === "SyntaxError"
       ? ""
-      : error.message
+      : message
           .slice(0, 2000)
           .replace(/[^\s"'`]+@[^\s"'`]+|[A-Za-z0-9_-]{32,}/g, "…")
           .slice(0, 500);
-  const frames = (error.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line));
-  return [`${error.name}: ${message}`, ...frames].join("\n");
+  // The stack repeats the message above its frames, and a line of the message could pass for one. So frames are read
+  // only after the message, and not at all from a stack that doesn't hold it.
+  const stack = String(error.stack ?? "");
+  const start = stack.indexOf(message);
+  const after = start < 0 ? [] : stack.slice(start + message.length).split("\n");
+  const frames = after.slice(1).filter((line) => /^\s+at /.test(line));
+  return [`${error.name}: ${shown}`, ...frames].join("\n");
 }
 
 /**
