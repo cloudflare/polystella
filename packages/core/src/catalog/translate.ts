@@ -16,6 +16,7 @@ import {
   type TranslateBatchAttemptEvent,
   type TranslateBatchRetryEvent,
 } from "../translate-batch.js";
+import { PromptTooLargeError } from "../translate-segments.js";
 import { isOutputExhaustedError, isPermanentProviderError, OutputExhaustedError, type Translator } from "../translator.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "../validator.js";
 
@@ -384,6 +385,12 @@ export interface CatalogTranslationOptions {
   retryRandomize?: boolean | undefined;
   inputTokenBudget?: number | undefined;
   maxSegmentsPerBatch?: number | undefined;
+  /**
+   * Ceiling for one whole prompt, as in `TranslateSegmentsOptions`: a batch over it is split, and a message over it on
+   * its own throws `PromptTooLargeError`. Default `DEFAULT_MAX_PROMPT_TOKENS` with `partialResults`, otherwise none.
+   * It is checked before each batch's first call; a retry with corrections can exceed it.
+   */
+  maxPromptTokens?: number | undefined;
   signal?: AbortSignal | undefined;
   onRetry?: ((event: TranslateBatchRetryEvent) => void) | undefined;
   onBatchAttempt?: ((event: TranslateBatchAttemptEvent) => void) | undefined;
@@ -394,9 +401,8 @@ export interface CatalogTranslationOptions {
   validator?: TranslationValidator | undefined;
   /**
    * Report a batch whose provider call still fails in `outcomes` instead of throwing: its messages fail and the other
-   * batches are kept. A batch whose prompt is over `DEFAULT_MAX_PROMPT_TOKENS` is split, and a message over it on its own
-   * fails without being sent. A message that fails its checks is in `tokenFailures` either way. Cancellation,
-   * `PermanentProviderError` and a validator that throws still throw.
+   * batches are kept. A message over `maxPromptTokens` on its own fails without being sent. A message that fails its
+   * checks is in `tokenFailures` either way. Cancellation, `PermanentProviderError` and a validator that throws still throw.
    */
   partialResults?: boolean | undefined;
 }
@@ -470,18 +476,20 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
   });
   const promptTokens = (batch: Segment[]) =>
     estimatePromptTokens(buildBatchPrompt({ ...opts, segments: batch, glossary: withSegmentRules(opts, batch, syntax) }));
-  const tooLarge = ({ id }: Segment, tokens: number) => {
-    const key = keysById.get(id) ?? id;
-    codes.set(key, ["SEGMENT_TOO_LARGE"]);
-    requestFailures.set(key, [
-      `[polystella] prompt for message "${key}" is about ${tokens} tokens, over the limit of ${DEFAULT_MAX_PROMPT_TOKENS}. Shorten the glossary's style rules and notes, the context or the message.`,
-    ]);
-  };
+  const maxPromptTokens = opts.maxPromptTokens ?? (opts.partialResults === true ? DEFAULT_MAX_PROMPT_TOKENS : undefined);
   const packed = packUiStringBatches(segments, opts);
   const batches =
-    opts.partialResults === true
-      ? packed.flatMap((batch) => splitToPromptCeiling(batch, DEFAULT_MAX_PROMPT_TOKENS, promptTokens, tooLarge))
-      : packed;
+    maxPromptTokens === undefined
+      ? packed
+      : packed.flatMap((batch) =>
+          splitToPromptCeiling(batch, maxPromptTokens, promptTokens, ({ id }, tokens) => {
+            const key = keysById.get(id) ?? id;
+            const error = new PromptTooLargeError(key, tokens, maxPromptTokens);
+            if (opts.partialResults !== true) throw error;
+            codes.set(key, ["SEGMENT_TOO_LARGE"]);
+            requestFailures.set(key, [error.message]);
+          }),
+        );
   const onBatchAttempt = ledger.observe(opts.onBatchAttempt);
 
   for (const segments of batches) {
@@ -545,7 +553,8 @@ function catalogOutcomes(
     const modelId = id === undefined ? undefined : state.ledger.lastModel.get(id);
     outcomes.set(key, {
       status: "failed",
-      codes: state.codes.get(key) ?? [],
+      // Every message ends with a translation or a code; were one ever to have neither, its answer is what is missing.
+      codes: state.codes.get(key) ?? ["INCOMPLETE_REPLY"],
       reasons,
       ...(modelId === undefined ? {} : { modelId }),
       ...details,

@@ -1705,9 +1705,10 @@ With `partialResults` that segment fails alone with `SEGMENT_TOO_LARGE`,
 unsent. The rest of its group is still translated, in the smaller
 requests the split leaves, with the glossary chosen for the whole group.
 When only its corrective resend is over the ceiling, it keeps its last
-check's codes too. The catalog fill applies the ceiling only with
-`partialResults`, at the default, before each batch's first call; its
-corrective retries aren't measured.
+check's codes too. The catalog fill takes `maxPromptTokens` with the same
+meaning, but the default applies only with `partialResults`: with neither
+set it has no ceiling, as in the CLI and EmDash. It is measured before
+each batch's first call; corrective retries aren't measured.
 The EmDash plugin caps only the administrator-typed glossary text
 (10,000 characters); code-defined `glossaryDefaults` get a 1,000,000-
 character sanity bound, like the file loader.

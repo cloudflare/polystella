@@ -222,9 +222,11 @@ for (const [id, outcome] of outcomes ?? []) if (outcome.status === "failed") fai
   glossary.
 - A kept translation has no codes: glossary problems are in `warnings`
   and your validator's in `findings`.
-- With `partialResults`, a catalog fill also applies the default prompt
-  ceiling of 8,000 tokens; `maxPromptTokens` sets it for
-  `translateSegments`.
+- `maxPromptTokens` sets the prompt ceiling, 8,000 tokens by default. A
+  catalog fill applies that default only with `partialResults`; without
+  it, it has a ceiling only when you set one, and a message over it
+  throws `PromptTooLargeError`. Catalog retries with corrections aren't
+  measured.
 - Later releases can add codes, so handle one you don't know.
 
 ## AbortSignal

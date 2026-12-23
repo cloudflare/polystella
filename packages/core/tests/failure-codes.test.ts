@@ -340,13 +340,46 @@ describe("a catalog message too large for any prompt", () => {
     expect(result.outcomes?.get("big")).toEqual({
       status: "failed",
       codes: ["SEGMENT_TOO_LARGE"],
-      reasons: [expect.stringMatching(/^\[polystella\] prompt for message "big" is about \d+ tokens, over the limit of 8000/)],
+      reasons: [
+        expect.stringMatching(
+          /^\[polystella\] prompt for segment "big" is about \d+ tokens, over maxPromptTokens \(8000\).*raise maxPromptTokens\.$/,
+        ),
+      ],
       attempts: 0,
     });
     expect(result.tokenFailures).toEqual([]);
   });
 
-  it("is sent with its batch without partialResults, as before", async () => {
+  it("fits a ceiling the caller raises, and fails under one the caller lowers", async () => {
+    const raised = scriptedTranslator([prefixReply("PT:")]);
+    const fits = await translateCatalogEntries({ ...options, translator: raised, maxPromptTokens: 20_000 });
+    expect(allCodes(fits.outcomes)).toEqual({ before: "translated", big: "translated", after: "translated" });
+    expect(raised.calls).toHaveLength(1);
+
+    const small = [{ key: "k", source: "Save" }];
+    const lowered = await translateCatalogEntries({ ...options, entries: small, translator: scriptedTranslator([]), maxPromptTokens: 1 });
+    expect(allCodes(lowered.outcomes)).toEqual({ k: ["SEGMENT_TOO_LARGE"] });
+  });
+
+  it("without partialResults, a ceiling the caller sets splits batches, and throws naming the key before any call", async () => {
+    const fitting = entries.filter(({ key }) => key !== "big");
+    const sizing = scriptedTranslator([prefixReply("PT:")]);
+    await translateCatalogEntries({ ...options, entries: fitting, translator: sizing });
+    const maxPromptTokens = estimatePromptTokens(sizing.calls[0]!) - 1;
+
+    const splitting = scriptedTranslator([prefixReply("PT:"), prefixReply("PT:")]);
+    const split = { ...options, entries: fitting, translator: splitting, maxPromptTokens, partialResults: false };
+    expect([...(await translateCatalogEntries(split)).translations.keys()]).toEqual(["before", "after"]);
+    expect(sentIds(splitting)).toEqual([["catalog:0"], ["catalog:1"]]);
+
+    const throwing = scriptedTranslator([]);
+    const run = translateCatalogEntries({ ...options, translator: throwing, maxPromptTokens, partialResults: false });
+    await expect(run).rejects.toBeInstanceOf(PromptTooLargeError);
+    await expect(run).rejects.toHaveProperty("segmentId", "big");
+    expect(throwing.calls).toHaveLength(0);
+  });
+
+  it("is sent with its batch when neither option is set, as before", async () => {
     const translator = scriptedTranslator([prefixReply("PT:")]);
     const result = await translateCatalogEntries({ ...options, translator, partialResults: false });
 
@@ -362,5 +395,58 @@ describe("a catalog message too large for any prompt", () => {
     expect(sentIds(translator)).toEqual([["catalog:0"], ["catalog:1"]]);
     expect(allCodes(result.outcomes)).toEqual({ a: "translated", b: "translated" });
     expect(result.batchCount).toBe(2);
+  });
+});
+
+describe("every segment ends translated or failed with a code", () => {
+  // What one call can do: answer, break the checks, leave a segment out, run out of tokens or fail.
+  const moves: Record<string, ScriptedReply> = {
+    answer: prefixReply("PT:"),
+    breaks: ({ userPrompt }) => markerReply(promptSegments(userPrompt).map(({ id }) => [id, "simples"])),
+    breaksFirst: ({ userPrompt }) =>
+      markerReply(promptSegments(userPrompt).map(({ id, text }, index) => [id, index === 0 ? "simples" : `PT:${text}`])),
+    omits: ({ userPrompt }) =>
+      markerReply(
+        promptSegments(userPrompt)
+          .slice(1)
+          .map(({ id, text }) => [id, `PT:${text}`]),
+      ),
+    exhausts: exhausted(),
+    fails: new Error("503 Service Unavailable"),
+  };
+  const names = Object.keys(moves);
+  const scripts = names.flatMap((a) => names.flatMap((b) => names.flatMap((c) => names.map((d) => [a, b, c, d]))));
+  const texts = ["Save", "Read <0>this</0>", "Open <0>that</0>", "Close"];
+  const blockClose: TranslationValidator = ({ translations }) =>
+    translations.flatMap(({ segment }) =>
+      segment.text === "Close" ? [{ id: segment.id, severity: "blocking" as const, message: "too formal" }] : [],
+    );
+
+  const expectAccounted = (
+    script: string[],
+    ids: string[],
+    { outcomes, translations }: { outcomes?: Map<string, TranslationOutcome> | undefined; translations: Map<string, string> },
+  ) => {
+    expect([...(outcomes?.keys() ?? [])], script.join()).toEqual(ids);
+    for (const [id, outcome] of outcomes ?? []) {
+      // Reasons are never empty either: the catalog's stand-in code comes without one, so this shows it is never used.
+      const accounted = outcome.status === "failed" ? outcome.codes.length > 0 && outcome.reasons.length > 0 : true;
+      expect(accounted, `${script.join()} ${id}`).toBe(true);
+      expect(translations.has(id), `${script.join()} ${id}`).toBe(outcome.status === "translated");
+    }
+  };
+
+  it("across every order of four replies, with retries, splits and a fallback model, on both paths", async () => {
+    for (const script of scripts) {
+      const run = () => {
+        const translator = scriptedTranslator(script.map((name) => moves[name]!));
+        return { ...base, translator, fallbackTranslators: [translator], maxRetries: 3, validator: blockClose };
+      };
+      const segments = texts.map((text, index): Segment => ({ id: `s${index}`, text: text.replace(/0>/g, "b>"), markup: "html" }));
+      expectAccounted(script, ["s0", "s1", "s2", "s3"], await translateSegments({ ...run(), segments }));
+
+      const entries = texts.map((source, index) => ({ key: `k${index}`, source }));
+      expectAccounted(script, ["k0", "k1", "k2", "k3"], await translateCatalogEntries({ ...run(), entries }));
+    }
   });
 });
