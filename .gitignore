@@ -10,6 +10,7 @@ playgrounds/*/i18n-preview/
 # Generated types
 .astro/
 docs/.astro/
+docs/.nimbus/
 playgrounds/*/.astro/
 
 # `docs/src/content/docs/configuration/reference.md` is auto-

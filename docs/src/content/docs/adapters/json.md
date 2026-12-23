@@ -88,7 +88,8 @@ batch has no calls left (resends count toward `maxRetries`). By default
 
 Pass `partialResults: true` to keep the fields that passed instead. Each
 field's entry in `outcomes` says whether it was translated or why it
-failed. Apply `translations`, and each failed field keeps its source
+failed: `codes` for a program, `reasons` for a person (see
+[Failure codes](/providers/permanent-errors/#failure-codes)). Apply `translations`, and each failed field keeps its source
 text:
 
 ```ts
@@ -102,7 +103,8 @@ const { translations, outcomes } = await translateSegments({
   partialResults: true,
 });
 for (const [id, outcome] of outcomes ?? []) {
-  if (outcome.status === "failed") console.warn(id, outcome.reasons); // e.g. '["shipping.note"]'
+  // e.g. '["shipping.note"]' ["GLOSSARY_MISMATCH"] ['"edge" must be translated as "borda"']
+  if (outcome.status === "failed") console.warn(id, outcome.codes, outcome.reasons);
 }
 const output = jsonAdapter.applyTranslations(parsed, source, translations);
 ```
@@ -110,7 +112,8 @@ const output = jsonAdapter.applyTranslations(parsed, source, translations);
 A field a host `validator` still blocks fails too: by default the call
 throws an error naming it, and with `partialResults` it is a failed
 outcome with the finding's message as its reason. With `partialResults`, a batch whose
-provider call still fails after its retries fails only its own fields;
+provider call still fails after its retries fails only its own fields,
+and a field too large for any prompt fails alone without being sent;
 cancellation and permanent provider errors still throw.
 
 A catalog behaves differently: a message that fails its placeholder
