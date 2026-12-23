@@ -138,7 +138,7 @@ export interface ConstellationOptions {
   formats?: GlossaryFormat[] | undefined;
   /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
   models?: DeploymentModels | undefined;
-  /** Receives one record per request, which holds no content. Defaults to printing it as one JSON line. */
+  /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
   log?: RequestLog | undefined;
 }
 

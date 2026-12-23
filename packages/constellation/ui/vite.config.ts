@@ -39,7 +39,7 @@ function devApi(): Plugin {
           })
         : as(process.env.CONSTELLATION_USER ?? "inger@example.com");
       server.middlewares.use((req, res, next) => {
-        if (!/^\/(api\/|glossaries\/|health$|ready$)/.test(req.url ?? "")) return next();
+        if (!/^\/(api\/|glossaries\/|(health|ready)(\?|$))/.test(req.url ?? "")) return next();
         toRequest(req, "http://localhost")
           .then((request) => app.fetch(request))
           .then((response) => send(res, response))

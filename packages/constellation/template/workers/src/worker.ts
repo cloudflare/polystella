@@ -9,9 +9,9 @@ interface Env {
   SNAPSHOTS: R2Bucket;
   ACCESS_TEAM_DOMAIN: string;
   /** Comma-separated AUD tags: the app's Access application, plus the machine paths' one if they have their own. */
-  ACCESS_AUD: string;
+  ACCESS_AUD?: string;
   /** Comma-separated emails that publish everywhere and manage people. */
-  ADMINS: string;
+  ADMINS?: string;
   /** Set in .dev.vars to be signed in as this email under `wrangler dev`. */
   DEV_EMAIL?: string;
 }

@@ -115,7 +115,7 @@ export async function answerLogged(
     status: response.status,
     durationMs: Date.now() - started,
   };
-  // Not awaited, so a slow log can't hold up the answer. A broken one, async too, can't change it or crash the process.
+  // A broken log, async too, can't change the answer or crash the process. Not awaited.
   new Promise((done) => done(log(record))).catch((error: unknown) => {
     const name = error instanceof Error ? error.name : "unknown error";
     console.error(`The log failed for request ${record.requestId}: ${name}`);

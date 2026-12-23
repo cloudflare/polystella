@@ -38,7 +38,7 @@ The schema creates itself on the first request, and updates itself after you upg
 
 ## Monitor it
 
-`GET /health` says the Worker runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't. The app asks for no sign-in on either, but Cloudflare Access still blocks them: to let a monitor in, add `/health` and `/ready` to the public path overrides. Every answer has an `X-Request-Id` header that matches one line in the Worker's logs.
+`GET /health` says the Worker runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer, or `ADMINS` is empty. The app asks for no sign-in on either, but Cloudflare Access still blocks them: to let a monitor in, add `/health` and `/ready` to the public path overrides. Every answer from the Worker has an `X-Request-Id` header that matches one line in its logs; the web app's own files are served without it.
 
 ## Connect a project
 

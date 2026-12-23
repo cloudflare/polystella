@@ -235,7 +235,7 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   caller's. Each request logs one record with the route's shape, never its
   path, and no body, query string, header, key or email address. An unexpected
   error adds its name, message and stack, with addresses and long key-like
-  strings masked; that masking is a safety net, not a proof that a storage or
+  strings masked in the message; that masking is a safety net, not a proof that a storage or
   host error's message holds no content (code only).
 - **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
   credential: an API key sent as `Authorization: Bearer`, or a machine
