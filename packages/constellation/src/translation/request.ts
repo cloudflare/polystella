@@ -74,7 +74,8 @@ export const translationRequestSchema = z.strictObject({
     .describe(
       "The property paths to translate, such as products.*.name, or ** for every text. They replace the content source's own for this request. " +
         "json, yaml and toml need them from one of the two; in markdown and mdx they pick top-level front matter fields. " +
-        "A path the content doesn't have is skipped.",
+        "A path the content doesn't have is skipped, and so is a number, true, false or null. " +
+        "In json, yaml and toml a path to a list or an object is refused: add .** for every text in it.",
     ),
   messageSyntax: z.enum(MESSAGE_SYNTAXES).optional().describe("How a catalog's messages write placeholders. Only for the catalog format."),
   cache: z

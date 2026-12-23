@@ -428,6 +428,27 @@ describe("fields", () => {
     expect(texts(CONTENT, json(["footer", "missing", "products.*.missing", "products.lamp.name.more", "list[4]"]))).toEqual(["Bye"]);
   });
 
+  it("refuses a path without a wildcard that finds a list or an object, by its name even when it was saved", () => {
+    const refusals: [unknown, Record<string, unknown>, Setup?][] = [
+      [{ title: "Hi", tags: [SECRET] }, json(["title", "tags"])],
+      [{ title: "Hi", tags: [SECRET] }, {}, { workspace: shop({ format: "json", fields: ["title", "tags"] }) }],
+      [`title: Hi\ntags: {a: ${SECRET}}\n`, { format: "yaml", fields: ["title", "tags"] }],
+      [`title = "Hi"\ntags = ["${SECRET}"]\n`, { format: "toml", fields: ["title", "tags"] }],
+    ];
+    for (const [content, extra, setup] of refusals)
+      expect(refusal(request(content, extra), setup)).toEqual({
+        code: "INVALID_FIELDS",
+        message: "The field tags is a list or an object in this content. Use tags.** to translate every text in it",
+      });
+    expect(refusal(request({ a: "Hi" }, json(["."]))).message).toContain("Use ** to");
+    expect(texts({ title: "Hi", tags: ["a"] }, json(["title", "tags.**", "*"]))).toEqual(["Hi", "a"]);
+  });
+
+  it("skips a path to a number, a boolean, null or a date", () => {
+    expect(texts({ title: "Hi", a: 1, b: true, c: null }, json(["title", "a", "b", "c"]))).toEqual(["Hi"]);
+    expect(texts('title = "Hi"\nday = 2026-01-02\n', { format: "toml", fields: ["title", "day"] })).toEqual(["Hi"]);
+  });
+
   it("selects the same way in YAML and TOML", () => {
     expect(texts("products:\n  lamp: {name: Lamp, n: 1}\n", { format: "yaml", fields: ["products.*.name"] })).toEqual(["Lamp"]);
     expect(texts('[products.lamp]\nname = "Lamp"\nday = 2026-01-02\n', { format: "toml", fields: ["products.**"] })).toEqual(["Lamp"]);

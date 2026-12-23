@@ -122,6 +122,7 @@ function readDocument(format: DocumentFormat, content: unknown, fields: string[]
       : selectedTexts(parsed, fields);
   } catch (error) {
     if (error instanceof TranslationRequestError) throw error;
+    // Even a bug of ours becomes INVALID_CONTENT: passing an unknown error on could put content in the server log.
     return invalid(unreadable(format, error));
   }
   return { format, adapter, parsed, text, sourcePath, segments: requireSomething(segments.filter((s) => !isBlank(s.text))) };
@@ -161,7 +162,19 @@ function concretePaths(field: string, data: unknown): string[] {
     : segments.every((segment) => segment === "*")
       ? expandPath("**", data).filter((path) => parsePath(path).segments.length === segments.length)
       : expandPath(segments.map((s) => (s === "*" ? "[*]" : `[${JSON.stringify(s)}]`)).join(""), data);
-  const reserved = hasWildcard ? reservedKeyOverText(segments, data) : null;
+  if (!hasWildcard) {
+    const value = readAtPath(data, segments);
+    // A TOML date is an object too, but holds no text.
+    if (typeof value === "object" && value !== null && !(value instanceof Date)) {
+      const all = segments.length === 0 ? "**" : `${cut(field)}.**`;
+      throw new TranslationRequestError(
+        "INVALID_FIELDS",
+        `The field ${cut(field)} is a list or an object in this content. Use ${all} to translate every text in it`,
+      );
+    }
+    return paths;
+  }
+  const reserved = reservedKeyOverText(segments, data);
   if (reserved !== null) {
     invalid(
       `content has text to translate under "${cut(reserved)}", and keys named ${RESERVED_KEYS.join(", ")} can't be translated. Rename the key, or choose fields that leave it out`,
