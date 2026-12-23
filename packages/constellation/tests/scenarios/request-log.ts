@@ -185,6 +185,21 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       expect(records).toMatchObject([{ requestId: response.headers.get("x-request-id"), route: "/health", status: 200 }]);
     });
 
+    it("keeps the answer when the log option throws or rejects, printing only the error's name", async () => {
+      const printed = vi.spyOn(console, "error").mockImplementation(() => {});
+      const broken = () => {
+        throw new TypeError(SECRET);
+      };
+      for (const log of [broken, async () => broken()]) {
+        printed.mockClear();
+        const response = await build({ log }).fetch(new Request(`${ORIGIN}/health`));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ status: "ok" });
+        const id = response.headers.get("x-request-id");
+        await vi.waitFor(() => expect(printed.mock.calls).toEqual([[`The log failed for request ${id}: TypeError`]]));
+      }
+    });
+
     it("says it's alive without touching storage or sign-in", async () => {
       identityError = new Error("no sign-in");
       const all = vi.fn(down);

@@ -102,12 +102,17 @@ export async function answerLogged(
   }
   response.headers.set("x-request-id", context.requestId);
   const { pathname } = new URL(request.url);
-  log({
+  const record: RequestRecord = {
     ...context,
     method: METHODS.has(request.method) ? request.method : "OTHER",
     route: ROUTES.find(([, pattern]) => pattern.test(pathname))?.[0] ?? "other",
     status: response.status,
     durationMs: Date.now() - started,
+  };
+  // Not awaited, so a slow log can't hold up the answer. A broken one, async too, can't change it or crash the process.
+  new Promise((done) => done(log(record))).catch((error: unknown) => {
+    const name = error instanceof Error ? error.name : "unknown error";
+    console.error(`The log failed for request ${record.requestId}: ${name}`);
   });
   return response;
 }
