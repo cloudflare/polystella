@@ -198,6 +198,14 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       identityError.message = "replaced";
       expect((await call("/api/state")).record.error).toBe("Error: replaced");
 
+      const root = new Error(`no address for ${EMAIL}`);
+      identityError = new TypeError("fetch failed", { cause: root });
+      root.cause = identityError;
+      const caused = String((await call("/api/state")).record.error);
+      expect(caused).toContain("\nCaused by: Error: no address for …\n");
+      expect(caused.match(/Caused by:/g)).toHaveLength(2);
+      expect(caused).not.toContain(EMAIL);
+
       identityError = Object.assign(new Error(), { message: undefined, stack: 42 });
       const odd = await call("/api/state");
       expect(odd.status).toBe(500);

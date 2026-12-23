@@ -59,8 +59,8 @@ const ROUTES = [
   "/api/service-accounts/{id}/credentials/{credential}/revoke",
 ].map((route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/]+")}$`)] as const);
 
-/** An error for the log: its name, message and stack frames. */
-export function errorDetail(error: unknown): string {
+/** An error for the log: its name, message and stack frames, then the same for its cause. */
+export function errorDetail(error: unknown, depth = 0): string {
   if (!(error instanceof Error)) return "Something that isn't an Error was thrown";
   const message = String(error.message);
   // A SyntaxError quotes what it failed to parse, which may be glossary text. Elsewhere, mask addresses and key-like runs.
@@ -77,7 +77,9 @@ export function errorDetail(error: unknown): string {
   const start = stack.indexOf(message);
   const after = start < 0 ? [] : stack.slice(start + message.length).split("\n");
   const frames = after.slice(1).filter((line) => /^\s+at /.test(line));
-  return [`${error.name}: ${shown}`, ...frames].join("\n");
+  // The limit also ends a chain that loops back on itself.
+  const cause = depth < 2 && error.cause instanceof Error ? [`Caused by: ${errorDetail(error.cause, depth + 1)}`] : [];
+  return [`${error.name}: ${shown}`, ...frames, ...cause].join("\n");
 }
 
 /**

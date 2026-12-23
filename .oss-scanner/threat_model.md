@@ -234,7 +234,7 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 - **Request IDs and logs:** the server makes every request ID and ignores a
   caller's. Each request logs one record with the route's shape, never its
   path, and no body, query string, header, key or email address. An unexpected
-  error adds its name, message and stack, with addresses and long key-like
+  error adds its name, message, stack and cause, with addresses and long key-like
   strings masked in the message; that masking is a safety net, not a proof that a storage or
   host error's message holds no content (code only).
 - **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
