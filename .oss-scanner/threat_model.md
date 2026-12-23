@@ -17,12 +17,12 @@ provider, credentials, locales and per-locale model resolution (including in
 the shared CLI). See
 [package boundaries](../ARCHITECTURE.md#package-boundaries).
 
-| Package                                               | Runs                                    | Owns                                                                                                                      |
-| :---------------------------------------------------- | :-------------------------------------- | :------------------------------------------------------------------------------------------------------------------------ |
-| [Core](../packages/core/)                             | Inside the other hosts and Node.js CLIs | Prompts, parsing and validation of model replies, format adapters, provider transports                                    |
-| [Astro](../packages/astro/)                           | Site builds and the `polystella` CLI    | Build config, R2 cache reads and writes, overrides, routing and runtime lookup                                            |
-| [EmDash](../packages/emdash/)                         | Plugin inside a deployed EmDash site    | Provider, model allowlist, locales, collection policy, agent switches, drafts, catalog overrides                          |
-| [Constellation](../packages/constellation/) (private) | Worker or Node.js app                   | Shared glossary drafts, publish grants, approvals, releases, service accounts, built-in sign-in, model settings per layer |
+| Package                                               | Runs                                    | Owns                                                                                                                                                             |
+| :---------------------------------------------------- | :-------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Core](../packages/core/)                             | Inside the other hosts and Node.js CLIs | Prompts, parsing and validation of model replies, format adapters, provider transports                                                                           |
+| [Astro](../packages/astro/)                           | Site builds and the `polystella` CLI    | Build config, R2 cache reads and writes, overrides, routing and runtime lookup                                                                                   |
+| [EmDash](../packages/emdash/)                         | Plugin inside a deployed EmDash site    | Provider, model allowlist, locales, collection policy, agent switches, drafts, catalog overrides                                                                 |
+| [Constellation](../packages/constellation/) (private) | Worker or Node.js app                   | Shared glossary drafts, publish grants, approvals, releases, service accounts, built-in sign-in, model settings per layer, text translation for service accounts |
 
 The internet-reachable surfaces are EmDash plugin routes and MCP tools, and the
 Constellation app. Build-time code runs on machines the site developer
@@ -43,8 +43,8 @@ policy; and AI spend.
 | EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                                                                                                           |
 | Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                                                                                                                  |
 | Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                                                                                                             |
-| Constellation operator                      | Trusted. Picks the identity, `admins` and `models`, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                                                                                         |
-| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve, read the workspace or change model settings.                                                                                         |
+| Constellation operator                      | Trusted. Picks the identity, `admins`, `models` and `translator`, holds the provider's credentials, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                                         |
+| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles, translate text and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve, read the workspace or change model settings.                                                                         |
 | Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account key or a linked machine identity, and its `/health` and `/ready` checks, which need nothing. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
 ## Tested guarantees
@@ -208,10 +208,53 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   effective list, a chain model the deployment no longer offers, or a
   temperature for a model that refuses it is an error. A stored value above
   a limit the deployment lowered later is ignored in favour of the next
-  layer's (code only: there's no translation route yet).
+  layer's. A translation request can't name a model or a limit, and stored
+  settings that don't work refuse it before any call.
 
 Tests: [model settings](../packages/constellation/tests/models.test.ts),
 [routes](../packages/constellation/tests/model-settings-server.test.ts).
+
+### Translation requests (Constellation)
+
+`POST /api/v1/translate` spends the deployment's AI budget. It is off until
+the deployment sets `translator`.
+
+- **Order:** the credential, then the request itself, then the project and
+  source, then the target locales, and only then anything that depends on
+  stored settings, so a refusal doesn't reveal what exists. Every target needs
+  `translate` for exactly that project, source and locale, or the whole
+  request is refused. All refusals come before the first provider call.
+- **One state per request:** settings, grants and the release are each read
+  once. A publish, a new pin or a revoked grant that lands later doesn't
+  change a request already running.
+- **The glossary's text** (which entry a translation missed) is answered only
+  to an account that also has `glossary:read` on that source; others get a
+  fixed code and message. **`translate` is not a secrecy boundary for the
+  glossary:** the caller picks the text, and the reply holds the preferred
+  translations by design. Someone who may translate can collect the glossary
+  term by term, or ask the model for its instructions in the text.
+- **Provider errors** reach neither the answer nor the log: only a fixed kind
+  and the HTTP status do. A failed paragraph gives the caller's own text back.
+- **The log record** holds ids, counts, codes, model ids and the language of
+  the text, never the text, a translation, a glossary entry or a full locale
+  tag a caller made up.
+- **Calls:** at most four at once per request, and at most three per batch of
+  paragraphs, five with more than two models. A call the provider refused for
+  good is not repeated. A cancelled request sends no more calls, where the
+  host reports that the caller left (code only: Node doesn't yet).
+- **Not limited yet (code only):** text length in total, locales per request,
+  requests per account, spending, and the time a request may take. A
+  `translate` key is a key to the provider's bill.
+- **Style rule patterns** are regular expressions that publishers write and
+  that run on the caller's text without a time limit (code only). A slow
+  pattern together with a long text can hold up the app. Publishers are
+  trusted with that for now.
+- **Reserved lines:** a text with a line of the form `@@…@@`, which separates
+  segments in the prompt, is refused, and a reply with one the prompt didn't
+  have is discarded, so neither can move text between paragraphs.
+
+Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
+[request checks](../packages/constellation/tests/translation.test.ts).
 
 ### Identity and tokens (Constellation)
 

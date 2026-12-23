@@ -219,7 +219,8 @@ and does not depend on Astro or EmDash. Its root holds the model and pure logic
 [`formats.ts`](./packages/constellation/src/formats.ts)). The internal
 [`translation/`](./packages/constellation/src/translation/) folder checks
 translation requests before any AI call, with `zod` for the request's shape and
-Core's adapters for its content. `/server` is the HTTP
+Core's adapters for its content, and translates plain text with Core's
+`translateSegments` and the translator the deployment passes in. `/server` is the HTTP
 API behind ports for SQL, snapshot storage and identity
 ([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
 built-in passkey sign-in in

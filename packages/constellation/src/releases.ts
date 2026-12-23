@@ -18,6 +18,7 @@ import {
   SHARED,
   glossaryInflectionRules,
   languageOf,
+  requestLocales,
   sourceLocaleOf,
   sourceLocales,
   type Term,
@@ -159,13 +160,12 @@ export function localeGlossary(ws: Workspace, project: string, locale: string, s
   };
 }
 
-/**
- * The single-request bundle one content source fetches, as of `release`.
- * `ws` must be the state published in that release.
- */
-export function buildBundle(ws: Workspace, releases: Release[], project: string, source: string, release: number): GlossaryBundle {
-  const config = ws.projects[project];
-  const locales = config ? sourceLocales(config, source) : [];
+function bundleOf(
+  ws: Workspace,
+  { project, source, release }: Pick<GlossaryBundle, "project" | "source" | "release">,
+  locales: string[],
+  versionOf: (locale: string) => string,
+): GlossaryBundle {
   const languages = new Set(locales.flatMap((locale) => matchingLanguages(ws, project, locale, source)));
   const rules = ws.inflections.filter((r) => languages.has(r.language)).sort((a, b) => (a.language < b.language ? -1 : 1));
   return {
@@ -174,13 +174,44 @@ export function buildBundle(ws: Workspace, releases: Release[], project: string,
     release,
     ...(rules.length === 0 ? {} : { inflectionRules: glossaryInflectionRules(rules) }),
     locales: Object.fromEntries(
-      locales.map((locale) => [
-        locale,
-        { version: String(localeVersion(releases, project, source, locale, release)), ...localeGlossary(ws, project, locale, source) },
-      ]),
+      locales.map((locale) => [locale, { version: versionOf(locale), ...localeGlossary(ws, project, locale, source) }]),
     ),
   };
 }
+
+/**
+ * The single-request bundle one content source fetches, as of `release`.
+ * `ws` must be the state published in that release.
+ */
+export function buildBundle(ws: Workspace, releases: Release[], project: string, source: string, release: number): GlossaryBundle {
+  const config = ws.projects[project];
+  return bundleOf(ws, { project, source, release }, config ? sourceLocales(config, source) : [], (locale) =>
+    String(localeVersion(releases, project, source, locale, release)),
+  );
+}
+
+/** What a release stores beside its bundle for translation requests, in the bundle's shape. */
+export interface DefaultLocales extends GlossaryBundle {
+  /** The locale the content source was written in when it was published, which decides whether its preferred translations fit a text. */
+  sourceLocale?: string | undefined;
+}
+
+/**
+ * The glossaries of the locales a source's content and its project's are written in, when its bundle doesn't have them. They
+ * hold no preferred translations: those are written from these languages, not into them.
+ */
+export function buildDefaultLocales(ws: Workspace, project: string, source: string, release: number): DefaultLocales {
+  const config = ws.projects[project];
+  const used = config ? sourceLocales(config, source) : [];
+  const locales = config ? requestLocales(config, source).filter((locale) => !used.includes(locale)) : [];
+  return {
+    ...bundleOf({ ...ws, terms: [] }, { project, source, release }, locales, () => String(release)),
+    sourceLocale: config && sourceLocaleOf(config, source),
+  };
+}
+
+/** Where a release's `DefaultLocales` are stored, from its bundle's key. */
+export const defaultLocalesKey = (snapshot: string): string => snapshot.replace(/\.json$/, ".default.json");
 
 export interface SourceChange {
   project: string;

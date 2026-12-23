@@ -9,6 +9,7 @@ import {
   type Workspace,
   allLocales,
   layersFor,
+  requestLocales,
   sameScope,
   scopeKey,
   sourceLocales,
@@ -237,7 +238,7 @@ function breaksAt(catalog: ModelCatalog, effective: EffectiveModelSettings, view
 export function modelViews(ws: Workspace): Scope[] {
   return Object.values(ws.projects).flatMap((project) =>
     project.sources.flatMap((source) =>
-      sourceLocales(project, source.id).map((locale) => ({ project: project.id, source: source.id, locale })),
+      requestLocales(project, source.id).map((locale) => ({ project: project.id, source: source.id, locale })),
     ),
   );
 }
@@ -253,7 +254,7 @@ export const shownBreaks = (breaks: ModelSettingsBreak[]): ModelSettingsBreak[] 
   breaks.filter((b) => b.problem !== "not-allowed" || !breaks.some((o) => o.problem === "no-models" && sameScope(o.view, b.view)));
 
 /** "Bookshop · Mobile app · fr-FR", "Shared · de-DE", "Global". */
-export function layerName(ws: Workspace, scope: Scope): string {
+export function layerName(ws: Pick<Workspace, "projects">, scope: Scope): string {
   if (scope.project === SHARED) return scope.locale === ALL_LOCALES ? "Global" : `Shared · ${scope.locale}`;
   const project = ws.projects[scope.project];
   const parts = [project?.name ?? scope.project];
@@ -406,7 +407,7 @@ export interface ResolvedModelSettings {
 export function resolveModelSettings(input: {
   catalog: ModelCatalog;
   settings: LayerModelSettings[];
-  workspace: Workspace;
+  workspace: Pick<Workspace, "projects">;
   project: string;
   source: string;
   locale: string;
@@ -416,7 +417,7 @@ export function resolveModelSettings(input: {
   const view: Scope = { project, source, locale };
   const where = `source "${source}" in project "${project}"`;
   const config = ws.projects[project];
-  if (!config?.sources.some((s) => s.id === source) || !sourceLocales(config, source).includes(locale))
+  if (!config?.sources.some((s) => s.id === source) || !requestLocales(config, source).includes(locale))
     throw new ModelSettingsError("unknown-view", `There's no locale ${locale} in ${where}`);
   const effective = effectiveModelSettings(catalog, settings, view);
   if (effective.allowed.length === 0) throw new ModelSettingsError("no-models", `No model is allowed for ${where}`);

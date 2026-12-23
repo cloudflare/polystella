@@ -15,15 +15,25 @@ export type TranslationRequestErrorCode =
   | "INVALID_FIELDS"
   | "FIELDS_REQUIRED"
   | "INVALID_CONTENT"
-  | "NOTHING_TO_TRANSLATE";
+  | "NOTHING_TO_TRANSLATE"
+  | "FORMAT_NOT_SUPPORTED"
+  | "SEGMENT_TOO_LARGE"
+  | "TRANSLATION_OFF"
+  | "MODEL_SETTINGS_INVALID"
+  | "GLOSSARY_UNAVAILABLE"
+  | "CANCELLED";
 
-/** Why a translation request was refused. The message may reach a caller's logs, so it never quotes the content. */
+/**
+ * Why a translation request was refused. The message may reach a caller's logs, so it never quotes the content. `cause` is
+ * for the operator's log only, and holds no content or glossary text either.
+ */
 export class TranslationRequestError extends Error {
   constructor(
     readonly code: TranslationRequestErrorCode,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "TranslationRequestError";
   }
 }

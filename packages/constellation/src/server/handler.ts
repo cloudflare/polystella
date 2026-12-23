@@ -64,7 +64,18 @@ import {
 } from "../models.js";
 import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
-import { type Release, buildBundle, nextReleases, planReleases, releaseLabel, sourceLabel } from "../releases.js";
+import {
+  type Release,
+  buildBundle,
+  buildDefaultLocales,
+  defaultLocalesKey,
+  nextReleases,
+  planReleases,
+  releaseLabel,
+  sourceLabel,
+} from "../releases.js";
+import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
+import { type TranslationResult, type TranslatorFactory, translateContent } from "../translation/translate.js";
 import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -83,7 +94,7 @@ import {
 } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { removalStatements } from "./removal.js";
-import { type RequestContext, type RequestLog, answerLogged } from "./request-log.js";
+import { type RequestContext, type RequestLog, answerLogged, errorDetail } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
@@ -112,6 +123,7 @@ import {
   loadReviews,
   loadServiceAccount,
   loadServiceAccounts,
+  loadServedRelease,
   loadSourceDelivery,
   loadWorkspace,
   noPublishSince,
@@ -138,6 +150,8 @@ export interface ConstellationOptions {
   formats?: GlossaryFormat[] | undefined;
   /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
   models?: DeploymentModels | undefined;
+  /** Makes the translator for one of `models`. It turns on `POST /api/v1/translate`; unset, only glossaries are served. */
+  translator?: TranslatorFactory | undefined;
   /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
   log?: RequestLog | undefined;
 }
@@ -174,6 +188,32 @@ export interface Constellation {
   /** Answers /api/*, /glossaries/*, /health and /ready; everything else is the host's (usually the UI's static files). */
   fetch(request: Request): Promise<Response>;
 }
+
+/** The HTTP status for each reason a translation request fails: 4xx when the caller has to change something. */
+const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<TranslationResult["code"]>, number> = {
+  INVALID_REQUEST: 400,
+  UNKNOWN_OPTION: 400,
+  SOURCE_LOCALE_REQUIRED: 400,
+  SAME_LOCALE: 400,
+  FORMAT_REQUIRED: 400,
+  FORMAT_NOT_SUPPORTED: 400,
+  OPTION_NOT_ALLOWED: 400,
+  INVALID_FIELDS: 400,
+  FIELDS_REQUIRED: 400,
+  INVALID_CONTENT: 400,
+  NOTHING_TO_TRANSLATE: 400,
+  SOURCE_NOT_AVAILABLE: 403,
+  TARGET_NOT_AVAILABLE: 403,
+  SEGMENT_TOO_LARGE: 413,
+  OUTPUT_TOO_LONG: 413,
+  CANCELLED: 499,
+  MODEL_SETTINGS_INVALID: 500,
+  GLOSSARY_UNAVAILABLE: 500,
+  // Not 502: Cloudflare can replace an origin's 502 or 504 body with its own error page, and the caller needs this one.
+  // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504
+  TRANSLATION_FAILED: 500,
+  TRANSLATION_OFF: 501,
+};
 
 const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
@@ -297,6 +337,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const formats = options.formats ?? builtInFormats;
   const admins = new Set(options.admins.map((email) => email.toLowerCase()));
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
+  if (options.translator && !catalog)
+    throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
   let migration: Promise<void> | undefined;
   const migrated = (): Promise<void> =>
     (migration ??= migrate(db).catch((error: unknown) => {
@@ -531,7 +573,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       snapshot: `bundles/${r.project}/${r.source}/${r.number}-${crypto.randomUUID()}.json`,
     }));
     await Promise.all(
-      stored.map((r) => snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.project, r.source, r.number)))),
+      stored.flatMap((r) => [
+        snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.project, r.source, r.number))),
+        snapshots.put(defaultLocalesKey(r.snapshot), JSON.stringify(buildDefaultLocales(after, r.project, r.source, r.number))),
+      ]),
     );
     const names = stored.length > 0 ? stored.map((r) => releaseLabel(after, r)).join(", ") : plural(changes.length, "change");
     // A deleted project's pins and fetch records go with it, and its id is retired with all its sources so grants for it cover nothing.
@@ -1163,10 +1208,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!config?.sources.some((s) => s.id === source) || !accountCan(account, "glossary:read", scope, retired)) {
       return json({ error: `No glossary ${project}/${source} for this service account` }, 404);
     }
-    const [row] = await loadSourceDelivery(db, { project, source });
-    const number = pinned === undefined ? (row?.pin ?? null) : Number(pinned);
-    const releases = await loadReleases(db, { project, source });
-    const release = number === null ? releases.at(-1) : releases.find((r) => r.number === number);
+    const { number, release } = await loadServedRelease(db, { project, source }, pinned === undefined ? undefined : Number(pinned));
     const body = release && (await snapshots.get(release.snapshot));
     if (!release || !body) return json({ error: `${project}/${source} has no release ${number ?? "yet"}` }, 404);
     const actor = actorOf(caller);
@@ -1202,10 +1244,32 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
 
+  async function translateRoute({ account }: MachineCaller, request: Request, context: RequestContext): Promise<Response> {
+    try {
+      if (!catalog || !options.translator)
+        throw new TranslationRequestError("TRANSLATION_OFF", "Translation is off: this installation has no model provider");
+      const body = await readJson(request).catch((error: unknown) => {
+        if (!(error instanceof HttpError) || error.status !== 400) throw error;
+        throw new TranslationRequestError("INVALID_REQUEST", error.message);
+      });
+      const result = await translateContent(
+        { db, snapshots, catalog, limits: options.models?.limits ?? {}, translator: options.translator },
+        { account, body, signal: request.signal, log: (record) => (context.translation = record) },
+      );
+      return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
+    } catch (error) {
+      if (!(error instanceof TranslationRequestError)) throw error;
+      context.translation ??= { code: error.code };
+      if (error.cause !== undefined) context.error = errorDetail(error.cause);
+      return json({ error: error.message, code: error.code }, TRANSLATION_STATUS[error.code]);
+    }
+  }
+
   /** /api/v1/*: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
   async function machineRoute(request: Request, context: RequestContext, pathname: string): Promise<Response> {
     const caller = await machineCaller(request, context);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
+    if (pathname === "/api/v1/translate") return translateRoute(caller, request, context);
     if (pathname === "/api/v1/requests") return machineRequestRoute(caller, await readJson(request));
     const withdraw = MACHINE_WITHDRAW_PATH.exec(pathname);
     if (withdraw?.[1]) return machineWithdrawRoute(caller, withdraw[1]);

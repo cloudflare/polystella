@@ -235,6 +235,7 @@ describe("model settings routes", () => {
     expect(refused.body.breaks).toEqual([
       { view: MOBILE_DE, problem: "not-allowed", models: ["llama"], from: MOBILE },
       { view: at("blog", "ja-JP", "mobile"), problem: "not-allowed", models: ["llama"], from: MOBILE },
+      { view: at("blog", "en", "mobile"), problem: "not-allowed", models: ["llama"], from: MOBILE },
     ]);
     expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([MOBILE]);
   });
@@ -582,7 +583,7 @@ describe("model settings routes", () => {
     await setModels(BLOG, { allowed: ["gpt"], chain: ["gpt"] });
     const refused = await setModels(BLOG, { allowed: ["gpt"] });
     expect(refused.status).toBe(409);
-    expect(refused.body.breaks).toHaveLength(4);
+    expect(refused.body.breaks).toHaveLength(6);
     const blog = (await stateOf()).modelSettings.find((r) => JSON.stringify(r.scope) === JSON.stringify(BLOG));
     expect(blog?.settings).toEqual({ allowed: ["gpt"], chain: ["gpt"] });
   });

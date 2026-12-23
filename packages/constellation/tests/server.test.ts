@@ -845,7 +845,7 @@ describe("server", () => {
       db,
       identity: async () => user,
       admins: [ADMIN.email],
-      snapshots: { ...snapshots, put: async (key, body) => (await snapshots.put(key, body), db.batch([competing])) },
+      snapshots: { ...snapshots, put: async (key) => (key.endsWith(".default.json") ? undefined : db.batch([competing])) },
     });
     const raced = await publishAll();
     expect(raced.status).toBe(409);
@@ -3497,12 +3497,9 @@ describe("one bundle per content source", () => {
     const snapshots = memorySnapshots();
     app = createConstellation({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     await setup("blog", "www");
-    expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}\.json$/, "")).sort()).toEqual([
-      "bundles/blog/default/1",
-      "bundles/blog/mobile/1",
-      "bundles/www/default/1",
-      "bundles/www/mobile/1",
-    ]);
+    expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}/, "")).sort()).toEqual(
+      ["blog/default", "blog/mobile", "www/default", "www/mobile"].flatMap((s) => [`bundles/${s}/1.default.json`, `bundles/${s}/1.json`]),
+    );
   });
 
   it("gives sources whose ids differ only in case snapshot keys that differ even in lower case", async () => {
@@ -3512,8 +3509,9 @@ describe("one bundle per content source", () => {
     await draft({ kind: "project", value: project("blog", ["de-DE"], { sources }) });
     expect((await publishAll()).status).toBe(200);
     const keys = [...snapshots.entries.keys()];
-    expect(keys).toHaveLength(3);
-    expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(3);
+    // Each release has its bundle and its default locales.
+    expect(keys).toHaveLength(6);
+    expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(6);
     const { key: token } = await createAccount("blog builds", readsProject("blog"));
     expect((await fetchBundle("/glossaries/blog/Mobile.json", token)).body).toMatchObject({ source: "Mobile" });
     expect((await fetchBundle("/glossaries/blog/mobile.json", token)).body).toMatchObject({ source: "mobile" });

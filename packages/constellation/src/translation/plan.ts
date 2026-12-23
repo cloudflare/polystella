@@ -6,9 +6,9 @@ import {
   type Workspace,
   accountCan,
   hasFrontMatter,
+  requestLocales,
   resolveSource,
   sourceLocaleOf,
-  sourceLocales,
 } from "../model.js";
 import { fieldProblem } from "../server/parse.js";
 import { type ReadContent, readContent } from "./content.js";
@@ -43,7 +43,7 @@ const refuse = (code: TranslationRequestErrorCode, message: string): never => {
  */
 export function planTranslation(
   body: unknown,
-  { account, workspace, retired }: { account: ServiceAccount; workspace: Workspace; retired: RetiredSource[] },
+  { account, workspace, retired }: { account: ServiceAccount; workspace: Pick<Workspace, "projects">; retired: RetiredSource[] },
 ): TranslationPlan {
   const request = parseTranslationRequest(body);
 
@@ -54,7 +54,7 @@ export function planTranslation(
     return refuse("SOURCE_NOT_AVAILABLE", "Name a project and a content source that this service account may translate");
 
   const defaultSourceLocale = sourceLocaleOf(project, source.id);
-  const supported = [...sourceLocales(project, source.id), project.sourceLocale, defaultSourceLocale];
+  const supported = requestLocales(project, source.id);
   const unavailable = request.targetLocales.filter(
     (locale) =>
       !supported.includes(locale) || !accountCan(account, "translate", { project: project.id, source: source.id, locale }, retired),
