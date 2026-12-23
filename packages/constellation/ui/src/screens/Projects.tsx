@@ -734,6 +734,7 @@ function SourceRow({
   const toggle = (section: "locales" | "content") => setEditing(editing === section ? null : section);
   const parsed = sourceFromForm(source.id, form);
   const next = "source" in parsed ? parsed.source : null;
+  const errors = "errors" in parsed ? parsed.errors : {};
   const dirty = JSON.stringify(next) !== JSON.stringify(source);
 
   return (
@@ -778,8 +779,14 @@ function SourceRow({
         />
       ) : null}
       {editing === "content" ? (
-        <ContentSettings project={project} form={form} errors={"errors" in parsed ? parsed.errors : {}} onChange={patch} />
-      ) : null}
+        <ContentSettings project={project} form={form} errors={errors} onChange={patch} />
+      ) : (
+        Object.values(errors).map((error) => (
+          <p key={error} className="text-xs text-kumo-danger">
+            Content settings: {error}
+          </p>
+        ))
+      )}
       {next
         ? sourceLocaleEffects(draft, project, next).map((effect) => (
             <p key={effect} className="text-xs text-kumo-warning">
