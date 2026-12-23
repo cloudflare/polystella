@@ -5,6 +5,8 @@ import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 
 const MARKER = "@@";
 const MARKER_LINE_RE = /^@@([^@\n]+?)@@\s*$/gm;
+/** A marker-like source line, also behind a list indent or quote mark, which a model may leave out. */
+const SOURCE_MARKER_LINE_RE = /^[ \t>]*@@[^@\n]+@@\s*$/gm;
 
 if (MARKER !== "@@") {
   throw new Error(
@@ -249,7 +251,7 @@ export function parseReply(rawText: string, segments: readonly Pick<Segment, "id
  * `source` has such lines: then as many stay, wording aside, and extra ones may only close the answer.
  */
 function ownText(value: string, id: string, source: string): string {
-  const allowed = [...source.matchAll(MARKER_LINE_RE)].length;
+  const allowed = [...source.matchAll(SOURCE_MARKER_LINE_RE)].length;
   const markers = [...value.matchAll(MARKER_LINE_RE)];
   if (allowed === 0) return value.slice(0, markers[0]?.index).trim();
   let end = value.length;

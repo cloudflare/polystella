@@ -235,6 +235,13 @@ describe("marker-like lines in the source text", () => {
     expect(await translate([`Before.\n${HUNK}\nAfter.`], [reply])).toEqual([expected]);
   });
 
+  it.each([
+    ["indented", `- Before.\n  ${HUNK}\n  After.`],
+    ["quoted", `Before.\n> ${HUNK}\n> After.`],
+  ])("keeps one that is %s in the source when the reply drops that prefix", async (_name, source) => {
+    expect(await translate([source], [`@@1@@\nAntes.\n${HUNK}\nDepois.`])).toEqual([`Antes.\n${HUNK}\nDepois.`]);
+  });
+
   it("counts them per segment of a batch", async () => {
     const texts = [`Before.\n${HUNK}\nAfter.`, "Plain."];
     expect(await translate(texts, [`@@1@@\nAntes.\n${HUNK}\nDepois.\n\n@@2@@\nSimples.`])).toEqual([
