@@ -274,7 +274,8 @@ export async function translateContent(
           inflectionRules,
           sourceLocale,
           targetLocale: locale,
-          // Core gives each model before the last two calls. Longer chains share five calls, however many models they have.
+          // Core gives each model two calls before the next takes over. Any longer chain shares five, so a fourth model gets a
+          // call only when an earlier one is unavailable.
           maxRetries: fallbacks.length > 1 ? 4 : 2,
           retryMinTimeoutMs: RETRY_BACKOFF_MS,
           concurrency: MAX_CALLS_AT_ONCE,
@@ -297,9 +298,9 @@ export async function translateContent(
     );
   } catch (error) {
     const cancelled = signal.aborted;
-    // Nobody will read what the other locales are still paying for. Every call has to end before its cost can be counted.
+    // Nobody will read what the other locales are still paying for. Logged without waiting for running calls, whose cost
+    // stays unknown: a Worker whose caller left can be stopped at any moment, and the record with it.
     stop.abort();
-    await Promise.allSettled(targets.flatMap(({ calls }) => calls.map(({ reply }) => reply)));
     log(record(cancelled ? "cancelled" : "crashed"));
     if (cancelled) throw new TranslationRequestError("CANCELLED", "The caller cancelled the request");
     throw error;

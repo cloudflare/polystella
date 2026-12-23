@@ -1,4 +1,4 @@
-import { type ProviderResponseInfo, translateSegments } from "@cloudflare/polystella-core";
+import { translateSegments } from "@cloudflare/polystella-core";
 import { expect, it, vi } from "vitest";
 
 import type { Entity } from "../src/index.js";
@@ -13,29 +13,25 @@ vi.mock(import("@cloudflare/polystella-core"), async (original) => {
 
 const ORIGIN = "https://constellation.test";
 
-it("stops the other locales when one crashes, and counts what they spent before the log is written", async () => {
-  const signals: (AbortSignal | undefined)[] = [];
+it("answers and logs at once when one locale crashes, and sends no more calls for the others", async () => {
+  let sent = 0;
   let reached: () => void = () => undefined;
   const german = new Promise<void>((resolve) => (reached = resolve));
-  const events: unknown[] = [];
+  const records: unknown[] = [];
   const { fetch } = createConstellation({
     db: sqlite(),
     snapshots: memorySnapshots(),
     admins: ["inger@example.com"],
     identity: async () => ({ email: "inger@example.com" }),
     models: { available: [{ id: "alpha" }] },
-    log: (record) => events.push(record.translation),
+    log: (record) => records.push(record.translation),
     translator: () => ({
       modelId: "alpha",
-      async translate(_system, _prompt, signal, onResponse?: (info: ProviderResponseInfo) => void) {
-        signals.push(signal);
+      // Never answers and ignores its signal, so nothing below may wait for it.
+      translate() {
+        sent += 1;
         reached();
-        await new Promise((stopped) => signal?.addEventListener("abort", stopped));
-        // A provider that needs a moment to stop, and only then says what it used.
-        await new Promise((done) => setTimeout(done, 20));
-        onResponse?.({ inputTokens: 7, outputTokens: 1 });
-        events.push("provider stopped");
-        throw new Error("stopped");
+        return new Promise(() => undefined);
       },
     }),
   });
@@ -49,7 +45,7 @@ it("stops the other locales when one crashes, and counts what they spent before 
   await post("/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
   const { body: account } = await post("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } });
-  events.length = 0;
+  records.length = 0;
 
   const { translateSegments: real } = await vi.importActual<typeof import("@cloudflare/polystella-core")>("@cloudflare/polystella-core");
   vi.mocked(translateSegments).mockImplementation(async (options) => {
@@ -64,12 +60,8 @@ it("stops the other locales when one crashes, and counts what they spent before 
     { authorization: `Bearer ${account.key.secret}` },
   );
   expect(answer).toMatchObject({ status: 500, body: { error: "Something went wrong" } });
-  const sent = signals.length;
-  expect(sent).toBeGreaterThan(0);
-  expect(events).toEqual([
-    ...signals.map(() => "provider stopped"),
-    expect.objectContaining({ status: "crashed", usage: expect.objectContaining({ calls: sent, inputTokens: 7 * sent, complete: true }) }),
-  ]);
+  // Six paragraphs of one call each, four at once: two were still waiting at the gate.
+  expect(records).toMatchObject([{ status: "crashed", usage: { calls: 4, inputTokens: 0, complete: false } }]);
   await new Promise((done) => setTimeout(done, 300));
-  expect(signals).toHaveLength(sent);
+  expect(sent).toBe(4);
 });

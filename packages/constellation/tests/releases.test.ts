@@ -10,6 +10,7 @@ import {
   type Release,
   applyChanges,
   buildBundle,
+  buildDefaultLocales,
   changedSources,
   latestRelease,
   localeGlossary,
@@ -87,6 +88,28 @@ describe("planReleases", () => {
       expect(now.release).toBe(2);
       expect(JSON.stringify(now.locales)).toBe(JSON.stringify(old.locales));
       expect(now.locales["de-DE"]?.version).toBe("1");
+    });
+
+    it("releases a source's own source locale for that source alone, with the new locale in its second file", () => {
+      const sources = (guides: string) => [
+        { id: "default", name: "Default" },
+        { id: "guides", name: "Guides", sourceLocale: guides },
+      ];
+      const written = (guides: string) => project("blog", ["de-DE", "ja-JP"], { sourceLocale: "en-GB", sources: sources(guides) });
+      const [own, edited] = [written("fr-FR"), written("it-IT")];
+      const [old, now] = [workspace({ projects: { blog: own } }), workspace({ projects: { blog: edited } })];
+      const edit = change({ kind: "project", value: own }, { kind: "project", value: edited });
+      expect(publish(old, [edit])).toEqual([{ project: "blog", source: "guides", locales: [], dropped: [] }]);
+      const releases = nextReleases([], [{ project: "blog", source: "guides", locales: ["de-DE", "ja-JP"], dropped: [] }], meta);
+      const next = [...releases, ...nextReleases(releases, publish(old, [edit]), meta)];
+      expect(JSON.stringify(buildBundle(now, next, "blog", "guides", 2).locales)).toBe(
+        JSON.stringify(buildBundle(old, next, "blog", "guides", 1).locales),
+      );
+      expect(buildDefaultLocales(old, "blog", "guides", 1).sourceLocale).toBe("fr-FR");
+      expect(buildDefaultLocales(now, "blog", "guides", 2)).toMatchObject({ sourceLocale: "it-IT" });
+      expect(Object.keys(buildDefaultLocales(now, "blog", "guides", 2).locales).sort()).toEqual(["en-GB", "it-IT"]);
+      // The other source is still written in the project's language.
+      expect(buildDefaultLocales(now, "blog", "default", 2).sourceLocale).toBe("en-GB");
     });
 
     it("releases nothing for an edit elsewhere, or a preferred translation into the source locale", () => {

@@ -13,7 +13,7 @@ import {
 } from "@cloudflare/polystella-core";
 import type { ModelCatalog } from "../models.js";
 import type { createGate } from "./gate.js";
-import { hasStrayMarker } from "./text.js";
+import { hasStrayMarker, losesFence } from "./text.js";
 
 /** One call sent to a provider. It counts from the moment it is sent, so a call nobody waited for still has its unknown cost. */
 export interface ProviderCall {
@@ -22,8 +22,6 @@ export interface ProviderCall {
   info?: ProviderResponseInfo | undefined;
   /** A fixed name for what went wrong, never the provider's words. */
   error?: string | undefined;
-  /** Settles when the provider is done with the call, which can be after Core stopped waiting for it. */
-  reply?: Promise<string> | undefined;
 }
 
 export interface TranslationUsage {
@@ -79,6 +77,16 @@ export interface CallScope {
   refused: Map<string, Error>;
 }
 
+/** `reply`, but rejects as soon as `signal` aborts: a provider can ignore the signal and go on for minutes. */
+function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  const aborted = new Promise<never>((_, reject) => {
+    const stop = (): void => reject(signal?.reason as Error);
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+  return Promise.race([reply, aborted]);
+}
+
 /**
  * `inner` behind the request's gate, with every call counted under `modelId`, the id settings and prices use.
  * Core's own counts won't do: they include calls that never left the gate and miss those of a permanent error.
@@ -94,14 +102,14 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, c
       const call: ProviderCall = { modelId };
       calls.push(call);
       try {
-        call.reply = inner.translate(systemPrompt, userPrompt, signal, (info) => {
+        const sent = inner.translate(systemPrompt, userPrompt, signal, (info) => {
           call.info = info;
           onResponse?.(info);
         });
-        const reply = await call.reply;
+        const reply = await untilAborted(sent, signal);
         // The tag is how Core recognizes a reply it should discard and ask for again.
-        if (hasStrayMarker(reply, userPrompt))
-          throw Object.assign(new Error("Stray marker in the reply"), { _tag: "IncompleteReplyError" });
+        if (hasStrayMarker(reply, userPrompt) || losesFence(reply, userPrompt))
+          throw Object.assign(new Error("Core would misread the reply"), { _tag: "IncompleteReplyError" });
         return reply;
       } catch (error) {
         if (!signal?.aborted) call.error = errorKind(error);

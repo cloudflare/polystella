@@ -84,4 +84,32 @@ describe("the gate", () => {
     (await enter())();
     await expect(enter(gaveUp.signal)).rejects.toThrow("left");
   });
+
+  it("keeps every place when someone aborts just as one frees up, in either order", async () => {
+    const state = (promise: Promise<unknown>) =>
+      Promise.race([promise.then(() => "in"), new Promise((done) => setTimeout(done, 5, "waiting"))]);
+    const enter = createGate(1);
+    const leave = await enter();
+    const late = new AbortController();
+    const admitted = enter(late.signal);
+    // The place goes to the waiter first, so the abort comes too late to take it back.
+    leave();
+    late.abort(new Error("late"));
+    const held = await admitted;
+    const next = enter();
+    expect(await state(next)).toBe("waiting");
+    held();
+    (await next)();
+
+    const hold = await enter();
+    const early = new AbortController();
+    const left = enter(early.signal);
+    early.abort(new Error("early"));
+    hold();
+    await expect(left).rejects.toThrow("early");
+    // Exactly one place is free, not none and not two.
+    const only = await enter();
+    expect(await state(enter())).toBe("waiting");
+    only();
+  });
 });

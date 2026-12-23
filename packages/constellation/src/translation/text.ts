@@ -12,6 +12,17 @@ export function hasStrayMarker(reply: string, prompt: string): boolean {
   return markersIn(reply).some((id) => !sent.delete(id));
 }
 
+const countFences = (text: string): number => text.match(/^```/gm)?.length ?? 0;
+
+/**
+ * Whether Core would cut a code fence off the text itself. It takes one around a whole reply for wrapping, so what is left
+ * must have as many fences as the prompt.
+ */
+export function losesFence(reply: string, prompt: string): boolean {
+  const text = reply.trim();
+  return /^```[^\n]*\n[^]*\n```$/.test(text) && countFences(text) - 2 !== countFences(prompt);
+}
+
 /** A text as its paragraphs and the whitespace before, between and after them: one more gap than paragraphs. */
 export interface Paragraphs {
   paragraphs: string[];

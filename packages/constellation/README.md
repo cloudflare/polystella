@@ -312,7 +312,7 @@ createConstellation({
 });
 ```
 
-`limits` holds the output token limit, the temperature and the timeouts for that call. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires, because a cancelled request waits for its calls before it is logged.
+`limits` holds the output token limit, the temperature and the timeouts for that call. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
 
 ```sh
 curl https://glossary.example.com/api/v1/translate \
@@ -400,7 +400,7 @@ The answer's own `status` sums up all locales the same way.
 
 A text can't hold a line that starts and ends with `@@`, such as the diff header `@@ -1,3 +1,3 @@`: PolyStella uses that form itself, so it is refused with `INVALID_CONTENT`.
 
-**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. A Worker hears about it from compatibility date `2026-11-17`, or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; `nodeHandler` doesn't pass it on yet, so there the calls run to their end.
+**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`. A Worker hears about it from compatibility date `2026-11-17`, or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; `nodeHandler` doesn't pass it on yet, so there the calls run to their end.
 
 **Not limited yet:** the length of a text beyond one model call per paragraph, the number of requests or locales, spending, and the time for a whole request. Until then, give `translate` only to callers you trust with your provider's bill.
 

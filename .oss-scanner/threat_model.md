@@ -234,15 +234,17 @@ the deployment sets `translator`.
   translations by design. Someone who may translate can collect the glossary
   term by term, or ask the model for its instructions in the text.
 - **Provider errors** reach neither the answer nor the log: only a fixed kind
-  and the HTTP status do. An error `translator` throws is logged by its name. A failed paragraph gives the caller's own text back.
+  and the HTTP status do. An error `translator` throws is logged by its name.
+  A failed paragraph gives the caller's own text back.
 - **The log record** holds ids, counts, codes, model ids and the language of
   the text, never the text, a translation, a glossary entry or a full locale
   tag a caller made up.
 - **Calls:** at most four at once per request, and at most three per batch of
   paragraphs, five with more than two models. A call the provider refused for
   good is not repeated. A request that is cancelled, or crashes in one locale,
-  sends no more calls and is logged once the running ones have ended. The host
-  has to report that the caller left (code only: Node doesn't yet).
+  sends no more calls and is logged at once, with the running ones counted and
+  their cost unknown. The host has to report that the caller left (code only:
+  Node doesn't yet).
 - **Not limited yet (code only):** text length in total, locales per request,
   requests per account, spending, and the time a request may take. A
   `translate` key is a key to the provider's bill.
@@ -252,7 +254,8 @@ the deployment sets `translator`.
   trusted with that for now.
 - **Reserved lines:** a text with a line of the form `@@…@@`, which separates
   segments in the prompt, is refused, and a reply with one the prompt didn't
-  have is discarded, so neither can move text between paragraphs.
+  have is discarded, so neither can move text between paragraphs. So is a reply
+  that would lose a code fence of the text.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).

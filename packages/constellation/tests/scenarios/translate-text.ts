@@ -677,6 +677,48 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(failed.record.translation).toMatchObject({ providerErrors: { incomplete_reply: 3 } });
     });
 
+    it("asks again instead of losing a code fence of the text, and takes a fence around the whole reply for wrapping", async () => {
+      const content = "```sh\nnpm install\n```";
+      const wrong = [content, "```\n@@1@@\n```sh\nnpm install\n```"];
+      for (const first of wrong) {
+        calls = [];
+        provider = (call) => {
+          const marked = reply(call, (text) => text);
+          return call.number === 1 ? first : marked;
+        };
+        const { answer, record } = await translate({ content, targetLocales: ["fr-FR"] });
+        expect(locale(answer, "fr-FR")).toMatchObject({ status: "success", content, usage: { calls: 2, complete: true } });
+        expect(record.translation).toMatchObject({ providerErrors: { incomplete_reply: 1 } });
+      }
+      const wrapped: [string, string, string][] = [
+        [content, "```\n@@1@@\n```sh\nnpm install\n```\n```", content],
+        ["Hello", "```\n@@1@@\nBonjour\n```", "Bonjour"],
+        ["Hello", "```\nBonjour\n```", "Bonjour"],
+        ["Run ```npm install```", "```npm install``` ```", "```npm install``` ```"],
+      ];
+      for (const [text, raw, expected] of wrapped) {
+        calls = [];
+        provider = (call) => (reply(call), raw);
+        const { answer } = await translate({ content: text, targetLocales: ["fr-FR"] });
+        expect(locale(answer, "fr-FR"), raw).toMatchObject({ status: "success", content: expected, usage: { calls: 1 } });
+      }
+    });
+
+    it("answers and logs at once when the caller leaves, also when the provider ignores that", async () => {
+      const caller = new AbortController();
+      provider = (call) => {
+        if (call.number === 4) setTimeout(() => caller.abort(), 1);
+        return new Promise(() => undefined);
+      };
+      const request = { project: "busy", content: "Hello", targetLocales: NORDIC };
+      const { status, answer, record } = await translate(request, { signal: caller.signal });
+      expect([status, answer.code]).toEqual([499, "CANCELLED"]);
+      expect(record.translation).toMatchObject({ status: "cancelled", usage: { calls: 4, inputTokens: 0, complete: false } });
+      expect(record.translation?.usage).not.toHaveProperty("estimatedCostUsd");
+      await wait(300);
+      expect(calls).toHaveLength(4);
+    });
+
     it("refuses what it can't translate before any call, with a code and the request's id", async () => {
       const text = { content: "Hello", targetLocales: ["fr-FR"] };
       const long = { ...text, content: `Hello\n\n${"long ".repeat(8000)}` };
@@ -775,6 +817,389 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect((await bundle()).locales).toEqual(before.locales);
       await translate({ project: "calm", content: "Bonjour", sourceLocale: "fr-FR", targetLocales: ["en-GB"] });
       expect(calls.at(-1)?.system).toContain("Use Oxford spelling.");
+    });
+
+    it("gives back every character of the text: odd whitespace between and inside paragraphs, and code", async () => {
+      const keep = (text: string) => text;
+      // [text, what each call sent, the translation of each paragraph, the content that comes back]
+      const cases: [string, [string, string][], ((text: string) => string) | undefined, string][] = [
+        [
+          "\uFEFF\u00a0Hello\u00a0\n\u2028\n\u00a0World \u2029",
+          [
+            ["1", "Hello"],
+            ["2", "World"],
+          ],
+          undefined,
+          "\uFEFF\u00a0fr-FR: Hello\u00a0\n\u2028\n\u00a0fr-FR: World \u2029",
+        ],
+        [
+          "Anthill\r\rBeehive\r\n\r\nCatfish\n\u2028\u2029\n\nDogwood",
+          [
+            ["1", "Anthill"],
+            ["2", "Beehive"],
+            ["3", "Catfish"],
+            ["4", "Dogwood"],
+          ],
+          undefined,
+          "fr-FR: Anthill\r\rfr-FR: Beehive\r\n\r\nfr-FR: Catfish\n\u2028\u2029\n\nfr-FR: Dogwood",
+        ],
+        // Line and paragraph separators and U+0085 are no blank line, and U+0085 and zero-width spaces are no whitespace.
+        ["a\u2028\u2029b\u0085\u0085c", [["1", "a\u2028\u2029b\u0085\u0085c"]], undefined, "fr-FR: a\u2028\u2029b\u0085\u0085c"],
+        [
+          "\u0085Hello\u0085\n\n\u200B\n\nZero\u200Bwidth\u200B",
+          [
+            ["1", "\u0085Hello\u0085"],
+            ["2", "\u200B"],
+            ["3", "Zero\u200Bwidth\u200B"],
+          ],
+          undefined,
+          "fr-FR: \u0085Hello\u0085\n\nfr-FR: \u200B\n\nfr-FR: Zero\u200Bwidth\u200B",
+        ],
+        // A code fence as the whole text comes back with its fences.
+        ["```ts\nconst a = 1; // Hi\n```", [["1", "```ts\nconst a = 1; // Hi\n```"]], keep, "```ts\nconst a = 1; // Hi\n```"],
+        [
+          "Intro\n\n```\nlet a;\n\nlet b;\n```\n\nOutro",
+          [
+            ["1", "Intro"],
+            ["2", "```\nlet a;"],
+            ["3", "let b;\n```"],
+            ["4", "Outro"],
+          ],
+          keep,
+          "Intro\n\n```\nlet a;\n\nlet b;\n```\n\nOutro",
+        ],
+      ];
+      for (const [content, sent, say, expected] of cases) {
+        calls = [];
+        provider = (call) => reply(call, say);
+        const { status, answer } = await translate({ content, targetLocales: ["fr-FR"] });
+        expect([status, calls.map((c) => c.segments)], JSON.stringify(content)).toEqual([200, [sent]]);
+        expect(locale(answer, "fr-FR").content, JSON.stringify(content)).toBe(expected);
+      }
+    });
+
+    it("refuses a paragraph that is a marker line once its whitespace is cut, and keeps text that only mentions one", async () => {
+      for (const content of [
+        "Hello\n\n\u00a0@@1@@\u00a0\n\nWorld",
+        "Hello\r@@x@@\rWorld",
+        "a\u2028@@x@@\u2029b",
+        "@@x@@",
+        "Hello\n\n@@ @@",
+      ]) {
+        const { status, answer } = await translate({ content, targetLocales: ["fr-FR"] });
+        expect([status, answer.code], JSON.stringify(content)).toEqual([400, "INVALID_CONTENT"]);
+      }
+      expect(calls).toEqual([]);
+      const content = "See @@1@@ here\n\n@@ 1 @@ more\n\nx@@2@@";
+      const { status, answer } = await translate({ content, targetLocales: ["fr-FR"] });
+      expect([status, locale(answer, "fr-FR").content]).toEqual([200, "fr-FR: See @@1@@ here\n\nfr-FR: @@ 1 @@ more\n\nfr-FR: x@@2@@"]);
+    });
+
+    it("sorts out replies that leave out, repeat, reorder, swap or empty a paragraph, resending only what is wrong", async () => {
+      const content = "Apple {{a}}\n\nBerry {{b}}\n\nCherry";
+      const parts: [string, string][] = [
+        ["1", "fr Apple {{a}}"],
+        ["2", "fr Berry {{b}}"],
+        ["3", "fr Cherry"],
+      ];
+      const marked = (call: Call, list: [string, string][]): string => {
+        call.report({ inputTokens: 100, outputTokens: 10 });
+        return list.map(([id, text]) => `@@${id}@@\n${text}\n`).join("\n");
+      };
+      const without = (id: string) => parts.filter(([own]) => own !== id);
+      const cases: [string, (first: Call) => [string, string][], number, string[][], Record<string, number>][] = [
+        ["leaves out", () => without("2"), 2, [["1", "2", "3"]], {}],
+        ["reorders", () => [...parts].reverse(), 1, [], {}],
+        ["repeats", () => [...parts, ["2", "again"]], 2, [["1", "2", "3"]], { incomplete_reply: 1 }],
+        ["empties", () => parts.map(([id, text]) => [id, id === "2" ? "" : text]), 2, [["1", "2", "3"]], {}],
+        [
+          "swaps",
+          () => [
+            ["1", "fr Berry {{b}}"],
+            ["2", "fr Apple {{a}}"],
+            ["3", "fr Cherry"],
+          ],
+          2,
+          [["1", "2"]],
+          {},
+        ],
+      ];
+      for (const [name, wrong, sent, resent, providerErrors] of cases) {
+        calls = [];
+        provider = (call) =>
+          marked(call, call.number === 1 ? wrong(call) : parts.filter(([id]) => call.segments.some(([own]) => own === id)));
+        const { status, answer, record } = await translate({ content, targetLocales: ["fr-FR"] });
+        expect([name, status, calls.length], JSON.stringify(answer)).toEqual([name, 200, sent]);
+        expect(calls.slice(1).map((c) => c.segments.map(([id]) => id))).toEqual(resent);
+        expect(locale(answer, "fr-FR")).toMatchObject({
+          status: "success",
+          content: "fr Apple {{a}}\n\nfr Berry {{b}}\n\nfr Cherry",
+          errors: [],
+          usage: { calls: sent, complete: true },
+        });
+        expect(record.translation?.providerErrors, name).toEqual(providerErrors);
+      }
+
+      calls = [];
+      provider = (call) =>
+        marked(
+          call,
+          call.segments.map(([id]): [string, string] => [id, id === "2" ? "" : `fr ${id}`]),
+        );
+      const never = await translate({ content, targetLocales: ["fr-FR"] });
+      expect(never.status).toBe(500);
+      expect(locale(never.answer, "fr-FR")).toMatchObject({ status: "failed", usage: { calls: 3, complete: true } });
+      expect(locale(never.answer, "fr-FR").errors.map((e) => [e.code, e.segment])).toEqual([
+        ["INCOMPLETE_REPLY", "1"],
+        ["INCOMPLETE_REPLY", "2"],
+        ["INCOMPLETE_REPLY", "3"],
+      ]);
+      expect(never.record.translation).toMatchObject({ status: "failed", locales: { "fr-FR": ["INCOMPLETE_REPLY"] } });
+    });
+
+    it("tells success, partial and failed apart per locale and for the request, and which failure the status code names", async () => {
+      await publish(
+        project("mix", ["fr-FR", "pt-PT", "es-ES", "de-DE"]),
+        term("wish-mix", at("mix", "fr-FR"), "Wishlist", "Liste", { inflections: true }),
+      );
+      const long = "word ".repeat(2000).trim();
+      const content = [`Wishlist ${long}`, `BAD ${long}`, `Plain ${long}`].join("\n\n");
+      provider = (call) => {
+        if (call.target === "es-ES") throw http(503);
+        if (call.target === "de-DE") throw new OutputExhaustedError({ modelId: call.model });
+        if (call.target === "pt-PT" && call.prompt.includes("BAD")) throw new PermanentProviderError(PROVIDER_WORDS);
+        return reply(call, (text) => `fr ${text.length}`);
+      };
+      const all = ["fr-FR", "pt-PT", "es-ES", "de-DE"];
+      const { status, answer, record } = await translate({ project: "mix", content, targetLocales: all });
+      expect(status, JSON.stringify(answer)).toBe(200);
+      expect(answer.status).toBe("partial");
+      expect(answer).not.toHaveProperty("code");
+      const outcome = (tag: string) => {
+        const { status: s, errors, warnings } = locale(answer, tag);
+        return [s, errors.map((e) => `${e.code}:${e.segment}`), warnings.map((w) => `${w.code}:${w.segment}`)];
+      };
+      // Only a warning: the locale is a success.
+      expect(outcome("fr-FR")).toEqual(["success", [], ["GLOSSARY_MISMATCH:1"]]);
+      expect(outcome("pt-PT")).toEqual(["partial", ["PROVIDER_ERROR:2"], []]);
+      expect(outcome("es-ES")).toEqual(["failed", ["PROVIDER_ERROR:1", "PROVIDER_ERROR:2", "PROVIDER_ERROR:3"], []]);
+      expect(outcome("de-DE")).toEqual(["failed", ["OUTPUT_TOO_LONG:1", "OUTPUT_TOO_LONG:2", "OUTPUT_TOO_LONG:3"], []]);
+      const [one, two, three] = content.split("\n\n");
+      expect(locale(answer, "pt-PT").content).toBe(`fr ${one?.length}\n\n${two}\n\nfr ${three?.length}`);
+      expect(locale(answer, "pt-PT").modelsUsed).toEqual(["alpha"]);
+      expect(locale(answer, "es-ES")).not.toHaveProperty("content");
+      expect(locale(answer, "de-DE")).not.toHaveProperty("content");
+      expect(answer.usage).toMatchObject({ calls: 3 + 3 + 9 + 3, complete: false });
+      expect(record.translation).toMatchObject({
+        status: "partial",
+        locales: { "fr-FR": ["GLOSSARY_MISMATCH"], "pt-PT": ["PROVIDER_ERROR"], "es-ES": ["PROVIDER_ERROR"], "de-DE": ["OUTPUT_TOO_LONG"] },
+      });
+
+      // Nothing usable, and the reasons differ: a service failure, not one the caller can fix by sending less.
+      const none = await translate({ project: "mix", content, targetLocales: ["es-ES", "de-DE"] });
+      expect(none.status).toBe(500);
+      expect(none.answer).toMatchObject({ status: "failed", code: "TRANSLATION_FAILED" });
+      expect(none.answer.results).toHaveProperty("es-ES");
+      expect(none.record.translation).toMatchObject({ status: "failed" });
+    }, 20_000);
+
+    it("splits a batch the model can't finish in half, and counts every call and its tokens", async () => {
+      provider = (call) => {
+        if (call.segments.length <= 2) return reply(call);
+        call.report({ inputTokens: 100, outputTokens: 8192 });
+        throw new OutputExhaustedError({ modelId: call.model });
+      };
+      const { answer, record } = await translate({ content: "p1\n\np2\n\np3\n\np4", targetLocales: ["fr-FR"] });
+      expect(calls.map((c) => c.segments.length)).toEqual([4, 2, 2]);
+      expect(locale(answer, "fr-FR")).toMatchObject({ status: "success", content: "fr-FR: p1\n\nfr-FR: p2\n\nfr-FR: p3\n\nfr-FR: p4" });
+      expect(answer.usage).toMatchObject({ calls: 3, inputTokens: 300, outputTokens: 8212, complete: true });
+      expect(answer.usage.estimatedCostUsd).toBeCloseTo(0.016724, 9);
+      expect(record.translation).toMatchObject({ providerErrors: { output_limit: 1 } });
+    });
+
+    it("gives five calls to a chain of three models, and prices cached tokens and each model's own tokens", async () => {
+      const priced = {
+        available: [
+          { id: "alpha", price: PRICE },
+          { id: "beta", price: { inputPerMillion: 10, outputPerMillion: 20, cachedInputPerMillion: 1 } },
+          { id: "delta", price: PRICE },
+        ],
+      };
+      app = build({ models: priced });
+      try {
+        await setModels(at("bookshop"), { chain: ["alpha", "beta", "delta"] });
+        // It reports what it used, and then fails.
+        provider = (call) => {
+          call.report({ inputTokens: 100, cachedInputTokens: 40, outputTokens: 10, reasoningTokens: 5 });
+          throw http(503);
+        };
+        const { status, answer, record } = await translate({ content: "Hello", targetLocales: ["fr-FR"] });
+        expect(status).toBe(500);
+        expect(calls.map((c) => c.model)).toEqual(["alpha", "alpha", "beta", "beta", "delta"]);
+        expect(answer.usage).toMatchObject({
+          calls: 5,
+          inputTokens: 500,
+          cachedInputTokens: 200,
+          outputTokens: 50,
+          reasoningTokens: 25,
+          complete: true,
+        });
+        // alpha 240, beta 1680 and delta 120 millionths: cached tokens at the cached price, reasoning tokens not charged twice.
+        expect(answer.usage.estimatedCostUsd).toBeCloseTo(0.00204, 9);
+        expect(record.translation).toMatchObject({ models: ["alpha", "beta", "delta"], providerErrors: { http_503: 5 } });
+      } finally {
+        app = build();
+      }
+    }, 20_000);
+
+    it("says the totals are too low when a provider reports only part of its token counts", async () => {
+      for (const info of [{ inputTokens: 100 }, { outputTokens: 10 }, {}]) {
+        provider = (call) => {
+          call.report(info as ProviderResponseInfo);
+          return reply({ ...call, report: () => undefined });
+        };
+        const { answer } = await translate({ content: "Hello", targetLocales: ["fr-FR"] });
+        expect(answer.usage, JSON.stringify(info)).toMatchObject({ calls: 1, inputTokens: 0, outputTokens: 0, complete: false });
+        expect(answer.usage).not.toHaveProperty("estimatedCostUsd");
+      }
+      // One batch that reported and one that didn't: only the first is in the totals.
+      const long = "word ".repeat(2000).trim();
+      provider = (call) => reply(call.prompt.includes("SILENT") ? { ...call, report: () => undefined } : call);
+      const { answer } = await translate({ content: `${long}\n\nSILENT ${long}`, targetLocales: ["fr-FR"] });
+      expect(answer.usage).toMatchObject({ calls: 2, inputTokens: 100, outputTokens: 10, complete: false });
+      expect(answer.usage).not.toHaveProperty("estimatedCostUsd");
+    });
+
+    it("lets the other batches finish when one is refused for good before they answer", async () => {
+      const long = "word ".repeat(2000).trim();
+      provider = async (call) => {
+        if (call.prompt.includes("BAD")) throw new PermanentProviderError(PROVIDER_WORDS);
+        await wait(30);
+        return reply(call, (text) => `fr ${text.length}`);
+      };
+      const content = [`BAD ${long}`, `${long} two`, `${long} three`].join("\n\n");
+      const { status, answer } = await translate({ content, targetLocales: ["fr-FR"] });
+      const [bad, two, three] = content.split("\n\n");
+      expect(status).toBe(200);
+      expect(locale(answer, "fr-FR")).toMatchObject({
+        status: "partial",
+        content: `${bad}\n\nfr ${two?.length}\n\nfr ${three?.length}`,
+        errors: [{ code: "PROVIDER_ERROR", segment: "1" }],
+      });
+      expect(calls).toHaveLength(3);
+    });
+
+    it("sends nothing more when the caller leaves while a failed call is paused before its retry", async () => {
+      const caller = new AbortController();
+      provider = () => {
+        setTimeout(() => caller.abort(), 50);
+        throw http(503);
+      };
+      const { status, answer, record } = await translate({ content: "Hello", targetLocales: ["fr-FR"] }, { signal: caller.signal });
+      expect([status, answer.code]).toEqual([499, "CANCELLED"]);
+      expect(record.translation).toMatchObject({ status: "cancelled" });
+      await wait(700);
+      expect(calls).toHaveLength(1);
+    });
+
+    it("gives every place back when a provider throws before it returns a promise", async () => {
+      let sent = 0;
+      const sync = build({
+        translator: () => ({
+          modelId: "sync",
+          translate(): Promise<string> {
+            sent += 1;
+            throw new RangeError(PROVIDER_WORDS);
+          },
+        }),
+      });
+      // Six locales over a gate of four places: a place that isn't given back leaves the others waiting for good.
+      const { status, answer, record } = await translate({ project: "busy", content: "Hello", targetLocales: NORDIC }, { on: sync });
+      expect(status).toBe(500);
+      expect(answer).toMatchObject({ status: "failed", code: "TRANSLATION_FAILED", usage: { calls: 18, complete: false } });
+      expect(sent).toBe(18);
+      expect(record.translation).toMatchObject({ providerErrors: { other: 18 } });
+    }, 20_000);
+
+    it("keeps glossary text from callers who can't read it, in errors and warnings of one request", async () => {
+      await pin("bookshop", 1);
+      provider = (call) =>
+        reply(call, (text) => (text.includes("Basket") ? "Votre sac" : text.includes("Wishlist") ? "Vos favoris" : `fr: ${text}`));
+      const request = { content: "Your Basket\n\nYour Wishlist\n\nHello", targetLocales: ["fr-FR"] };
+      const message = "The translation doesn't follow the glossary";
+      const blind = await translate(request);
+      const blindLocale = locale(blind.answer, "fr-FR");
+      expect(blind.answer.status).toBe("partial");
+      expect(blindLocale.content).toBe("Your Basket\n\nVos favoris\n\nfr: Hello");
+      expect(blindLocale.errors).toEqual([{ code: "GLOSSARY_MISMATCH", message, segment: "1" }]);
+      expect(blindLocale.warnings).toEqual([{ code: "GLOSSARY_MISMATCH", message, segment: "2" }]);
+      for (const secret of ["Panier", "souhaits"]) expect(blind.text).not.toContain(secret);
+
+      const reading = locale((await translate(request, { as: readerKey })).answer, "fr-FR");
+      expect(reading).toMatchObject({ status: "partial", content: blindLocale.content });
+      expect(reading.errors).toEqual([
+        { code: "GLOSSARY_MISMATCH", message, segment: "1", details: ['"Basket" must be translated as "Panier"'] },
+      ]);
+      expect(reading.warnings).toHaveLength(1);
+      expect(reading.warnings[0]).toMatchObject({ code: "GLOSSARY_MISMATCH", message, segment: "2" });
+      expect(reading.warnings[0]?.details?.join()).toContain("Liste de souhaits");
+    });
+
+    it("shows details of a glossary miss only when it is the paragraph's one problem, also to glossary readers", async () => {
+      await pin("bookshop", 1);
+      // The first answer misses the glossary; asking again fails at the provider.
+      provider = (call) => {
+        if (call.number > 1) throw http(503);
+        return reply(call, (text) => (text.includes("Basket") ? "Votre sac" : `fr: ${text}`));
+      };
+      for (const as of [key, readerKey]) {
+        calls = [];
+        const { status, answer, text } = await translate({ content: "Your Basket\n\nHello", targetLocales: ["fr-FR"] }, { as });
+        expect(status).toBe(200);
+        expect(calls).toHaveLength(3);
+        expect(locale(answer, "fr-FR")).toMatchObject({ status: "partial", content: "Your Basket\n\nfr: Hello" });
+        expect(locale(answer, "fr-FR").errors).toEqual([
+          { code: "GLOSSARY_MISMATCH", message: "The translation doesn't follow the glossary", segment: "1" },
+          { code: "PROVIDER_ERROR", message: "The model provider couldn't answer", segment: "1" },
+        ]);
+        expect(text).not.toContain("Panier");
+      }
+    }, 20_000);
+
+    it("publishes nothing when a snapshot write fails, and a later publish works without reusing a file", async () => {
+      const tried: string[] = [];
+      const store = (failOn: number | undefined, keys: string[]): SnapshotStore => ({
+        get: snapshots.get,
+        put: async (name, body) => {
+          keys.push(name);
+          if (keys.length === failOn) throw new Error(`disk full ${PROVIDER_WORDS}`);
+          await snapshots.put(name, body);
+        },
+      });
+      const entities = [project("flaky", ["fr-FR"]), term("flaky-fr", at("flaky", "fr-FR"), "Tea", "Infusion")];
+      const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
+      const body = JSON.stringify({ refs: drafts.map((d) => d.ref), note: "" });
+      const send = (on: Constellation) => on.fetch(new Request(`${ORIGIN}/api/publish`, { method: "POST", headers: JSON_BODY, body }));
+      const refused = await send(build({ snapshots: store(2, tried) }));
+      expect(refused.status).toBe(500);
+      expect(await refused.text()).not.toContain(PROVIDER_WORDS);
+      expect(tried).toHaveLength(2);
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      const before = await state();
+      expect(before.releases.filter((r) => r.project === "flaky")).toEqual([]);
+      expect(before.workspace.projects).not.toHaveProperty("flaky");
+      expect(before.drafts.filter((d) => drafts.some((own) => own.ref === d.ref))).toHaveLength(2);
+
+      const retried: string[] = [];
+      expect((await send(build({ snapshots: store(undefined, retried) }))).status).toBe(200);
+      expect(retried).toHaveLength(2);
+      expect(retried.filter((name) => tried.includes(name))).toEqual([]);
+      const after = await state();
+      expect(after.releases.filter((r) => r.project === "flaky").map((r) => [r.number, r.locales])).toEqual([[1, ["fr-FR"]]]);
+      provider = (call) => reply(call, () => "Infusion");
+      const { answer, record } = await translate({ project: "flaky", content: "Tea", targetLocales: ["fr-FR"] });
+      expect(answer.status).toBe("success");
+      expect(record.translation).toMatchObject({ release: 1 });
     });
   });
 }
