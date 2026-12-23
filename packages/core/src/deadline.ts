@@ -18,7 +18,10 @@ export function isDeadlineExceededError(error: unknown): error is DeadlineExceed
 
 /** One Core call's deadline. */
 export interface Deadline {
-  /** For provider requests only: aborts with the caller's reason on cancellation, or a `DeadlineExceededError` when time is up. */
+  /**
+   * For provider requests and retry waits, never the host's validator: aborts with the caller's reason on cancellation,
+   * or a `DeadlineExceededError` when time is up.
+   */
   readonly signal: AbortSignal;
   /** This call's own error, since a translator or validator that uses Core can throw another call's. */
   readonly error: DeadlineExceededError;

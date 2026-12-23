@@ -738,7 +738,8 @@ the CLIs.
 
 - [`deadline.ts`](./packages/core/src/deadline.ts) owns one controller,
   one timer and one listener per Core call. Its signal, for cancellation
-  or the deadline, goes to provider requests only.
+  or the deadline, goes to provider requests and retry waits, never to
+  the host's validator.
 - It hangs on the attempt budget, which every call of both paths goes
   through: `takeCall` checks the clock before it counts a call, and each
   model of the chain is wrapped so that waiting for it ends in time even

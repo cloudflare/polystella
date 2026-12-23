@@ -248,7 +248,8 @@ When it passes, no new provider call starts and running ones are
 cancelled. You get every translation that was finished, and the rest
 fails with `DEADLINE_EXCEEDED`.
 
-- Without `partialResults`, the call throws if any work was left.
+- Without `partialResults`, the call throws if any work was left. The
+  error's `name` is `"DeadlineExceededError"`.
 - A provider that ignores its signal, such as the Workers AI binding,
   can't hold the call. Its request may keep running, and its cost is
   unknown: `usage` counts it in `unreportedCalls`.
