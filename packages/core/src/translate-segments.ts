@@ -196,7 +196,7 @@ async function translateSegmentsUntil(
       // Aborted by the caller or by a parallel batch that ended the call; the deadline alone only fails this batch.
       const stopped = signal?.aborted === true || (requestSignal?.aborted === true && !isDeadlineExceededError(requestSignal.reason));
       if (!partialResults || stopped || isPermanentProviderError(error)) throw error;
-      const failure = requestFailure(error);
+      const failure = requestFailure(error, deadline);
       for (const { id } of batch) if (!translations.has(id)) requestFailures.set(id, failure);
     }
   };

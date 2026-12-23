@@ -856,7 +856,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         shouldConsumeRetry: () => !switchedModel,
         shouldRetry: ({ error }) => willRetry(error),
         onFailedAttempt: ({ error, retriesLeft }) => {
-          if (retriesLeft > 0 && willRetry(error)) {
+          if (retriesLeft > 0 && willRetry(error) && opts.deadline?.passed() !== true) {
             opts.onRetry?.({
               attempt: budget.used,
               totalAttempts,
@@ -888,7 +888,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       // With a call left, only time stopped the resend of a message that failed its checks.
       const resendCut = isDeadlineExceededError(failure) && budget.used < totalAttempts;
       const answered = new Set(resendCut ? [] : failed.map(({ id }) => id));
-      const { code, reason } = requestFailure(failure);
+      const { code, reason } = requestFailure(failure, opts.deadline);
       const problems = new Map([...corrections, ...failed].map(({ id, problems }) => [id, problems]));
       const failures = new Map<string, string[]>();
       for (const { id } of pending) {
@@ -897,7 +897,14 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         codes.set(key, [...(codes.get(key) ?? []), code]);
         failures.set(id, [...(problems.get(id) ?? []), reason]);
       }
-      return { translations: accepted, tokenFailures: issues, warnings, findings: [...findingsByKey.values()].flat(), codes, failures };
+      return {
+        translations: accepted,
+        tokenFailures: resendCut ? [] : issues,
+        warnings,
+        findings: [...findingsByKey.values()].flat(),
+        codes,
+        failures,
+      };
     }
     throw failure;
   }

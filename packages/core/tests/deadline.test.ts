@@ -1,3 +1,5 @@
+import { getEventListeners } from "node:events";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { translateCatalogEntries, translateUiStringsForLocale, type CatalogTranslationOptions } from "../src/catalog/translate.js";
@@ -7,6 +9,7 @@ import {
   OutputExhaustedError,
   PermanentProviderError,
   translateSegments,
+  type Glossary,
   type TokenUsage,
   type TranslateBatchAttemptEvent,
   type TranslationOutcome,
@@ -14,7 +17,7 @@ import {
   type Translator,
 } from "../src/index.js";
 import { createWorkersAIBindingTranslator, ProviderTimeoutError } from "../src/providers/workers-ai.js";
-import { prefixReply, promptSegments, type RecordedCall } from "./fixtures/engine/fakes.js";
+import { markerReply, prefixReply, promptSegments, type RecordedCall } from "./fixtures/engine/fakes.js";
 
 const NOW = Date.UTC(2026, 0, 1);
 const at = (ms: number) => NOW + ms;
@@ -33,7 +36,8 @@ type RunOptions = Pick<
   | "validator"
   | "partialResults"
   | "deadline"
-> & { concurrency?: number; oneBatch?: boolean };
+  | "maxPromptTokens"
+> & { glossary?: Glossary; concurrency?: number; oneBatch?: boolean };
 
 interface RunResult {
   outcomes: TranslationOutcome[];
@@ -78,10 +82,14 @@ interface Step {
 }
 
 /** A model that takes its time. A deaf one never looks at its signal, like the Workers AI binding. */
-function timed(steps: Step[], { deaf = false, modelId = "test/timed" } = {}): Translator & { calls: string[][]; aborted: number } {
+function timed(
+  steps: Step[] | ((texts: string[], call: number) => Step | undefined),
+  { deaf = false, modelId = "test/timed" } = {},
+): Translator & { calls: string[][]; starts: number[]; aborted: number } {
   const translator = {
     modelId,
     calls: [] as string[][],
+    starts: [] as number[],
     aborted: 0,
     translate: (
       systemPrompt: string,
@@ -89,8 +97,11 @@ function timed(steps: Step[], { deaf = false, modelId = "test/timed" } = {}): Tr
       signal?: AbortSignal,
       onResponse?: (info: typeof USAGE) => void,
     ): Promise<string> => {
-      const { ms = 10, error, reply = prefixReply("PT:") } = steps[translator.calls.length] ?? {};
-      translator.calls.push(promptSegments(userPrompt).map(({ text }) => text));
+      const texts = promptSegments(userPrompt).map(({ text }) => text);
+      const step = typeof steps === "function" ? steps(texts, translator.calls.length) : steps[translator.calls.length];
+      const { ms = 10, error, reply = prefixReply("PT:") } = step ?? {};
+      translator.calls.push(texts);
+      translator.starts.push(Date.now());
       return new Promise((resolve, reject) => {
         let running = true;
         const timer = setTimeout(() => {
@@ -293,7 +304,7 @@ describe.each([
     expect(translator.calls).toEqual([["One"]]);
     expect(codes(result?.outcomes)).toEqual([[LATE], [LATE]]);
     expect(result?.outcomes[0]).toMatchObject({ attempts: 1 });
-    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
   });
 
   it("starts no smaller request and announces none when it passed as the model ran out of tokens", async () => {
@@ -438,6 +449,20 @@ describe.each([
     expect(late.error).toBe(reason);
   });
 
+  it("throws the caller's reason when both come while Core handles a final error", async () => {
+    const reason = new Error("cancelled");
+    for (const error of [new PermanentProviderError("401"), new Error("503")]) {
+      vi.setSystemTime(NOW);
+      const controller = new AbortController();
+      const onBatchAttempt = () => {
+        vi.advanceTimersByTime(200);
+        controller.abort(reason);
+      };
+      const options = { translator: timed([{ error }]), deadline: at(100), signal: controller.signal, onBatchAttempt };
+      expect((await timeOf(run(["One"], options))).error).toBe(reason);
+    }
+  });
+
   it("throws the caller's reason when both had happened before the call", async () => {
     const reason = new Error("cancelled");
     const translator = timed([]);
@@ -550,5 +575,469 @@ describe("a deadline shared by several calls", () => {
     expect(unused.calls).toEqual([]);
     expect(second.filled).toEqual([]);
     expect([...(second.outcomes?.values() ?? [])]).toMatchObject([{ codes: [LATE] }, { codes: [LATE] }]);
+  });
+});
+
+const paths = [
+  ["segments", runSegments, "MARKUP_MISMATCH", "<b>n</b>"],
+  ["catalog", runCatalog, "PLACEHOLDER_MISMATCH", "{{n}}"],
+] as const;
+
+describe.each(paths)("without a deadline on the %s path", (_path, run) => {
+  const timeline = (events: TranslateBatchAttemptEvent[]) =>
+    events.map(({ modelId, error }) => [modelId, error instanceof Error ? error.message : "ok"]);
+
+  it("retries a provider error, announcing the retry and counting both calls", async () => {
+    const events: TranslateBatchAttemptEvent[] = [];
+    const onRetry = vi.fn();
+    const translator = timed([{ error: new Error("503") }]);
+    const { result } = await timeOf(run(["One"], { translator, maxRetries: 2, onRetry, onBatchAttempt: (event) => events.push(event) }));
+    expect(result?.outcomes).toMatchObject([{ translation: "PT:One", attempts: 2 }]);
+    expect(result?.batchCount).toBe(1);
+    expect(timeline(events)).toEqual([
+      ["test/timed", "503"],
+      ["test/timed", "ok"],
+    ]);
+    expect(onRetry.mock.calls.map(([retry]) => [retry.attempt, retry.totalAttempts, retry.error.message])).toEqual([[1, 3, "503"]]);
+    expect(result?.usage?.get("test/timed")).toMatchObject({ calls: 2, unreportedCalls: 0 });
+  });
+
+  it("throws the last error once the calls are spent, announcing the retries before it", async () => {
+    const failure = new Error("503");
+    const onRetry = vi.fn();
+    const translator = timed([{ error: failure }, { error: failure }, { error: failure }]);
+    const { error } = await timeOf(run(["One"], { translator, maxRetries: 2, onRetry, partialResults: false }));
+    expect(error).toBe(failure);
+    expect(translator.calls).toHaveLength(3);
+    expect(onRetry).toHaveBeenCalledTimes(2);
+
+    const partial = await timeOf(run(["One"], { translator: timed([{ error: failure }, { error: failure }]), maxRetries: 1 }));
+    expect(partial.result?.outcomes).toMatchObject([{ codes: ["PROVIDER_ERROR"], attempts: 2 }]);
+    expect(partial.result?.batchCount).toBe(1);
+  });
+
+  it("moves to the fallback model after a confirmed unavailable one, with the retry announced", async () => {
+    const events: TranslateBatchAttemptEvent[] = [];
+    const onRetry = vi.fn();
+    const first = timed([{ error: new ModelUnavailableError("test/first") }], { modelId: "test/first" });
+    const second = timed([], { modelId: "test/second" });
+    const { result } = await timeOf(
+      run(["One"], {
+        translator: first,
+        fallbackTranslators: [second],
+        maxRetries: 3,
+        onRetry,
+        onBatchAttempt: (event) => events.push(event),
+      }),
+    );
+    expect(result?.outcomes).toMatchObject([{ translation: "PT:One", attempts: 2, modelId: "test/second" }]);
+    expect(timeline(events)).toEqual([
+      ["test/first", '[polystella] model "test/first" is unavailable'],
+      ["test/second", "ok"],
+    ]);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect([...(result?.usage ?? [])].map(([modelId, { calls }]) => [modelId, calls])).toEqual([
+      ["test/first", 1],
+      ["test/second", 1],
+    ]);
+  });
+
+  it("splits after output exhaustion within the one call budget, announcing the split", async () => {
+    const onRetry = vi.fn();
+    const translator = timed([{ error: new OutputExhaustedError({ modelId: "test/timed" }) }]);
+    const { result } = await timeOf(run(["One", "Two", "Three"], { translator, oneBatch: true, maxRetries: 3, onRetry }));
+    expect(translator.calls).toEqual([["One", "Two", "Three"], ["One", "Two"], ["Three"]]);
+    expect(codes(result?.outcomes)).toEqual(["PT:One", "PT:Two", "PT:Three"]);
+    expect(result?.outcomes.map(({ attempts }) => attempts)).toEqual([2, 2, 2]);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(result?.batchCount).toBe(1);
+  });
+});
+
+describe("without a deadline, parallel resends that share one budget", () => {
+  // Long wrong answers make the resend prompt too big for one request, so each message goes in its own request.
+  const wrongFirst: Step = {
+    reply: ({ userPrompt }) =>
+      markerReply(
+        promptSegments(userPrompt).map(({ id, text }) => [id, /Two|Four/.test(text) ? `PT:${"plain ".repeat(150)}` : `PT:${text}`]),
+      ),
+  };
+  const texts = ["One", "Two {{n}}", "Three", "Four {{n}}"];
+  const options = { oneBatch: true, concurrency: 2, maxPromptTokens: 700 };
+
+  it("sends each split resend with the one call left for it, in parallel", async () => {
+    const events: TranslateBatchAttemptEvent[] = [];
+    const translator = timed([wrongFirst]);
+    const { result } = await timeOf(
+      runSegments(texts, { ...options, translator, maxRetries: 2, onBatchAttempt: (event) => events.push(event) }),
+    );
+    expect(translator.calls.map((sent) => sent.length)).toEqual([4, 1, 1]);
+    expect(codes(result?.outcomes)).toEqual(["PT:One", "PT:Two <b>n</b>", "PT:Three", "PT:Four <b>n</b>"]);
+    expect(result?.outcomes.map(({ attempts }) => attempts)).toEqual([1, 2, 1, 2]);
+    expect(result?.batchCount).toBe(3);
+    expect(events).toHaveLength(3);
+  });
+
+  it("leaves the message that finds the budget spent with its failed check", async () => {
+    const translator = timed([wrongFirst]);
+    const { result } = await timeOf(runSegments(texts, { ...options, translator, maxRetries: 1 }));
+    expect(translator.calls).toHaveLength(2);
+    expect(codes(result?.outcomes)).toEqual(["PT:One", "PT:Two <b>n</b>", "PT:Three", ["MARKUP_MISMATCH"]]);
+    expect(result?.outcomes.map(({ attempts }) => attempts)).toEqual([1, 2, 1, 1]);
+    expect(result?.batchCount).toBe(2);
+  });
+});
+
+interface Script {
+  name: string;
+  texts: string[];
+  steps: Step[];
+  /** A second model that takes over after the first one is confirmed unavailable. */
+  fallback?: boolean;
+  oneBatch?: boolean;
+  retryMinTimeoutMs?: number;
+}
+
+const unavailable = new ModelUnavailableError("test/timed");
+const outOfTokens = new OutputExhaustedError({ modelId: "test/timed" });
+const sweepTexts = ["One {{n}}", "Two", "Three {{n}}"];
+// Each script ends well with enough calls, so any miss in a sweep comes from the deadline.
+const scripts: Script[] = [
+  { name: "replies that pass", texts: sweepTexts, steps: [{}, { ms: 25 }, {}] },
+  { name: "a reply that fails its check", texts: sweepTexts, steps: [loses(), { ms: 15 }] },
+  { name: "a 503 and a backoff wait", texts: sweepTexts, steps: [{ error: new Error("503"), ms: 5 }], retryMinTimeoutMs: 20 },
+  { name: "output exhaustion", texts: [...sweepTexts, "Four"], steps: [{ error: outOfTokens }], oneBatch: true },
+  { name: "an unavailable model", texts: sweepTexts, steps: [{ error: unavailable }, { ms: 30 }], fallback: true },
+  { name: "all of them", texts: sweepTexts, steps: [{ error: new Error("503") }, loses(), { error: outOfTokens }], oneBatch: true },
+];
+
+describe.each(paths)("a deadline at every moment of a run on the %s path", (path, run, _checkCode, placeholder) => {
+  it.each(scripts.flatMap((script) => (path === "segments" ? [1, 3] : [1]).map((concurrency) => ({ ...script, concurrency }))))(
+    "keeps every message either translated or failed with $name, $concurrency at a time",
+    async ({ texts, steps, fallback, oneBatch, retryMinTimeoutMs, concurrency }) => {
+      const expected = texts.map((text) => `PT:${text.replace("{{n}}", placeholder)}`);
+      const sweep = async (deadline: number | undefined, deaf: boolean, partialResults: boolean) => {
+        vi.setSystemTime(NOW);
+        const events: TranslateBatchAttemptEvent[] = [];
+        const translator = timed(steps, { deaf });
+        const next = timed([], { deaf, modelId: "test/next" });
+        const pending = run(texts, {
+          translator,
+          deadline,
+          partialResults,
+          maxRetries: 4,
+          concurrency,
+          ...(oneBatch === true ? { oneBatch } : {}),
+          ...(retryMinTimeoutMs === undefined ? {} : { retryMinTimeoutMs }),
+          ...(fallback === true ? { fallbackTranslators: [next] } : {}),
+          onBatchAttempt: (event) => events.push(event),
+        });
+        return { ...(await timeOf(pending)), events, started: [...translator.starts, ...next.starts] };
+      };
+
+      const whole = await sweep(undefined, false, true);
+      expect(codes(whole.result?.outcomes)).toEqual(expected);
+      for (let deadline = 0; deadline <= whole.ms + 5; deadline += 1) {
+        for (const deaf of [false, true]) {
+          const { result, ms, events, started } = await sweep(at(deadline), deaf, true);
+          const where = `deadline ${deadline}, ${deaf ? "deaf" : "listening"}`;
+          const outcomes = result?.outcomes ?? [];
+          expect(outcomes.length, where).toBe(texts.length);
+          outcomes.forEach((outcome, index) => {
+            if (outcome.status === "translated") expect(outcome.translation, where).toBe(expected[index]);
+            else expect(outcome.codes.length, where).toBeGreaterThan(0);
+          });
+          expect(result?.translations.size, where).toBe(outcomes.filter(({ status }) => status === "translated").length);
+          expect(
+            started.every((startedAt) => startedAt < at(deadline)),
+            where,
+          ).toBe(true);
+          expect(events.length, where).toBe(started.length);
+          expect(
+            outcomes.reduce((total, { attempts }) => total + attempts, 0),
+            where,
+          ).toBe(events.reduce((total, { segments }) => total + segments.length, 0));
+          expect(
+            [...(result?.usage?.values() ?? [])].reduce((total, { calls }) => total + calls, 0),
+            where,
+          ).toBe(events.length);
+          expect(ms, where).toBeLessThanOrEqual(deadline);
+          if (deadline > whole.ms) expect(codes(outcomes), where).toEqual(expected);
+          if (deadline < whole.ms)
+            expect(
+              outcomes.some(({ status }) => status === "failed"),
+              where,
+            ).toBe(true);
+        }
+        // Without partial results the call either finishes everything or throws.
+        const strict = await sweep(at(deadline), false, false);
+        expect(strict.ms, `deadline ${deadline}`).toBeLessThanOrEqual(deadline);
+        if (strict.error === undefined) expect(codes(strict.result?.outcomes), `deadline ${deadline}`).toEqual(expected);
+        if (deadline < whole.ms) expect(strict.error, `deadline ${deadline}`).toBeInstanceOf(Error);
+      }
+    },
+  );
+});
+
+describe("a deadline, a permanent error and a cancellation in the same millisecond", () => {
+  type Event = "permanent" | "cancel" | "deadline";
+  const permutations = (events: Event[]): Event[][] =>
+    events.length < 2
+      ? [events]
+      : events.flatMap((first, i) => permutations(events.filter((_, j) => j !== i)).map((rest) => [first, ...rest]));
+
+  // Timers of one millisecond run in the order they were made, so those made before the call precede its deadline's.
+  it.each(
+    permutations(["permanent", "cancel", "deadline"]).flatMap((order) =>
+      [true, false].map((partialResults) => [order, partialResults] as const),
+    ),
+  )("settles by what came first: %j, partialResults %s", async (order, partialResults) => {
+    const cancelled = new Error("cancelled");
+    const permanent = new PermanentProviderError("401");
+    const controller = new AbortController();
+    const failures: Array<(error: unknown) => void> = [];
+    const translator: Translator = {
+      modelId: "test/gated",
+      translate: (_system, _user, signal) =>
+        new Promise((_resolve, reject) => {
+          failures.push(reject);
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+    };
+    const happen = { permanent: () => failures[0]?.(permanent), cancel: () => controller.abort(cancelled), deadline: () => undefined };
+    const split = order.indexOf("deadline");
+    for (const event of order.slice(0, split)) setTimeout(happen[event], 50);
+    const pending = runSegments(["One", "Two", "Three"], {
+      translator,
+      deadline: at(50),
+      signal: controller.signal,
+      concurrency: 3,
+      partialResults,
+    });
+    for (const event of order.slice(split + 1)) setTimeout(happen[event], 50);
+    const { result, error, ms } = await timeOf(pending);
+
+    expect(ms).toBe(50);
+    const [first] = order;
+    if (first === "permanent") expect(error).toBe(permanent);
+    else if (first === "cancel") expect(error).toBe(cancelled);
+    else if (partialResults) expect(codes(result?.outcomes)).toEqual([[LATE], [LATE], [LATE]]);
+    else expect(error).toHaveProperty("name", "DeadlineExceededError");
+  });
+});
+
+describe.each(paths)("a deadline that cuts the second half of an output split on the %s path", (_path, run, checkCode) => {
+  const texts = ["One", "Two {{n}}", "Three", "Four"];
+  // The first half comes back in time but loses `{{n}}`; the second half is cut.
+  const steps = (): Step[] => [{ error: outOfTokens }, loses(), { ms: 500 }];
+
+  it("gives the half that failed its check no deadline code when its budget is spent", async () => {
+    const { result } = await timeOf(run(texts, { translator: timed(steps()), oneBatch: true, deadline: at(100), maxRetries: 2 }));
+    expect(codes(result?.outcomes)).toEqual(["PT:One", [checkCode], [LATE], [LATE]]);
+    expect(result?.outcomes.map(({ attempts }) => attempts)).toEqual([2, 2, 2, 2]);
+    expect([...(result?.translations.values() ?? [])]).toEqual(["PT:One"]);
+  });
+
+  it("adds the deadline code, and its reason, to a failed check that had a call left", async () => {
+    const { result } = await timeOf(run(texts, { translator: timed(steps()), oneBatch: true, deadline: at(100), maxRetries: 3 }));
+    expect(codes(result?.outcomes)).toEqual(["PT:One", [checkCode, LATE], [LATE], [LATE]]);
+    const failed = result?.outcomes[1];
+    const reasons = failed?.status === "failed" ? failed.reasons : [];
+    expect(reasons[0]).toMatch(/^missing /);
+    expect(reasons.at(-1)).toMatch(/deadline passed/);
+    expect(new Set(reasons).size).toBe(reasons.length);
+  });
+});
+
+describe("a deadline that cuts the second half of an output split in a catalog", () => {
+  it.each([
+    ["no call left", 2, ["PLACEHOLDER_MISMATCH"]],
+    ["a call left", 3, ["PLACEHOLDER_MISMATCH", LATE]],
+  ])("agrees between codes, reasons, token failures and outcomes with %s", async (_name, maxRetries, expectedCodes) => {
+    const translator = timed([{ error: outOfTokens }, loses(), { ms: 500 }]);
+    const entries = ["One", "Two {{n}}", "Three", "Four"].map((source, index) => ({ key: `k${index}`, source }));
+    const { result } = await timeOf(translateCatalogEntries({ ...base, translator, entries, deadline: at(100), maxRetries }));
+    expect([...(result?.translations ?? [])]).toEqual([["k0", "PT:One"]]);
+    // As when the deadline cuts the resend of a whole batch, a message out of time is only in the outcomes.
+    expect(result?.tokenFailures.map(({ key }) => key)).toEqual(expectedCodes.includes(LATE) ? [] : ["k1"]);
+    const outcomes = [...(result?.outcomes ?? [])];
+    expect(outcomes.map(([key, outcome]) => [key, outcome.status === "failed" ? outcome.codes : outcome.translation])).toEqual([
+      ["k0", "PT:One"],
+      ["k1", expectedCodes],
+      ["k2", [LATE]],
+      ["k3", [LATE]],
+    ]);
+    const reasons = (key: string) => {
+      const outcome = result?.outcomes?.get(key);
+      return outcome?.status === "failed" ? outcome.reasons : [];
+    };
+    expect(reasons("k1")).toHaveLength(expectedCodes.length);
+    expect(reasons("k1")[0]).toMatch(/^missing /);
+    expect(reasons("k1").at(-1) ?? "").toMatch(expectedCodes.includes(LATE) ? /deadline passed/ : /^missing /);
+    expect(reasons("k2")).toEqual([expect.stringMatching(/deadline passed/)]);
+    expect(result?.batchCount).toBe(1);
+  });
+});
+
+describe.each(paths)("checks on replies that came in time on the %s path", (_path, run) => {
+  const glossary: Glossary = {
+    ...EMPTY_GLOSSARY,
+    preferredTranslations: { Basket: "Cesto", edge: { translation: "bordure", warnOnly: true } },
+  };
+  const advisory: TranslationValidator = ({ translations }) =>
+    translations.map(({ segment }) => ({ id: segment.id, severity: "advisory", message: "informal" }));
+
+  it("fails a reply that missed a preferred translation, with both codes once its resend is cut", async () => {
+    let basketCalls = 0;
+    const translator = timed((texts) => (texts[0] === "Basket" && basketCalls++ > 0 ? { ms: 500 } : {}));
+    const { result } = await timeOf(run(["Two", "Basket"], { translator, glossary, deadline: at(100), maxRetries: 2 }));
+    expect(codes(result?.outcomes)).toEqual(["PT:Two", ["GLOSSARY_MISMATCH", LATE]]);
+    expect([...(result?.translations.values() ?? [])]).toEqual(["PT:Two"]);
+  });
+
+  it("keeps a reply that only warned, with its warning, while another batch is cut", async () => {
+    const translator = timed((texts) => (texts[0] === "Two" ? { ms: 500 } : {}));
+    const { result } = await timeOf(run(["The edge", "Two"], { translator, glossary, deadline: at(100) }));
+    expect(result?.outcomes).toMatchObject([
+      { status: "translated", translation: "PT:The edge", warnings: [expect.stringContaining("bordure")] },
+      { codes: [LATE] },
+    ]);
+  });
+
+  it("keeps the findings on a translated outcome and on one a blocking finding failed", async () => {
+    const translator = timed([{}, {}, { ms: 500 }]);
+    const validator: TranslationValidator = ({ translations }) =>
+      translations.map(({ segment }) =>
+        segment.text === "Two"
+          ? { id: segment.id, severity: "blocking", message: "too formal" }
+          : { id: segment.id, severity: "advisory", message: "informal" },
+      );
+    const { result } = await timeOf(run(["One", "Two"], { translator, validator, deadline: at(100), maxRetries: 2 }));
+    expect(result?.outcomes).toMatchObject([
+      { status: "translated", translation: "PT:One", findings: [{ severity: "advisory", message: "informal" }] },
+      { status: "failed", codes: ["BLOCKED_BY_VALIDATOR", LATE], findings: [{ severity: "blocking", message: "too formal" }] },
+    ]);
+  });
+
+  it("never gives a cut batch the findings of another", async () => {
+    const translator = timed((texts) => (texts[0] === "Two" ? { ms: 500 } : {}));
+    const { result } = await timeOf(run(["One", "Two"], { translator, validator: advisory, deadline: at(100) }));
+    expect(result?.outcomes[1]).not.toHaveProperty("findings");
+  });
+});
+
+describe("a deadline on translateUiStringsForLocale", () => {
+  it("fills only what passed its checks, and reports the rest by its own code", async () => {
+    const sourceDict = { save: "Save", open: "Open {{n}}", close: "Close" };
+    const localeDict = { save: "", open: "", close: "" };
+    const { result } = await timeOf(
+      translateUiStringsForLocale({
+        ...base,
+        sourceDict,
+        localeDict,
+        translator: timed([{}, loses(), { ms: 500 }]),
+        deadline: at(100),
+        maxSegmentsPerBatch: 1,
+      }),
+    );
+    expect(result?.dict).toEqual({ save: "PT:Save", open: "", close: "" });
+    expect(result?.filled).toEqual(["save"]);
+    expect(result?.tokenFailures.map(({ key }) => key)).toEqual(["open"]);
+    expect(codes([...(result?.outcomes?.values() ?? [])])).toEqual(["PT:Save", ["PLACEHOLDER_MISMATCH"], [LATE]]);
+    expect(localeDict).toEqual({ save: "", open: "", close: "" });
+  });
+});
+
+describe.each(paths)("a host that calls Core again from inside its own call on the %s path", (_path, run) => {
+  /** A nested call whose deadline has passed, throwing as one without partial results does. */
+  const nestedCall = (deadline: number) =>
+    translateSegments({
+      ...base,
+      partialResults: false,
+      segments: [{ id: "inner", text: "Inner" }],
+      translator: timed([{ ms: 500 }]),
+      deadline,
+    });
+  const caught = async (call: Promise<unknown>) =>
+    call.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+  it.each([
+    ["before", at(1_000)],
+    ["after", at(100)],
+  ])("throws the error of a validator's own nested call, also when it ends %s its deadline", async (_name, deadline) => {
+    let inner: unknown;
+    const validator: TranslationValidator = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      inner = await caught(nestedCall(at(0)));
+      throw inner;
+    };
+    const { error } = await timeOf(run(["One"], { translator: timed([]), validator, deadline, maxRetries: 2 }));
+    expect(inner).toHaveProperty("name", "DeadlineExceededError");
+    expect(error).toBe(inner);
+  });
+
+  it("ends at its own deadline when its provider's nested call shares it, ignoring that call's error", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const deadline = at(100);
+    const translator: Translator = {
+      modelId: "test/nested",
+      translate: (_system, _user, _signal, _onResponse) => nestedCall(deadline).then(() => "unreachable"),
+    };
+    const { result, ms } = await timeOf(run(["One"], { translator, deadline, maxRetries: 2 }));
+    vi.useRealTimers();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off("unhandledRejection", unhandled);
+    expect(ms).toBe(100);
+    expect(result?.outcomes).toMatchObject([{ codes: [LATE], attempts: 1 }]);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["has time left", at(1_000)],
+    ["has no deadline", undefined],
+  ])("treats a provider's nested call that ran out of time as a provider error when it %s", async (_name, deadline) => {
+    const translator: Translator = {
+      modelId: "test/nested",
+      translate: () => nestedCall(at(0)).then(() => "unreachable"),
+    };
+    const strict = await timeOf(run(["One"], { translator, deadline, partialResults: false }));
+    expect(strict.error).toHaveProperty("name", "DeadlineExceededError");
+    vi.setSystemTime(NOW);
+    const partial = await timeOf(run(["One"], { translator, deadline, maxRetries: 2 }));
+    expect(partial.result?.outcomes).toMatchObject([{ codes: ["PROVIDER_ERROR"], attempts: 3 }]);
+    expect(partial.ms).toBeLessThan(1_000);
+  });
+});
+
+describe.each(paths)("what a deadline leaves behind on the %s path", (_path, run) => {
+  const cancelled = new Error("cancelled");
+  const broken = new Error("validator broke");
+  // Cancels as its call starts, then never answers.
+  const cancelling = (controller: AbortController): Translator => ({
+    modelId: "test/cancelling",
+    translate: () => (controller.abort(cancelled), new Promise<string>(() => {})),
+  });
+  const endings: Array<[string, (controller: AbortController) => Parameters<Run>[1]]> = [
+    ["a cut call", () => ({ translator: timed([{ ms: 500 }]), deadline: at(100) })],
+    ["a cancellation", (controller) => ({ translator: cancelling(controller), deadline: at(60_000) })],
+    ["a permanent error", () => ({ translator: timed([{ error: new PermanentProviderError("401") }]), deadline: at(60_000) })],
+    ["a validator's error", () => ({ translator: timed([]), deadline: at(60_000), validator: () => Promise.reject(broken) })],
+    [
+      "a cut retry wait",
+      () => ({ translator: timed([{ error: new Error("503") }]), deadline: at(100), maxRetries: 2, retryMinTimeoutMs: 1_000 }),
+    ],
+  ];
+
+  it.each(endings)("no timer or listener after %s", async (_name, options) => {
+    const controller = new AbortController();
+    const pending = run(["One"], { ...options(controller), signal: controller.signal, concurrency: 2 }).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

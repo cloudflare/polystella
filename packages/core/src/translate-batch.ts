@@ -307,7 +307,7 @@ async function sendBatch(
     shouldConsumeRetry: () => !switchedModel,
     shouldRetry: ({ error }) => willRetry(error),
     onFailedAttempt: ({ error, retriesLeft }) => {
-      if (retriesLeft > 0 && willRetry(error)) {
+      if (retriesLeft > 0 && willRetry(error) && budget.deadline?.passed() !== true) {
         onRetry?.({ attempt: budget.used, totalAttempts, error });
       }
     },

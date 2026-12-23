@@ -20,6 +20,8 @@ export function isDeadlineExceededError(error: unknown): error is DeadlineExceed
 export interface Deadline {
   /** For provider requests only: aborts with the caller's reason on cancellation, or a `DeadlineExceededError` when time is up. */
   readonly signal: AbortSignal;
+  /** This call's own error, since a translator or validator that uses Core can throw another call's. */
+  readonly error: DeadlineExceededError;
   passed(): boolean;
   throwIfPassed(): void;
   /** `translator`, except that waiting for it ends when `signal` aborts, even when it ignores its own signal. */
@@ -46,6 +48,7 @@ export async function withDeadline<T>(
   };
   const deadline: Deadline = {
     signal,
+    error,
     passed,
     throwIfPassed: () => {
       if (passed()) throw error;
@@ -65,7 +68,7 @@ export async function withDeadline<T>(
     if (signal.reason === error) cancellation?.throwIfAborted();
     return result;
   } catch (failure) {
-    if (failure === error) cancellation?.throwIfAborted();
+    if (signal.reason === error) cancellation?.throwIfAborted();
     throw failure;
   } finally {
     clearTimeout(timer);
