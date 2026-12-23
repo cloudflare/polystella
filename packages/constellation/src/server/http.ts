@@ -16,10 +16,7 @@ export async function readJson(request: Request): Promise<Record<string, unknown
   }
 }
 
-export const sha256 = async (value: string): Promise<string> =>
-  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+export { sha256 } from "../sha256.js";
 
 export const newToken = (): string =>
   btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))

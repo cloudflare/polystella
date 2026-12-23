@@ -1,16 +1,31 @@
+import type { GlossaryEntryFlags } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type DeploymentModels,
   type DntEntry,
   type Entity,
+  type Marker,
   type Person,
   type Readme,
   type Rule,
+  INFLECTION_SCOPE,
   SHARED,
   type Scope,
   type Project,
   type Term,
 } from "../../src/index.js";
+
+/** Sample models with made-up prices, so the Models screen has something to show. */
+export const MODELS: DeploymentModels = {
+  available: [
+    { id: "@cf/deepseek-ai/deepseek-v3", label: "DeepSeek", price: { inputPerMillion: 0.27, outputPerMillion: 1.1 } },
+    { id: "@cf/openai/gpt-oss-120b", label: "GPT OSS 120B", price: { inputPerMillion: 0.35, outputPerMillion: 0.75 } },
+    { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", label: "Llama 3.3 70B" },
+    { id: "claude-opus-4-7", label: "Claude Opus 4.7" },
+  ],
+  limits: { maxTokens: 16_384 },
+};
 
 const at = (project: string, locale: string, source = ALL_SOURCES): Scope => ({ project, source, locale });
 const G = at(SHARED, ALL_LOCALES);
@@ -66,7 +81,7 @@ const weDo = (locale: string, language: string, extra: { passive?: boolean; tone
     `- Make the text read as if it was written in ${language} first.`,
     `- Follow ${locale} conventions for grammar, formatting, and technical writing.`,
     "- Leave names from the Do not translate list in English.",
-    `- Use the ${locale} terminology list whenever a listed term appears.`,
+    `- Use the ${locale} preferred translations whenever a listed term appears.`,
     "- Keep UI labels short and use the wording readers know from everyday software.",
     `- Cut words that ${language} doesn't need.`,
     ...(extra.passive === false ? [] : ["- Prefer active sentences."]),
@@ -165,7 +180,7 @@ export const RULES: Rule[] = [
     md(
       "- Make the translation read as if it was first written in the target language; restructure sentences when needed.",
       "- Follow the target locale’s conventions for grammar, formatting, and technical writing.",
-      "- Leave names from the Do not translate list in English, and use the supplied terminology whenever a listed term appears.",
+      "- Leave names from the Do not translate list in English, and use the supplied preferred translations whenever a listed term appears.",
       "- Spell out an uncommon acronym in the target language the first time it appears.",
       "- Speak to the reader directly when the target language allows it.",
       "- Keep UI labels short and use the wording people know from everyday software.",
@@ -227,9 +242,9 @@ export const RULES: Rule[] = [
       "  - German words only: write as one word (`Netzwerksicherheit`).",
       "  - With a common English loanword: one word (`Cloudspeicher`); with an uncommon one: a hyphen (`Edge-Standort`).",
       "  - Long compounds: add a hyphen where it helps reading (`Zugriffskontroll-Richtlinie`).",
-      "- Plurals of English loanwords end in -ys (`Proxys`), not -ies.",
+      "- Plural forms of English loanwords end in -ys (`Proxys`), not -ies.",
       "- Use “von” for possessives with product names (`die Funktionen von R2`).",
-      "- Use gender-neutral forms where possible: plurals or participles such as `Mitarbeitende` and `Lesende`.",
+      "- Use gender-neutral forms where possible: plural forms or participles such as `Mitarbeitende` and `Lesende`.",
     ),
   ),
   rule(
@@ -319,7 +334,7 @@ export const RULES: Rule[] = [
       "- Address readers with `vous`.",
       "- Use `nous` for the company; avoid `on`.",
       "- Use sentence case everywhere: body text, headings, and UI labels. Capitalize only the first word and proper nouns.",
-      "- Prefer inclusive wording through plurals and epicene nouns (`les personnes`, `les membres`).",
+      "- Prefer inclusive wording through plural forms and epicene nouns (`les personnes`, `les membres`).",
       "- Avoid optional plural markers such as `serveur(s)`; pick the plural.",
       "- Write words in full (`application`, not `appli`).",
       "- Use the present tense by default, the future only for things that will really happen later, and the passé composé for past events.",
@@ -491,7 +506,7 @@ export const RULES: Rule[] = [
       "- Address readers informally with `tú`, and `vosotros` for groups.",
       "- Use the imperative for steps (`Selecciona el archivo`) and leave out “por favor”.",
       "- Add articles where Spanish needs them, even when the English has none.",
-      "- Prefer **gender-neutral nouns** and plurals over gendered forms.",
+      "- Prefer **gender-neutral nouns** and plural forms over gendered forms.",
       "- Write words in full (`aplicación`, not `app`).",
       "- Use sentence case for headings, titles, and labels.",
       "- Use the plural when the number is unclear, not forms like `archivo(s)`.",
@@ -648,7 +663,7 @@ const READMES: Readme[] = [
       "## Lists",
       "",
       "- Do not translate: names the model must leave in English. Sent with every request.",
-      "- Terminology: preferred translations, one list per locale.",
+      "- Preferred translations: one list per locale.",
       "",
       "## Contact",
       "Questions and suggestions go to loc-team@example.com. For an urgent fix, ask a publisher to review your change the same day.",
@@ -686,13 +701,14 @@ const READMES: Readme[] = [
 
 const slug = (s: string): string => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-const dnt = (term: string, scope: Scope = G, action: DntEntry["action"] = "add", matchCase = false): DntEntry => ({
-  id: `dnt-${scope.project}-${scope.locale}-${action}-${slug(term)}`,
+const dnt = (term: string, scope: Scope = G, flags: GlossaryEntryFlags = {}): DntEntry => ({
+  id: `dnt-${scope.project}-${scope.locale}-${slug(term)}`,
   scope,
   term,
-  matchCase,
-  action,
+  ...flags,
 });
+
+const IGNORE_CASE = { ignoreCase: true };
 
 const DNT: DntEntry[] = [
   ...[
@@ -706,13 +722,9 @@ const DNT: DntEntry[] = [
     "Pages",
     "Zero Trust",
     "WARP",
-    "Acme Warp",
     "Acme WARP",
-    "Cache Analytics",
     "Cache analytics",
-    "IdP",
     "IDP",
-    "Phishnet",
     "PhishNet",
     "API",
     "Magic Transit",
@@ -723,27 +735,39 @@ const DNT: DntEntry[] = [
     "Email Security",
     "Load Balancing",
   ].map((t) => dnt(t)),
-  dnt("Asset Management", G, "add", true),
-  dnt("Tunnel", G, "add", true),
-  dnt("Anycast", DE),
+  // These differ only in capitalisation from a plain entry, so the editor flags them as duplicates.
+  ...["Cache Analytics", "IdP", "Phishnet", "Acme Warp"].map((t) => dnt(t, G, IGNORE_CASE)),
+  dnt("Asset Management"),
+  dnt("Tunnel"),
+  dnt("Anycast", DE, { inflections: true, warnOnly: false }),
   dnt("Workers Launchpad", BLOG),
   dnt("Developer Week", BLOG),
   dnt("Birthday Week", BLOG),
-  dnt("Spectrum", BLOG, "remove"),
+];
+
+const MARKERS: Marker[] = [
+  { id: "marker-blog-spectrum", scope: BLOG, list: "dnt", key: "Spectrum", state: "off" },
+  { id: "marker-app-voice", scope: WWW_APP, list: "rules", key: "voice", state: "off" },
 ];
 
 const term = (
   locale: string,
   source: string,
   translation: string,
-  { project = SHARED, matchCase = false, warning }: { project?: string; matchCase?: boolean; warning?: string } = {},
+  {
+    project = SHARED,
+    warning,
+    otherTranslations,
+    ...flags
+  }: { project?: string; warning?: string; otherTranslations?: string[] } & GlossaryEntryFlags = {},
 ): Term => ({
   id: `term-${project}-${locale}-${slug(source)}`,
   scope: at(project, locale),
   source,
   translation,
-  matchCase,
+  ...(otherTranslations ? { otherTranslations } : {}),
   ...(warning ? { warning } : {}),
+  ...flags,
 });
 
 const TERMS: Term[] = [
@@ -756,29 +780,29 @@ const TERMS: Term[] = [
   term("de-DE", "AI Context Analysis", "KI-Kontextanalyse"),
   term("de-DE", "Analytics", "Analytics"),
   term("de-DE", "Anycast network", "Anycast-Netzwerk"),
-  term("de-DE", "API", "die API", { matchCase: true }),
+  term("de-DE", "API", "die API"),
   term("de-DE", "API endpoints", "API-Endpunkte"),
-  term("de-DE", "Application", "Anwendung"),
-  term("de-DE", "asset management", "Ressourcenmanagement", { matchCase: true }),
+  term("de-DE", "Application", "Anwendung", { otherTranslations: ["Applikation"] }),
+  term("de-DE", "asset management", "Ressourcenmanagement"),
   term("de-DE", "Authentication", "Authentifizierung"),
-  term("de-DE", "data center", "Datencenter"),
+  term("de-DE", "data center", "Datencenter", { ignoreCase: true, inflections: true }),
   term("de-DE", "Firewall", "Firewall"),
   term("de-DE", "Load Balancing", "Load Balancing"),
-  term("de-DE", "tunnel", "Tunnel", { matchCase: true }),
+  term("de-DE", "tunnel", "Tunnel"),
   term("de-DE", "blog post", "Blogbeitrag", { project: "blog" }),
   term("ja-JP", "Account Compromise", "アカウントの不正使用"),
   term("ja-JP", "Analytics", "分析"),
   term("ja-JP", "Anycast network", "Anycast ネットワーク"),
   term("ja-JP", "API endpoints", "API エンドポイント"),
   term("ja-JP", "Application", "アプリケーション"),
-  term("ja-JP", "data center", "データ センター"),
+  term("ja-JP", "data center", "データ センター", { ignoreCase: true, inflections: true }),
   term("ja-JP", "Firewall", "ファイアウォール"),
   term("fr-FR", "Account Compromise", "Compte compromis"),
   term("fr-FR", "Analytics", "Analytics"),
   term("fr-FR", "Anycast network", "Réseau Anycast"),
   term("fr-FR", "API endpoints", "Points de terminaison API"),
   term("fr-FR", "Application", "Application"),
-  term("fr-FR", "data center", "centre de données"),
+  term("fr-FR", "data center", "centre de données", { ignoreCase: true, inflections: true }),
   term("fr-FR", "Firewall", "Pare-feu"),
   term("fr-FR", "Load Balancing", "Load Balancing"),
   term("es-ES", "Account Compromise", "Compromiso de cuentas"),
@@ -786,7 +810,7 @@ const TERMS: Term[] = [
   term("es-ES", "Anycast network", "Red Anycast"),
   term("es-ES", "API endpoints", "Puntos de conexión de la API"),
   term("es-ES", "Application", "Aplicación"),
-  term("es-ES", "data center", "centro de datos"),
+  term("es-ES", "data center", "centro de datos", { ignoreCase: true, inflections: true }),
   term("es-ES", "Firewall", "Firewall"),
   term("es-ES", "Load Balancing", "Load Balancing"),
 ];
@@ -796,6 +820,7 @@ const PROJECTS: Project[] = [
     id: "blog",
     name: "Blog",
     locales: ["de-DE", "fr-FR", "ja-JP"],
+    sourceLocale: "en-US",
     useShared: { rules: true, dnt: true, terms: true },
     sources: [{ id: "default", name: "Default" }],
   },
@@ -803,22 +828,102 @@ const PROJECTS: Project[] = [
     id: "www",
     name: "www",
     locales: ["de-DE", "es-ES", "fr-FR", "ja-JP"],
+    sourceLocale: "en-US",
     useShared: { rules: true, dnt: true, terms: true },
     sources: [
       { id: "default", name: "Website" },
       { id: "app", name: "Dashboard app", locales: ["de-DE", "ja-JP"] },
     ],
   },
+  {
+    id: "bookshop",
+    name: "Bookshop",
+    locales: ["pt-PT", "de-DE"],
+    sourceLocale: "en-US",
+    useShared: { rules: true, dnt: true, terms: true },
+    sources: [
+      { id: "default", name: "Help center" },
+      { id: "app", name: "Mobile app", locales: ["pt-PT"] },
+      { id: "kiosk", name: "In-store kiosk", locales: ["pt-PT"] },
+    ],
+  },
 ];
 
+// A small bookshop, so every entry state shows up: inherited, edited, added, off, on, flagged and unpublished.
+const BOOK = at("bookshop", ALL_LOCALES);
+const BOOK_PT = at("bookshop", "pt-PT");
+const BOOK_APP = at("bookshop", ALL_LOCALES, "app");
+const BOOK_APP_PT = at("bookshop", "pt-PT", "app");
+const BOOK_KIOSK = at("bookshop", ALL_LOCALES, "kiosk");
+const BOOK_KIOSK_PT = at("bookshop", "pt-PT", "kiosk");
+const SHARED_PT = at(SHARED, "pt-PT");
+
+const BOOKSHOP_RULES: Rule[] = [
+  rule("book-tone", "tone", BOOK, "Tone", "Address readers informally and keep sentences short."),
+  rule("book-tone-app", "tone", BOOK_APP, "Tone", "Keep labels under four words and drop articles when the grammar allows."),
+  rule("book-returns", "returns", BOOK_PT, "Returns", "Say “devolução” for a return and “reembolso” only for money back.", {
+    send: "contains",
+    terms: ["return", "refund"],
+  }),
+  rule("book-authors", "authors", BOOK, "Author names", "Never translate or transliterate an author's name."),
+];
+
+const BOOKSHOP_DNT: DntEntry[] = [
+  { id: "book-dnt-bookshop", scope: BOOK, term: "Bookshop" },
+  { id: "book-dnt-club", scope: BOOK, term: "Book Club" },
+  { id: "book-dnt-press", scope: BOOK, term: "Pocket Press", ignoreCase: true, inflections: true },
+  { id: "book-dnt-basket", scope: BOOK, term: "Basket" },
+];
+
+const BOOKSHOP_TERMS: Term[] = [
+  { id: "book-term-shared-account", scope: SHARED_PT, source: "account", translation: "conta" },
+  { id: "book-term-shared-settings", scope: SHARED_PT, source: "settings", translation: "definições", ignoreCase: true },
+  { id: "book-term-account", scope: BOOK_PT, source: "account", translation: "conta de cliente" },
+  { id: "book-term-checkout", scope: BOOK_PT, source: "checkout", translation: "finalizar compra" },
+  {
+    id: "book-term-reader",
+    scope: BOOK_PT,
+    source: "reader",
+    translation: "leitor",
+    otherTranslations: ["leitora"],
+    ignoreCase: true,
+    inflections: true,
+  },
+  { id: "book-term-wishlist", scope: BOOK_PT, source: "wishlist", translation: "lista de desejos" },
+  { id: "book-term-checkout-app", scope: BOOK_APP_PT, source: "checkout", translation: "pagamento" },
+  { id: "book-term-basket-app", scope: BOOK_APP_PT, source: "Basket", translation: "Cesto" },
+];
+
+const BOOKSHOP_MARKERS: Marker[] = [
+  { id: "book-off-reader-kiosk", scope: BOOK_KIOSK_PT, list: "terms", key: "reader", ignoreCase: true, state: "off" },
+  { id: "book-off-club-kiosk", scope: BOOK_KIOSK_PT, list: "dnt", key: "Book Club", state: "off" },
+  { id: "book-off-returns-kiosk", scope: BOOK_KIOSK_PT, list: "rules", key: "returns", state: "off" },
+  { id: "book-off-authors-kiosk", scope: BOOK_KIOSK, list: "rules", key: "authors", state: "off" },
+  { id: "book-on-authors-kiosk", scope: BOOK_KIOSK_PT, list: "rules", key: "authors", state: "on" },
+];
+
+const BOOKSHOP: Entity[] = [
+  ...BOOKSHOP_RULES.map((value): Entity => ({ kind: "rule", value })),
+  ...BOOKSHOP_DNT.map((value): Entity => ({ kind: "dnt", value })),
+  ...BOOKSHOP_TERMS.map((value): Entity => ({ kind: "term", value })),
+  ...BOOKSHOP_MARKERS.map((value): Entity => ({ kind: "marker", value })),
+];
+
+const bookshopRule = (id: string): Rule => {
+  const found = BOOKSHOP_RULES.find((r) => r.id === id);
+  if (!found) throw new Error(`No sample rule ${id}`);
+  return found;
+};
+
 export const PEOPLE: Person[] = [
-  { email: "inger@example.com", name: "Inger", grants: [{ project: "*", locale: "*" }] },
+  { email: "inger@example.com", name: "Inger", grants: [{ project: "*", source: "*", locale: "*" }] },
   {
     email: "roberta@example.com",
     name: "Roberta",
     grants: [
-      { project: SHARED, locale: "de-DE" },
-      { project: "blog", locale: "*" },
+      { project: SHARED, source: "*", locale: "de-DE" },
+      { project: "blog", source: "*", locale: "*" },
+      { project: "www", source: "app", locale: "ja-JP" },
     ],
   },
 ];
@@ -836,6 +941,34 @@ export const DRAFTS: { by: string; after: Entity }[] = [
   { by: "inger@example.com", after: { kind: "rule", value: byId("de-plans") } },
   { by: "roberta@example.com", after: { kind: "rule", value: deNumbers } },
   { by: "inger@example.com", after: { kind: "rule", value: blogVoice } },
+  // The mobile app turns a term off and the help center rewords one, so Unpublished shows on an off row and on an edit.
+  {
+    by: "inger@example.com",
+    after: {
+      kind: "marker",
+      value: { id: "book-off-press-app", scope: BOOK_APP_PT, list: "dnt", key: "Pocket Press", ignoreCase: true, state: "off" },
+    },
+  },
+  {
+    by: "inger@example.com",
+    after: { kind: "term", value: { id: "book-term-wishlist", scope: BOOK_PT, source: "wishlist", translation: "lista de favoritos" } },
+  },
+];
+
+/** A second publish that rewords what edits and off markers build on, so those are flagged for review. */
+export const LATER: Entity[] = [
+  {
+    kind: "rule",
+    value: { ...bookshopRule("book-tone"), instruction: "Address readers informally and keep every sentence under 20 words." },
+  },
+  {
+    kind: "rule",
+    value: {
+      ...bookshopRule("book-returns"),
+      instruction: "Say “devolução” for a return, “troca” for an exchange and “reembolso” only for money back.",
+    },
+  },
+  { kind: "term", value: { id: "book-term-shared-account", scope: SHARED_PT, source: "account", translation: "conta de utilizador" } },
 ];
 
 /** What the drafted rules looked like before, so their drafts have something to diff against. */
@@ -857,4 +990,18 @@ export const PUBLISHED: Entity[] = [
   ...DNT.map((value): Entity => ({ kind: "dnt", value })),
   ...TERMS.map((value): Entity => ({ kind: "term", value })),
   ...READMES.map((value): Entity => ({ kind: "readme", value })),
+  ...MARKERS.map((value): Entity => ({ kind: "marker", value })),
+  {
+    kind: "inflection",
+    value: {
+      language: "es",
+      scope: INFLECTION_SCOPE,
+      suffixes: [
+        ["", "s"],
+        ["", "es"],
+        ["z", "ces"],
+      ],
+    },
+  },
+  ...BOOKSHOP,
 ];

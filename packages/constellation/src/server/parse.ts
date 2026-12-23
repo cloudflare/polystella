@@ -1,15 +1,25 @@
+import { GLOSSARY_ENTRY_FLAGS, type GlossaryEntryFlags, glossaryInflectionRulesProblem } from "@cloudflare/polystella-core";
 import type { Entity } from "../changes.js";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type AccountGrant,
   type ContentSource,
   DEFAULT_SOURCE,
+  INFLECTION_SCOPE,
+  type InflectionRules,
   type ListKind,
+  PERMISSIONS,
+  type PublishGrant,
+  accountGrantProblem,
   SHARED,
   type Scope,
   type SendMode,
+  languageOf,
   rulePattern,
+  sameScope,
 } from "../model.js";
+import { MODEL_LIMIT_KEYS, type ModelCatalog, type ModelSettings, limitRange, withinLimit } from "../models.js";
 
 export class HttpError extends Error {
   constructor(
@@ -35,6 +45,10 @@ export const string = (value: unknown, at: string, max = 50_000): string =>
 const boolean = (value: unknown, at: string): boolean => (typeof value === "boolean" ? value : fail(`${at} must be true or false`));
 const optionalBoolean = (value: unknown, at: string): boolean | undefined => (value === undefined ? undefined : boolean(value, at));
 
+/** The matching flags of a Do not translate entry or preferred translation; an unset flag keeps PolyStella's default. */
+const entryFlags = (v: Fields, at: string): GlossaryEntryFlags =>
+  Object.fromEntries(GLOSSARY_ENTRY_FLAGS.map((flag) => [flag, optionalBoolean(v[flag], `${at}.${flag}`)]));
+
 const strings = (value: unknown, at: string): string[] =>
   Array.isArray(value) && value.length <= 1000
     ? value.map((v, i) => string(v, `${at}[${i}]`, 500))
@@ -43,6 +57,12 @@ const strings = (value: unknown, at: string): string[] =>
 const nonEmpty = (value: unknown, at: string, max: number): string => {
   const s = string(value, at, max);
   return s.trim() === "" ? fail(`${at} can't be empty`) : s;
+};
+
+const otherTranslations = (value: unknown): string[] | undefined => {
+  if (value === undefined) return undefined;
+  const list = strings(value, "term.otherTranslations").map((t, i) => nonEmpty(t, `term.otherTranslations[${i}]`, 500));
+  return list.length > 0 ? list : undefined;
 };
 
 const optional = (value: unknown, at: string): string | undefined => (value === undefined || value === "" ? undefined : string(value, at));
@@ -67,6 +87,48 @@ export function canonicalLocale(s: string): string | null {
 
 export const locale = (value: unknown, at: string): string =>
   canonicalLocale(string(value, at, 35)) ?? fail(`${at} must be a locale tag like de-DE`);
+
+/** Source ids belong to their project, so a grant naming one also names its project. */
+export function publishGrant(value: unknown, at: string): PublishGrant {
+  const g = object(value, at);
+  const project = g.project === "*" || g.project === SHARED ? g.project : id(g.project, `${at}.project`);
+  // "all" passes as an id and looks like it covers the project's own layers, which only "*" does.
+  if (g.source === ALL_SOURCES) fail(`${at}.source can't be "${ALL_SOURCES}": use "*" for a whole project`);
+  const source = g.source === "*" ? "*" : id(g.source, `${at}.source`);
+  if (source !== "*" && (project === "*" || project === SHARED)) fail(`${at}.source must be "*" unless ${at}.project names one project`);
+  const loc = g.locale === "*" || g.locale === ALL_LOCALES ? g.locale : locale(g.locale, `${at}.locale`);
+  return { project, source, locale: loc };
+}
+
+export function accountGrant(value: unknown, at: string): AccountGrant {
+  const grant = publishGrant(value, at);
+  const listed = object(value, at).permissions;
+  const permissions =
+    Array.isArray(listed) && listed.length > 0 && listed.length <= PERMISSIONS.length
+      ? listed.map(
+          (p, i) => PERMISSIONS.find((known) => known === p) ?? fail(`${at}.permissions[${i}] must be one of ${PERMISSIONS.join(", ")}`),
+        )
+      : fail(`${at}.permissions must list between 1 and ${PERMISSIONS.length} permissions`);
+  const parsed = { ...grant, permissions: [...new Set(permissions)] };
+  const problem = accountGrantProblem(parsed);
+  return problem ? fail(`${at}: ${problem}`) : parsed;
+}
+
+/** A key's or identity's name, and an optional expiry in the future (`now` in ms), normalized to ISO. `prefix` names nested fields. */
+export function credentialFields(value: unknown, prefix: string, now: number): { name: string; expiresAt: string | null } {
+  const v = object(value, prefix.replace(/\.$/, "") || "body");
+  const name = nonEmpty(v.name, `${prefix}name`, 100).trim();
+  if (v.expiresAt === undefined || v.expiresAt === null) return { name, expiresAt: null };
+  const expires = Date.parse(string(v.expiresAt, `${prefix}expiresAt`, 40));
+  if (!Number.isFinite(expires) || expires <= now) fail(`${prefix}expiresAt must be a date and time in the future`);
+  return { name, expiresAt: new Date(expires).toISOString() };
+}
+
+/** A machine identity as a deployment's verifier reports it, such as an Access service token's Client ID. */
+export const machineSubject = (value: unknown, at: string): string => {
+  const s = string(value, at, 200).trim();
+  return /^[\x21-\x7e]+$/.test(s) ? s : fail(`${at} must be a Client ID like 0123abcd.access, without spaces`);
+};
 
 export function scope(value: unknown, at: string): Scope {
   const v = object(value, at);
@@ -103,6 +165,51 @@ function sources(value: unknown, projectLocales: string[]): ContentSource[] {
   return parsed;
 }
 
+// A term pays only for the suffix rules its ending meets. With 1,000 inflected entries on 10k characters, 40 mixed
+// rules and 300 word groups match in about 25 ms; every cap reached at once, which no real language needs, takes about 350 ms.
+const MAX_SUFFIXES = 60;
+const MAX_WORD_GROUPS = 1000;
+const MAX_GROUP_WORDS = 8;
+const MAX_RULE_TEXT = 30;
+// Keeps a draft (before and after) far below a database value limit, and a bundle of many languages below PolyStella's 8 MiB.
+const MAX_RULES_CHARACTERS = 100_000;
+
+const ruleTexts = (value: unknown, at: string, max: number): string[] =>
+  Array.isArray(value) && value.length <= max && value.every((s) => typeof s === "string" && s.length <= MAX_RULE_TEXT)
+    ? (value as string[])
+    : fail(`${at} must be a list of at most ${max} items, each at most ${MAX_RULE_TEXT} characters`);
+
+const ruleList = <T>(value: unknown, at: string, max: number, item: (v: unknown, at: string) => T): T[] | undefined =>
+  value === undefined
+    ? undefined
+    : Array.isArray(value) && value.length <= max
+      ? value.map((v, i) => item(v, `${at}[${i}]`))
+      : fail(`${at} must be a list of at most ${max} items`);
+
+/** One language's rules, checked by PolyStella's own validator after the size limits. */
+function inflectionRules(v: Fields): InflectionRules {
+  const language = string(v.language, "inflection.language", 8);
+  if (language === "" || languageOf(language) !== language || language !== language.toLowerCase())
+    fail(`inflection.language must be a language code like "pt", not a locale like pt-BR`);
+  if (!sameScope(scope(v.scope, "inflection.scope"), INFLECTION_SCOPE)) fail("Inflection rules belong to the shared layer for all locales");
+  const suffixes = ruleList(v.suffixes, "inflection.suffixes", MAX_SUFFIXES, (pair, at) => ruleTexts(pair, at, 2) as [string, string]);
+  const words = ruleList(v.words, "inflection.words", MAX_WORD_GROUPS, (group, at) => ruleTexts(group, at, MAX_GROUP_WORDS));
+  if (!suffixes && !words)
+    fail("Inflection rules need suffix rules, whole-word rules or both; delete them to use PolyStella's built-in ones");
+  const rules = { language, scope: INFLECTION_SCOPE, suffixes, words };
+  const problem = glossaryInflectionRulesProblem({ [language]: { ...(suffixes ? { suffixes } : {}), ...(words ? { words } : {}) } });
+  if (problem) fail(`Inflection rules: ${problem}`);
+  // One group per word: a word in several groups would multiply the forms PolyStella checks.
+  const seen = new Set<string>();
+  for (const word of (words ?? []).flatMap((group) => [...new Set(group)])) {
+    if (seen.has(word)) fail(`"${word}" is in more than one whole-word rule; put all its forms in one`);
+    seen.add(word);
+  }
+  if (JSON.stringify(rules).length > MAX_RULES_CHARACTERS)
+    fail(`A language's inflection rules can't exceed ${MAX_RULES_CHARACTERS} characters`);
+  return rules;
+}
+
 const SEND_MODES: SendMode[] = ["always", "contains", "matches"];
 const LISTS: ListKind[] = ["rules", "dnt", "terms"];
 
@@ -122,7 +229,6 @@ export function parseEntity(value: unknown): Entity {
         send,
         terms: strings(v.terms, "rule.terms"),
         pattern: string(v.pattern, "rule.pattern", 1000),
-        review: optional(v.review, "rule.review"),
       };
       if (send === "contains" && rule.terms.length === 0) fail("A rule sent when the text contains terms needs at least one term");
       if (send === "matches" && !rulePattern(rule.pattern)) fail(`rule.pattern is not a valid regular expression: ${rule.pattern}`);
@@ -135,11 +241,27 @@ export function parseEntity(value: unknown): Entity {
           id: id(v.id, "dnt.id"),
           scope: scope(v.scope, "dnt.scope"),
           term: nonEmpty(v.term, "dnt.term", 500),
-          matchCase: boolean(v.matchCase, "dnt.matchCase"),
-          plurals: optionalBoolean(v.plurals, "dnt.plurals"),
-          action: v.action === "remove" ? "remove" : v.action === "add" ? "add" : fail("dnt.action must be add or remove"),
+          ...entryFlags(v, "dnt"),
         },
       };
+    case "marker": {
+      const list = LISTS.find((l) => l === v.list) ?? fail(`marker.list must be one of ${LISTS.join(", ")}`);
+      const markerScope = scope(v.scope, "marker.scope");
+      if (markerScope.project === SHARED && markerScope.locale === ALL_LOCALES) fail("Nothing is inherited below Global to turn on or off");
+      if (list === "terms" && markerScope.locale === ALL_LOCALES) fail("A preferred translation marker needs a locale");
+      // Only the link and the state: an on marker follows the version below it and never keeps a copy.
+      return {
+        kind: "marker",
+        value: {
+          id: id(v.id, "marker.id"),
+          scope: markerScope,
+          list,
+          key: list === "rules" ? id(v.key, "marker.key") : nonEmpty(v.key, "marker.key", 500),
+          ignoreCase: list === "rules" ? undefined : optionalBoolean(v.ignoreCase, "marker.ignoreCase"),
+          state: v.state === "on" ? "on" : v.state === "off" ? "off" : fail("marker.state must be on or off"),
+        },
+      };
+    }
     case "term": {
       const termScope = scope(v.scope, "term.scope");
       if (termScope.locale === ALL_LOCALES) fail("A term needs a locale");
@@ -149,9 +271,9 @@ export function parseEntity(value: unknown): Entity {
           id: id(v.id, "term.id"),
           scope: termScope,
           source: nonEmpty(v.source, "term.source", 500),
-          translation: string(v.translation, "term.translation", 500),
-          matchCase: boolean(v.matchCase, "term.matchCase"),
-          plurals: optionalBoolean(v.plurals, "term.plurals"),
+          translation: nonEmpty(v.translation, "term.translation", 500),
+          otherTranslations: otherTranslations(v.otherTranslations),
+          ...entryFlags(v, "term"),
           warning: optional(v.warning, "term.warning"),
         },
       };
@@ -169,6 +291,9 @@ export function parseEntity(value: unknown): Entity {
           id: projectId,
           name: string(v.name, "project.name", 200),
           locales,
+          sourceLocale:
+            canonicalLocale(string(v.sourceLocale ?? "", "project.sourceLocale", 35)) ??
+            fail("Set the project's source locale, such as en-US"),
           useShared: Object.fromEntries(LISTS.map((list) => [list, boolean(useShared[list], `project.useShared.${list}`)])) as Record<
             ListKind,
             boolean
@@ -177,7 +302,38 @@ export function parseEntity(value: unknown): Entity {
         },
       };
     }
+    case "inflection":
+      return { kind: "inflection", value: inflectionRules(v) };
     default:
-      return fail("entity.kind must be rule, dnt, term, readme or project");
+      return fail("entity.kind must be rule, dnt, term, readme, marker, project or inflection");
   }
+}
+
+const modelList = (value: unknown, at: string): string[] => {
+  const list = strings(value, at);
+  if (list.length > 100) fail(`${at} can list at most 100 models`);
+  const repeated = list.find((m, i) => list.indexOf(m) !== i);
+  return repeated === undefined ? list : fail(`${at} lists ${repeated} twice`);
+};
+
+/** A layer's model settings from a request, each value within the deployment's limits, rebuilt with a fixed key order. */
+export function modelSettings(value: unknown, catalog: ModelCatalog): ModelSettings {
+  const v = object(value, "settings");
+  const known = new Set<string>(["chain", "allowed", ...MODEL_LIMIT_KEYS]);
+  const unknown = Object.keys(v).find((key) => !known.has(key));
+  if (unknown !== undefined) fail(`settings.${unknown} is not a model setting`);
+  const settings: ModelSettings = {};
+  if (v.chain !== undefined) settings.chain = modelList(v.chain, "settings.chain");
+  if (v.allowed !== undefined) settings.allowed = modelList(v.allowed, "settings.allowed");
+  for (const key of MODEL_LIMIT_KEYS) {
+    const setting = v[key];
+    if (setting === undefined) continue;
+    if (key === "temperature" && setting === null) {
+      settings.temperature = null;
+      continue;
+    }
+    if (withinLimit(key, setting, catalog.limits)) settings[key] = setting;
+    else fail(`settings.${key} must be ${limitRange(key, catalog.limits)}`);
+  }
+  return settings;
 }

@@ -1,6 +1,19 @@
 import { type ApprovalRequest, type Change, type Entity, toWorkspace } from "../changes.js";
-import type { ActivityEvent, Person, ProjectDelivery, RetiredSource, Workspace } from "../model.js";
+import type {
+  ActivityEvent,
+  Credential,
+  Person,
+  Project,
+  RetiredSource,
+  Scope,
+  ServiceAccount,
+  SourceDelivery,
+  Workspace,
+} from "../model.js";
+import type { RemovedScope } from "../deletions.js";
+import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
+import type { ReviewFlag } from "../reviews.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
 
 // Every JSON column holds values this module wrote, so parsing trusts their shape.
@@ -18,6 +31,13 @@ export interface StoredRelease extends Release {
 export async function loadWorkspace(db: SqlDatabase): Promise<Workspace> {
   const rows = await db.all("SELECT entity FROM entities ORDER BY position");
   return toWorkspace(rows.map((r) => json<Entity>(r.entity)));
+}
+
+/** One published project, without loading the rest of the workspace. */
+export async function loadProject(db: SqlDatabase, id: string): Promise<Project | null> {
+  const [row] = await db.all("SELECT entity FROM entities WHERE ref = ?", [`project:${id}`]);
+  const entity = row ? json<Entity>(row.entity) : null;
+  return entity?.kind === "project" ? entity.value : null;
 }
 
 const toChange = (r: SqlRow): Change => ({
@@ -53,15 +73,17 @@ export const publishEntity = (c: Change): SqlStatement =>
         params: [c.ref, JSON.stringify(c.after)],
       };
 
-export async function loadReleases(db: SqlDatabase, project?: string): Promise<StoredRelease[]> {
+export async function loadReleases(db: SqlDatabase, source?: { project: string; source: string }): Promise<StoredRelease[]> {
   const rows =
-    project === undefined
-      ? await db.all("SELECT * FROM releases ORDER BY project, number")
-      : await db.all("SELECT * FROM releases WHERE project = ? ORDER BY number", [project]);
+    source === undefined
+      ? await db.all("SELECT * FROM releases ORDER BY project, source, number")
+      : await db.all("SELECT * FROM releases WHERE project = ? AND source = ? ORDER BY number", [source.project, source.source]);
   return rows.map((r) => ({
     project: text(r.project),
+    source: text(r.source),
     number: Number(r.number),
     locales: json<string[]>(r.locales),
+    dropped: json<string[]>(r.dropped),
     note: text(r.note),
     by: text(r.by),
     at: text(r.at),
@@ -70,8 +92,8 @@ export async function loadReleases(db: SqlDatabase, project?: string): Promise<S
 }
 
 export const insertRelease = (r: StoredRelease): SqlStatement => ({
-  sql: "INSERT INTO releases (project, number, locales, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  params: [r.project, r.number, JSON.stringify(r.locales), r.note, r.by, r.at, r.snapshot],
+  sql: "INSERT INTO releases (project, source, number, locales, dropped, note, by, at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  params: [r.project, r.source, r.number, JSON.stringify(r.locales), JSON.stringify(r.dropped), r.note, r.by, r.at, r.snapshot],
 });
 
 const toPerson = (r: SqlRow): Person => ({ email: text(r.email), name: text(r.name), grants: json(r.grants) });
@@ -88,22 +110,94 @@ export const savePerson = (p: Person): SqlStatement => ({
   params: [p.email, p.name, JSON.stringify(p.grants)],
 });
 
-export interface DeliveryRow extends ProjectDelivery {
-  tokenHash: string | null;
-}
-
-export async function loadDelivery(db: SqlDatabase, project?: string): Promise<DeliveryRow[]> {
+export async function loadSourceDelivery(db: SqlDatabase, source?: { project: string; source: string }): Promise<SourceDelivery[]> {
   const rows =
-    project === undefined ? await db.all("SELECT * FROM delivery") : await db.all("SELECT * FROM delivery WHERE project = ?", [project]);
+    source === undefined
+      ? await db.all("SELECT * FROM source_delivery ORDER BY project, source")
+      : await db.all("SELECT * FROM source_delivery WHERE project = ? AND source = ?", [source.project, source.source]);
   return rows.map((r) => ({
     project: text(r.project),
+    source: text(r.source),
     pin: numberOrNull(r.pin),
-    hasToken: r.token_hash !== null,
-    tokenHash: textOrNull(r.token_hash),
     fetchedAt: textOrNull(r.fetched_at),
     fetchedRelease: numberOrNull(r.fetched_release),
   }));
 }
+
+const toServiceAccount = (r: SqlRow): ServiceAccount => ({
+  id: text(r.id),
+  name: text(r.name),
+  grants: json(r.grants),
+  disabled: Number(r.disabled) === 1,
+});
+
+export const loadServiceAccounts = async (db: SqlDatabase): Promise<ServiceAccount[]> =>
+  (await db.all("SELECT * FROM service_accounts ORDER BY name, id")).map(toServiceAccount);
+
+export async function loadServiceAccount(db: SqlDatabase, by: { id: string }): Promise<ServiceAccount | null> {
+  const [row] = await db.all("SELECT * FROM service_accounts WHERE id = ?", [by.id]);
+  return row ? toServiceAccount(row) : null;
+}
+
+export const insertServiceAccount = (a: ServiceAccount): SqlStatement => ({
+  sql: "INSERT INTO service_accounts (id, name, grants, disabled) VALUES (?, ?, ?, ?)",
+  params: [a.id, a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0],
+});
+
+export const updateServiceAccount = (a: ServiceAccount): SqlStatement => ({
+  sql: "UPDATE service_accounts SET name = ?, grants = ?, disabled = ? WHERE id = ?",
+  params: [a.name, JSON.stringify(a.grants), a.disabled ? 1 : 0, a.id],
+});
+
+const toCredential = (r: SqlRow): Credential => ({
+  id: text(r.id),
+  account: text(r.account),
+  kind: text(r.kind) === "identity" ? "identity" : "key",
+  name: text(r.name),
+  subject: textOrNull(r.subject),
+  createdAt: text(r.created_at),
+  createdBy: text(r.created_by),
+  lastUsedAt: textOrNull(r.last_used_at),
+  expiresAt: textOrNull(r.expires_at),
+  revokedAt: textOrNull(r.revoked_at),
+});
+
+/** Every credential's details, never a key's hash. */
+export const loadCredentials = async (db: SqlDatabase, by?: { id: string }): Promise<Credential[]> =>
+  (by === undefined
+    ? await db.all("SELECT * FROM credentials ORDER BY created_at, id")
+    : await db.all("SELECT * FROM credentials WHERE id = ?", [by.id])
+  ).map(toCredential);
+
+/** A key by its SHA-256, or the unrevoked identity linking `subject`, with its account. */
+export async function loadCaller(
+  db: SqlDatabase,
+  by: { secretHash: string } | { subject: string },
+): Promise<{ account: ServiceAccount; credential: Credential } | null> {
+  const [row] =
+    "secretHash" in by
+      ? await db.all("SELECT * FROM credentials WHERE kind = 'key' AND secret_hash = ?", [by.secretHash])
+      : await db.all("SELECT * FROM credentials WHERE kind = 'identity' AND subject = ? AND revoked_at IS NULL", [by.subject]);
+  const account = row ? await loadServiceAccount(db, { id: text(row.account) }) : null;
+  return row && account ? { account, credential: toCredential(row) } : null;
+}
+
+export const insertCredential = (c: Credential, secretHash: string | null): SqlStatement => ({
+  sql: `INSERT INTO credentials (id, account, kind, name, secret_hash, subject, created_at, created_by, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  params: [c.id, c.account, c.kind, c.name, secretHash, c.subject, c.createdAt, c.createdBy, c.expiresAt],
+});
+
+export const revokeCredential = (id: string, at: string, by: string): SqlStatement => ({
+  sql: "UPDATE credentials SET revoked_at = ?, revoked_by = ? WHERE id = ?",
+  params: [at, by, id],
+});
+
+/** Records a use unless one after `staleBefore` already was, so calls arriving together write once. */
+export const touchCredential = (id: string, at: string, staleBefore: string): SqlStatement => ({
+  sql: "UPDATE credentials SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)",
+  params: [at, id, staleBefore],
+});
 
 export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
   (await db.all("SELECT * FROM retired_sources ORDER BY project, source")).map((r) => ({
@@ -123,6 +217,26 @@ export async function lastPublish(db: SqlDatabase): Promise<number> {
 
 export const insertPublish = (number: number): SqlStatement => ({ sql: "INSERT INTO publishes (number) VALUES (?)", params: [number] });
 
+/** Fails the write, on `publishes` UNIQUE, when a publish landed after `number` was read, so checks made against what was published still hold. */
+export const noPublishSince = (number: number): SqlStatement => ({
+  sql: "INSERT INTO publishes (number) SELECT MAX(number) FROM publishes HAVING MAX(number) > ?",
+  params: [number],
+});
+
+export const loadReviews = async (db: SqlDatabase): Promise<ReviewFlag[]> =>
+  (await db.all("SELECT * FROM reviews ORDER BY at, ref")).map((r) => ({
+    ref: text(r.ref),
+    reason: text(r.reason) === "unmatched" ? "unmatched" : "changed",
+    at: text(r.at),
+  }));
+
+export const raiseReview = (r: ReviewFlag): SqlStatement => ({
+  sql: "INSERT INTO reviews (ref, reason, at) VALUES (?, ?, ?) ON CONFLICT(ref) DO UPDATE SET reason = excluded.reason, at = excluded.at",
+  params: [r.ref, r.reason, r.at],
+});
+
+export const clearReview = (ref: string): SqlStatement => ({ sql: "DELETE FROM reviews WHERE ref = ?", params: [ref] });
+
 const toRequest = (r: SqlRow): ApprovalRequest => ({
   id: text(r.id),
   by: text(r.by),
@@ -133,6 +247,7 @@ const toRequest = (r: SqlRow): ApprovalRequest => ({
   settledBy: textOrNull(r.settled_by),
   settledAt: textOrNull(r.settled_at),
   comment: text(r.comment),
+  preview: text(r.preview),
 });
 
 export const loadRequests = async (db: SqlDatabase, id?: string): Promise<ApprovalRequest[]> =>
@@ -144,9 +259,9 @@ export const loadRequests = async (db: SqlDatabase, id?: string): Promise<Approv
   ).map(toRequest);
 
 export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
-  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, settled_by = excluded.settled_by, settled_at = excluded.settled_at, comment = excluded.comment`,
-  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment],
+  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment, r.preview],
 });
 
 export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>
@@ -158,10 +273,54 @@ export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>
     title: text(r.title),
     detail: text(r.detail),
     requestId: textOrNull(r.request_id),
+    credential: textOrNull(r.credential),
   }));
 
 /** With `when`, the event is only recorded if that condition holds inside the same write. */
 export const insertEvent = (e: ActivityEvent, when?: SqlStatement): SqlStatement => ({
-  sql: `INSERT INTO events (id, at, by, type, title, detail, request_id) ${when ? `SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}` : "VALUES (?, ?, ?, ?, ?, ?, ?)"}`,
-  params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId, ...(when?.params ?? [])],
+  sql: `INSERT INTO events (id, at, by, type, title, detail, request_id, credential) ${when ? `SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}` : "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"}`,
+  params: [e.id, e.at, e.by, e.type, e.title, e.detail, e.requestId, e.credential, ...(when?.params ?? [])],
+});
+
+export const loadModelSettings = async (db: SqlDatabase): Promise<LayerModelSettings[]> =>
+  (await db.all("SELECT * FROM model_settings ORDER BY project, source, locale")).map((r) => ({
+    scope: { project: text(r.project), source: text(r.source), locale: text(r.locale) },
+    settings: json(r.settings),
+    revision: Number(r.revision),
+  }));
+
+export async function lastModelSettingChange(db: SqlDatabase): Promise<number> {
+  const [row] = await db.all("SELECT COALESCE(MAX(number), 0) AS number FROM model_setting_changes");
+  return Number(row?.number ?? 0);
+}
+
+/** Takes the next settings change number. Fails the write when another publish landed after `publish` was read. */
+export const insertModelSettingChange = (number: number, publish: number): SqlStatement => ({
+  sql: "INSERT INTO model_setting_changes (number, publish) VALUES (?, (SELECT ? WHERE (SELECT COALESCE(MAX(number), 0) FROM publishes) = ?))",
+  params: [number, publish, publish],
+});
+
+export const saveModelSettings = (r: LayerModelSettings): SqlStatement => ({
+  sql: `INSERT INTO model_settings (project, source, locale, settings, revision) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(project, source, locale) DO UPDATE SET settings = excluded.settings, revision = excluded.revision`,
+  params: [r.scope.project, r.scope.source, r.scope.locale, JSON.stringify(r.settings), r.revision],
+});
+
+export const deleteModelSettings = (s: Scope): SqlStatement => ({
+  sql: "DELETE FROM model_settings WHERE project = ? AND source = ? AND locale = ?",
+  params: [s.project, s.source, s.locale],
+});
+
+/**
+ * SQL that's true when the layer named by three SQL expressions lies in a removed scope, matching `inRemoved`. The
+ * scopes go in as one JSON parameter, so a statement stays far below D1's 100 parameters however much it removes.
+ */
+export const withinRemoved = (project: string, source: string, locale: string): string =>
+  `EXISTS (SELECT 1 FROM json_each(?) AS r WHERE json_extract(r.value, '$.project') = ${project}
+    AND json_extract(r.value, '$.source') IN ('*', ${source}) AND json_extract(r.value, '$.locale') IN ('*', ${locale}))`;
+
+/** Drops the settings stored inside what a publish removes, so settings never outlive the project, source or locale they're for. */
+export const deleteModelSettingsOf = (removed: RemovedScope[]): SqlStatement => ({
+  sql: `DELETE FROM model_settings WHERE ${withinRemoved("project", "source", "locale")}`,
+  params: [JSON.stringify(removed)],
 });

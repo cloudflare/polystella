@@ -4,23 +4,26 @@ import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
-  DEFAULT_SOURCE,
   type ListKind,
   SHARED,
   type Scope,
   allLocales,
-  canPublish,
+  canPublishChange,
   layersFor,
   localeVersion,
   sameScope,
   scopeKey,
+  sourceLabel,
+  sourceLocales,
 } from "../../src/index.js";
 import { languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
-import { bundleLocales, showsSources } from "./sources";
+import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
 import { DoNotTranslate } from "./screens/DoNotTranslate";
 import { ForHumans } from "./screens/ForHumans";
+import { InflectionRules } from "./screens/InflectionRules";
+import { Models } from "./screens/Models";
 import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
 import { Terminology } from "./screens/Terminology";
@@ -31,7 +34,9 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "rules", label: "Rules" },
   { value: "humans", label: "For Humans" },
   { value: "dnt", label: "Do not translate" },
-  { value: "terms", label: "Terminology" },
+  { value: "terms", label: "Preferred translations" },
+  { value: "inflections", label: "Inflection rules" },
+  { value: "models", label: "Models" },
   { value: "projects", label: "Projects & releases" },
   { value: "activity", label: "Activity" },
 ];
@@ -41,11 +46,12 @@ export function App() {
   const me = server.me;
   const locales = allLocales(draft);
   const pending = server.requests.filter(
-    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublish(me.grants, c.scope)),
+    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublishChange(me.grants, c, server.retiredSources)),
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
-  const scoped = tab !== "projects" && tab !== "activity" && !noProjects;
-  const tabs = TABS.map((t) =>
+  // Inflection rules belong to languages, not to a project or locale.
+  const scoped = tab !== "projects" && tab !== "activity" && tab !== "inflections" && !noProjects;
+  const tabs = TABS.filter((t) => t.value !== "models" || server.models !== null).map((t) =>
     t.value === "activity" && pending > 0
       ? {
           value: t.value,
@@ -65,7 +71,10 @@ export function App() {
   const sourcePicker = project !== undefined && showsSources(draft, project);
   // A view left on a source with the picker hidden couldn't get back to the project's layers.
   const staleSource = view.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === view.source) || !sourcePicker);
-  const staleLocale = view.locale !== ALL_LOCALES && !locales.includes(view.locale);
+  // Only the locales the server takes edits in, so a draft removing one from the project or source leaves the view too.
+  const used = !project ? locales : staleSource || view.source === ALL_SOURCES ? project.locales : sourceLocales(project, view.source);
+  const viewLocales = locales.filter((l) => used.includes(l));
+  const staleLocale = view.locale !== ALL_LOCALES && !viewLocales.includes(view.locale);
   useEffect(() => {
     if (staleProject || staleSource || staleLocale)
       setView({
@@ -84,7 +93,7 @@ export function App() {
         </div>
         <Tabs variant="segmented" size="sm" tabs={tabs} value={tab} onValueChange={(v) => setTab(v as Tab)} />
         <span className="flex-1" />
-        {scoped ? <WhatWins /> : null}
+        {scoped && tab !== "models" ? <WhatWins /> : null}
         <Me />
       </header>
 
@@ -123,7 +132,7 @@ export function App() {
               aria-label="Locale"
               size="sm"
               className="w-44"
-              items={{ [ALL_LOCALES]: "All locales", ...Object.fromEntries(locales.map((l) => [l, languageName(l)])) }}
+              items={{ [ALL_LOCALES]: "All locales", ...Object.fromEntries(viewLocales.map((l) => [l, languageName(l)])) }}
               value={view.locale}
               onValueChange={(v) => v && setView({ ...view, locale: v })}
             />
@@ -132,11 +141,12 @@ export function App() {
             <LanguageVersion />
           </>
         ) : null}
-        <span className="flex-1" />
-        {server.drafts.length > 0 ? <Badge variant="warning">{plural(server.drafts.length, "unpublished change")}</Badge> : null}
-        <Button variant="primary" size="sm" disabled={server.drafts.length === 0} onClick={() => setPublishOpen(true)}>
-          Review &amp; publish
-        </Button>
+        <div className="ml-auto flex items-center gap-2 whitespace-nowrap">
+          {server.drafts.length > 0 ? <Badge variant="warning">{plural(server.drafts.length, "unpublished change")}</Badge> : null}
+          <Button variant="primary" size="sm" disabled={server.drafts.length === 0} onClick={() => setPublishOpen(true)}>
+            Review &amp; publish
+          </Button>
+        </div>
       </div>
 
       <main className="flex-1">
@@ -144,7 +154,7 @@ export function App() {
           <Card>
             <Empty
               title="Add your first project"
-              description="Constellation publishes one glossary bundle per project. Add a project and its locales to start writing rules and terms for it."
+              description="Constellation publishes one glossary bundle per content source. Add a project and its locales to start writing rules and terms for it."
               contents={
                 <Button variant="primary" icon={<PlusIcon />} onClick={() => setTab("projects")}>
                   Add a project
@@ -158,6 +168,8 @@ export function App() {
             {tab === "humans" && <ForHumans />}
             {tab === "dnt" && <DoNotTranslate />}
             {tab === "terms" && <Terminology />}
+            {tab === "inflections" && <InflectionRules />}
+            {tab === "models" && <Models />}
             {tab === "projects" && <Projects />}
             {tab === "activity" && <Activity />}
           </>
@@ -218,13 +230,26 @@ function Me() {
 function LanguageVersion() {
   const { server, draft, view } = useStore();
   const { project, source, locale } = view;
-  // Versions count the project bundle's changes, which only the default source's view reaches.
-  if (locale === ALL_LOCALES || (source !== ALL_SOURCES && source !== DEFAULT_SOURCE)) return null;
-  if (project !== SHARED)
-    return <span className="text-sm text-kumo-subtle tabular-nums">· published as v{localeVersion(server.releases, project, locale)}</span>;
-  const perProject = Object.values(draft.projects)
-    .filter((s) => bundleLocales(s).includes(locale))
-    .map((s) => `v${localeVersion(server.releases, s.id, locale)} on ${s.name}`);
+  if (locale === ALL_LOCALES) return null;
+  if (project !== SHARED) {
+    const config = draft.projects[project];
+    if (!config) return null;
+    const using = config.sources.filter((s) => (source === ALL_SOURCES || s.id === source) && usesLocale(config, s.id, locale));
+    if (using.length === 0) return null;
+    const version = (id: string) => localeVersion(server.releases, project, id, locale);
+    const [only] = using;
+    return (
+      <span className="text-sm text-kumo-subtle tabular-nums">
+        · published as {only && using.length === 1 ? `v${version(only.id)}` : using.map((s) => `v${version(s.id)} on ${s.name}`).join(", ")}
+      </span>
+    );
+  }
+  // Shared layers feed every source, so list each source that publishes the locale.
+  const perProject = Object.values(draft.projects).flatMap((p) =>
+    p.sources
+      .filter((s) => usesLocale(p, s.id, locale))
+      .map((s) => `v${localeVersion(server.releases, p.id, s.id, locale)} on ${sourceLabel(p, s.id)}`),
+  );
   if (perProject.length === 0) return null;
   return (
     <span className="text-sm text-kumo-subtle tabular-nums">
@@ -240,11 +265,10 @@ function WhatWins() {
 
   const cell = (kind: ListKind, layer: Scope): string => {
     if (view.project !== SHARED && layer.project === SHARED && draft.projects[view.project]?.useShared[kind] === false) return "off";
-    if (kind === "rules") return String(draft.rules.filter((r) => sameScope(r.scope, layer)).length);
-    if (kind === "terms") return layer.locale === ALL_LOCALES ? "–" : String(draft.terms.filter((t) => sameScope(t.scope, layer)).length);
-    const entries = draft.dnt.filter((d) => sameScope(d.scope, layer));
-    const removed = entries.filter((d) => d.action === "remove").length;
-    return `${entries.length - removed}${removed > 0 ? ` −${removed}` : ""}`;
+    if (kind === "terms" && layer.locale === ALL_LOCALES) return "–";
+    const entries = (kind === "rules" ? draft.rules : kind === "terms" ? draft.terms : draft.dnt).filter((e) => sameScope(e.scope, layer));
+    const off = draft.markers.filter((m) => m.list === kind && m.state === "off" && sameScope(m.scope, layer)).length;
+    return `${entries.length}${off > 0 ? ` −${off}` : ""}`;
   };
 
   return (
@@ -283,7 +307,7 @@ function WhatWins() {
                   <tr key={kind}>
                     <th className="pr-1 text-left font-medium whitespace-nowrap">{label}</th>
                     {layers.map((l, col) => {
-                      // The list type decides first: Terminology from any layer beats Do not translate from any layer.
+                      // The list type decides first: a preferred translation from any layer beats Do not translate from any layer.
                       const strength = (row * layers.length + col + 1) / cells;
                       return (
                         <td
@@ -302,8 +326,8 @@ function WhatWins() {
               </tbody>
             </table>
             <p className="mt-2 rounded-lg bg-kumo-recessed p-2 text-xs text-kumo-subtle">
-              <b className="font-medium text-kumo-default">Example:</b> API is on Do not translate in Global, but de-DE Terminology says
-              “die API”. Terminology is lower in the grid, so German pages use “die API”.
+              <b className="font-medium text-kumo-default">Example:</b> API is on Do not translate in Global, but de-DE has a preferred
+              translation “die API”. Preferred translations are lower in the grid, so German pages use “die API”.
             </p>
           </Popover.Popup>
         </Popover.Positioner>

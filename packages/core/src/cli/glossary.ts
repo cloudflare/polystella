@@ -8,7 +8,7 @@ import { S3mini } from "s3mini";
 import { parse as parseYaml } from "yaml";
 
 import { canonicalTermEntry, entryFlags, parseGlossaryBundle, validateGlossary } from "../glossary-schema.js";
-import { doNotTranslateTerm, EMPTY_GLOSSARY, type Glossary, type StyleRule } from "../glossary.js";
+import { doNotTranslateTerm, EMPTY_GLOSSARY, type Glossary, type GlossaryInflectionRules, type StyleRule } from "../glossary.js";
 import type { Logger } from "../logger.js";
 
 import type { CatalogGlossaryConfig } from "./config.js";
@@ -49,6 +49,11 @@ export interface LoadedGlossary {
   glossary: Glossary;
   /** The YAML text exactly as read or fetched; absent for inline and bundle glossaries. Never part of the glossary hash. */
   source?: string | undefined;
+  /**
+   * A bundle's inflection rules with the host's `glossary.inflectionRules` over them, list by list. Set only when the
+   * bundle has rules; otherwise use the host's. Never part of the glossary hash.
+   */
+  inflectionRules?: GlossaryInflectionRules | undefined;
 }
 
 export async function loadGlossaries(opts: LoadGlossariesOptions): Promise<Map<string, Glossary>> {
@@ -143,19 +148,40 @@ async function loadGlossaryBundle(
 
   const logger = opts.logger ?? CONSOLE_LOGGER;
   const release = bundle.release === undefined ? "" : `@${bundle.release}`;
-  const name = (bundle.project ?? bundle.site)?.replace(/\p{Cc}/gu, "") ?? "<unnamed>";
-  logger.info(`glossary bundle ${name}${release} from ${label}`);
+  const printable = (text: string): string => text.replace(/\p{Cc}/gu, "");
+  const source = bundle.source === undefined ? "" : `/${printable(bundle.source)}`;
+  logger.info(`glossary bundle ${printable(bundle.project ?? bundle.site ?? "<unnamed>")}${source}${release} from ${label}`);
+  const inflectionRules =
+    bundle.inflectionRules === undefined ? undefined : withHostRules(bundle.inflectionRules, config.inflectionRules, logger);
   const result = new Map<string, LoadedGlossary>();
   const missing: string[] = [];
   for (const locale of locales) {
     const glossary = Object.hasOwn(bundle.locales, locale) ? bundle.locales[locale] : undefined;
     if (glossary === undefined) missing.push(locale);
-    else result.set(locale, { glossary });
+    else result.set(locale, { glossary, ...(inflectionRules === undefined ? {} : { inflectionRules }) });
   }
   if (missing.length > 0) {
     logger.warn(`glossary bundle at ${label} has no glossary for ${missing.join(", ")}; translating without one`);
   }
   return result;
+}
+
+/** Host rules over bundle rules, each list replacing the bundle's, as host rules replace the built-in ones. */
+function withHostRules(
+  bundle: GlossaryInflectionRules,
+  host: GlossaryInflectionRules | undefined,
+  logger: Pick<Logger, "warn">,
+): GlossaryInflectionRules {
+  const merged = new Map(Object.entries(bundle));
+  for (const [language, rules] of Object.entries(host ?? {})) {
+    const fromBundle = merged.get(language);
+    const lists = (["suffixes", "words"] as const).filter((list) => rules[list] !== undefined);
+    const replaced = lists.filter((list) => fromBundle?.[list] !== undefined);
+    if (replaced.length > 0)
+      logger.warn(`glossary.inflectionRules replaces the glossary bundle's ${replaced.join(" and ")} for "${language}"`);
+    merged.set(language, { ...fromBundle, ...Object.fromEntries(lists.map((list) => [list, rules[list]])) });
+  }
+  return Object.fromEntries(merged);
 }
 
 async function loadHttpGlossaries(

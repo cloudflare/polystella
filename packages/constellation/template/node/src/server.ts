@@ -9,6 +9,7 @@ import { access } from "@cloudflare/polystella-constellation/cloudflare";
 import { fileSnapshots, nodeHandler, sqlite } from "@cloudflare/polystella-constellation/node";
 import { createConstellation, passkeys } from "@cloudflare/polystella-constellation/server";
 import { plainTextDoNotTranslate } from "./example-format.ts";
+import { models } from "./models.ts";
 
 const env = process.env;
 const fail = (message: string): never => {
@@ -28,8 +29,12 @@ function signIn() {
   const method = env.SIGN_IN || "passkeys";
   if (method === "passkeys") return passkeys({ origin });
   if (method !== "access") return fail(`SIGN_IN must be "passkeys" or "access", not "${method}".`);
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return fail("SIGN_IN=access needs ACCESS_TEAM_DOMAIN and ACCESS_AUD.");
-  return access({ teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD });
+  const audience = (env.ACCESS_AUD ?? "")
+    .split(",")
+    .map((aud) => aud.trim())
+    .filter(Boolean);
+  if (!env.ACCESS_TEAM_DOMAIN || audience.length === 0) return fail("SIGN_IN=access needs ACCESS_TEAM_DOMAIN and ACCESS_AUD.");
+  return access({ teamDomain: env.ACCESS_TEAM_DOMAIN, audience });
 }
 
 const identity = signIn();
@@ -40,6 +45,7 @@ const app = createConstellation({
   identity,
   admins,
   formats: [...builtInFormats, plainTextDoNotTranslate],
+  models,
 });
 
 const server = createServer(nodeHandler({ app, origin }));

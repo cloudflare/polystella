@@ -12,7 +12,7 @@ export type LoadGlossaryDefaultsOptions =
   | (LoadGlossaryDefaultsBase & Extract<CatalogGlossaryConfig, { file: string }> & { projectRoot: URL })
   | (LoadGlossaryDefaultsBase & Exclude<CatalogGlossaryConfig, { file: string }> & { projectRoot?: URL | undefined });
 
-/** Load structured per-locale YAML defaults while Astro evaluates its config, keeping each file's text for the admin. */
+/** Load structured per-locale YAML defaults while Astro evaluates its config, keeping each file's text for the admin and a bundle's inflection rules. */
 export async function loadGlossaryDefaults(options: LoadGlossaryDefaultsOptions): Promise<Record<string, GlossaryDefault>> {
   assertSingleGlossarySource(options);
   const glossaries =
@@ -27,7 +27,10 @@ export async function loadGlossaryDefaults(options: LoadGlossaryDefaultsOptions)
           signal: options.signal,
         });
   return Object.fromEntries(
-    [...glossaries].map(([locale, { glossary, source }]) => [locale, source === undefined ? glossary : { ...glossary, source }]),
+    [...glossaries].map(([locale, { glossary, source, inflectionRules }]) => [
+      locale,
+      { ...glossary, ...(source === undefined ? {} : { source }), ...(inflectionRules === undefined ? {} : { inflectionRules }) },
+    ]),
   );
 }
 

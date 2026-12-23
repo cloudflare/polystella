@@ -1,24 +1,45 @@
+import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
   type Change,
   type ContentSource,
-  type DntEntry,
   type Entity,
+  type GlossaryLine,
+  type InflectionRules,
+  type ListKind,
+  type Marker,
+  type OffReason,
   type PublishGrant,
   type Rule,
   SHARED,
   type Scope,
+  type SourceLocaleDiff,
   type Project,
   type Term,
+  type Version,
   type Workspace,
+  entryKey,
+  ignoresCase,
   layersFor,
-  pluralsOn,
   sameScope,
+  serviceAccountLabel,
+  serviceAccountRef,
   termsOverlap,
+  translationsOf,
 } from "../../src/index.js";
+import type { ConstellationState } from "../../src/server/index.js";
+import { builtInRules } from "./inflections";
 
 type Projects = Record<string, Project>;
+
+/** A person's name, or a service account's label, for whoever `by` names. */
+export const personName = (s: Pick<ConstellationState, "people" | "serviceAccounts">, by: string): string => {
+  const account = s.serviceAccounts.find((a) => serviceAccountRef(a.id) === by);
+  return account ? serviceAccountLabel(account) : (s.people.find((p) => p.email === by)?.name ?? by);
+};
+
+export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export const projectName = (projects: Projects, id: string): string => projects[id]?.name ?? id;
 
@@ -32,11 +53,88 @@ export function scopeLabel(s: Scope, projects: Projects): string {
 }
 
 export function grantLabel(g: PublishGrant, projects: Projects): string {
+  // Stored grants without a valid source cover nothing, so they mustn't read like the wildcards below.
+  if (typeof g.source !== "string" || g.source === ALL_SOURCES) {
+    const who = g.project === "*" ? "All projects" : g.project === SHARED ? "Shared" : projectName(projects, g.project);
+    return `${who} · no valid source`;
+  }
   if (g.project === "*" && g.locale === "*") return "Everything";
   if (g.project === "*") return `All projects · ${g.locale === ALL_LOCALES ? "all locales" : g.locale}`;
-  if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${projectName(projects, g.project)}, every locale`;
-  return scopeLabel({ ...g, source: ALL_SOURCES }, projects);
+  const where =
+    g.source === "*"
+      ? projectName(projects, g.project)
+      : `${projectName(projects, g.project)} · ${sourceName(projects, g.project, g.source)}`;
+  if (g.locale === "*") return g.project === SHARED ? "Shared, every locale" : `${where}, every locale`;
+  return scopeLabel({ ...g, source: g.source === "*" ? ALL_SOURCES : g.source }, projects);
 }
+
+/** A matching flag that differs from its default: `label` for icons and badges, `text` for lines of text. */
+export interface DifferingFlag {
+  flag: keyof GlossaryEntryFlags;
+  label: string;
+  text: string;
+}
+
+/** The matching flags that differ from PolyStella's defaults: `warnOnly` follows `inflections` unless set. */
+export function differingFlags(e: GlossaryEntryFlags): DifferingFlag[] {
+  const inflections = entryFlag(e, "inflections");
+  const warnOnly = entryFlag(e, "warnOnly");
+  return [
+    ...(entryFlag(e, "ignoreCase")
+      ? [{ flag: "ignoreCase" as const, label: "Ignores capitalisation", text: "ignore capitalisation" }]
+      : []),
+    ...(inflections ? [{ flag: "inflections" as const, label: "Matches other forms", text: "other forms" }] : []),
+    ...(warnOnly !== inflections
+      ? [
+          warnOnly
+            ? { flag: "warnOnly" as const, label: "Warns instead of retrying", text: "warn only" }
+            : { flag: "warnOnly" as const, label: "Retries instead of warning", text: "retries" },
+        ]
+      : []),
+  ];
+}
+
+/** The matching flags that differ from the defaults, in the words the editor uses. */
+function flagsText(e: GlossaryEntryFlags): string {
+  const flags = differingFlags(e).map((f) => f.text);
+  return flags.length > 0 ? ` (${flags.join(", ")})` : "";
+}
+
+/** One effective glossary entry, as a publish preview lists it. */
+export function glossaryLineText(line: GlossaryLine): string {
+  if (line.list === "doNotTranslate") {
+    return typeof line.entry === "string"
+      ? `Don't translate “${line.entry}”`
+      : `Don't translate “${line.entry.term}”${flagsText(line.entry)}`;
+  }
+  if (line.list === "preferredTranslations") {
+    const e = line.entry;
+    if (typeof e === "string") return `“${line.source}” → “${e}”`;
+    const translations = typeof e.translation === "string" ? [e.translation] : e.translation;
+    return `“${line.source}” → “${translations.join(" / ")}”${flagsText(e)}`;
+  }
+  if (line.list === "inflectionRules") {
+    const { language } = line.rule;
+    const name = `${languageName(language)} (${language})`;
+    if ("suffix" in line.rule) {
+      const [ending, replacement] = line.rule.suffix;
+      return `${name} suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`;
+    }
+    return `${name} whole-word rule: ${line.rule.words.join(", ")}`;
+  }
+  const { category, instruction, when } = line.entry;
+  const condition = !when
+    ? ""
+    : "terms" in when
+      ? ` (when text contains ${when.terms.join(", ")})`
+      : ` (when text matches /${when.pattern}/)`;
+  return `[${category}] ${instruction}${condition}`;
+}
+
+export const glossaryDiff = (d: SourceLocaleDiff): DiffLine[] => [
+  ...d.removed.map((l): DiffLine => ({ sign: "-", text: glossaryLineText(l) })),
+  ...d.added.map((l): DiffLine => ({ sign: "+", text: glossaryLineText(l) })),
+];
 
 const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
 
@@ -77,34 +175,43 @@ export function readmeFile(s: Scope): string {
   return s.source === ALL_SOURCES ? `projects/${s.project}/${base}` : `projects/${s.project}/sources/${s.source}/${base}`;
 }
 
-// Plurals are mentioned only when they differ from the default: on for terminology, off for Do not translate.
-const caseText = (e: DntEntry): string => `${e.term} (${e.matchCase ? "match case" : "any case"}${pluralsOn(e) ? ", plurals" : ""})`;
-const termText = (t: Term): string => {
-  const flags = [...(t.matchCase ? ["match case"] : []), ...(pluralsOn(t) ? [] : ["no plurals"])];
-  return `${t.source} → ${t.translation}${flags.length > 0 ? ` (${flags.join(", ")})` : ""}`;
-};
+const termText = (t: Term): string => `${t.source} → ${translationsOf(t).join(" / ")}${flagsText(t)}`;
 const onOff = (on: boolean): string => (on ? "on" : "off");
 
 export const sourceLocalesText = (source: ContentSource): string =>
   source.locales === undefined ? "all project locales" : source.locales.join(", ") || "no locales";
 
+/** One line per rule matching uses, built-in ones for unset lists, so a diff shows what changes like the publish preview. */
+export function inflectionLines(r: InflectionRules): string[] {
+  const builtIn = builtInRules(r.language);
+  return [
+    ...(r.suffixes ?? builtIn.suffixes ?? []).map(
+      ([ending, replacement]) => `Suffix rule: ${ending === "" ? "add" : `${ending} →`} ${replacement}`,
+    ),
+    ...(r.words ?? builtIn.words ?? []).map((group) => `Whole-word rule: ${group.join(", ")}`),
+  ];
+}
+
 function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
-  if (e.kind === "dnt") return [e.value.action === "remove" ? `“${e.value.term}” is translated here` : caseText(e.value)];
+  if (e.kind === "dnt") return [`${e.value.term}${flagsText(e.value)}`];
   if (e.kind === "term") return [termText(e.value)];
+  if (e.kind === "marker") return [`Turned ${e.value.state} here`];
   if (e.kind === "readme") return e.value.body.split("\n");
+  if (e.kind === "inflection") return inflectionLines(e.value);
   const s = e.value;
   return [
     `Name: ${s.name}`,
     `Locales: ${s.locales.join(", ") || "none"}`,
+    `Source locale: ${s.sourceLocale ?? "not set"}`,
     `Shared rules: ${onOff(s.useShared.rules)}`,
     `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
-    `Shared Terminology: ${onOff(s.useShared.terms)}`,
+    `Shared preferred translations: ${onOff(s.useShared.terms)}`,
     ...s.sources.map((source) => `Source ${source.id}: ${source.name} · ${sourceLocalesText(source)}`),
   ];
 }
 
-const titleOf = (e: Entity): string =>
+export const titleOf = (e: Entity): string =>
   e.kind === "rule"
     ? e.value.category
     : e.kind === "dnt"
@@ -113,9 +220,56 @@ const titleOf = (e: Entity): string =>
         ? e.value.source
         : e.kind === "readme"
           ? readmeFile(e.value.scope)
-          : e.value.name;
+          : e.kind === "marker"
+            ? e.value.key
+            : e.kind === "inflection"
+              ? languageName(e.value.language)
+              : e.value.name;
 
-const NOUN: Record<Entity["kind"], string> = { rule: "rule", dnt: "term", term: "term", readme: "README", project: "project" };
+const NOUN: Record<Entity["kind"], string> = {
+  rule: "rule",
+  dnt: "term",
+  term: "term",
+  readme: "README",
+  project: "project",
+  marker: "marker",
+  inflection: "inflection rules",
+};
+
+const LIST_NAME: Record<ListKind, string> = { rules: "Rule", dnt: "Do not translate", terms: "Preferred translation" };
+
+/** What a row can do in `view`: reset this layer's marker, or turn an inherited entry off or on. Own versions have their own buttons. */
+export type EntryStateAction = { kind: "reset"; marker: Marker } | { kind: "off" | "on" };
+
+export function entryStateAction(
+  row: { entry: Version; markers: Marker[]; offBy?: OffReason | undefined },
+  view: Scope,
+): EntryStateAction | null {
+  if (sameScope(row.entry.scope, view)) return null;
+  const here = row.markers.find((m) => sameScope(m.scope, view));
+  if (here) return { kind: "reset", marker: here };
+  return { kind: row.offBy ? "on" : "off" };
+}
+
+/** The ref of what `view`'s layer holds for a row, which is what a review flag names: its own version, or its marker. */
+export function refHere(kind: "rule" | "term" | "dnt", row: { entry: Version; markers: Marker[] }, view: Scope): string | undefined {
+  if (sameScope(row.entry.scope, view)) return `${kind}:${row.entry.id}`;
+  const here = row.markers.find((m) => sameScope(m.scope, view));
+  return here && `marker:${here.id}`;
+}
+
+/** A marker that turns `entry` on or off in `view`, linked by its rule id, or by its text and Ignore capitalisation. */
+export const markerFor = (id: string, list: ListKind, entry: Version, view: Scope, state: Marker["state"]): Marker => ({
+  id,
+  scope: view,
+  list,
+  key: entryKey(entry),
+  ignoreCase: "ruleId" in entry || !ignoresCase(entry) ? undefined : true,
+  state,
+});
+
+export const offText = (offBy: OffReason, projects: Projects): string =>
+  offBy === "useShared" ? "Off: this project doesn't use the shared list" : `Turned off in ${scopeLabel(offBy.scope, projects)}`;
 
 /** True when a lower layer has the same rule or term, so the new entity overrides it. */
 function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
@@ -123,7 +277,7 @@ function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
   const lower = layersFor(e.value.scope).slice(1);
   const inLower = (scope: Scope) => lower.some((l) => sameScope(l, scope));
   if (e.kind === "rule") return ws.rules.some((r) => r.ruleId === e.value.ruleId && inLower(r.scope));
-  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, t.matchCase, e.value.source, e.value.matchCase));
+  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, ignoresCase(t), e.value.source, ignoresCase(e.value)));
 }
 
 /** Lines only `before` has, then lines only `after` has. Good enough to show what an edit changed. */
@@ -144,12 +298,14 @@ export interface ChangeSummary {
 export function describeChange(change: Change, ws: Workspace): ChangeSummary {
   const subject = change.after ?? change.before;
   if (!subject) return { kind: "Change", title: change.ref, diff: [] };
-  const diff = lineDiff(change.before ? linesOf(change.before) : [], change.after ? linesOf(change.after) : []);
-  // A removal takes an inherited term off Do not translate, so the term gets translated on this layer.
-  if (subject.kind === "dnt" && subject.value.action === "remove") {
-    return change.after
-      ? { kind: change.before ? "Edited removal" : "New removal", title: `Translate “${subject.value.term}” here`, diff }
-      : { kind: "Removed removal", title: `Keep “${subject.value.term}” untranslated again`, diff };
+  // Without stored rules a language uses PolyStella's built-in ones, so adding or removing rules diffs against those.
+  const absent = subject.kind === "inflection" ? inflectionLines({ ...subject.value, suffixes: undefined, words: undefined }) : [];
+  const diff = lineDiff(change.before ? linesOf(change.before) : absent, change.after ? linesOf(change.after) : absent);
+  if (subject.kind === "marker") {
+    const m = subject.value;
+    // Rule markers link by id, so they read better under the rule's name.
+    const name = m.list === "rules" ? (ws.rules.find((r) => r.ruleId === m.key)?.category ?? m.key) : m.key;
+    return { kind: change.after ? `Turned ${m.state}` : "Reset", title: `${LIST_NAME[m.list]}: ${name}`, diff };
   }
   if (subject.kind === "project" && change.before && change.after) return { kind: "Project setting", title: subject.value.name, diff };
   const noun = NOUN[subject.kind];

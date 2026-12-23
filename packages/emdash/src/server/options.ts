@@ -107,8 +107,11 @@ export interface EmDashCatalogOptions {
 /** A text path inside a block, or a Markdown string at that path. */
 export type BlockFieldPath = string | { path: string; format: "markdown" };
 
-/** A code-defined glossary; `loadGlossaryDefaults` adds `source`, the YAML as written, shown to administrators only. */
-export type GlossaryDefault = Glossary & { source?: string | undefined };
+/**
+ * A code-defined glossary. `loadGlossaryDefaults` adds `source`, the YAML as written, shown to administrators only, and a
+ * bundle's `inflectionRules`, which `glossaryInflectionRules` overrides list by list. Neither is sent as glossary text.
+ */
+export type GlossaryDefault = Glossary & { source?: string | undefined; inflectionRules?: GlossaryInflectionRules | undefined };
 
 export interface PolystellaEmdashOptions {
   provider: EmDashWorkersAIProvider;
@@ -276,8 +279,12 @@ export function validatePolystellaEmdashOptions(value: unknown): asserts value i
     const defaults = readRecord(options.glossaryDefaults, "options.glossaryDefaults");
     for (const [locale, glossary] of Object.entries(defaults)) {
       if (!configuredLocales.has(locale)) fail(`options.glossaryDefaults.${locale} must match a configured catalog locale`);
-      const { source, ...terms } = validateGlossary(glossary, `options.glossaryDefaults.${locale}`);
-      if (JSON.stringify(terms).length > MAX_GLOSSARY_DEFAULT_CHARACTERS) {
+      // The bound covers a bundle's inflection rules too, so big rule lists can't slip past it.
+      const { source, ...stored } = validateGlossary(glossary, `options.glossaryDefaults.${locale}`);
+      const { inflectionRules } = stored;
+      const rulesProblem = inflectionRules === undefined ? undefined : glossaryInflectionRulesProblem(inflectionRules);
+      if (rulesProblem !== undefined) fail(`options.glossaryDefaults.${locale}.inflectionRules: ${rulesProblem}`);
+      if (JSON.stringify(stored).length > MAX_GLOSSARY_DEFAULT_CHARACTERS) {
         fail(`options.glossaryDefaults.${locale} cannot exceed ${MAX_GLOSSARY_DEFAULT_CHARACTERS} characters`);
       }
       if (source !== undefined && (typeof source !== "string" || source.length > MAX_GLOSSARY_DEFAULT_CHARACTERS)) {
@@ -383,6 +390,9 @@ export function serializeOptions(options: PolystellaEmdashOptions): SerializedPo
                 styleRules: structuredClone(glossary.styleRules),
                 notes: glossary.notes,
                 ...(glossary.source === undefined ? {} : { source: glossary.source }),
+                ...(glossary.inflectionRules === undefined
+                  ? {}
+                  : { inflectionRules: usableInflectionRules(options, locale, glossary.inflectionRules) }),
               },
             ]),
           ),
@@ -447,6 +457,48 @@ export function deserializeOptions(runtimeOptions: unknown): PolystellaEmdashOpt
   }
   validatePolystellaEmdashOptions(options);
   return options;
+}
+
+const languageOf = (tag: string): string => {
+  try {
+    return new Intl.Locale(tag).language;
+  } catch {
+    return "";
+  }
+};
+
+// A bundle repeats every language's rules on each locale; translating into one locale uses only its own and the source's.
+function usableInflectionRules(options: PolystellaEmdashOptions, locale: string, rules: GlossaryInflectionRules): GlossaryInflectionRules {
+  const usable = new Set([localeTag(options, locale), localeTag(options, options.catalogs.defaultLocale)].map(languageOf));
+  return Object.fromEntries(
+    Object.entries(rules).flatMap(([language, list]) => (usable.has(language) ? [[language, structuredClone(list)]] : [])),
+  );
+}
+
+/**
+ * A locale's inflection rules: its code glossary's (from a bundle) with `glossaryInflectionRules` over them, each list
+ * replacing the bundle's as it replaces a built-in one. `replaced` names each bundle list that loses, for a warning.
+ */
+export function localeInflectionRules(
+  options: Pick<PolystellaEmdashOptions, "glossaryDefaults" | "glossaryInflectionRules">,
+  locale: string,
+): { rules: GlossaryInflectionRules | undefined; replaced: string[] } {
+  const fromBundle =
+    options.glossaryDefaults !== undefined && Object.hasOwn(options.glossaryDefaults, locale)
+      ? options.glossaryDefaults[locale]?.inflectionRules
+      : undefined;
+  const configured = options.glossaryInflectionRules;
+  if (fromBundle === undefined) return { rules: configured, replaced: [] };
+  const merged = new Map(Object.entries(fromBundle));
+  const replaced: string[] = [];
+  for (const [language, rules] of Object.entries(configured ?? {})) {
+    const base = merged.get(language);
+    const lists = (["suffixes", "words"] as const).filter((list) => rules[list] !== undefined);
+    const lost = lists.filter((list) => base?.[list] !== undefined);
+    if (lost.length > 0) replaced.push(`${lost.join(" and ")} for "${language}"`);
+    merged.set(language, { ...base, ...Object.fromEntries(lists.map((list) => [list, rules[list]])) });
+  }
+  return { rules: Object.fromEntries(merged), replaced };
 }
 
 export function localeTag(options: Pick<PolystellaEmdashOptions, "localeTags">, locale: string): string {

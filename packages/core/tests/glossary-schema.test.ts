@@ -73,6 +73,25 @@ describe("parseGlossaryBundle", () => {
     expect(() => parse({ locales })).toThrow(/locales: Expected object/);
   });
 
+  it("keeps inflection rules without touching any locale's glossary", () => {
+    const inflectionRules = { en: { words: [["child", "children"]] }, pt: { suffixes: [["", "s"]] } };
+    const locales = { "pt-BR": { version: "3", doNotTranslate: ["Workers"] } };
+    const withRules = parse({ project: "bookshop", source: "web", release: 2, locales, inflectionRules });
+    expect(withRules.inflectionRules).toEqual(inflectionRules);
+    expect(withRules.locales).toEqual(parse({ project: "bookshop", source: "web", release: 2, locales }).locales);
+    expect(parse({ locales: {} })).not.toHaveProperty("inflectionRules");
+  });
+
+  it.each([
+    [[], /inflectionRules: must be an object/],
+    [{ "pt-BR": { suffixes: [["", "s"]] } }, /inflectionRules: key "pt-BR" must be a lowercase language code/],
+    [{ en: { suffixes: [["Y", "ies"]] } }, /inflectionRules: en\.suffixes\[0\] must be \[ending, replacement\]/],
+    [{ en: { words: [["child"]] } }, /inflectionRules: en\.words\[0\] must list at least two/],
+    [{ en: { plurals: [] } }, /inflectionRules: en\.plurals is not recognized/],
+  ])("rejects invalid inflection rules %j with Core's own message", (inflectionRules, message) => {
+    expect(() => parse({ locales: {}, inflectionRules })).toThrow(message);
+  });
+
   it("names the locale when its glossary is invalid", () => {
     expect(() => parse({ locales: { "de-DE": { bogus: true } } })).toThrow(/locale "de-DE"[\s\S]*bogus: Unrecognized key/);
   });

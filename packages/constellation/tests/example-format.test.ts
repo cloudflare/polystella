@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entity } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, workspace } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, marker, workspace } from "./fixtures.js";
 
 // The template imports the package by name, which resolves to dist: run the library build first.
 import { plainTextDoNotTranslate as format } from "../template/common/src/example-format.js";
@@ -14,9 +14,9 @@ describe("plainTextDoNotTranslate", () => {
   it("dedupes, trims, skips blanks and handles CRLF", () => {
     const entities = importInto("  Workers \r\n\r\nR2\r\nWorkers\n\n   \nR2\n");
     expect(terms(entities)).toEqual(["Workers", "R2"]);
-    expect(entities.map((e) => e.kind === "dnt" && [e.value.scope, e.value.matchCase, e.value.action])).toEqual([
-      [BLOG_DE, false, "add"],
-      [BLOG_DE, false, "add"],
+    expect(entities.map((e) => e.kind === "dnt" && [e.value.scope, e.value.ignoreCase])).toEqual([
+      [BLOG_DE, undefined],
+      [BLOG_DE, undefined],
     ]);
   });
 
@@ -30,15 +30,15 @@ describe("plainTextDoNotTranslate", () => {
     expect(importInto(" \r\n\t\n")).toEqual([]);
   });
 
-  it("reuses ids of same-scope entries case-insensitively and ignores other scopes", () => {
+  it("reuses ids of same-scope entries that match the same text and ignores other scopes", () => {
     const ws = workspace({
       dnt: [
-        dnt("mine", BLOG_DE, "workers"),
+        dnt("mine", BLOG_DE, "workers", { ignoreCase: true }),
         dnt("other-locale", SHARED_DE, "R2"),
         dnt("other-project", BLOG, "Pages"),
         dnt("global", GLOBAL, "KV"),
-        dnt("removal", BLOG_DE, "Zaraz", { action: "remove" }),
       ],
+      markers: [marker("removal", BLOG_DE, "dnt", "Zaraz", "off")],
     });
     const ids = new Map(
       importInto("WORKERS\nR2\nPages\nKV\nZaraz", ws).flatMap((e) => (e.kind === "dnt" ? [[e.value.term, e.value.id] as const] : [])),
@@ -50,12 +50,22 @@ describe("plainTextDoNotTranslate", () => {
     }
   });
 
-  it("keeps an existing entry's match case and plurals on re-import", () => {
-    const ws = workspace({ dnt: [dnt("mine", BLOG_DE, "Worker", { matchCase: true, plurals: true })] });
+  it("keeps exact-case entries that differ only in case apart, and updates an ignore-case entry once", () => {
+    const exact = workspace({ dnt: [dnt("mine", BLOG_DE, "API")] });
+    const entities = importInto("api\nAPI", exact);
+    expect(terms(entities)).toEqual(["api", "API"]);
+    expect(entities.map((e) => e.kind === "dnt" && e.value.id === "mine")).toEqual([false, true]);
+    const loose = workspace({ dnt: [dnt("loose", BLOG_DE, "Worker", { ignoreCase: true })] });
+    const merged = importInto("worker\nWORKER", loose);
+    expect(merged.map((e) => e.kind === "dnt" && [e.value.id, e.value.term])).toEqual([["loose", "worker"]]);
+  });
+
+  it("keeps an existing entry's matching flags on re-import", () => {
+    const ws = workspace({ dnt: [dnt("mine", BLOG_DE, "Worker", { ignoreCase: true, inflections: true })] });
     const [entity] = importInto("worker\nR2", ws);
     expect(entity).toEqual({
       kind: "dnt",
-      value: { id: "mine", scope: BLOG_DE, term: "worker", matchCase: true, plurals: true, action: "add" },
+      value: { id: "mine", scope: BLOG_DE, term: "worker", ignoreCase: true, inflections: true },
     });
   });
 

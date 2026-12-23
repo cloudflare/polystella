@@ -1,8 +1,7 @@
-import { Badge, Button, Dialog, Empty, Input, Radio } from "@cloudflare/kumo";
+import { Button, Dialog, Input, Radio } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
-  type Entity,
   type Rule,
   SHARED,
   type SendMode,
@@ -11,10 +10,24 @@ import {
   layersFor,
   rulePattern,
   sameScope,
+  scopeKey,
 } from "../../../src/index.js";
+import {
+  EmptyDetail,
+  EntryDetail,
+  EntryRowButton,
+  ListDetail,
+  RowBadges,
+  ShowDetailsSwitch,
+  usePending,
+  useRowSelection,
+  useShowDetails,
+} from "../EntryParts";
 import { MarkdownEditor } from "../MarkdownEditor";
+import { offText } from "../describe";
+import { type EntryRow, offCount, rowKey, ruleRows, visibleRows } from "../glossary-view";
 import { newId, useStore } from "../state";
-import { Card, ScopeBadge, SectionHeader } from "../ui";
+import { Card, EntryStateButton, ScopeBadge, SectionHeader, UnmatchedMarkers } from "../ui";
 
 const SEND_LABEL: Record<SendMode, string> = { always: "Always", contains: "When text contains", matches: "When text matches" };
 
@@ -29,145 +42,171 @@ function ruleApplies(r: Rule, text: string): boolean {
 
 const ruleRef = (rule: Rule): string => entityRef({ kind: "rule", value: rule });
 
-type Selection = { id: string } | { draft: Rule };
-
 export function Rules() {
-  const { server, draft, view, label } = useStore();
-  const list = effectiveRules(draft.rules, view, draft.projects);
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const { draft, view, label, setView } = useStore();
+  const rows = useMemo(
+    () => ruleRows(effectiveRules(draft.rules, view, draft.projects, draft.markers, { includeOff: true })),
+    [draft, view],
+  );
+  const pending = usePending();
+  const [showDetails, setShowDetails] = useShowDetails();
+  const { selected, select, close, list, rowRef } = useRowSelection(view);
   const [sample, setSample] = useState("Upgrade to the Business plan before 14:30 on the settings page.");
-
-  const selectedId = selection && "id" in selection ? selection.id : undefined;
   // A new rule or override belongs to the view it was started in; switching view drops it.
-  const draftRule = selection && "draft" in selection && sameScope(selection.draft.scope, view) ? selection.draft : undefined;
-  const current = draftRule ? undefined : (list.find((e) => e.rule.id === selectedId) ?? list[0]);
-  const unpublished = new Set(server.drafts.map((c) => c.ref));
+  const [started, setStarted] = useState<Rule | null>(null);
+  const startedHere = started && sameScope(started.scope, view) ? started : undefined;
+
+  const current = selected === null ? undefined : rows.find((r) => rowKey(r) === selected);
+  const visible = visibleRows(rows, view, pending, { showDetails, selected });
   const projectOff = view.project !== SHARED && draft.projects[view.project]?.useShared.rules === false;
 
-  const startNew = () =>
-    setSelection({
-      draft: { id: newId(), ruleId: newId(), scope: view, category: "", instruction: "", send: "always", terms: [], pattern: "" },
-    });
+  const startNew = () => {
+    setStarted({ id: newId(), ruleId: newId(), scope: view, category: "", instruction: "", send: "always", terms: [], pattern: "" });
+    select(null);
+  };
+  const done = (ruleId?: string) => {
+    setStarted(null);
+    if (ruleId) select(ruleId);
+    else close();
+  };
 
   return (
-    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-      <div className="flex flex-col gap-3">
-        <Card>
-          <SectionHeader
-            title={`Rules · ${label(view)}`}
-            sub="Style instructions for the model. Higher layers replace lower ones with the same rule."
-            actions={
-              <Button size="sm" icon={<PlusIcon />} onClick={startNew}>
-                Add rule
-              </Button>
-            }
-          />
-          {projectOff ? (
-            <p className="mt-2 text-xs text-kumo-warning">This project switched off shared rules, so only its own rules show.</p>
-          ) : null}
-          <ul className="mt-3 flex flex-col gap-1">
-            {list.map(({ rule, replaces }) => {
-              const own = sameScope(rule.scope, view);
-              const active = !draftRule && current?.rule.id === rule.id;
-              return (
-                <li key={rule.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelection({ id: rule.id })}
-                    className={`w-full cursor-pointer rounded-lg px-3 py-2 text-left ${active ? "bg-kumo-tint ring ring-kumo-line" : "hover:bg-kumo-tint"}`}
+    <ListDetail
+      list={
+        <div className="flex flex-col gap-3">
+          <Card>
+            <SectionHeader
+              title={`Rules · ${label(view)}`}
+              sub="Style instructions for the model. Higher layers replace lower ones with the same rule."
+              actions={
+                <Button size="sm" icon={<PlusIcon />} onClick={startNew}>
+                  Add rule
+                </Button>
+              }
+            />
+            <div className="mt-3 flex justify-end">
+              <ShowDetailsSwitch on={showDetails} onChange={setShowDetails} off={offCount(rows)} />
+            </div>
+            {projectOff ? (
+              <p className="mt-2 text-xs text-kumo-warning">
+                This project switched off shared rules. Show details lists them, and you can turn one on here to use it anyway.
+              </p>
+            ) : null}
+            <ul ref={list} tabIndex={-1} aria-label="Rules" className="mt-2 flex flex-col gap-1 outline-none">
+              {visible.map((row) => {
+                const key = rowKey(row);
+                const rule = row.entry;
+                return (
+                  <EntryRowButton
+                    key={key}
+                    selected={!startedHere && selected === key}
+                    dimmed={showDetails && row.offBy !== undefined}
+                    rowRef={rowRef(key)}
+                    onSelect={() => {
+                      setStarted(null);
+                      select(key);
+                    }}
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-medium">{rule.category}</span>
-                      {!own ? <ScopeBadge scope={rule.scope} /> : null}
-                      {replaces[0] ? <span className="text-xs text-kumo-subtle">replaces {label(replaces[0].scope)}</span> : null}
-                      {unpublished.has(ruleRef(rule)) ? <Badge variant="warning">Unpublished</Badge> : null}
-                      {rule.review ? <Badge variant="orange">Needs review</Badge> : null}
+                      <RowBadges row={row} view={view} pending={pending} showDetails={showDetails} />
                       <span className="flex-1" />
                       <span className="text-xs text-kumo-subtle">{SEND_LABEL[rule.send]}</span>
                     </div>
-                    <p className="mt-0.5 truncate text-sm text-kumo-subtle">
+                    <span className="mt-0.5 block truncate text-sm text-kumo-subtle">
                       {rule.instruction
                         .replace(/^\s*- /gm, "")
                         .replace(/\*\*(\S[^*]*?)\*\*/g, "$1")
                         .replace(/`/g, "")}
-                    </p>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
-        <Card>
-          <SectionHeader title="Try it" sub="Which rules a piece of text would send to the model in this view." />
-          <Input className="mt-3 w-full" aria-label="Sample text" value={sample} onChange={(e) => setSample(e.target.value)} />
-          <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
-            {list
-              .filter((e) => ruleApplies(e.rule, sample))
-              .map((e) => `- [${e.rule.category}] ${e.rule.instruction}`)
-              .join("\n") || "No rules sent."}
-          </pre>
-        </Card>
-      </div>
-
-      {draftRule ? (
-        <RuleEditor key={draftRule.id} rule={draftRule} isNew onDone={(id) => setSelection(id ? { id } : null)} />
-      ) : current ? (
-        sameScope(current.rule.scope, view) ? (
-          <RuleEditor
-            key={current.rule.id}
-            rule={current.rule}
-            replaces={current.replaces[0]}
-            onDone={(id) => setSelection(id ? { id } : null)}
-          />
+                    </span>
+                  </EntryRowButton>
+                );
+              })}
+            </ul>
+            {visible.length === 0 ? <p className="p-4 text-center text-sm text-kumo-subtle">No rules apply here yet.</p> : null}
+            <UnmatchedMarkers list="rules" rows={rows} />
+          </Card>
+          <Card>
+            <SectionHeader title="Try it" sub="Which rules a piece of text would send to the model in this view." />
+            <Input className="mt-3 w-full" aria-label="Sample text" value={sample} onChange={(e) => setSample(e.target.value)} />
+            <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-kumo-recessed p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap">
+              {rows
+                .filter((r) => !r.offBy && ruleApplies(r.entry, sample))
+                .map((r) => `- [${r.entry.category}] ${r.entry.instruction}`)
+                .join("\n") || "No rules sent."}
+            </pre>
+          </Card>
+        </div>
+      }
+      detail={
+        startedHere ? (
+          <NewRule key={startedHere.id} rule={startedHere} onDone={done} />
+        ) : current ? (
+          <EntryDetail
+            key={`${selected}@${scopeKey(view)}`}
+            row={current}
+            view={view}
+            title={current.entry.category}
+            pending={pending}
+            onClose={close}
+          >
+            {sameScope(current.entry.scope, view) ? (
+              <RuleEditor key={current.entry.id} rule={current.entry} replaces={current.replaces[0]} onDone={done} />
+            ) : (
+              <InheritedRule
+                row={current}
+                onOpen={() => {
+                  setView(current.entry.scope);
+                  select(rowKey(current), current.entry.scope);
+                }}
+                onOverride={() => setStarted({ ...current.entry, id: newId(), scope: view })}
+              />
+            )}
+          </EntryDetail>
         ) : (
-          <InheritedRule
-            rule={current.rule}
-            onOpen={() => setSelection({ id: current.rule.id })}
-            onOverride={() => {
-              const { review: _review, ...inherited } = current.rule;
-              setSelection({ draft: { ...inherited, id: newId(), scope: view } });
-            }}
-          />
+          <EmptyDetail />
         )
-      ) : (
-        <Card>
-          <Empty title="No rules here yet" description="Add a rule, or pick another project or locale." />
-        </Card>
-      )}
-    </div>
+      }
+    />
   );
 }
 
-function InheritedRule({ rule, onOpen, onOverride }: { rule: Rule; onOpen: () => void; onOverride: () => void }) {
-  const { view, setView, label } = useStore();
+function NewRule({ rule, onDone }: { rule: Rule; onDone: (ruleId?: string) => void }) {
+  const { draft, label } = useStore();
+  const isOverride = draft.rules.some((r) => r.ruleId === rule.ruleId && r.id !== rule.id);
   return (
     <Card className="self-start">
       <SectionHeader
-        title={rule.category}
-        sub={<>Comes from {label(rule.scope)}. Read-only here.</>}
+        title={isOverride ? `Override “${rule.category}”` : "New rule"}
+        sub={<>Saved to {label(rule.scope)}. Changes wait in the draft until someone publishes.</>}
         actions={<ScopeBadge scope={rule.scope} />}
       />
-      <p className="mt-4 rounded-lg bg-kumo-recessed p-3 text-sm whitespace-pre-wrap">{rule.instruction}</p>
+      <RuleEditor rule={rule} isNew onDone={onDone} />
+    </Card>
+  );
+}
+
+function InheritedRule({ row, onOpen, onOverride }: { row: EntryRow<Rule>; onOpen: () => void; onOverride: () => void }) {
+  const { draft, view, label } = useStore();
+  const rule = row.entry;
+  return (
+    <>
+      {row.offBy ? <p className="mb-3 text-sm text-kumo-subtle">{offText(row.offBy, draft.projects)}, so it isn't sent here.</p> : null}
+      <p className="rounded-lg bg-kumo-recessed p-3 text-sm whitespace-pre-wrap">{rule.instruction}</p>
       <p className="mt-3 text-sm text-kumo-subtle">
         Sent to the model: <b className="font-medium text-kumo-default">{SEND_LABEL[rule.send]}</b>
         {rule.send === "contains" ? ` ${rule.terms.join(", ")}` : rule.send === "matches" ? ` /${rule.pattern}/` : ""}
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          icon={<ArrowSquareOutIcon />}
-          onClick={() => {
-            setView(rule.scope);
-            onOpen();
-          }}
-        >
+        <Button size="sm" icon={<ArrowSquareOutIcon />} onClick={onOpen}>
           Open in {label(rule.scope)}
         </Button>
         <Button size="sm" variant="primary" icon={<PencilSimpleIcon />} onClick={onOverride}>
           Override for {label(view)}
         </Button>
+        <EntryStateButton list="rules" row={row} />
       </div>
-    </Card>
+    </>
   );
 }
 
@@ -180,17 +219,16 @@ function RuleEditor({
   rule: Rule;
   replaces?: Rule | undefined;
   isNew?: boolean;
-  onDone: (id?: string) => void;
+  onDone: (ruleId?: string) => void;
 }) {
-  const { draft, save, remove, label } = useStore();
+  const { draft, save, act, remove, label } = useStore();
   const [form, setForm] = useState(rule);
   const [termsText, setTermsText] = useState(rule.terms.join(", "));
   const [askRename, setAskRename] = useState(false);
   const [askDelete, setAskDelete] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { review: _review, ...withoutReview } = form;
   const cleaned: Rule = {
-    ...withoutReview,
+    ...form,
     category: form.category.trim(),
     instruction: form.instruction.trim(),
     terms: termsText
@@ -203,7 +241,6 @@ function RuleEditor({
   const valid =
     cleaned.category !== "" && cleaned.instruction !== "" && !patternError && (form.send !== "contains" || cleaned.terms.length > 0);
   const overrides = draft.rules.filter((r) => r.ruleId === rule.ruleId && r.id !== rule.id);
-  const isOverride = isNew && overrides.length > 0;
   // Overrides above this rule lose what they replace and stay on as rules of their own.
   const standAlone = overrides.filter((r) =>
     layersFor(r.scope)
@@ -211,14 +248,16 @@ function RuleEditor({
       .some((l) => sameScope(l, rule.scope)),
   );
 
+  // Detached overrides get a review flag when this is published, since what they replaced is gone.
   const saveRule = async (detachOverrides = false) => {
-    const flagged = detachOverrides
-      ? overrides.map((r): Entity => ({ kind: "rule", value: { ...r, review: `“${rule.category}” is now a different rule` } }))
-      : [];
     setBusy(true);
-    const saved = await save({ kind: "rule", value: detachOverrides ? { ...cleaned, ruleId: newId() } : cleaned }, ...flagged);
+    const value = detachOverrides ? { ...cleaned, ruleId: newId() } : cleaned;
+    // A new rule id takes this rule's row out of the list, and this form with it, so it isn't shown until the server has answered.
+    const saved = detachOverrides
+      ? (await act("/api/drafts", { items: [{ after: { kind: "rule", value } }] })) !== null
+      : await save({ kind: "rule", value });
     setBusy(false);
-    if (saved) onDone(form.id);
+    if (saved) onDone(value.ruleId);
   };
 
   const deleteRule = async () => {
@@ -233,27 +272,8 @@ function RuleEditor({
   const set = (patch: Partial<Rule>) => setForm((f) => ({ ...f, ...patch }));
 
   return (
-    <Card className="self-start">
-      <SectionHeader
-        title={isOverride ? `Override “${rule.category}”` : isNew ? "New rule" : rule.category}
-        sub={<>Saved to {label(form.scope)}. Changes wait in the draft until someone publishes.</>}
-        actions={<ScopeBadge scope={form.scope} />}
-      />
-      {rule.review ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-kumo-warning-tint p-2.5 text-sm text-kumo-warning">
-          <span className="flex-1">{rule.review}. Check this override still makes sense; saving it clears this flag.</span>
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() => {
-              const { review: _kept, ...reviewed } = rule;
-              void save({ kind: "rule", value: reviewed });
-            }}
-          >
-            Keep as is
-          </Button>
-        </div>
-      ) : null}
+    <>
+      {isNew ? null : <p className="text-xs text-kumo-subtle">Changes wait in the draft until someone publishes.</p>}
       <div className="mt-4 flex flex-col gap-4">
         <Input
           label="Rule name"
@@ -295,14 +315,6 @@ function RuleEditor({
             onChange={(e) => set({ pattern: e.target.value })}
             {...(patternError ? { error: "This pattern isn't valid." } : {})}
           />
-        ) : null}
-        {replaces ? (
-          <div className="rounded-lg bg-kumo-recessed p-3 text-sm">
-            <div className="mb-1 flex items-center gap-1.5 text-xs text-kumo-subtle">
-              Replaces this version from <ScopeBadge scope={replaces.scope} />
-            </div>
-            {replaces.instruction}
-          </div>
         ) : null}
       </div>
       <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -384,6 +396,6 @@ function RuleEditor({
           </div>
         </Dialog>
       </Dialog.Root>
-    </Card>
+    </>
   );
 }

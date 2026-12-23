@@ -7,7 +7,9 @@ import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
-export type Tab = "rules" | "humans" | "dnt" | "terms" | "projects" | "activity";
+export { personName } from "./describe";
+
+export type Tab = "rules" | "humans" | "dnt" | "terms" | "inflections" | "models" | "projects" | "activity";
 
 interface Store {
   server: ConstellationState;
@@ -185,5 +187,3 @@ export function useStore(): Store {
   if (!store) throw new Error("useStore must be used inside StoreProvider");
   return store;
 }
-
-export const personName = (s: ConstellationState, email: string): string => s.people.find((p) => p.email === email)?.name ?? email;

@@ -8,6 +8,7 @@ import { type Plugin, defineConfig } from "vite";
 import { send, toRequest } from "../src/node/http.js";
 import { fileSnapshots, sqlite } from "../src/node/index.js";
 import { createConstellation, devIdentity, passkeys } from "../src/server/index.js";
+import { MODELS } from "./dev/sample.js";
 import { seed } from "./dev/seed.js";
 
 const DATA = fileURLToPath(new URL("../.data/", import.meta.url));
@@ -26,13 +27,14 @@ function devApi(): Plugin {
       const snapshots = fileSnapshots(`${DATA}snapshots`);
       const admins = ["inger@example.com"];
       const as = (email: string) =>
-        createConstellation({ db, snapshots, admins, identity: devIdentity({ email, name: email.split("@")[0] }) });
+        createConstellation({ db, snapshots, admins, models: MODELS, identity: devIdentity({ email, name: email.split("@")[0] }) });
       await seed(as);
       const app = process.env.CONSTELLATION_PASSKEYS
         ? createConstellation({
             db,
             snapshots,
             admins,
+            models: MODELS,
             identity: passkeys({ origin: `http://localhost:${server.config.server.port ?? 5173}` }),
           })
         : as(process.env.CONSTELLATION_USER ?? "inger@example.com");

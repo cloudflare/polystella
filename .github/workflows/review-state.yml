@@ -90,7 +90,9 @@ jobs:
               if (!pr || pr.user?.type === "Bot") continue;
               const currentLabels = new Set((pr.labels || []).map((label) => label.name));
 
-              if (pr.draft) {
+              // Labels queue outside contributions for a maintainer. Write access decides, since org membership alone does not make a maintainer.
+              const { data: author } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: pr.user.login });
+              if (pr.draft || ["admin", "write"].includes(author.permission)) {
                 for (const label of stateNames) {
                   if (currentLabels.has(label)) await safeRemove(pr.number, label);
                 }

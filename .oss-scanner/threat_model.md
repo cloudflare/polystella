@@ -17,12 +17,12 @@ provider, credentials, locales and per-locale model resolution (including in
 the shared CLI). See
 [package boundaries](../ARCHITECTURE.md#package-boundaries).
 
-| Package                                               | Runs                                    | Owns                                                                                                 |
-| :---------------------------------------------------- | :-------------------------------------- | :--------------------------------------------------------------------------------------------------- |
-| [Core](../packages/core/)                             | Inside the other hosts and Node.js CLIs | Prompts, parsing and validation of model replies, format adapters, provider transports               |
-| [Astro](../packages/astro/)                           | Site builds and the `polystella` CLI    | Build config, R2 cache reads and writes, overrides, routing and runtime lookup                       |
-| [EmDash](../packages/emdash/)                         | Plugin inside a deployed EmDash site    | Provider, model allowlist, locales, collection policy, agent switches, drafts, catalog overrides     |
-| [Constellation](../packages/constellation/) (private) | Worker or Node.js app                   | Shared glossary drafts, publish grants, approvals, releases, project bundle tokens, built-in sign-in |
+| Package                                               | Runs                                    | Owns                                                                                                                      |
+| :---------------------------------------------------- | :-------------------------------------- | :------------------------------------------------------------------------------------------------------------------------ |
+| [Core](../packages/core/)                             | Inside the other hosts and Node.js CLIs | Prompts, parsing and validation of model replies, format adapters, provider transports                                    |
+| [Astro](../packages/astro/)                           | Site builds and the `polystella` CLI    | Build config, R2 cache reads and writes, overrides, routing and runtime lookup                                            |
+| [EmDash](../packages/emdash/)                         | Plugin inside a deployed EmDash site    | Provider, model allowlist, locales, collection policy, agent switches, drafts, catalog overrides                          |
+| [Constellation](../packages/constellation/) (private) | Worker or Node.js app                   | Shared glossary drafts, publish grants, approvals, releases, service accounts, built-in sign-in, model settings per layer |
 
 The internet-reachable surfaces are EmDash plugin routes and MCP tools, and the
 Constellation app. Build-time code runs on machines the site developer
@@ -34,18 +34,18 @@ Assets: AI, R2 and site credentials; published translations, the production
 cache and Constellation releases; unpublished drafts and source text; host
 policy; and AI spend.
 
-| Actor                                       | Intended scope                                                                                                                                                                                                                                      |
-| :------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                         |
-| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                     |
-| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                     |
-| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                         |
-| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                  |
-| Constellation signed-in people              | Read state and edit the shared draft; publish only where a grant covers every change.                                                                                                                                                               |
-| Constellation admins                        | Named by the deployment; publish everywhere and manage grants. With built-in sign-in, also invite people and remove access.                                                                                                                         |
-| Constellation operator                      | Trusted. Picks the identity and `admins`, and holds the database, snapshots and server or Workers account.                                                                                                                                          |
-| Project builds                              | One bearer token per project, for that project's bundles.                                                                                                                                                                                           |
-| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation bundle paths, which need a project token. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
+| Actor                                       | Intended scope                                                                                                                                                                                                                                                                                                    |
+| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                                                                                       |
+| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                                                                                   |
+| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                                                                                   |
+| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                                                                                       |
+| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                                                |
+| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                                                       |
+| Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                                                  |
+| Constellation operator                      | Trusted. Picks the identity, `admins` and `models`, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                              |
+| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve, read the workspace or change model settings.                              |
+| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account key or a linked machine identity. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
 ## Tested guarantees
 
@@ -123,14 +123,95 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   and the row is skipped.
 - **Constellation:** everyone shares one draft. A publish that includes any
   change outside the publisher's grants writes nothing; a lost release race
-  writes nothing. Grants name a project and locale, so a project grant covers
-  every content source in it. Deleting a source deletes its entries in the
-  same publish, and the server keeps its id retired so a later source can't
-  reuse it.
+  writes nothing. Approving needs the same coverage; asking for changes needs
+  coverage of the requested changes. Coverage counts every layer a change
+  writes, including its earlier entry's.
+  Grants name a project, a content source and a locale, each allowing `*`.
+  Only source `*` covers a project's own layers and the shared layers, so a
+  grant for one source can't publish a sibling source, its project's layers
+  or project settings. Pinning a source, or moving its pin, needs a grant for
+  that source (or source `*`) with locale `*`; a grant for the All-locales
+  layer is not enough. The grant `*` is never the same as the
+  project-wide source value `all`, which grants can't name, and a specific
+  source needs a specific project. Deleting a project or a source, or
+  removing a locale from a project or one source, deletes the published
+  entries, review flags, drafts and model settings in that part in the same
+  publish, and closes the pending requests entirely inside it with a reason.
+  The publisher needs grants for those entries and settings and for the
+  closed requests' changes, as for sending them back. A pending request that
+  also changes something outside the removed part refuses the publish until
+  it's withdrawn or sent back. The server keeps deleted source and project
+  ids retired so they can't be reused; grants naming them stay stored but
+  cover nothing, and only all-project grants still reach entries an earlier
+  project deletion left behind. Drafts and requests can't add entries in a
+  locale their project or source doesn't use, so a removed locale comes back
+  empty. A request stores a fingerprint of what it would publish, including
+  what it removes. Approval recomputes it against the current state, and if
+  inherited entries or what it removes changed, it writes nothing until the
+  approver confirms the new fingerprint; a direct publish that removes
+  anything needs that confirmation too, and a confirmation must match the
+  current one. A draft, request or model setting that lands in the removed
+  part after the publish read them fails the whole write, and a draft or
+  request checked before a publish that lands ahead of its write is refused
+  (tested).
+  The requested edits are never rewritten, and a draft of the same entry in
+  another layer is left as it was, so it conflicts instead of moving the
+  approved entry.
+  Review flags are written only by the server, inside a publish. Keeping a
+  flagged entry changes no bundle, so it applies at once, but only for people
+  whose grants cover that entry's layer (project, source and locale, with
+  retired sources covering nothing), and only for the flag they were shown.
+  Inflection rules change matching for every project, so publishing or
+  approving them needs a grant covering the shared layer for all locales
+  (project `shared` or `*`, source `*`, locale `*` or `global`); the server caps their size
+  so a bundle can't make glossary matching slow. A service account can only
+  ask for them, with a `glossary:draft` grant on that same layer.
+  A service account with `glossary:draft` only submits approval requests,
+  built from the published state and never from or into the shared draft.
+  Its grants must cover every layer each change writes, checked before
+  anything else, so a refused item names no layer and doesn't reveal whether
+  an entry exists. It withdraws only its own pending requests, and asking it
+  for changes closes the request without drafting anything. It can have at
+  most 20 requests that are pending or less than an hour old, checked inside
+  the insert, because every workspace read loads pending and recent requests
+  in full. This slows how fast one account fills those reads, but doesn't cap
+  their total size, the same as for signed-in people.
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
-[Constellation server](../packages/constellation/tests/server.test.ts).
+[Constellation server](../packages/constellation/tests/server.test.ts),
+[Constellation removals](../packages/constellation/tests/removal.test.ts).
+
+### Model settings (Constellation)
+
+- The deployment's `models` option owns the models people may choose and the
+  limits (output tokens, temperature, timeouts); a bad option stops the app at
+  startup. No route adds a model the deployment doesn't offer (one a layer
+  already stores may stay, but requests using it fail) or accepts a provider
+  or a credential, and no setting or request passes a limit.
+- Changing a layer's model settings needs the same publish grant as
+  publishing to that layer, including retired sources covering nothing, and a
+  signed-in person: service accounts can't reach the route. It applies at once, without drafts or approval, and is recorded in activity.
+  It creates no release and never changes a bundle.
+- A layer's allowed models may only narrow what the layers below it allow,
+  and the effective list is the intersection of every layer's, so a
+  source-only grant can't widen its project's list. An edit that would leave
+  another project, source or locale with a chain outside its allowed list, no
+  model, or a temperature its model refuses is rejected with what breaks.
+- A settings write is checked against the last publish and the last settings
+  change it read; if either moved, it writes nothing, so settings never
+  outlive the project, source or locale a publish removed. A publish removing
+  one deletes its settings in the same write, as part of what it confirms;
+  shared settings for a locale no project uses stay stored and can only be
+  reset.
+- The resolver never substitutes a model: an explicit model outside the
+  effective list, a chain model the deployment no longer offers, or a
+  temperature for a model that refuses it is an error. A stored value above
+  a limit the deployment lowered later is ignored in favour of the next
+  layer's (code only: there's no translation route yet).
+
+Tests: [model settings](../packages/constellation/tests/models.test.ts),
+[routes](../packages/constellation/tests/model-settings-server.test.ts).
 
 ### Identity and tokens (Constellation)
 
@@ -139,10 +220,51 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 (`trustedHeader()`, see assumption 3).
 
 - `/api/` requests without an identity get 401. The Access adapter checks the
-  JWT signature, issuer, audience and expiry.
+  JWT signature, issuer, audience (one of the configured AUD tags) and expiry.
+  A JWT with an email is a person; one with an empty `sub` and a service token
+  Client ID (32 hex characters, then `.access`) in `common_name`, as Access
+  signs for a service token, is a machine identity; other names never are.
+  Raw service-token headers without a verified JWT count for nothing.
 - `POST` bodies must be JSON.
-- State responses show only whether a project has a token. A bundle token works
-  for one project, and deleting the project revokes it.
+- **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
+  credential: an API key sent as `Authorization: Bearer`, or a machine
+  identity the deployment's `identity` verified and an admin linked to the
+  account. Those paths take no person's sign-in, and the workspace endpoints
+  never read a bearer token and refuse machine identities. When an
+  `Authorization` header is present, only its key counts, never a fallback to
+  the machine identity. A missing, unknown, expired or revoked credential, an
+  unlinked identity and a disabled account get the same 401 before any other
+  check. Keys are `cst_` plus 32 random bytes, checked for that shape before
+  any lookup, stored as SHA-256 hashes, shown once, and never in state.
+  Admins add, link and revoke credentials; credentials and accounts are never
+  deleted, and an account can hold several keys so rotation needs no downtime.
+  A machine identity links to one account at a time. Activity records which
+  credential each machine action used; last use is recorded at most once a
+  minute. A person whose identity starts with `service-account:` is refused,
+  so nobody can act as an account.
+  Names are free text, so a person can pick one that reads like an account's;
+  activity rows and request cards mark service accounts by who acted, never by
+  name, and that mark is the one to trust. A call already past the credential
+  check when its account is disabled or its credential revoked may still finish
+  (code only).
+- **Permissions:** each account grant names a scope like a person's grant and
+  lists `translate`, `glossary:read`, `glossary:draft` or `usage:read`; a
+  check counts only grants listing that permission, so `translate` never
+  reads or drafts glossaries. `glossary:read` and `usage:read` need locale
+  `*`. A bundle needs `glossary:read` on exactly its project and source, and
+  a source the account can't read answers like one that doesn't exist.
+  Grants naming a deleted project or a deleted source stay stored but cover
+  nothing, for every permission, as for people; a deleted project's id can't
+  be used again. Also as for people, only an all-projects `glossary:draft`
+  grant still reaches entries an earlier project deletion left behind, and
+  only to ask to delete them.
+- **Bundles** have exactly two path segments, `/glossaries/{project}/{source}`.
+  A deleted source answers 410 only to an account whose grants covered it
+  before it was deleted (checked as if nothing were deleted); everyone else
+  gets the 404 of a source that never existed, so a 410 tells nobody about a
+  source outside their grants. Releases, pins and snapshots are keyed by
+  project and source, so identically named sources in two projects never
+  share a release or a snapshot. Pins are set by people only.
 - **Passkeys:** a passkey response must match the configured origin (not
   cross-origin), the rpId hash, user presence and the stored public key
   (ES256 or RS256), and its counter must move forward. A new passkey's ID
@@ -184,7 +306,8 @@ Tests: [server](../packages/constellation/tests/server.test.ts),
 [Access](../packages/constellation/tests/cloudflare.test.ts),
 [passkeys](../packages/constellation/tests/passkeys.test.ts),
 [Node handler](../packages/constellation/tests/node-http.test.ts),
-[grants](../packages/constellation/tests/merge.test.ts).
+[grants](../packages/constellation/tests/merge.test.ts),
+[approval previews](../packages/constellation/tests/preview.test.ts).
 
 ## Code-only observations
 
@@ -192,7 +315,7 @@ Tests: [server](../packages/constellation/tests/server.test.ts),
   credentials ([`index.ts`](../packages/astro/src/index.ts)).
 - Astro overrides replace AI output and are not written to R2.
 - Constellation releases and snapshots are only inserted; no code path updates
-  or deletes them. Project tokens are stored as a SHA-256 hash and returned once.
+  or deletes them. Service account keys are stored as a SHA-256 hash and returned once.
 
 ## Data handling
 
@@ -206,7 +329,11 @@ Observed behaviour, not retention guarantees:
 - Astro prunes old variants only for the source and locale pairs a build
   touched, and only on writing builds with `r2.keepLastN` enabled (code only).
 - Constellation has no deletion path for releases, snapshots, requests,
-  activity or people (code only). Removing someone's access, or a successful
+  activity, people or service accounts (code only). Deleting a project or
+  source, or removing a locale, deletes that part's published entries, review
+  flags, drafts and model settings, and a deleted source's pin and fetch
+  record; its releases, requests (closed, not deleted) and activity stay
+  (tested). Removing someone's access, or a successful
   operator recovery, deletes that person's passkeys, sessions and sign-in
   links (tested). Expired sessions, links and challenges are deleted when new
   ones are created (code only).
@@ -222,11 +349,22 @@ Observed behaviour, not retention guarantees:
 3. **Constellation sign-in** is a deployment choice. The `admins` list is
    always a deployment setting.
    - **Workers** ([template](../packages/constellation/template/workers/)):
-     Cloudflare Access policy, the `/glossaries/*` bypass and the `DEV_EMAIL`
-     localhost rule.
+     Cloudflare Access policy, the `/glossaries/*` and `/api/v1/*` bypasses
+     (they cover the two-segment bundle paths) and the `DEV_EMAIL` localhost
+     rule. Only those two paths bypass Access, and the service account key is
+     their only guard; every other `/api/*` path stays behind Access. Access
+     doesn't log bypassed requests, and the app's activity (a bundle fetch only
+     when it brings a newer release) and each key's last use (at most once a
+     minute) aren't a log of every key request; a deployment that needs one
+     logs requests in front of the app.
+     To accept Access service tokens on those paths too, a second Access
+     application covers them with a Service Auth policy listed above a Bypass
+     policy, since Access checks those in order; `ACCESS_AUD` then lists both
+     applications' AUD tags.
    - **Node** ([template](../packages/constellation/template/node/)):
-     built-in passkeys by default, or Access behind Cloudflare Tunnel. HTTPS
-     comes from a reverse proxy; the app listens on loopback by default.
+     built-in passkeys by default, or Access behind Cloudflare Tunnel with
+     the same two bypasses. HTTPS comes from a reverse proxy; the app listens
+     on loopback by default.
      `ORIGIN` must be the address people open.
    - **First setup** goes to whoever first finishes it with an email in
      `admins`, which is not verified. The operator has to finish setup
@@ -237,7 +375,7 @@ Observed behaviour, not retention guarantees:
      link. On Workers with Access, the identity provider handles recovery.
    - **`trustedHeader()`** is safe only when nothing reaches the app around
      the proxy and the proxy replaces the header on every path, including
-     the `/glossaries/*` bypass.
+     the `/glossaries/*` and `/api/v1/*` bypasses.
 4. **Constellation CSRF** relies on the JSON content type and the cookie
    behaviour of Access or the passkey session (`SameSite=Lax`); there is no
    `Origin` check.

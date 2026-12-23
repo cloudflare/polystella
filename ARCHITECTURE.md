@@ -117,7 +117,7 @@ Two entry points share `runTranslationPass` in `packages/astro/src/translation/r
 - `@cloudflare/polystella-astro` owns Astro hooks, filesystem and R2 access,
   cache/marker/URL policy, routing, runtime APIs, catalog loading, and its CLI.
 - `@cloudflare/polystella-constellation` (private) is a standalone central
-  glossary manager with no dependency on the other packages: portable model,
+  glossary manager that depends only on Core's root and `/providers` entrypoints: portable model,
   merge, releases, and HTTP API (`src/`, `src/server/`, `src/cloudflare.ts`),
   Node-only adapters and CLI (`src/node/`), and a prebuilt web UI (`ui/`).
 
@@ -315,6 +315,11 @@ Inputs:
   block — editing them doesn't bust the cache (see [#translation-batching](#translation-batching)).
 - `noPrefixUrls` and other URL-rewriting config — applied
   post-cache (see [#url-rewriting](#url-rewriting)).
+- Inflection rules and `matchInflections`, including a glossary bundle's
+  top-level `inflectionRules`. A bundle producer that changes them changes
+  the `version` of each locale whose matching they affect; Constellation
+  does this for each locale with an entry that has inflections on, when the
+  change is to the project's source language or the locale's own.
 
 This is **Invariant 1**. Any change to the formula is a cache-wide
 invalidation. Treat its stability as part of the public contract.
@@ -899,8 +904,10 @@ picks `suffixes` (`[ending, replacement]` pairs on the term's end) and
 `words` (unordered groups of whole forms, swapped at the term's last
 word, so `man`→`men` never touches `human`) from
 `DEFAULT_GLOSSARY_INFLECTION_RULES` (built-in `en` suffixes: `s`, `es`,
-`y`→`ies`) and the `inflectionRules` option, where each array a language
-sets replaces the built-in one. Terms ending in a digit or symbol (`R2`,
+`y`→`ies`), then a glossary bundle's `inflectionRules`, then the
+`inflectionRules` option, each array a language sets replacing the one
+before it (Core's bundle loader merges and warns when the option replaces
+a bundle array; EmDash does the same for `glossaryDefaults`). Terms ending in a digit or symbol (`R2`,
 `C++`) get no inflected forms; a language with no rules matches exactly.
 `ignoreCase` and `inflections` default off for both lists, and
 `entryFlag` resolves an omitted flag through a per-flag default
@@ -912,8 +919,8 @@ equally approved renderings; do-not-translate terms are kept as written
 in the source text. `matchInflections` drops the end boundary for every
 entry and form (`Access` matches "Accessibility"), whatever an entry's
 `inflections` says, mainly for inflected non-English sources.
-`matchInflections` and `inflectionRules` are config options, not part
-of `Glossary`, so `hashGlossary` ignores them.
+`matchInflections` and `inflectionRules` are not part of `Glossary`, so
+`hashGlossary` ignores them.
 A style rule with `when: { terms }` is sent
 only when one of its terms matches (same matcher, case-insensitive, no inflections);
 `when: { pattern }` tests a JS regex against each segment's raw text and

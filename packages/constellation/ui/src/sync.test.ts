@@ -20,11 +20,16 @@ const state = (...drafts: string[]): ConstellationState => ({
   drafts: drafts.map(draftOf),
   releases: [],
   people: [],
-  delivery: [],
+  serviceAccounts: [],
+  credentials: [],
+  sourceDelivery: [],
   retiredSources: [],
+  reviews: [],
   requests: [],
   events: [],
   formats: [],
+  models: null,
+  modelSettings: [],
   signIn: "external",
 });
 

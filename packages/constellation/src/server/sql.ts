@@ -15,6 +15,9 @@ export interface SqlDatabase {
 
 /** The error message the database raises when a request was already settled. */
 export const SETTLED = "constellation: request already settled";
+export const TOO_MANY_REQUESTS = "constellation: too many requests";
+/** The error message the database raises when a credential was already revoked. */
+export const REVOKED = "constellation: credential already revoked";
 
 const MIGRATIONS: string[][] = [
   [
@@ -56,6 +59,67 @@ const MIGRATIONS: string[][] = [
     // One row per publish. Two publishes checked against the same state take the same number, so the later one writes nothing.
     `CREATE TABLE IF NOT EXISTS publishes (number INTEGER PRIMARY KEY)`,
   ],
+  [
+    // Review flags on edited entries and off markers whose parent changed. Raised by publishes, never by drafts.
+    `CREATE TABLE IF NOT EXISTS reviews (ref TEXT PRIMARY KEY, reason TEXT NOT NULL, at TEXT NOT NULL)`,
+  ],
+  [
+    // What a request would publish when it was made, so approving can tell when inherited entries moved under it.
+    `ALTER TABLE requests ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
+  ],
+  [
+    // Releases, pins and fetches belong to a content source; the token stays per project. Existing rows are the default source's.
+    // Created first on purpose: an isolate that lost a race to another one fails here, before it rewrites any rows.
+    `CREATE TABLE source_delivery (project TEXT NOT NULL, source TEXT NOT NULL, pin INTEGER, fetched_at TEXT, fetched_release INTEGER, highest_release INTEGER, PRIMARY KEY (project, source))`,
+    `CREATE TABLE releases_by_source (project TEXT NOT NULL, source TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, source, number))`,
+    `INSERT INTO releases_by_source SELECT project, 'default', number, locales, note, by, at, snapshot FROM releases`,
+    `DROP TABLE releases`,
+    `ALTER TABLE releases_by_source RENAME TO releases`,
+    `INSERT INTO source_delivery (project, source, pin, fetched_at, fetched_release, highest_release) SELECT project, 'default', pin, fetched_at, fetched_release, fetched_release FROM delivery WHERE pin IS NOT NULL OR fetched_at IS NOT NULL`,
+    `CREATE TABLE delivery_tokens (project TEXT PRIMARY KEY, token_hash TEXT)`,
+    `INSERT INTO delivery_tokens SELECT project, token_hash FROM delivery`,
+    `DROP TABLE delivery`,
+    `ALTER TABLE delivery_tokens RENAME TO delivery`,
+  ],
+  [
+    // Service accounts replace project tokens, which were all the delivery table still held; builds need an account's token.
+    // First on purpose: an isolate that lost a race to another one fails here.
+    `DROP TABLE delivery`,
+    // Machine callers, kept when disabled so history keeps their names. Only a token's SHA-256 is stored.
+    `CREATE TABLE IF NOT EXISTS service_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, token_hash TEXT UNIQUE)`,
+    // State reads load pending and recent requests in full, so one token can't fill them, even by withdrawing and resubmitting.
+    // Settling (an upsert) isn't counted.
+    `CREATE INDEX IF NOT EXISTS requests_by_account ON requests (by, status, at)`,
+    `CREATE TRIGGER IF NOT EXISTS requests_service_account_cap BEFORE INSERT ON requests
+     WHEN NEW.by LIKE 'service-account:%' AND NOT EXISTS (SELECT 1 FROM requests WHERE id = NEW.id)
+       AND (SELECT COUNT(*) FROM requests WHERE by = NEW.by
+            AND (status = 'pending' OR at > strftime('%Y-%m-%dT%H:%M:%fZ', NEW.at, '-1 hour'))) >= 20
+     BEGIN SELECT RAISE(ABORT, '${TOO_MANY_REQUESTS}'); END`,
+  ],
+  [
+    // Model settings apply at once, without drafts. revision is the model_setting_changes number that wrote the row.
+    `CREATE TABLE IF NOT EXISTS model_settings (project TEXT NOT NULL, source TEXT NOT NULL, locale TEXT NOT NULL, settings TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (project, source, locale))`,
+    // One row per settings change. Two changes from the same state take the same number, so only one writes; publish is
+    // the publish the change was checked against, and NULL (failing the write) when another publish landed in between.
+    `CREATE TABLE IF NOT EXISTS model_setting_changes (number INTEGER PRIMARY KEY, publish INTEGER NOT NULL)`,
+  ],
+  [
+    // Several named keys and linked machine identities per service account, revoked rather than deleted. Keys are stored as SHA-256.
+    `CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, account TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, secret_hash TEXT UNIQUE, subject TEXT, created_at TEXT NOT NULL, created_by TEXT NOT NULL, last_used_at TEXT, expires_at TEXT, revoked_at TEXT, revoked_by TEXT)`,
+    // A machine identity acts for one account at a time; once revoked, it can be linked again.
+    `CREATE UNIQUE INDEX IF NOT EXISTS credentials_subject ON credentials (subject) WHERE subject IS NOT NULL AND revoked_at IS NULL`,
+    // Two admins revoking at once: the second write fails, so the revoke is recorded once.
+    `CREATE TRIGGER IF NOT EXISTS credentials_revoke_once BEFORE UPDATE OF revoked_at ON credentials WHEN OLD.revoked_at IS NOT NULL
+     BEGIN SELECT RAISE(ABORT, '${REVOKED}'); END`,
+    `ALTER TABLE events ADD COLUMN credential TEXT`,
+    // Keys replace the single token, whose UNIQUE column SQLite can't drop; installations start fresh, so old tokens just stop.
+    `CREATE TABLE service_accounts_next (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0)`,
+    `INSERT INTO service_accounts_next (id, name, grants, disabled) SELECT id, name, grants, disabled FROM service_accounts`,
+    `DROP TABLE service_accounts`,
+    `ALTER TABLE service_accounts_next RENAME TO service_accounts`,
+  ],
+  // Locales a release stopped serving; older releases have none recorded.
+  [`ALTER TABLE releases ADD COLUMN dropped TEXT NOT NULL DEFAULT '[]'`],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {
