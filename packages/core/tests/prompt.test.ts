@@ -251,6 +251,11 @@ describe("marker-like lines in the source text", () => {
     }
   });
 
+  it("drops a closing marker when the reply kept the source line's indent", async () => {
+    const answer = `- Antes.\n  ${HUNK}\n  Depois.`;
+    expect(await translate([`- Before.\n  ${HUNK}\n  After.`], [`@@1@@\n${answer}\n@@END@@`])).toEqual([answer]);
+  });
+
   it("keeps a reworded last line that is still indented", async () => {
     expect(await translate(["- Before.\n  @@ Hello @@"], ["@@1@@\n- Antes.\n  @@ Olá @@"])).toEqual(["- Antes.\n  @@ Olá @@"]);
   });
