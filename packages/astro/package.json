@@ -110,10 +110,10 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@astrojs/sitemap": "^3.7.7",
+    "@astrojs/sitemap": "^3.7.8",
     "@types/mdast": "^4.0.4",
     "@types/picomatch": "^4.0.0",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "astro": "^7.5.1",
     "react": "^19.3.1",
     "typescript": "^6.0.3",
