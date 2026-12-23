@@ -742,6 +742,8 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         [{ ...text, content: "Hello\n\n  @@1@@\nWorld" }, 400, "INVALID_CONTENT"],
         [{ ...text, content: "\uFEFF@@1@@\nWorld" }, 400, "INVALID_CONTENT"],
         [{ ...text, format: "markdown" }, 400, "FORMAT_NOT_SUPPORTED"],
+        // Refused before it is parsed, or this would be INVALID_CONTENT.
+        [{ ...text, format: "yaml", fields: ["**"], content: "a: [" }, 400, "FORMAT_NOT_SUPPORTED"],
         [{ ...text, project: "nowhere" }, 403, "SOURCE_NOT_AVAILABLE"],
         [{ ...text, targetLocales: ["fr-FR", "es-ES"] }, 403, "TARGET_NOT_AVAILABLE"],
         [long, 413, "SEGMENT_TOO_LARGE"],

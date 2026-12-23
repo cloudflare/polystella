@@ -223,7 +223,8 @@ the deployment sets `translator`.
   source, then the target locales, and only then anything that depends on
   stored settings, so a refusal doesn't reveal what exists. Every target needs
   `translate` for exactly that project, source and locale, or the whole
-  request is refused. All refusals come before the first provider call.
+  request is refused. All refusals come before the first provider call, and a
+  format other than plain text is refused before its content is parsed.
 - **One state per request:** settings, grants and the release are each read
   once. A publish, a new pin or a revoked grant that lands later doesn't
   change a request already running.

@@ -210,10 +210,9 @@ export async function translateContent(
 ): Promise<TranslationResult> {
   const { db, catalog } = services;
   const [projects, retired, settings] = await Promise.all([loadProjects(db), loadRetiredSources(db), loadModelSettings(db)]);
-  const plan = planTranslation(body, { account, workspace: { projects }, retired });
+  const plan = planTranslation(body, { account, workspace: { projects }, retired, formats: ["text"] });
   const { content, sourceLocale, targetLocales } = plan;
-  if (content.format !== "text")
-    throw new TranslationRequestError("FORMAT_NOT_SUPPORTED", `The ${content.format} format can't be translated yet. Send plain text`);
+  if (content.format !== "text") throw new Error(`The plan let ${content.format} through`);
   const text = splitParagraphs(content.text);
   const segments = text.paragraphs.map((paragraph, i): Segment => ({ id: String(i + 1), text: paragraph }));
   const models = targetLocales.map((locale) => ({ locale, ...localeModels(services, settings, projects, plan, locale) }));
