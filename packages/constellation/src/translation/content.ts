@@ -127,6 +127,8 @@ function readDocument(format: DocumentFormat, content: unknown, fields: string[]
       checkFrontMatter(parsed, keys);
       segments = adapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
     } else {
+      // Only YAML can loop. Every wildcard would multiply the paths through a loop, so a tiny request could run for ever.
+      if (format === "yaml" && containsItself(parsed)) invalid("content has a YAML alias inside the value it stands for");
       segments = selectedTexts(parsed, fields);
     }
   } catch (error) {
@@ -160,6 +162,27 @@ function unreadable(format: DocumentFormat, error: unknown): string {
   // Front matter has its own line count, which starts below the document's first line.
   const at = typeof line === "number" ? line : linePos?.[0] && linePos[0].line + (hasFrontMatter(format) ? 1 : 0);
   return `content can't be read as ${name}${at === undefined ? "" : ` (line ${at})`}. Check that it is valid and not nested too deeply`;
+}
+
+/** Visits each value once, however many aliases repeat it. */
+function containsItself(data: unknown): boolean {
+  const open = new Set<object>();
+  const done = new Set<object>();
+  const pending = [data];
+  while (pending.length > 0) {
+    const node = pending.at(-1);
+    if (typeof node !== "object" || node === null || done.has(node) || open.has(node)) {
+      pending.pop();
+      if (typeof node === "object" && node !== null && open.delete(node)) done.add(node);
+      continue;
+    }
+    open.add(node);
+    for (const child of Object.values(node)) {
+      if (open.has(child)) return true;
+      if (typeof child === "object" && child !== null) pending.push(child);
+    }
+  }
+  return false;
 }
 
 function selectedTexts(data: unknown, fields: string[]): Segment[] {
@@ -201,7 +224,6 @@ const QUOTED_KEY = /\["(?:[^"\\]|\\.)*"\]/g;
 
 /**
  * Refuses a selection the plan would leave out: a path to a list or an object, or a text Core can't address.
- * Runs after Core walked the same fields, so content that loops back on itself never gets here.
  */
 function refuseUnplanned(field: string, segments: (string | number)[], data: unknown): void {
   // `parsePath` reads the key ["*"] like the wildcard, so look for wildcards with every quoted key replaced.
