@@ -79,6 +79,7 @@ export const CATALOG_WITHOUT_FALLBACK = {
       status: "failed",
       modelId: MAIN_MODEL,
       attempts: 3,
+      codes: ["BLOCKED_BY_VALIDATOR"],
       reasons: ["Button labels fit 12 characters; this has 22."],
     },
   ],
@@ -195,7 +196,7 @@ export const SEGMENTS_WITH_CHAIN = {
   outcomes: [
     { id: "ok", status: "translated", modelId: MAIN_MODEL, attempts: 1, translation: "Abrir" },
     { id: "fixable", status: "translated", modelId: FALLBACK_MODEL, attempts: 3, translation: "Guardar no Ledger" },
-    { id: "stuck", status: "failed", modelId: FALLBACK_MODEL, attempts: 3, reasons: [LEDGER_PROBLEM] },
+    { id: "stuck", status: "failed", modelId: FALLBACK_MODEL, attempts: 3, codes: ["GLOSSARY_MISMATCH"], reasons: [LEDGER_PROBLEM] },
   ],
   usage: {
     [MAIN_MODEL]: { calls: 2, inputTokens: 200, outputTokens: 50 },

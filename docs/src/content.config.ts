@@ -1,6 +1,6 @@
 import { defineCollection } from "astro:content";
 import { z } from "astro/zod";
-import { docsCollection, partialsCollection } from "nimbus-docs/content";
+import { docsCollection, partialsCollection } from "@cloudflare/nimbus-docs/content";
 
 export const collections = {
   docs: defineCollection(

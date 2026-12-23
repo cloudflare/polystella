@@ -75,6 +75,27 @@ export interface TranslateBatchAttemptEvent {
   error?: unknown;
 }
 
+/**
+ * Halves `batch` until each part's prompt, sized by `measure`, is within `maxPromptTokens`. A segment over it on its own
+ * goes to `onTooLarge` and is left out. Not part of the public API.
+ */
+export function splitToPromptCeiling(
+  batch: Segment[],
+  maxPromptTokens: number,
+  measure: (segments: Segment[]) => number,
+  onTooLarge: (segment: Segment, tokens: number) => void,
+): Segment[][] {
+  const tokens = measure(batch);
+  if (tokens <= maxPromptTokens) return [batch];
+  const [only] = batch;
+  if (batch.length === 1 && only !== undefined) {
+    onTooLarge(only, tokens);
+    return [];
+  }
+  const middle = Math.ceil(batch.length / 2);
+  return [batch.slice(0, middle), batch.slice(middle)].flatMap((half) => splitToPromptCeiling(half, maxPromptTokens, measure, onTooLarge));
+}
+
 type BatchPromptOptions = Pick<
   TranslateBatchOptions,
   | "segments"
