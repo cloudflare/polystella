@@ -461,7 +461,9 @@ async function send(method: string, path: string, body?: unknown, headers: Recor
       body: body === undefined ? null : JSON.stringify(body),
     }),
   );
-  return { status: response.status, body: (await response.json()) as Record<string, unknown> & { error?: string } };
+  // A new id on every error (tests/scenarios/request-log.ts), so answers can be compared whole.
+  const { requestId: _requestId, ...answer } = (await response.json()) as Record<string, unknown> & { error?: string };
+  return { status: response.status, body: answer };
 }
 
 const draft = (after: Entity) => call("POST", "/api/drafts", { items: [{ after }] });

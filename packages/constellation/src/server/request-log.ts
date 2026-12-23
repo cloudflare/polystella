@@ -1,0 +1,113 @@
+import { json } from "./http.js";
+import { HttpError } from "./parse.js";
+
+/** One request in the log. No content: no bodies, paths, query strings, headers, cookies, keys or email addresses. */
+export interface RequestRecord {
+  requestId: string;
+  method: string;
+  /** The route's shape, such as "/api/service-accounts/{id}", or "other". */
+  route: string;
+  status: number;
+  durationMs: number;
+  serviceAccountId?: string | undefined;
+  /** Why an unexpected error, or a failed readiness check, happened. */
+  error?: string | undefined;
+}
+
+/** What routes know about the request being answered, and may add to its record. */
+export type RequestContext = Pick<RequestRecord, "requestId" | "serviceAccountId" | "error">;
+
+export type RequestLog = (record: RequestRecord) => void;
+
+const printRecord: RequestLog = (record) => console.log(JSON.stringify(record));
+
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+
+// Logged in place of the path, which can hold ids or anything a caller typed. A new route belongs here too.
+const ROUTES = [
+  "/health",
+  "/ready",
+  "/glossaries/{project}/{source}.json",
+  "/api/v1/requests",
+  "/api/v1/requests/{id}/withdraw",
+  "/api/auth/status",
+  "/api/auth/register/options",
+  "/api/auth/register/verify",
+  "/api/auth/sign-in/options",
+  "/api/auth/sign-in/verify",
+  "/api/auth/sign-out",
+  "/api/auth/links",
+  "/api/auth/revoke",
+  "/api/state",
+  "/api/export",
+  "/api/import",
+  "/api/drafts",
+  "/api/drafts/discard",
+  "/api/publish",
+  "/api/requests",
+  "/api/requests/{id}/approve",
+  "/api/requests/{id}/return",
+  "/api/requests/{id}/withdraw",
+  "/api/projects/{project}/pin",
+  "/api/people",
+  "/api/reviews/keep",
+  "/api/model-settings",
+  "/api/service-accounts",
+  "/api/service-accounts/{id}",
+  "/api/service-accounts/{id}/keys",
+  "/api/service-accounts/{id}/identities",
+  "/api/service-accounts/{id}/credentials/{credential}/revoke",
+].map((route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/]+")}$`)] as const);
+
+/** An error for the log: its name, message and stack frames. */
+export function errorDetail(error: unknown): string {
+  if (!(error instanceof Error)) return "Something that isn't an Error was thrown";
+  // A SyntaxError quotes what it failed to parse, which may be glossary text. Elsewhere, mask addresses and key-like runs.
+  const message =
+    error.name === "SyntaxError"
+      ? ""
+      : error.message
+          .slice(0, 2000)
+          .replace(/[^\s"'`]+@[^\s"'`]+|[A-Za-z0-9_-]{32,}/g, "…")
+          .slice(0, 500);
+  const frames = (error.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line));
+  return [`${error.name}: ${message}`, ...frames].join("\n");
+}
+
+/**
+ * Answers a request under a new id, sent as `X-Request-Id` and as a JSON error's `requestId`. Whatever `answer` throws
+ * becomes `{ error }`, and one record goes to `log`.
+ */
+export async function answerLogged(
+  request: Request,
+  log: RequestLog = printRecord,
+  answer: (context: RequestContext) => Promise<Response>,
+): Promise<Response> {
+  const started = Date.now();
+  const context: RequestContext = { requestId: crypto.randomUUID() };
+  let response: Response;
+  try {
+    response = await answer(context);
+  } catch (error) {
+    if (error instanceof HttpError) {
+      response = json({ error: error.message }, error.status);
+    } else {
+      context.error = errorDetail(error);
+      response = json({ error: "Something went wrong" }, 500);
+    }
+  }
+  if (response.status >= 400 && response.headers.get("content-type")?.startsWith("application/json")) {
+    const body = (await response.json()) as object;
+    response = new Response(JSON.stringify({ ...body, requestId: context.requestId }), response);
+  }
+  response.headers.set("x-request-id", context.requestId);
+  const { pathname } = new URL(request.url);
+  log({
+    ...context,
+    method: METHODS.has(request.method) ? request.method : "OTHER",
+    route: ROUTES.find(([, pattern]) => pattern.test(pathname))?.[0] ?? "other",
+    status: response.status,
+    durationMs: Date.now() - started,
+  });
+  return response;
+}
