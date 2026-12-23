@@ -3,6 +3,7 @@ import pRetry, { AbortError as StopRetrying } from "p-retry";
 
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
+import { isDeadlineExceededError, withDeadline, type Deadline } from "../deadline.js";
 import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
 import type { TokenUsage } from "../cost.js";
 import { checkGlossaryOutput } from "../glossary-check.js";
@@ -409,6 +410,8 @@ export interface CatalogTranslationOptions {
    * checks is in `tokenFailures` either way. Cancellation, `PermanentProviderError` and a validator that throws still throw.
    */
   partialResults?: boolean | undefined;
+  /** When to stop, in epoch milliseconds: see `TranslateSegmentsOptions.deadline`. */
+  deadline?: number | undefined;
 }
 
 export interface TranslateCatalogEntriesOptions extends CatalogTranslationOptions {
@@ -421,7 +424,7 @@ export interface TranslateCatalogEntriesResult {
   batchCount: number;
   /**
    * Each message's outcome, by catalog key; a message with an empty source has none. A failed message is also in
-   * `tokenFailures`, unless with `partialResults` its batch's provider call failed or it was too large to send.
+   * `tokenFailures`, unless with `partialResults` its batch's provider call failed, it was too large to send or time ran out.
    */
   outcomes?: Map<string, TranslationOutcome> | undefined;
   /** Token usage per model id, summed over every provider call. */
@@ -444,7 +447,17 @@ export interface TranslateUiStringsResult {
   usage?: Map<string, TokenUsage> | undefined;
 }
 
-export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
+export async function translateCatalogEntries({
+  deadline,
+  ...opts
+}: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
+  return withDeadline(deadline, opts.signal, (running) => translateCatalogEntriesUntil(running, opts));
+}
+
+async function translateCatalogEntriesUntil(
+  deadline: Deadline | undefined,
+  opts: Omit<TranslateCatalogEntriesOptions, "deadline">,
+): Promise<TranslateCatalogEntriesResult> {
   assertUniqueSegmentIds(opts.entries.map(({ key }) => key));
   const syntax = opts.messageSyntax ?? DEFAULT_MESSAGE_SYNTAX;
   const tokenFailures: TokenValidationIssue[] = [];
@@ -496,9 +509,11 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
         );
   const onBatchAttempt = ledger.observe(opts.onBatchAttempt);
 
+  let batchCount = 0;
   for (const segments of batches) {
     opts.signal?.throwIfAborted();
-    const result = await translateUiBatchWithRetries({ ...opts, onBatchAttempt, segments, keysById, messageSyntax: syntax });
+    if (deadline?.passed() !== true) batchCount += 1;
+    const result = await translateUiBatchWithRetries({ ...opts, deadline, onBatchAttempt, segments, keysById, messageSyntax: syntax });
     const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
     for (const [id, text] of result.translations) {
       const key = keysById.get(id);
@@ -514,7 +529,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
     for (const [id, reasons] of result.failures) requestFailures.set(keysById.get(id) ?? id, reasons);
   }
 
-  return finish(batches.length);
+  return finish(batchCount);
 }
 
 /** One outcome per message with a source, in entry order. */
@@ -638,6 +653,7 @@ type TranslateUiBatchOptions = Pick<
   glossary: Glossary;
   keysById: ReadonlyMap<string, string>;
   messageSyntax: MessageSyntax;
+  deadline: Deadline | undefined;
 };
 
 interface TranslateUiBatchResult {
@@ -687,7 +703,8 @@ class RetriableTypeError extends Error {
 async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promise<TranslateUiBatchResult> {
   const maxRetries = opts.maxRetries ?? 0;
   // Corrective retries, smaller requests after output exhaustion and fallback models share this budget of provider calls.
-  const budget = createAttemptBudget(maxRetries, opts.translator, opts.fallbackTranslators);
+  const budget = createAttemptBudget(maxRetries, opts.translator, opts.fallbackTranslators, opts.deadline);
+  const requestSignal = opts.deadline?.signal ?? opts.signal;
   const totalAttempts = budget.total;
   // Set by each failed attempt that moved the batch to the next model, which retries there whatever the error.
   let switchedModel = false;
@@ -703,6 +720,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   const findingsByKey = new Map<string, TranslationFinding[]>();
   const codes = new Map<string, TranslationFailureCode[]>();
   let validatorFailed = false;
+  let lastError: unknown;
 
   /** Checks the replies received for pending segments: accepts what passes and returns the rest with their problems. */
   const checkReceived = async (): Promise<{ issues: TokenValidationIssue[]; failed: TranslationCorrection[] }> => {
@@ -774,10 +792,19 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
     return { issues, failed };
   };
 
+  const complete = (): TranslateUiBatchResult => ({
+    translations: accepted,
+    tokenFailures: [],
+    warnings,
+    findings: [...findingsByKey.values()].flat(),
+    codes,
+    failures: new Map(),
+  });
   try {
-    const translations = await pRetry(
+    await pRetry(
       async () => {
         switchedModel = false;
+        lastError = undefined;
         try {
           const send = async (segments: Segment[]) => {
             const call = takeCall(budget);
@@ -799,7 +826,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
               ...(opts.callerInstructions === undefined ? {} : { callerInstructions: opts.callerInstructions }),
               ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
               ...(opts.inflectionRules === undefined ? {} : { inflectionRules: opts.inflectionRules }),
-              ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+              ...(requestSignal === undefined ? {} : { signal: requestSignal }),
             }).catch((error: unknown) => {
               switchedModel = opts.signal?.aborted !== true && switchModelAfter(budget, call, error, segments.length);
               throw error;
@@ -822,9 +849,10 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
               issues,
             );
           }
-          return accepted;
+          pending = [];
         } catch (error) {
-          throw error instanceof TypeError && !isPermanentProviderError(error) ? new RetriableTypeError(error) : error;
+          lastError = error instanceof TypeError && !isPermanentProviderError(error) ? new RetriableTypeError(error) : error;
+          throw lastError;
         }
       },
       {
@@ -832,12 +860,12 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         minTimeout: opts.retryMinTimeoutMs ?? 0,
         factor: opts.retryFactor ?? 2,
         randomize: opts.retryRandomize ?? false,
-        ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+        ...(requestSignal === undefined ? {} : { signal: requestSignal }),
         // The next model gets its call without the backoff meant for this one; the budget still counts it.
         shouldConsumeRetry: () => !switchedModel,
         shouldRetry: ({ error }) => willRetry(error),
         onFailedAttempt: ({ error, retriesLeft }) => {
-          if (retriesLeft > 0 && willRetry(error)) {
+          if (retriesLeft > 0 && willRetry(error) && opts.deadline?.passed() !== true) {
             opts.onRetry?.({
               attempt: budget.used,
               totalAttempts,
@@ -847,8 +875,13 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         },
       },
     );
-    return { translations, tokenFailures: [], warnings, findings: [...findingsByKey.values()].flat(), codes, failures: new Map() };
-  } catch (error) {
+    return complete();
+  } catch (thrown) {
+    // p-retry reports an aborted signal over how the attempt ended. Accepted messages or a final error that came first stand.
+    const outOfTime = isDeadlineExceededError(thrown);
+    if (outOfTime && pending.length === 0) return complete();
+    const isFinal = outOfTime && lastError !== undefined && (validatorFailed || !willRetry(lastError));
+    const error = !isFinal ? thrown : lastError instanceof StopRetrying ? lastError.originalError : lastError;
     if (error instanceof TokenValidationError) {
       const findings = [...findingsByKey.values()].flat();
       return { translations: error.translations, tokenFailures: error.issues, warnings, findings, codes, failures: new Map() };
@@ -861,9 +894,11 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       const { issues, failed } = await checkReceived().catch((checkError: unknown) => {
         throw checkError instanceof StopRetrying ? checkError.originalError : checkError;
       });
-      const answered = new Set(failed.map(({ id }) => id));
-      const { code, reason } = requestFailure(failure);
-      const problems = new Map(corrections.map(({ id, problems }) => [id, problems]));
+      // With a call left, only time stopped the resend of a message that failed its checks.
+      const resendCut = isDeadlineExceededError(failure) && budget.used < totalAttempts;
+      const answered = new Set(resendCut ? [] : failed.map(({ id }) => id));
+      const { code, reason } = requestFailure(failure, opts.deadline);
+      const problems = new Map([...corrections, ...failed].map(({ id, problems }) => [id, problems]));
       const failures = new Map<string, string[]>();
       for (const { id } of pending) {
         if (accepted.has(id) || answered.has(id)) continue;
@@ -871,7 +906,14 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         codes.set(key, [...(codes.get(key) ?? []), code]);
         failures.set(id, [...(problems.get(id) ?? []), reason]);
       }
-      return { translations: accepted, tokenFailures: issues, warnings, findings: [...findingsByKey.values()].flat(), codes, failures };
+      return {
+        translations: accepted,
+        tokenFailures: resendCut ? [] : issues,
+        warnings,
+        findings: [...findingsByKey.values()].flat(),
+        codes,
+        failures,
+      };
     }
     throw failure;
   }

@@ -1,5 +1,7 @@
 import { EMPTY_GLOSSARY, PermanentProviderError, translateBatch } from "../../src/index.js";
-import { describe, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAnthropicTranslator } from "../../src/providers/anthropic.js";
 import {
@@ -13,6 +15,7 @@ import {
   workersAIParamsProblem,
   workersAIRequestParams,
 } from "../../src/providers/workers-ai.js";
+import { untilAborted, withRequestTimeout } from "../../src/providers/timeout.js";
 
 function makeFetchStub(body: unknown, init: { status?: number; statusText?: string; rawText?: string } = {}) {
   const responseBody = init.rawText ?? JSON.stringify(body);
@@ -541,5 +544,125 @@ describe("workersAIRequestParams", () => {
     expect(() => workersAIRequestParams({ enable_thinking: true, chat_template_kwargs: { enable_thinking: false } })).toThrow(
       "[polystella] Workers AI params",
     );
+  });
+});
+
+describe("withRequestTimeout", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Replaces the native timeout with one the test fires itself. */
+  function manualTimeout() {
+    const timeout = new AbortController();
+    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+    return { fire: () => timeout.abort(new DOMException("timed out", "TimeoutError")), spy };
+  }
+  const never = () => new Promise<string>(() => {});
+
+  it("hands the caller's own signal on when there is no timeout", async () => {
+    const { signal } = new AbortController();
+    await expect(withRequestTimeout(undefined, signal, async (given) => given)).resolves.toBe(signal);
+  });
+
+  it("rejects with the reason of a signal that is already aborted, without calling the request", async () => {
+    const reason = new Error("cancelled");
+    const request = vi.fn(never);
+    await expect(withRequestTimeout(1_000, AbortSignal.abort(reason), request)).rejects.toBe(reason);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rethrows what the request throws before it returns, leaving no listener", async () => {
+    const { fire } = manualTimeout();
+    const broken = new Error("broken");
+    let given: AbortSignal | undefined;
+    await expect(
+      withRequestTimeout(1_000, undefined, (signal) => {
+        given = signal;
+        throw broken;
+      }),
+    ).rejects.toBe(broken);
+    expect(getEventListeners(given as AbortSignal, "abort")).toHaveLength(0);
+    fire();
+  });
+
+  it("stops waiting at the timeout for a request that ignores its signal, and ignores its late failure", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const { fire } = manualTimeout();
+    let failLate: (error: Error) => void = () => undefined;
+    const pending = withRequestTimeout(
+      50,
+      new AbortController().signal,
+      () => new Promise<string>((_resolve, reject) => (failLate = reject)),
+    );
+    fire();
+    await expect(pending).rejects.toMatchObject({ name: "ProviderTimeoutError", timeoutMs: 50 });
+    failLate(new Error("late"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it("throws the caller's reason, not a timeout, when the caller cancels first", async () => {
+    const { fire } = manualTimeout();
+    const caller = new AbortController();
+    const reason = new Error("cancelled");
+    const pending = withRequestTimeout(50, caller.signal, never);
+    caller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    fire();
+  });
+
+  it.each(["finishes", "is cancelled", "times out"])("leaves no listener on the signal it gave the request when it %s", async (ending) => {
+    const { fire } = manualTimeout();
+    const caller = new AbortController();
+    let given: AbortSignal | undefined;
+    const pending = withRequestTimeout(50, caller.signal, (signal) => {
+      given = signal;
+      return ending === "finishes" ? Promise.resolve("done") : never();
+    });
+    if (ending === "is cancelled") caller.abort(new Error("cancelled"));
+    if (ending === "times out") fire();
+    await pending.catch(() => undefined);
+    expect(getEventListeners(given as AbortSignal, "abort")).toHaveLength(0);
+  });
+
+  it("caps a timeout beyond the longest timer", async () => {
+    const { spy } = manualTimeout();
+    await withRequestTimeout(2 ** 40, undefined, async () => "done");
+    expect(spy).toHaveBeenCalledWith(2_147_483_647);
+  });
+});
+
+describe("untilAborted", () => {
+  it("returns what the request returns and removes its listener, also when the request fails", async () => {
+    const { signal } = new AbortController();
+    const added = vi.spyOn(signal, "addEventListener");
+    const removed = vi.spyOn(signal, "removeEventListener");
+    await expect(untilAborted(signal, async () => "done")).resolves.toBe("done");
+    const broken = new Error("broken");
+    await expect(untilAborted(signal, () => Promise.reject(broken))).rejects.toBe(broken);
+    expect(added).toHaveBeenCalledTimes(2);
+    expect(removed.mock.calls.map(([, listener]) => listener)).toEqual(added.mock.calls.map(([, listener]) => listener));
+  });
+
+  it("throws the reason at once for an aborted signal, and when the signal aborts first for a request that never ends", async () => {
+    const reason = new Error("cancelled");
+    const request = vi.fn(() => new Promise<string>(() => {}));
+    await expect(untilAborted(AbortSignal.abort(reason), request)).rejects.toBe(reason);
+    expect(request).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    const pending = untilAborted(controller.signal, request);
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+  });
+
+  it("prefers an answer that is already there to an abort that comes after", async () => {
+    const controller = new AbortController();
+    const pending = untilAborted(controller.signal, async () => "done");
+    controller.abort(new Error("late"));
+    await expect(pending).resolves.toBe("done");
   });
 });

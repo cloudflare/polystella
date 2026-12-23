@@ -2,6 +2,7 @@ import pRetry from "p-retry";
 
 import { applicableBySegment, type ApplicableGlossary } from "./applicable-glossary.js";
 import { estimateInputTokens } from "./batch.js";
+import { isDeadlineExceededError } from "./deadline.js";
 import {
   doNotTranslateTerm,
   preferredTranslationTexts,
@@ -264,12 +265,13 @@ async function sendBatch(
   // Requests sharing a budget can run at once, so a retry claims its call, and with it its model, as it starts, and
   // stops with the error it would have retried when another request took the last call first.
   let lastError: unknown;
+  let answer: Map<string, string> | undefined;
 
   const runAttempt = async (): Promise<Map<string, string>> => {
     signal?.throwIfAborted();
-    switchedModel = false;
     if (lastError !== undefined && budget.used >= budget.total) throw lastError;
     const call = takeCall(budget);
+    switchedModel = false;
     const { translator } = call;
     const attempt = budget.used;
     const startedAt = performance.now();
@@ -294,12 +296,14 @@ async function sendBatch(
       });
       const translations = parseResponse(response, expectedIds);
       if (onBatchAttempt !== undefined) notifyBatchAttempt(onBatchAttempt, { ...event(), response, translations: new Map(translations) });
+      answer = translations;
       return translations;
     } catch (error) {
       if (onBatchAttempt !== undefined) {
         notifyBatchAttempt(onBatchAttempt, { ...event(), ...(response === undefined ? {} : { response }), error });
       }
-      switchedModel = signal?.aborted !== true && switchModelAfter(budget, call, error, segments.length);
+      const cancelled = signal?.aborted === true && !isDeadlineExceededError(signal.reason);
+      switchedModel = !cancelled && switchModelAfter(budget, call, error, segments.length);
       lastError = attachProviderResponse(error, providerResponse);
       throw lastError;
     }
@@ -315,10 +319,15 @@ async function sendBatch(
     shouldConsumeRetry: () => !switchedModel,
     shouldRetry: ({ error }) => willRetry(error),
     onFailedAttempt: ({ error, retriesLeft }) => {
-      if (retriesLeft > 0 && willRetry(error)) {
+      if (retriesLeft > 0 && willRetry(error) && budget.deadline?.passed() !== true) {
         onRetry?.({ attempt: budget.used, totalAttempts, error });
       }
     },
+  }).catch((error: unknown) => {
+    // p-retry reports an aborted signal over how the attempt ended. An answer or a final error that came first stands.
+    if (!isDeadlineExceededError(error)) throw error;
+    if (answer !== undefined) return answer;
+    throw lastError !== undefined && !willRetry(lastError) ? lastError : error;
   });
 }
 

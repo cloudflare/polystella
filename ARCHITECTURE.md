@@ -724,6 +724,38 @@ on `TokenValidationIssue`, because EmDash returns those to its clients.
 Glossary `warnings` and validator `findings` are separate fields, so a
 kept translation needs no code.
 
+<a id="deadline"></a>
+
+**Deadline.** `translateSegments`, `translateCatalogEntries` and
+`translateUiStringsForLocale` take `deadline`, a
+[time](./UBIQUITOUS_LANGUAGE.md#deadline) in epoch milliseconds that
+several calls can share. When it passes, no provider call starts,
+running ones are cancelled and finished work is kept; segments that
+still had work to do fail with `DEADLINE_EXCEEDED` beside the codes of
+their last check. As with any failure, that needs `partialResults`:
+without it, a call with work left throws. Not set by Astro, EmDash or
+the CLIs.
+
+- [`deadline.ts`](./packages/core/src/deadline.ts) owns one controller,
+  one timer and one listener per Core call. Its signal, for cancellation
+  or the deadline, goes to provider requests and retry waits, never to
+  the host's validator.
+- It hangs on the attempt budget, which every call of both paths goes
+  through: `takeCall` checks the clock before it counts a call, and each
+  model of the chain is wrapped so that waiting for it ends in time even
+  when it ignores its signal, as the Workers AI binding does.
+- Checks still run on replies that came in time. The host's validator is
+  one of them: it gets only the caller's `signal`, so a slow one holds
+  the call past the deadline, and the host has to bound it.
+- It never counts against a model: no retry, fallback or split follows.
+  A cut call has its attempt event and counts in `unreportedCalls`.
+- What came first stands. A permanent error still throws, and a segment
+  that failed with no call left keeps only its own codes. p-retry
+  reports an aborted signal over how the attempt ended, so both retry
+  loops restore that result. Cancellation wins when both happened.
+- A provider error whose retry the deadline cuts off gives
+  `DEADLINE_EXCEEDED` alone; its attempt event has the error.
+
 **Model resolution.** `resolveModelId(spec, locale)` returns either the
 string `spec` directly or `spec[locale] ?? spec.default`. The result
 folds into the cache key — switching models for a locale invalidates
@@ -1449,7 +1481,10 @@ CLI / integration
 The CLI installs SIGINT/SIGTERM handlers; second Ctrl-C exits with
 code 130. Always forward `signal` when adding a new async function
 on the hot path; check `signal?.throwIfAborted()` at await
-boundaries that could otherwise run indefinitely.
+boundaries that could otherwise run indefinitely. A
+[deadline](#deadline) adds its own signal beside the caller's: check the
+caller's `signal`, not the combined one, to tell a cancellation from
+time running out.
 
 ---
 
