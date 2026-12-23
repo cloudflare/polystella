@@ -365,12 +365,12 @@ On Node, errors the host answers before the app sees the request (a body over th
 
 ### Health and readiness
 
-| Endpoint      | Says                                                                                                   |
-| :------------ | :----------------------------------------------------------------------------------------------------- |
-| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                              |
-| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database, the snapshot store or `admins` isn't there. |
+| Endpoint      | Says                                                                                                                  |
+| :------------ | :-------------------------------------------------------------------------------------------------------------------- |
+| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                             |
+| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, or `admins` is empty. |
 
-`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does.
+`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`.
 
 The app asks for no sign-in on either, but **a sign-in proxy in front may still block them**. If a load balancer or monitor can't sign in, let `/health` and `/ready` past the proxy (in Cloudflare Access, as public path overrides). Anyone who reaches them can then make `/ready` read storage, so rate-limit it on the open internet.
 
