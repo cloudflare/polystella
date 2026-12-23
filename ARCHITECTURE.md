@@ -798,7 +798,9 @@ into every batch's system prompt under a `DOCUMENT CONTEXT (for
 terminology only; do not translate this block):` preamble. The "do
 not translate this block" clause is load-bearing — small instruct
 models occasionally echo context segments back as translation markers
-without it.
+without it. Catalog callers pass the same `documentContext` option for
+what a call's messages are about together; there too it decides which
+glossary entries and conditional style rules apply.
 
 **Segment context.** A `Segment` can carry `context`, a short hint on
 what its text means (two "Save" buttons: one saves a draft, one stores
@@ -841,8 +843,27 @@ have placeholders (`%{name}` and numbered tags included), the apostrophe
 rule only for brace placeholders, the ICU rule only when they branch.
 Catalog retries and splits recompute the rules from the
 messages each request sends. The caller's `context` and `promptInstruction`,
-style rules without `when`, notes and the marker-protocol `OUTPUT
-FORMAT` are always sent.
+style rules without `when`, notes, the document context, the caller
+instructions and the marker-protocol `OUTPUT FORMAT` are always sent.
+
+**Caller instructions.** `callerInstructions` (segments, catalogs and
+`buildPrompt`) is free text on how the caller wants one call translated,
+such as "address the reader informally". Every request of the call
+carries it, retries, splits, resends and fallback models included, in a
+`CALLER INSTRUCTIONS` block between the notes and `OUTPUT FORMAT`. It is
+one JSON string on one line, with the Unicode line breaks JSON leaves
+alone escaped too, so its text can't pose as a segment, a marker line or
+another section. The sentence after it gives the order: it wins over the
+project `context`, style rules and notes, never over the output format,
+the markup, placeholder and plural rules, corrections, preferred
+translations or do-not-translate terms. Because it wins over style
+rules, a catalog call that sets it sends Core's own message rules
+(`withMessageRules`) at the top, in the prompt instruction, instead of
+among the style rules. That order is only a request to the model: the checks on
+its reply never read the instructions, and neither does glossary
+selection. Blank text is the same as none, and without it the prompt
+keeps its exact bytes. Like `documentContext` it is in no cache key, so
+Astro, EmDash and the CLIs don't expose it.
 
 **Per-batch retry isolation.** Each batch has its own budget of
 `maxRetries + 1` provider calls, made once after packing and the
@@ -959,11 +980,12 @@ their order with repeats removed.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document
-context, section headings and segments, estimated at 4 characters per token. After
+context, caller instructions, section headings and segments, estimated at 4 characters per token. After
 packing by `batchInputTokenBudget`, a batch over the ceiling is split
 in half until it fits, each part measured from the exact prompt it
 sends, with its own instructions and context; a single segment over it throws
 `PromptTooLargeError` instead of sending a prompt the model may not fit.
+Its message names the document context and caller instructions only when set.
 With `partialResults` that segment fails alone with `SEGMENT_TOO_LARGE`,
 unsent. The rest of its group is still translated, in the smaller
 requests the split leaves, with the glossary chosen for the whole group.

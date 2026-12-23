@@ -54,6 +54,8 @@ policy; and AI spend.
 - Replies must contain every requested segment; missing or empty segments fail.
 - Protected placeholders and `{{tokens}}` must survive, and ICU messages must
   stay valid, or the translation is rejected.
+- Free-text caller instructions are sent as one quoted line, so they can't pose
+  as another part of the prompt, and these checks ignore them.
 - Values written into MDX attributes or JS strings are escaped for their quote
   style. Key paths refuse `__proto__`, `prototype` and `constructor`.
 - EmDash replaces only the text fields it located.
@@ -62,6 +64,7 @@ These checks cover structure only. They do not make translated text safe to
 render; see assumption 7.
 
 Tests: [prompt](../packages/core/tests/prompt.test.ts),
+[caller instructions](../packages/core/tests/caller-instructions.test.ts),
 [catalog tokens](../packages/core/tests/catalog-translate.test.ts),
 [MDX](../packages/core/tests/adapters/mdx.test.ts),
 [key paths](../packages/astro/tests/parsing/key-paths.test.ts),

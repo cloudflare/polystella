@@ -23,10 +23,9 @@ import { blockingProblems, runTranslationValidator, type TranslationFinding, typ
 export interface TranslateSegmentsOptions extends TranslateBatchOptions {
   /** Ordered partition of `segments`; groups are batching hints, not new content. */
   groups?: Segment[][];
-  documentContext?: string | undefined;
   inputTokenBudget?: number;
   /**
-   * Ceiling for one whole prompt: instructions, matched glossary, document context and segments.
+   * Ceiling for one whole prompt: instructions, matched glossary, document context, caller instructions and segments.
    * A batch over it is split in half until it fits; default `DEFAULT_MAX_PROMPT_TOKENS`.
    */
   maxPromptTokens?: number | undefined;
@@ -191,7 +190,7 @@ export async function translateSegments(options: TranslateSegmentsOptions): Prom
         return estimatePromptTokens(buildBatchPromptFor({ ...rest, segments, documentContext, promptInstruction }, applicable));
       },
       ({ id }, tokens) => {
-        const error = new PromptTooLargeError(id, tokens, maxPromptTokens);
+        const error = new PromptTooLargeError(id, tokens, maxPromptTokens, options);
         if (!partialResults) throw error;
         requestFailures.set(id, { code: "SEGMENT_TOO_LARGE", reason: error.message });
       },
@@ -350,9 +349,12 @@ export class PromptTooLargeError extends Error {
     readonly segmentId: string,
     readonly estimatedTokens: number,
     readonly maxPromptTokens: number,
+    /** The call's own texts: the message names those that were set, never their content. */
+    { documentContext, callerInstructions }: Pick<TranslateBatchOptions, "documentContext" | "callerInstructions"> = {},
   ) {
+    const set = `${documentContext?.trim() ? "the document context, " : ""}${callerInstructions?.trim() ? "the caller instructions, " : ""}`;
     super(
-      `[polystella] prompt for segment "${segmentId}" is about ${estimatedTokens} tokens, over maxPromptTokens (${maxPromptTokens}). Shorten the glossary's style rules and notes, the context or the text, or raise maxPromptTokens.`,
+      `[polystella] prompt for segment "${segmentId}" is about ${estimatedTokens} tokens, over maxPromptTokens (${maxPromptTokens}). Shorten the glossary's style rules and notes, ${set}the context or the text, or raise maxPromptTokens.`,
     );
     this.name = "PromptTooLargeError";
   }

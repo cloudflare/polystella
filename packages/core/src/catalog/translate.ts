@@ -368,6 +368,10 @@ export interface CatalogTranslationOptions {
   /** BCP 47 tag of the translation; names the language and selects its plural categories. */
   targetLocale: string;
   context?: string | undefined;
+  /** What the messages of this call are about, together: see `TranslateBatchOptions.documentContext`. */
+  documentContext?: string | undefined;
+  /** How the caller wants this one call translated: see `TranslateBatchOptions.callerInstructions`. */
+  callerInstructions?: string | undefined;
   /** See `GlossaryMatchOptions`. */
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. */
@@ -475,7 +479,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
     return { id, text: source, ...(typeof context === "string" ? { context } : {}) };
   });
   const promptTokens = (batch: Segment[]) =>
-    estimatePromptTokens(buildBatchPrompt({ ...opts, segments: batch, glossary: withSegmentRules(opts, batch, syntax) }));
+    estimatePromptTokens(buildBatchPrompt({ ...opts, segments: batch, ...segmentRules(opts, batch, syntax) }));
   const maxPromptTokens = opts.maxPromptTokens ?? (opts.partialResults === true ? DEFAULT_MAX_PROMPT_TOKENS : undefined);
   const packed = packUiStringBatches(segments, opts);
   const batches =
@@ -484,7 +488,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
       : packed.flatMap((batch) =>
           splitToPromptCeiling(batch, maxPromptTokens, promptTokens, ({ id }, tokens) => {
             const key = keysById.get(id) ?? id;
-            const error = new PromptTooLargeError(key, tokens, maxPromptTokens);
+            const error = new PromptTooLargeError(key, tokens, maxPromptTokens, opts);
             if (opts.partialResults !== true) throw error;
             codes.set(key, ["SEGMENT_TOO_LARGE"]);
             requestFailures.set(key, [error.message]);
@@ -616,6 +620,8 @@ type TranslateUiBatchOptions = Pick<
   | "sourceLocale"
   | "targetLocale"
   | "context"
+  | "documentContext"
+  | "callerInstructions"
   | "matchInflections"
   | "inflectionRules"
   | "maxRetries"
@@ -778,16 +784,19 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
             const ids = new Set(segments.map(({ id }) => id));
             const correctionText = formatCorrections(corrections.filter(({ id }) => ids.has(id)));
             // Rules follow the messages each request sends, so a retry or a smaller request of plain messages drops the ICU rule.
+            const { glossary, promptInstruction } = segmentRules(opts, segments, opts.messageSyntax);
             const result = await translateBatch({
               translator: call.translator,
               segments,
-              glossary: withSegmentRules(opts, segments, opts.messageSyntax),
+              glossary,
               sourceLocale: opts.sourceLocale,
               targetLocale: opts.targetLocale,
               maxRetries: 0,
-              ...(correctionText === undefined ? {} : { promptInstruction: correctionText }),
+              promptInstruction: [promptInstruction, correctionText].filter((text) => text !== undefined).join("\n\n"),
               ...(opts.onBatchAttempt === undefined ? {} : { onBatchAttempt: opts.onBatchAttempt }),
               ...(opts.context === undefined ? {} : { context: opts.context }),
+              ...(opts.documentContext === undefined ? {} : { documentContext: opts.documentContext }),
+              ...(opts.callerInstructions === undefined ? {} : { callerInstructions: opts.callerInstructions }),
               ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
               ...(opts.inflectionRules === undefined ? {} : { inflectionRules: opts.inflectionRules }),
               ...(opts.signal === undefined ? {} : { signal: opts.signal }),
@@ -868,18 +877,27 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   }
 }
 
-/** The glossary one request sends: `withMessageRules` for exactly its messages. */
-function withSegmentRules(
-  { glossary, targetLocale }: Pick<CatalogTranslationOptions, "glossary" | "targetLocale">,
+/**
+ * The glossary one request sends: `withMessageRules` for exactly its messages. Caller instructions win over style rules,
+ * so with them Core's own rules go in the prompt instruction instead, which they never override.
+ */
+function segmentRules(
+  { glossary, targetLocale, callerInstructions }: Pick<CatalogTranslationOptions, "glossary" | "targetLocale" | "callerInstructions">,
   segments: readonly Segment[],
   syntax: MessageSyntax,
-): Glossary {
-  return withMessageRules(
+): { glossary: Glossary; promptInstruction?: string | undefined } {
+  const withRules = withMessageRules(
     glossary,
     segments.map(({ text }) => text),
     targetLocale,
     syntax,
   );
+  const messageRules = withRules.styleRules.slice(glossary.styleRules.length);
+  if (!callerInstructions?.trim() || messageRules.length === 0) return { glossary: withRules };
+  const lines = messageRules.map(
+    ({ category, instruction, example }) => `- [${category}] ${instruction}${example === undefined ? "" : `\n  Example: ${example}`}`,
+  );
+  return { glossary, promptInstruction: ["PLACEHOLDER AND PLURAL RULES (always apply):", ...lines].join("\n") };
 }
 
 /** Names the catalog key, not the internal segment id, when one message alone ran out of output tokens. */
