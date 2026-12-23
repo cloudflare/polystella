@@ -1,6 +1,7 @@
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type BulkOff,
   type DntEntry,
   type EffectiveDnt,
   type EffectiveRule,
@@ -26,7 +27,7 @@ import {
   sourceLocales,
   translationsOf,
 } from "../../src/index.js";
-import { plural, refHere, scopeLabel } from "./describe";
+import { SETTING_OFF, plural, refHere, scopeLabel } from "./describe";
 
 type Projects = Record<string, Project>;
 
@@ -73,11 +74,11 @@ export type EntryState =
   | { kind: "on"; follows: Scope }
   | { kind: "off-here" }
   | { kind: "off-by"; by: Scope }
-  | { kind: "off-setting" };
+  | { kind: "off-setting"; setting: keyof BulkOff };
 
 /** Where an entry stands in `view`, read from what the effective functions already resolved. */
 export function entryState(row: EntryRow, view: Scope): EntryState {
-  if (row.offBy === "useShared") return { kind: "off-setting" };
+  if (typeof row.offBy === "string") return { kind: "off-setting", setting: row.offBy };
   if (row.offBy) return sameScope(row.offBy.scope, view) ? { kind: "off-here" } : { kind: "off-by", by: row.offBy.scope };
   if (sameScope(row.entry.scope, view)) return row.replaces[0] ? { kind: "edited" } : { kind: "added" };
   if (row.markers.some((m) => sameScope(m.scope, view) && m.state === "on")) return { kind: "on", follows: row.entry.scope };
@@ -102,7 +103,7 @@ export function stateText(state: EntryState, projects: Projects): string {
     case "off-by":
       return `Off by ${label(state.by)}`;
     case "off-setting":
-      return "Off by project setting";
+      return state.setting === "useShared" ? "Off by project setting" : `Off: ${SETTING_OFF[state.setting]}`;
   }
 }
 
@@ -125,7 +126,7 @@ export function stackSummary(row: EntryRow, view: Scope, projects: Projects): st
     case "off-by":
       return `Turned off in ${label(state.by)}, from ${label(row.entry.scope)}`;
     case "off-setting":
-      return `Off because this project doesn't use the shared list, from ${label(row.entry.scope)}`;
+      return `${state.setting === "useShared" ? "Off because" : "Off because it's"} ${SETTING_OFF[state.setting]}, from ${label(row.entry.scope)}`;
   }
 }
 
@@ -281,8 +282,8 @@ function outcomeOf(found: EntryRow, open: EntryRow, projects: Projects): Outcome
     return {
       kind: "off",
       detail:
-        found.offBy === "useShared"
-          ? "This project doesn't use the shared list"
+        typeof found.offBy === "string"
+          ? SETTING_OFF[found.offBy].charAt(0).toUpperCase() + SETTING_OFF[found.offBy].slice(1)
           : `Turned off in ${scopeLabel(found.offBy.scope, projects)}`,
     };
   if (found.beatenBy) return { kind: "instead", detail: `“${translationsOf(found.beatenBy).join(" · ")}” wins` };

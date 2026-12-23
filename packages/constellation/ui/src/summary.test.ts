@@ -128,6 +128,24 @@ describe("outcome", () => {
     ]);
   });
 
+  it("says a change to a source's settings alone makes no release, and leaves its siblings unchanged", () => {
+    const [help, mobile] = SOURCES;
+    if (!help || !mobile) throw new Error("no sources");
+    const sources = [help, { ...mobile, format: "json" as const, fields: ["**"] }];
+    const edited = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources });
+    const summary = summarizeSources(published, [add({ kind: "project", value: edited })], releases);
+    expect(summary.rows.map((r) => [r.source, r.release, outcome(r)])).toEqual([
+      ["default", null, "Unchanged"],
+      ["mobile", null, "Settings only, no new release"],
+    ]);
+    // With a new source locale the inherited translation leaves, which does release it.
+    const french = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: [help, { ...mobile, sourceLocale: "fr-FR" }] });
+    expect(summarizeSources(published, [add({ kind: "project", value: french })], releases).rows.map(outcome)).toEqual([
+      "Unchanged",
+      "Gets release 3: de-DE change",
+    ]);
+  });
+
   it("gives each source its own dropped locales", () => {
     const mobile = { id: "mobile", name: "Mobile app", locales: ["de-DE"] };
     const wide = workspace({

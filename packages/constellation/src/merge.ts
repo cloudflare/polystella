@@ -1,6 +1,7 @@
 import { entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
+  ALL_SOURCES,
   type DntEntry,
   type ListKind,
   type Marker,
@@ -9,6 +10,7 @@ import {
   type Scope,
   type Project,
   type Term,
+  hasOtherLanguage,
   layersFor,
   sameScope,
   scopeKey,
@@ -16,17 +18,30 @@ import {
 
 type Projects = Record<string, Project>;
 
-/** Why an entry doesn't apply: the off marker that hides it, or the project's switch for shared entries. */
-export type OffReason = Marker | "useShared";
+/** A setting that turns off everything a view inherits from some layers, until an on marker above them brings an entry back. */
+export interface BulkOff {
+  /** The project switched the shared list off. */
+  useShared: boolean;
+  /** The content source is written in another language than the project's and shared preferred translations. */
+  sourceLocale: boolean;
+}
+
+/** Why an entry doesn't apply: the off marker that hides it, or the setting that turns off what it's inherited with. */
+export type OffReason = Marker | keyof BulkOff;
 
 export interface EffectiveOptions {
   /** Also return entries that are turned off, with `offBy` set. Bundles never ask for them. */
   includeOff?: boolean | undefined;
 }
 
-/** True when the view's project switched this shared list off. */
-export const sharedListOff = (view: Scope, projects: Projects, list: ListKind): boolean =>
-  view.project !== SHARED && projects[view.project]?.useShared[list] === false;
+/** What the project's settings turn off for one list of `view`. Shared lists store no language, so they count as the project's. */
+export function bulkOff(view: Scope, projects: Projects, list: ListKind): BulkOff {
+  const project = projects[view.project];
+  return {
+    useShared: project?.useShared[list] === false,
+    sourceLocale: list === "terms" && project !== undefined && hasOtherLanguage(project, view.source),
+  };
+}
 
 const lower = (s: string): string => s.toLowerCase();
 
@@ -85,16 +100,13 @@ export interface Resolved<T extends Version> {
   offBy?: OffReason | undefined;
 }
 
-// An off hides the version unless a higher on exists. useShared is an off between the project's layers and the shared ones.
-function offReason(head: Resolved<Version>, sharedOff: boolean): OffReason | undefined {
-  const bulkOff = sharedOff && head.entry.scope.project === SHARED;
-  let on = false;
-  for (const m of head.markers) {
-    if (bulkOff && !on && m.scope.project === SHARED) return "useShared";
-    if (m.state === "on") on = true;
-    else if (!on) return m;
-  }
-  return bulkOff && !on ? "useShared" : undefined;
+// The highest marker or setting above the version decides. A setting is an off right above the layers it covers:
+// sourceLocale between a source's own layers and its project's, useShared between the project's and the shared ones.
+function offReason(head: Resolved<Version>, off: BulkOff): OffReason | undefined {
+  const setting = (scope: Scope): keyof BulkOff | undefined =>
+    off.sourceLocale && scope.source === ALL_SOURCES ? "sourceLocale" : off.useShared && scope.project === SHARED ? "useShared" : undefined;
+  const [highest] = head.markers;
+  return setting((highest ?? head.entry).scope) ?? (highest?.state === "off" ? highest : undefined);
 }
 
 /**
@@ -106,7 +118,7 @@ export function resolve<T extends Version>(
   layers: Scope[],
   versions: T[],
   markers: Marker[],
-  sharedOff: boolean,
+  settingsOff: BulkOff,
 ): Resolved<T>[] {
   const rank = new Map(layers.map((l, i) => [scopeKey(l), i]));
   const rankOf = (s: Scope): number => rank.get(scopeKey(s)) ?? -1;
@@ -133,7 +145,7 @@ export function resolve<T extends Version>(
     }
   }
   for (const h of result) {
-    const off = offReason(h, sharedOff);
+    const off = offReason(h, settingsOff);
     if (off) h.offBy = off;
   }
   return result;
@@ -160,7 +172,7 @@ export function effectiveRules(
 ): EffectiveRule[] {
   const order = new Map<string, number>();
   rules.forEach((r, i) => order.set(r.ruleId, order.get(r.ruleId) ?? i));
-  const rows = resolve("rules", layersFor(view), rules, markers, sharedListOff(view, projects, "rules"))
+  const rows = resolve("rules", layersFor(view), rules, markers, bulkOff(view, projects, "rules"))
     .map(({ entry, ...rest }): EffectiveRule => ({ rule: entry, ...rest }))
     .sort((a, b) => (order.get(a.rule.ruleId) ?? 0) - (order.get(b.rule.ruleId) ?? 0));
   return applying(rows, options);
@@ -182,7 +194,7 @@ export function effectiveTerms(
 ): EffectiveTerm[] {
   if (view.locale === ALL_LOCALES) return [];
   const layers = layersFor(view).filter((l) => l.locale === view.locale);
-  const rows = resolve("terms", layers, terms, markers, sharedListOff(view, projects, "terms"))
+  const rows = resolve("terms", layers, terms, markers, bulkOff(view, projects, "terms"))
     .map(({ entry, ...rest }): EffectiveTerm => ({ term: entry, ...rest }))
     .sort((a, b) => a.term.source.localeCompare(b.term.source));
   return applying(rows, options);
@@ -209,7 +221,7 @@ export function effectiveDnt(
 ): EffectiveDnt[] {
   const layers = layersFor(view);
   const depth = (s: Scope): number => layers.findIndex((l) => sameScope(l, s));
-  const rows: EffectiveDnt[] = resolve("dnt", layers, dnt, markers, sharedListOff(view, projects, "dnt")).sort(
+  const rows: EffectiveDnt[] = resolve("dnt", layers, dnt, markers, bulkOff(view, projects, "dnt")).sort(
     (a, b) => depth(b.entry.scope) - depth(a.entry.scope),
   );
   const localTerms = groupBy(

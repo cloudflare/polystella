@@ -1,13 +1,15 @@
-import { Badge, Banner, Button, Checkbox, ClipboardText, Dialog, Input, Select, Switch, Table, Tabs } from "@cloudflare/kumo";
+import { Badge, Banner, Button, Checkbox, ClipboardText, Dialog, Input, InputArea, Select, Switch, Table, Tabs } from "@cloudflare/kumo";
 import { LinkIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UserMinusIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
 import { Fragment, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
   type AccountGrant,
+  CONTENT_FORMATS,
   type ContentSource,
   type Credential,
   DEFAULT_SOURCE,
+  MESSAGE_SYNTAXES,
   PERMISSIONS,
   type Permission,
   type PublishGrant,
@@ -26,7 +28,8 @@ import {
 } from "../../../src/index.js";
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
-import { formatTime, grantLabel, sourceLocalesText } from "../describe";
+import { FORMAT_LABEL, SYNTAX_LABEL, contentSummary, formatTime, grantLabel, sourceLocalesText } from "../describe";
+import { type SourceForm, type SourceFormErrors, sourceForm, sourceFromForm, sourceLocaleEffects, takesFields } from "../source-settings";
 import {
   bundleReaders,
   credentialStatus,
@@ -723,10 +726,14 @@ function SourceRow({
   onSave: (source: ContentSource) => void;
   onDelete: () => void;
 }) {
-  const [name, setName] = useState(source.name);
-  const [locales, setLocales] = useState(source.locales);
-  const [editing, setEditing] = useState(false);
-  const dirty = name.trim() !== source.name || JSON.stringify(locales) !== JSON.stringify(source.locales);
+  const { draft } = useStore();
+  const [form, setForm] = useState(() => sourceForm(source));
+  const [editing, setEditing] = useState<"locales" | "content" | null>(null);
+  const patch = (change: Partial<SourceForm>) => setForm({ ...form, ...change });
+  const toggle = (section: "locales" | "content") => setEditing(editing === section ? null : section);
+  const parsed = sourceFromForm(source.id, form);
+  const next = "source" in parsed ? parsed.source : null;
+  const dirty = JSON.stringify(next) !== JSON.stringify(source);
 
   return (
     <li className="flex flex-col gap-2 py-2.5">
@@ -735,30 +742,114 @@ function SourceRow({
           size="sm"
           className="w-48"
           aria-label={`Name of source ${source.id}`}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
+          value={form.name}
+          onChange={(e) => patch({ name: e.target.value })}
         />
         <code className="text-xs text-kumo-subtle">{source.id}</code>
         {source.id === DEFAULT_SOURCE ? <Badge variant="neutral">Default</Badge> : null}
         {unpublished ? <Badge variant="warning">Not published yet</Badge> : null}
         <span className="flex-1" />
-        <Button size="xs" variant="ghost" onClick={() => setEditing(!editing)}>
+        <Button size="xs" variant="ghost" aria-expanded={editing === "locales"} onClick={() => toggle("locales")}>
           {sourceLocalesText(source)}
+        </Button>
+        <Button
+          size="xs"
+          variant="ghost"
+          aria-label={`Content settings of ${source.name}: ${contentSummary(source)}`}
+          aria-expanded={editing === "content"}
+          onClick={() => toggle("content")}
+        >
+          {contentSummary(source)}
         </Button>
         {source.id === DEFAULT_SOURCE ? null : (
           <Button size="xs" variant="ghost" shape="square" icon={<TrashIcon />} aria-label={`Delete ${source.name}`} onClick={onDelete} />
         )}
-        <Button
-          size="xs"
-          variant="primary"
-          disabled={!dirty || name.trim() === ""}
-          onClick={() => onSave({ id: source.id, name: name.trim(), locales })}
-        >
+        <Button size="xs" variant="primary" disabled={!dirty || !next?.name} onClick={() => next && onSave(next)}>
           Save to draft
         </Button>
       </div>
-      {editing ? <SourceLocales label={source.name} projectLocales={project.locales} value={locales} onChange={setLocales} /> : null}
+      {editing === "locales" ? (
+        <SourceLocales
+          label={source.name}
+          projectLocales={project.locales}
+          value={form.locales}
+          onChange={(locales) => patch({ locales })}
+        />
+      ) : null}
+      {editing === "content" ? (
+        <ContentSettings project={project} form={form} errors={"errors" in parsed ? parsed.errors : {}} onChange={patch} />
+      ) : null}
+      {next
+        ? sourceLocaleEffects(draft, project, next).map((effect) => (
+            <p key={effect} className="text-xs text-kumo-warning">
+              {effect}
+            </p>
+          ))
+        : null}
     </li>
+  );
+}
+
+// Select needs a value for "not set".
+const UNSET = "unset";
+
+/** What the source's content looks like. Only the source locale can change a glossary. */
+function ContentSettings({
+  project,
+  form,
+  errors,
+  onChange,
+}: {
+  project: Project;
+  form: SourceForm;
+  errors: SourceFormErrors;
+  onChange: (change: Partial<SourceForm>) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3 rounded-lg bg-kumo-recessed p-3">
+      <div className="grid items-start gap-3 sm:grid-cols-3">
+        <Input
+          size="sm"
+          label="Source locale"
+          description="The language this content is written in."
+          placeholder={`Project's (${project.sourceLocale ?? "not set"})`}
+          value={form.sourceLocale}
+          onChange={(e) => onChange({ sourceLocale: e.target.value })}
+          {...(errors.sourceLocale ? { error: errors.sourceLocale } : {})}
+        />
+        <Select
+          size="sm"
+          label="Format"
+          items={{ [UNSET]: "Not set", ...FORMAT_LABEL }}
+          value={form.format ?? UNSET}
+          onValueChange={(v) => onChange({ format: CONTENT_FORMATS.find((f) => f === v) })}
+        />
+        {form.format === "catalog" ? (
+          <Select
+            size="sm"
+            label="Message syntax"
+            items={{ [UNSET]: "Not set", ...SYNTAX_LABEL }}
+            value={form.messageSyntax ?? UNSET}
+            onValueChange={(v) => onChange({ messageSyntax: MESSAGE_SYNTAXES.find((s) => s === v) })}
+          />
+        ) : null}
+      </div>
+      {takesFields(form.format) ? (
+        <InputArea
+          size="sm"
+          label="Fields to translate"
+          description={'One per line, such as products.*.name. ** selects every string, and ["a.b"] a key with a dot in it.'}
+          className="font-mono"
+          rows={4}
+          value={form.fields}
+          onValueChange={(fields) => onChange({ fields })}
+          {...(errors.fields ? { error: errors.fields } : {})}
+        />
+      ) : null}
+      <p className="text-xs text-kumo-subtle">
+        These are defaults for translation requests, not limits. Only a new source locale can lead to a new release.
+      </p>
+    </div>
   );
 }
 

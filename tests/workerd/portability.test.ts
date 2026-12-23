@@ -455,7 +455,7 @@ describe("constellation in workerd", () => {
             locales: ["de-DE"],
             sourceLocale: "en-US",
             useShared: { rules: true, dnt: true, terms: true },
-            sources: [{ id: "default", name: "Default" }],
+            sources: [{ id: "default", name: "Default", format: "json", fields: ["products.*.name"] }],
           },
         },
       },

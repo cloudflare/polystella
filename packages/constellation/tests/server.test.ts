@@ -473,7 +473,7 @@ const publishAll = async (note = "") => {
 const fetchBundle = (path: string, token?: string) => call("GET", path, undefined, token ? { authorization: `Bearer ${token}` } : {});
 
 /** What "Create read token" sends for a project's default source. */
-const readGrant = (projectId: string) => [{ project: projectId, source: "default", locale: "*", permissions: ["glossary:read"] }];
+const readGrant = (projectId: string, source = "default") => [{ project: projectId, source, locale: "*", permissions: ["glossary:read"] }];
 
 /** A service account with one key, as "Create read token" makes it. */
 async function createAccount(name: string, grants: unknown[]) {
@@ -952,6 +952,133 @@ describe("content sources", () => {
     expect((ok.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
       value: { sources: [DEFAULT, { ...MOBILE, locales: ["de-DE"] }] },
     });
+  });
+
+  it("checks content settings with Core's own key path parser, and stores them canonical", async () => {
+    const refused = async (settings: object, pattern: RegExp) => {
+      const answer = await draft(blog([DEFAULT, { ...MOBILE, ...settings } as ContentSource]));
+      expect(answer.status, JSON.stringify(settings)).toBe(400);
+      expect(answer.body.error).toMatch(pattern);
+    };
+    await refused({ sourceLocale: "french" }, /sources\[1\].sourceLocale must be a locale tag/);
+    await refused({ sourceLocale: "" }, /sourceLocale must be a locale tag/);
+    await refused({ format: "docx" }, /format must be one of text, catalog, json, yaml, toml, markdown, mdx/);
+    await refused({ format: "json", fields: ["title", "a..b"] }, /fields: malformed key path "a..b"/);
+    await refused({ format: "json", fields: ["a.**.b"] }, /"\*\*" must be the last segment/);
+    await refused({ format: "json", fields: [""] }, /empty key path/);
+    await refused({ format: "json", fields: ["__proto__.x"] }, /reserved segment/);
+    await refused({ format: "json", fields: "**" }, /fields must be a list/);
+    await refused(
+      { format: "json", fields: Array.from({ length: 250 }, (_, i) => `k${i}`.padEnd(450, "x")) },
+      /can't exceed 100000 characters/,
+    );
+    for (const format of ["text", "catalog", "markdown", "mdx", undefined])
+      await refused({ format, fields: ["title"] }, /fields needs .*format to be one of json, yaml, toml/);
+    await refused({ format: "catalog", messageSyntax: "gettext" }, /messageSyntax must be one of polystella, icu/);
+    for (const format of ["json", undefined]) await refused({ format, messageSyntax: "icu" }, /messageSyntax needs .*format to be catalog/);
+    expect((await stateOf()).drafts).toEqual([]);
+
+    for (const format of ["json", "yaml", "toml"] as const) {
+      const fields = ["products.*.name", '["a.b"]', "**", "**"];
+      const saved = await draft(blog([DEFAULT, { ...MOBILE, sourceLocale: "fr-fr", format, fields }]));
+      expect((saved.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+        value: { sources: [DEFAULT, { ...MOBILE, sourceLocale: "fr-FR", format, fields: ["products.*.name", '["a.b"]', "**"] }] },
+      });
+    }
+    // No fields chosen is the same as leaving them out.
+    const none = await draft(blog([DEFAULT, { ...MOBILE, format: "markdown", fields: [] }]));
+    expect((none.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+      value: { sources: [DEFAULT, { ...MOBILE, format: "markdown" }] },
+    });
+  });
+
+  it("publishes format, field and message syntax changes without a release, serving the same bundle bytes", async () => {
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "term", value: term("t", BLOG_DE, "basket", "Warenkorb", { inflections: true }) });
+    await publishAll();
+    const { key } = await createAccount("Reader", readGrant("blog", "*"));
+    const bytes = async () => {
+      user = null;
+      const answer = await app.fetch(
+        new Request("https://constellation.test/glossaries/blog/mobile.json", { headers: { authorization: `Bearer ${key}` } }),
+      );
+      user = ADMIN;
+      return answer.text();
+    };
+    const [before, releases] = [await bytes(), (await stateOf()).releases];
+    expect(before).toContain("Warenkorb");
+    for (const settings of [
+      { format: "json", fields: ["title"] },
+      { format: "json", fields: ["**"] },
+      { format: "catalog" },
+      { format: "catalog", messageSyntax: "icu" },
+      {},
+    ] satisfies Partial<ContentSource>[]) {
+      await draft(blog([DEFAULT, { ...MOBILE, ...settings }]));
+      const published = await publishAll();
+      expect(published.status).toBe(200);
+      expect((await stateOf()).workspace.projects.blog?.sources[1]).toEqual({ ...MOBILE, ...settings });
+      expect((await stateOf()).releases).toEqual(releases);
+      expect(await bytes()).toBe(before);
+    }
+  });
+
+  it("loads a project saved before content settings, and sees no change in saving it again", async () => {
+    await seedBlog();
+    const stored = (await stateOf()).workspace.projects.blog;
+    if (!stored) throw new Error("no blog");
+    expect(Object.keys(stored.sources[0] ?? {})).toEqual(["id", "name"]);
+    expect((await draft({ kind: "project", value: stored })).body.drafts).toEqual([]);
+    const count = (await stateOf()).releases.length;
+    await draft({ kind: "project", value: { ...stored, sources: [{ ...DEFAULT, name: "Default", format: "markdown" }] } });
+    expect((await publishAll()).status).toBe(200);
+    expect((await stateOf()).releases).toHaveLength(count);
+    // And clearing it again brings back exactly what was stored.
+    await draft({ kind: "project", value: stored });
+    await publishAll();
+    expect((await stateOf()).workspace.projects.blog).toEqual(stored);
+  });
+
+  it("approves one request that changes two sources, releasing only the one whose glossary changes", async () => {
+    await call("POST", "/api/people", {
+      email: EDITOR.email,
+      name: EDITOR.name,
+      grants: [{ project: "blog", source: "mobile", locale: "*" }],
+    });
+    await draft(blog([DEFAULT, MOBILE]));
+    await draft({ kind: "term", value: term("t", BLOG_DE, "basket", "Warenkorb") });
+    await draft({ kind: "dnt", value: dnt("d", BLOG, "Acme") });
+    await publishAll();
+
+    user = EDITOR;
+    await draft(
+      blog([
+        { ...DEFAULT, format: "json", fields: ["title"] },
+        { ...MOBILE, sourceLocale: "fr-FR" },
+      ]),
+    );
+    // A grant for one source doesn't reach project settings, not even that source's.
+    expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(403);
+    const asked = await call("POST", "/api/requests", { refs: ["project:blog"], note: "French app" });
+    const [request] = (asked.body as unknown as ConstellationState).requests;
+    user = ADMIN;
+    const { workspace, releases } = await stateOf();
+    expect(previewChanges(workspace, request?.changes ?? []).map((d) => [d.source, d.locale, d.removed, d.added])).toEqual([
+      ["mobile", "de-DE", [{ list: "preferredTranslations", source: "basket", entry: "Warenkorb" }], []],
+    ]);
+    expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(200);
+    const after = await stateOf();
+    expect(after.releases.length - releases.length).toBe(1);
+    expect(after.releases.filter((r) => r.source === "mobile").at(-1)).toMatchObject({ number: 2, locales: ["de-DE"] });
+    expect(after.workspace.projects.blog?.sources).toEqual([
+      { ...DEFAULT, format: "json", fields: ["title"] },
+      { ...MOBILE, sourceLocale: "fr-FR" },
+    ]);
+    const { key } = await createAccount("Reader", readGrant("blog", "*"));
+    const german = async (source: string) =>
+      ((await fetchBundle(`/glossaries/blog/${source}.json`, key)).body.locales as Record<string, object>)["de-DE"];
+    expect(await german("mobile")).toMatchObject({ doNotTranslate: ["Acme"], preferredTranslations: {} });
+    expect(await german("default")).toMatchObject({ doNotTranslate: ["Acme"], preferredTranslations: { basket: "Warenkorb" } });
   });
 
   it("renames a source, but never reuses a deleted source's id in its project", async () => {
@@ -2333,7 +2460,7 @@ describe("service accounts", () => {
 
   it("keeps several accounts in one project apart", async () => {
     await seed();
-    const reader = await createAccount("Reader", readGrant("blog"));
+    const reader = await createAccount("Reader", readGrant("blog", "*"));
     const both = [grant("blog", "*", "*", ["glossary:read", "glossary:draft"])];
     const drafter = await createAccount("Drafter", both);
     const translator = await createAccount("Translator", [grant("*", "*", "*", ["translate"])]);

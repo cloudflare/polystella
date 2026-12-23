@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import type { ContentSource } from "../../src/index.js";
+import { BLOG_DE, at, project, term, workspace } from "../../tests/fixtures.js";
+import { otherLanguageNote, sourceForm, sourceFromForm, sourceLocaleEffects } from "./source-settings";
+
+const GUIDES: ContentSource = { id: "guides", name: "Guides" };
+const save = (source: ContentSource, change: Partial<ReturnType<typeof sourceForm>> = {}) =>
+  sourceFromForm(source.id, { ...sourceForm(source), ...change });
+
+describe("a content source's form", () => {
+  it("gives back the saved source untouched, so an untouched row has nothing to save", () => {
+    for (const source of [
+      GUIDES,
+      { ...GUIDES, locales: ["de-DE"], sourceLocale: "fr-FR", format: "json", fields: ["title", '["a.b"]'] },
+      { ...GUIDES, format: "catalog", messageSyntax: "icu" },
+    ] satisfies ContentSource[]) {
+      expect(JSON.stringify(save(source))).toBe(JSON.stringify({ source }));
+    }
+  });
+
+  it("cleans up what was typed, and reads empty text as not set", () => {
+    expect(save(GUIDES, { name: " Guides ", sourceLocale: " fr-fr ", format: "yaml", fields: " title \n\n**\ntitle" })).toEqual({
+      source: { ...GUIDES, sourceLocale: "fr-FR", format: "yaml", fields: ["title", "**"] },
+    });
+    expect(save({ ...GUIDES, sourceLocale: "fr-FR" }, { sourceLocale: "" })).toEqual({ source: GUIDES });
+  });
+
+  it("leaves out settings the format can't use", () => {
+    const json: ContentSource = { ...GUIDES, format: "json", fields: ["title"] };
+    expect(save(json, { format: "markdown" })).toEqual({ source: { ...GUIDES, format: "markdown" } });
+    expect(save(json, { format: "text", fields: "a..b" })).toEqual({ source: { ...GUIDES, format: "text" } });
+    expect(save({ ...GUIDES, format: "catalog", messageSyntax: "icu" }, { format: undefined })).toEqual({ source: GUIDES });
+  });
+
+  it("names the line and PolyStella's reason for a field it can't read", () => {
+    expect(save(GUIDES, { format: "json", fields: "title\na.**.b", sourceLocale: "french" })).toEqual({
+      errors: {
+        sourceLocale: "“french” isn't a locale tag like en-US.",
+        fields: 'Line 2: malformed key path "a.**.b": "**" must be the last segment',
+      },
+    });
+  });
+});
+
+describe("a new source locale", () => {
+  const blog = project("blog", ["de-DE"], { sourceLocale: "en-GB", sources: [{ id: "default", name: "Help" }, GUIDES] });
+  const own = term("own", at("blog", "de-DE", "guides"), "Shelf", "Regal");
+  const ws = workspace({ projects: { blog }, terms: [term("project", BLOG_DE, "Basket", "Warenkorb"), own] });
+  const french = { ...GUIDES, sourceLocale: "fr-FR" };
+  const inFrench = { ...blog, sources: [{ id: "default", name: "Help" }, french] };
+
+  it("says what turns off or on, and asks to check the source's own preferred translations", () => {
+    expect(sourceLocaleEffects(ws, blog, french)).toEqual([
+      "Inherited preferred translations turn off here: they're written for en-GB.",
+      "Check the 1 preferred translation added in this source: text in fr-FR uses them from now on.",
+    ]);
+    expect(sourceLocaleEffects({ ...ws, terms: [] }, inFrench, GUIDES)).toEqual(["Inherited preferred translations apply here again."]);
+    expect(sourceLocaleEffects({ ...ws, terms: [] }, inFrench, { ...GUIDES, sourceLocale: "pt-PT" })).toEqual([]);
+    for (const next of [GUIDES, { ...GUIDES, sourceLocale: "en-US" }]) expect(sourceLocaleEffects(ws, blog, next)).toEqual([]);
+  });
+
+  it("is explained on the source's list, and nowhere else", () => {
+    expect(otherLanguageNote(inFrench, "guides")).toMatch(/written in fr-FR, so inherited .* written for en-GB, are off here/);
+    for (const source of ["default", "all"]) expect(otherLanguageNote(inFrench, source)).toBeNull();
+    expect(otherLanguageNote(undefined, "guides")).toBeNull();
+  });
+});

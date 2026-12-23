@@ -5,7 +5,7 @@ import {
   type GlossaryInflectionRules,
   selectGlossaryForText,
 } from "@cloudflare/polystella-core";
-import { SHARED, type Scope, type Workspace, glossaryInflectionRules, languageOf } from "./model.js";
+import { SHARED, type Scope, type Workspace, glossaryInflectionRules, languageOf, sourceLocaleOf } from "./model.js";
 
 /** PolyStella's built-in inflection rules are English, so examples fall back to it. */
 export const EXAMPLE_SOURCE_LOCALE = "en";
@@ -18,13 +18,14 @@ export interface ExampleRules {
 
 const BUILT_IN_ONLY: ExampleRules = { sourceLocale: EXAMPLE_SOURCE_LOCALE, inflectionRules: {} };
 
-/** The view's project's source language (in shared layers, the one every project shares, else English) and `ws`'s rules. */
-export function exampleRules(ws: Workspace, view: Pick<Scope, "project">): ExampleRules {
+/** The view's source language (in shared layers, the one every project shares, else English) and `ws`'s rules. */
+export function exampleRules(ws: Workspace, view: Pick<Scope, "project" | "source">): ExampleRules {
   // Rules belong to a language, so pt-BR and pt-PT projects share Portuguese examples.
+  const project = ws.projects[view.project];
   const languages =
     view.project === SHARED
       ? [...new Set(Object.values(ws.projects).map((p) => languageOf(p.sourceLocale)))]
-      : [languageOf(ws.projects[view.project]?.sourceLocale)];
+      : [languageOf(project && sourceLocaleOf(project, view.source))];
   const [only] = languages;
   return {
     sourceLocale: languages.length === 1 && only ? only : EXAMPLE_SOURCE_LOCALE,

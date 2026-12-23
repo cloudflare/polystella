@@ -1,4 +1,5 @@
 import type { GlossaryEntryFlags, GlossaryInflectionRules } from "@cloudflare/polystella-core";
+import type { CatalogTranslationOptions } from "@cloudflare/polystella-core/catalog/translate";
 
 /** The pseudo-project holding layers that every project can inherit. */
 export const SHARED = "shared";
@@ -134,6 +135,17 @@ export interface Readme {
   body: string;
 }
 
+/** What a content source's content can be. */
+export const CONTENT_FORMATS = ["text", "catalog", "json", "yaml", "toml", "markdown", "mdx"] as const;
+export type ContentFormat = (typeof CONTENT_FORMATS)[number];
+
+/** The formats a source can choose fields for. */
+export const FIELD_FORMATS: readonly ContentFormat[] = ["json", "yaml", "toml"];
+
+/** How a catalog's messages write placeholders, as PolyStella names it. */
+export type MessageSyntax = NonNullable<CatalogTranslationOptions["messageSyntax"]>;
+export const MESSAGE_SYNTAXES = ["polystella", "icu"] as const satisfies readonly MessageSyntax[];
+
 /** A named collection of a project's content, with its own layers on top of the project's. */
 export interface ContentSource {
   /** Permanent, because bundle URLs name it; a deleted source's id is never used again in its project. */
@@ -141,6 +153,14 @@ export interface ContentSource {
   name: string;
   /** A subset of the project's locales. Unset uses all of them, including ones added later. */
   locales?: string[] | undefined;
+  /** The locale this source's content is written in. Unset uses the project's; read it with `sourceLocaleOf`. */
+  sourceLocale?: string | undefined;
+  // The settings below are defaults for translation requests: they never reach a bundle, so changing one makes no release.
+  format?: ContentFormat | undefined;
+  /** PolyStella key paths to translate, such as `products.*.name`. Only with a format in FIELD_FORMATS. */
+  fields?: string[] | undefined;
+  /** Only with the `catalog` format. */
+  messageSyntax?: MessageSyntax | undefined;
 }
 
 /** A project's content settings. They change through releases, like rules do. */
@@ -161,6 +181,20 @@ export interface Project {
 export function sourceLocales(project: Project, source: string): string[] {
   const found = project.sources.find((s) => s.id === source);
   return found ? (found.locales ?? project.locales) : [];
+}
+
+/**
+ * The locale a source's content is written in: its own, else its project's, which is also the answer for ALL_SOURCES.
+ * Not `sourceLocales()`, which lists the locales a content source is translated into.
+ */
+export const sourceLocaleOf = (project: Project, source: string): string | undefined =>
+  project.sources.find((s) => s.id === source)?.sourceLocale ?? project.sourceLocale;
+
+/** Whether a source is written in another language than its project, so preferred translations from below it don't fit its text. */
+export function hasOtherLanguage(project: Project, source: string): boolean {
+  const own = languageOf(sourceLocaleOf(project, source));
+  const inherited = languageOf(project.sourceLocale);
+  return own !== "" && inherited !== "" && own !== inherited;
 }
 
 /** Everything that goes into bundles and READMEs: the published state, or a draft view of it. */

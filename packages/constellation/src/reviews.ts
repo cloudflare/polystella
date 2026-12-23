@@ -1,6 +1,6 @@
 import { GLOSSARY_ENTRY_FLAGS, entryFlag } from "@cloudflare/polystella-core";
 import { type Entity, entityRef, toEntities } from "./changes.js";
-import { type Version, entryKey, resolve, sameEntry, sharedListOff } from "./merge.js";
+import { type Version, bulkOff, entryKey, resolve, sameEntry } from "./merge.js";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
@@ -78,7 +78,7 @@ function inherited(
   const view = { project: entry.scope.project, source: entry.scope.source, locale };
   const chain = layersFor(view);
   const below = chain.slice(chain.findIndex((l) => sameScope(l, entry.scope)) + 1).filter((l) => list !== "terms" || l.locale === locale);
-  const heads = resolve(list, below, group?.versions ?? [], group?.markers ?? [], sharedListOff(view, settings.projects, list));
+  const heads = resolve(list, below, group?.versions ?? [], group?.markers ?? [], bulkOff(view, settings.projects, list));
   const linked = heads.filter((h) => sameEntry(entry, h.entry));
   const applied = linked.filter((h) => !h.offBy).map((h) => whatItDoes(h.entry));
   return { applied: JSON.stringify(applied, sentToModel), linked: linked.length > 0 };
@@ -87,7 +87,7 @@ function inherited(
 /**
  * Edited versions and off markers that need review after `before` became `after`: what their layer would inherit
  * changed in some view they feed. On markers follow that live, so they never do. Both sides use `after`'s project
- * settings, so switching a shared list off flags nothing by itself.
+ * settings, so switching a shared list off, or changing a source locale, flags nothing by itself.
  */
 export function raisedReviews(before: Workspace, after: Workspace): { ref: string; reason: ReviewReason }[] {
   const beforeEntities = toEntities(before);

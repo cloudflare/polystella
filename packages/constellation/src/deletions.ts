@@ -193,7 +193,9 @@ export function withoutRemoved(project: Project, removed: RemovedScope[], approv
       if (own === undefined) return s;
       const kept = own.filter((l) => locales.includes(l) && !dropped.includes(l));
       const fallback = approved?.sources.find((a) => a.id === s.id)?.locales?.filter((l) => locales.includes(l));
-      return { ...s, locales: kept.length > 0 ? kept : fallback?.length ? fallback : undefined };
+      // The key order `parseEntity` writes, so a draft that ends where it started still compares equal.
+      const { id, name, locales: _own, ...settings } = s;
+      return { id, name, locales: kept.length > 0 ? kept : fallback?.length ? fallback : undefined, ...settings };
     });
   return { ...project, locales, sources };
 }

@@ -86,6 +86,35 @@ describe("describeChange", () => {
     ]);
   });
 
+  it("lists the content settings of each source that changed, one line per setting and field", () => {
+    const guides = { id: "guides", name: "Guides" };
+    const saved = (settings: object) =>
+      ({
+        kind: "project",
+        value: project("blog", ["de-DE"], {
+          sources: [
+            { id: "default", name: "Help" },
+            { ...guides, ...settings },
+          ],
+        }),
+      }) as const;
+    const diff = (before: object, after: object) =>
+      describeChange(change(saved(before), saved(after)), ws).diff.map((l) => `${l.sign} ${l.text}`);
+    expect(diff({}, { sourceLocale: "fr-FR", format: "json", fields: ["title", "products.*.name"] })).toEqual([
+      "+ Source guides, source locale: fr-FR",
+      "+ Source guides, format: JSON document",
+      "+ Source guides, field: title",
+      "+ Source guides, field: products.*.name",
+    ]);
+    expect(diff({ format: "json", fields: ["title", "body"] }, { format: "json", fields: ["title", "**"] })).toEqual([
+      "- Source guides, field: body",
+      "+ Source guides, field: **",
+    ]);
+    expect(diff({ format: "catalog" }, { format: "catalog", messageSyntax: "icu" })).toEqual([
+      "+ Source guides, message syntax: ICU, like {name}",
+    ]);
+  });
+
   it("tells new rules from overrides of a lower layer", () => {
     const fresh = describeChange(change(null, { kind: "rule", value: rule("r", "tone", BLOG, "Short.") }), ws);
     expect(fresh).toEqual({ kind: "New rule", title: "tone", diff: [{ sign: "+", text: "[tone] Short." }] });
@@ -324,6 +353,7 @@ describe("describeChange for every entity kind", () => {
     const exact = dnt("e", GLOBAL, "Workers");
     expect(markerFor("id", "dnt", exact, BLOG, "on")).toEqual(marker("id", BLOG, "dnt", "Workers", "on"));
     expect(offText("useShared", ws.projects)).toBe("Off: this project doesn't use the shared list");
+    expect(offText("sourceLocale", ws.projects)).toBe("Off: written for the project's source locale");
     expect(offText(lower, ws.projects)).toBe("Turned off in blog · all locales");
     expect(refHere("rule", { entry: g, markers: [lower] }, GLOBAL)).toBe("rule:g");
     expect(refHere("rule", { entry: g, markers: [lower] }, BLOG)).toBe("marker:m");
