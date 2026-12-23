@@ -705,18 +705,27 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     });
 
     it("answers and logs at once when the caller leaves, also when the provider ignores that", async () => {
-      const caller = new AbortController();
-      provider = (call) => {
-        if (call.number === 4) setTimeout(() => caller.abort(), 1);
-        return new Promise(() => undefined);
-      };
-      const request = { project: "busy", content: "Hello", targetLocales: NORDIC };
-      const { status, answer, record } = await translate(request, { signal: caller.signal });
-      expect([status, answer.code]).toEqual([499, "CANCELLED"]);
-      expect(record.translation).toMatchObject({ status: "cancelled", usage: { calls: 4, inputTokens: 0, complete: false } });
-      expect(record.translation?.usage).not.toHaveProperty("estimatedCostUsd");
-      await wait(300);
-      expect(calls).toHaveLength(4);
+      // With one locale nothing waits at the gate, so only the running call could hold up the answer.
+      const cases: [string[], number][] = [
+        [NORDIC, 4],
+        [NORDIC.slice(0, 1), 1],
+      ];
+      for (const [targetLocales, sent] of cases) {
+        calls = [];
+        const caller = new AbortController();
+        provider = async (call) => {
+          if (calls.length === sent) setTimeout(() => caller.abort(), 1);
+          await wait(150);
+          return reply(call);
+        };
+        const { status, answer, record } = await translate({ project: "busy", content: "Hello", targetLocales }, { signal: caller.signal });
+        expect([status, answer.code]).toEqual([499, "CANCELLED"]);
+        // No tokens yet: the provider hadn't answered when this was logged.
+        expect(record.translation).toMatchObject({ status: "cancelled", usage: { calls: sent, inputTokens: 0, complete: false } });
+        expect(record.translation?.usage).not.toHaveProperty("estimatedCostUsd");
+        await wait(400);
+        expect(calls).toHaveLength(sent);
+      }
     });
 
     it("refuses what it can't translate before any call, with a code and the request's id", async () => {

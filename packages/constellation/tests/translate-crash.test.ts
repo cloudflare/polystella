@@ -27,11 +27,13 @@ it("answers and logs at once when one locale crashes, and sends no more calls fo
     log: (record) => records.push(record.translation),
     translator: () => ({
       modelId: "alpha",
-      // Never answers and ignores its signal, so nothing below may wait for it.
-      translate() {
+      // Ignores its signal and answers late. That frees places at the gate, which no waiting call may take.
+      async translate(_system, _prompt, _signal, onResponse) {
         sent += 1;
         reached();
-        return new Promise(() => undefined);
+        await new Promise((done) => setTimeout(done, 150));
+        onResponse?.({ inputTokens: 7, outputTokens: 1 });
+        return "Hallo";
       },
     }),
   });
@@ -60,8 +62,8 @@ it("answers and logs at once when one locale crashes, and sends no more calls fo
     { authorization: `Bearer ${account.key.secret}` },
   );
   expect(answer).toMatchObject({ status: 500, body: { error: "Something went wrong" } });
-  // Six paragraphs of one call each, four at once: two were still waiting at the gate.
+  // Six paragraphs of one call each, four at once: two were still waiting. No tokens, because no call had answered yet.
   expect(records).toMatchObject([{ status: "crashed", usage: { calls: 4, inputTokens: 0, complete: false } }]);
-  await new Promise((done) => setTimeout(done, 300));
+  await new Promise((done) => setTimeout(done, 500));
   expect(sent).toBe(4);
 });
