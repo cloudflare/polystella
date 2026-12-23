@@ -360,6 +360,37 @@ describe("content per format", () => {
     expect(texts(shared, { format: "yaml", fields: ["g.*.*.*"] })).toEqual(Array(4).fill("Hi"));
   });
 
+  it("refuses YAML whose aliases repeat too much, before it walks any field", () => {
+    const doubled = (leaf: string, levels: number) =>
+      [`t: ${SECRET}`, `a0: &a0 [${leaf}, ${leaf}]`]
+        .concat(Array.from({ length: levels }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}]`))
+        .join("\n");
+    const list = (length: number, item: string) => `[${Array(length).fill(item).join(",")}]`;
+    const refused = [doubled("[]", 20), doubled("[]", 40), doubled("{}", 40), `b: &b ${list(4_000, "x")}\nc: ${list(99, "*b")}`];
+    const started = performance.now();
+    for (const content of refused)
+      for (const field of ["**", "t", `a20${".*".repeat(21)}`]) {
+        const { code, message } = refusal(request(content, { format: "yaml", fields: [field] }));
+        expect(code).toBe("INVALID_CONTENT");
+        expect(message).toContain("more than 100000 values with its YAML aliases expanded: the aliases repeat too much");
+      }
+    expect(performance.now() - started).toBeLessThan(2_000);
+    // Front matter is never expanded: only the named fields are read, one level deep.
+    const page = `---\n${doubled("[]", 40).replace(SECRET, "Hi")}\n---\n\nBody\n`;
+    expect(texts(page, { format: "markdown", fields: ["t"] })).toEqual(["Body", "Hi"]);
+    expect(code(request(page, { format: "markdown", fields: ["a40"] }))).toBe("INVALID_FIELDS");
+  });
+
+  it("allows exactly 100,000 YAML values, and a large catalog with a few aliases", () => {
+    // The object and its list count too.
+    const flat = (length: number) => `a: [${Array(length).fill("1").join(",")}]\nt: Hi`;
+    expect(texts(flat(99_997), { format: "yaml", fields: ["t"] })).toEqual(["Hi"]);
+    expect(code(request(flat(99_998), { format: "yaml", fields: ["t"] }))).toBe("INVALID_CONTENT");
+    const catalog = Array.from({ length: 20_000 }, (_, i) => `${i % 200 ? "" : `group${i}:\n`}  k${i}: Text ${i}`).join("\n");
+    const shared = "\nbase: &base {ok: OK, no: Cancel}\nform: *base\ndialog: {buttons: *base}\n";
+    expect(texts(catalog + shared, { format: "yaml", fields: ["**"] })).toHaveLength(20_006);
+  }, 30_000);
+
   it("answers content nested too deeply for a reader, and reads a deep catalog", () => {
     const nested = (depth: number): unknown => JSON.parse(`${'{"a":'.repeat(depth)}"x"${"}".repeat(depth)}`);
     expect(code(request(nested(50_000), { format: "json", fields: ["**"] }))).toBe("INVALID_CONTENT");

@@ -127,8 +127,8 @@ function readDocument(format: DocumentFormat, content: unknown, fields: string[]
       checkFrontMatter(parsed, keys);
       segments = adapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
     } else {
-      // Only YAML can loop. Every wildcard would multiply the paths through a loop, so a tiny request could run for ever.
-      if (format === "yaml" && containsItself(parsed)) invalid("content has a YAML alias inside the value it stands for");
+      // Only YAML can repeat a value. Reading a field walks every repeat, so a tiny request could run for ever.
+      if (format === "yaml") refuseEndlessAliases(parsed);
       segments = selectedTexts(parsed, fields);
     }
   } catch (error) {
@@ -164,25 +164,39 @@ function unreadable(format: DocumentFormat, error: unknown): string {
   return `content can't be read as ${name}${at === undefined ? "" : ` (line ${at})`}. Check that it is valid and not nested too deeply`;
 }
 
-/** Visits each value once, however many aliases repeat it. */
-function containsItself(data: unknown): boolean {
-  const open = new Set<object>();
-  const done = new Set<object>();
+// shortcut: a fixed number, until the limits for a whole request make it a setting.
+const MAX_YAML_VALUES = 100_000;
+
+/** Refuses YAML that contains itself or grows too large with its aliases expanded. Visits each value once. */
+function refuseEndlessAliases(data: unknown): void {
+  // How many values each list or object holds, itself included; 0 while its children are being counted.
+  const sizes = new Map<unknown, number>();
   const pending = [data];
   while (pending.length > 0) {
     const node = pending.at(-1);
-    if (typeof node !== "object" || node === null || done.has(node) || open.has(node)) {
+    if (typeof node !== "object" || node === null || sizes.get(node)) {
       pending.pop();
-      if (typeof node === "object" && node !== null && open.delete(node)) done.add(node);
       continue;
     }
-    open.add(node);
-    for (const child of Object.values(node)) {
-      if (open.has(child)) return true;
-      if (typeof child === "object" && child !== null) pending.push(child);
+    const children: unknown[] = Object.values(node);
+    if (!sizes.has(node)) {
+      sizes.set(node, 0);
+      for (const child of children) {
+        if (sizes.get(child) === 0) invalid("content has a YAML alias inside the value it stands for");
+        if (typeof child === "object" && child !== null) pending.push(child);
+      }
+      continue;
     }
+    let size = 1;
+    for (const child of children) {
+      size += sizes.get(child) ?? 1;
+      if (size > MAX_YAML_VALUES)
+        invalid(
+          `content has more than ${MAX_YAML_VALUES} values with its YAML aliases expanded: the aliases repeat too much, or there is too much content`,
+        );
+    }
+    sizes.set(node, size);
   }
-  return false;
 }
 
 function selectedTexts(data: unknown, fields: string[]): Segment[] {
