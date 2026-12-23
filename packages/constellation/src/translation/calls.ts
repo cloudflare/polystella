@@ -22,6 +22,8 @@ export interface ProviderCall {
   info?: ProviderResponseInfo | undefined;
   /** A fixed name for what went wrong, never the provider's words. */
   error?: string | undefined;
+  /** Settles when the provider is done with the call, which can be after Core stopped waiting for it. */
+  reply?: Promise<string> | undefined;
 }
 
 export interface TranslationUsage {
@@ -92,10 +94,11 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, c
       const call: ProviderCall = { modelId };
       calls.push(call);
       try {
-        const reply = await inner.translate(systemPrompt, userPrompt, signal, (info) => {
+        call.reply = inner.translate(systemPrompt, userPrompt, signal, (info) => {
           call.info = info;
           onResponse?.(info);
         });
+        const reply = await call.reply;
         // The tag is how Core recognizes a reply it should discard and ask for again.
         if (hasStrayMarker(reply, userPrompt))
           throw Object.assign(new Error("Stray marker in the reply"), { _tag: "IncompleteReplyError" });

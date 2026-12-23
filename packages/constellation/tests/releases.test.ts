@@ -33,7 +33,7 @@ describe("planReleases", () => {
     ]);
   });
 
-  it("skips projects that switched the list off and locales a project override hides", () => {
+  it("skips projects that switched the list off, and moves no locale a project override hides", () => {
     const base = workspace({
       projects: {
         blog: project("blog", ["de-DE"]),
@@ -41,7 +41,10 @@ describe("planReleases", () => {
       },
       markers: [marker("b1", BLOG_DE, "dnt", "Workers", "off")],
     });
-    expect(publish(base, [change(null, { kind: "dnt", value: dnt("g1", GLOBAL, "Workers") })])).toEqual([]);
+    // Blog's German hides the entry, but translations into its source locale use it.
+    expect(publish(base, [change(null, { kind: "dnt", value: dnt("g1", GLOBAL, "Workers") })])).toEqual([
+      { project: "blog", source: "default", locales: [], dropped: [] },
+    ]);
   });
 
   it("releases README-only changes without moving any language", () => {
@@ -50,6 +53,48 @@ describe("planReleases", () => {
       { project: "blog", source: "default", locales: [], dropped: [] },
       { project: "www", source: "default", locales: [], dropped: [] },
     ]);
+  });
+
+  describe("for what only translation requests use", () => {
+    const ENGLISH = at("shared", "en-GB");
+    const blog = project("blog", ["de-DE", "ja-JP"], { sourceLocale: "en-GB" });
+    const before = workspace({
+      projects: { blog, www: project("www", ["de-DE"], { sourceLocale: "fr-FR" }) },
+      dnt: [dnt("d", ENGLISH, "Worker", { inflections: true })],
+      terms: [term("t", BLOG_DE, "cart", "Warenkorb")],
+      inflections: [inflection("en", { suffixes: [["", "s"]] })],
+    });
+    const meta = { note: "", by: "inger", at: "" };
+    const first = nextReleases([], [{ project: "blog", source: "default", locales: ["de-DE", "ja-JP"], dropped: [] }], meta);
+    const moved = [{ project: "blog", source: "default", locales: [], dropped: [] }];
+    const spelling = change(null, { kind: "rule", value: rule("s", "spelling", ENGLISH, "Use British spelling.") });
+    const region = change({ kind: "project", value: blog }, { kind: "project", value: { ...blog, sourceLocale: "en-AU" } });
+    const words = change(
+      { kind: "inflection", value: inflection("en", { suffixes: [["", "s"]] }) },
+      { kind: "inflection", value: inflection("en", { suffixes: [["", "es"]] }) },
+    );
+
+    it.each([
+      ["a rule for the source locale", spelling],
+      ["a new source locale", region],
+      ["an inflection rule an entry for the source locale uses", words],
+    ])("releases %s, and keeps every locale's version and glossary", (_, edit) => {
+      const plans = publish(before, [edit]);
+      expect(plans).toEqual(moved);
+      const releases = [...first, ...nextReleases(first, plans, meta)];
+      const after = applyChanges(before, [edit]);
+      const [old, now] = [buildBundle(before, releases, "blog", "default", 1), buildBundle(after, releases, "blog", "default", 2)];
+      expect(now.release).toBe(2);
+      expect(JSON.stringify(now.locales)).toBe(JSON.stringify(old.locales));
+      expect(now.locales["de-DE"]?.version).toBe("1");
+    });
+
+    it("releases nothing for an edit elsewhere, or a preferred translation into the source locale", () => {
+      const elsewhere = change(null, { kind: "term", value: term("w", at("www", "de-DE"), "panier", "Korb") });
+      expect(publish(before, [elsewhere])).toEqual([{ project: "www", source: "default", locales: ["de-DE"], dropped: [] }]);
+      expect(publish(before, [change(null, { kind: "term", value: term("e", ENGLISH, "basket", "trolley") })])).toEqual([]);
+      expect(publish(before, [change(null, { kind: "rule", value: rule("p", "p", at("shared", "pt-BR"), "Hi") })])).toEqual([]);
+    });
   });
 
   it("counts a locale the project just added", () => {
@@ -393,7 +438,10 @@ describe("planReleases edge cases", () => {
   it("hides a Do not translate entry behind terminology only in the locales that have the term", () => {
     const before = workspace({ terms: [term("t", SHARED_DE, "workers", "Worker", { ignoreCase: true })] });
     const plans = publish(before, [change(null, { kind: "dnt", value: dnt("d", GLOBAL, "Workers") })]);
-    expect(plans).toEqual([{ project: "blog", source: "default", locales: ["ja-JP"], dropped: [] }]);
+    expect(plans).toEqual([
+      { project: "blog", source: "default", locales: ["ja-JP"], dropped: [] },
+      { project: "www", source: "default", locales: [], dropped: [] },
+    ]);
   });
 
   it("sends a shared-locale change only to projects that use that locale", () => {
@@ -708,13 +756,16 @@ describe("source-level release edge cases", () => {
     expect(planReleases(narrow, wide, [])).toEqual([{ project: "blog", source: "mobile", locales: ["ja-JP"], dropped: [] }]);
   });
 
-  it("moves only the sources a project-level edit reaches, not one whose own layer hides it", () => {
+  it("moves a locale only in the sources a project-level edit reaches, not in one whose own layer hides it", () => {
     const base = workspace({
       projects: { blog: project("blog", ["de-DE"], { sources: [DEFAULT, MOBILE] }) },
       rules: [rule("m", "voice", at("blog", "de-DE", "mobile"), "Be brief.")],
     });
     const edit: Entity = { kind: "rule", value: rule("p", "voice", BLOG, "Be casual.") };
-    expect(publish(base, [change(null, edit)])).toEqual([{ project: "blog", source: "default", locales: ["de-DE"], dropped: [] }]);
+    expect(publish(base, [change(null, edit)])).toEqual([
+      { project: "blog", source: "default", locales: ["de-DE"], dropped: [] },
+      { project: "blog", source: "mobile", locales: [], dropped: [] },
+    ]);
   });
 
   it("plans nothing for a deleted project, whatever its sources", () => {
@@ -895,9 +946,10 @@ describe("inflection rules in releases and bundles", () => {
     if (!blog) throw new Error("blog");
     const moveTo = (sourceLocale: string | undefined) =>
       publish(base, [change({ kind: "project", value: blog }, { kind: "project", value: { ...blog, sourceLocale } })]);
-    expect(moveTo("es-ES")).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"], dropped: [] }]);
-    expect(moveTo("en-GB")).toEqual([]);
-    expect(moveTo(undefined)).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"], dropped: [] }]);
+    const mobile = { project: "blog", source: "mobile", locales: [], dropped: [] };
+    expect(moveTo("es-ES")).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"], dropped: [] }, mobile]);
+    expect(moveTo("en-GB")).toEqual([{ project: "blog", source: "default", locales: [], dropped: [] }, mobile]);
+    expect(moveTo(undefined)).toEqual([{ project: "blog", source: "default", locales: ["de-DE", "pt-BR"], dropped: [] }, mobile]);
   });
 
   it("ships each source the rules of its locales' languages and its project's source language, sorted, and no others", () => {
@@ -1045,7 +1097,7 @@ describe("inflection rules in releases and bundles: edge cases", () => {
     expect(publish(germanOnly, edit(germanOnly, [en], { words: [] }))).toEqual([]);
   });
 
-  it("moves nothing when a project first sets a source locale whose language has only built-in rules", () => {
+  it("moves no locale when a project first sets a source locale whose language has only built-in rules", () => {
     const stored = project("blog", ["de-DE"], { sourceLocale: undefined });
     const base = workspace({
       projects: { blog: stored },
@@ -1053,7 +1105,7 @@ describe("inflection rules in releases and bundles: edge cases", () => {
       inflections: [de],
     });
     const setSource = [change({ kind: "project", value: stored }, { kind: "project", value: { ...stored, sourceLocale: "en-US" } })];
-    expect(publish(base, setSource)).toEqual([]);
+    expect(publish(base, setSource)).toEqual([{ project: "blog", source: "default", locales: [], dropped: [] }]);
     expect(previewChanges(base, setSource)).toEqual([]);
     // Stored English rules start to ship with it, so that moves the inflected locale.
     const withEnglish = { ...base, inflections: [de, en] };

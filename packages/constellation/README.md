@@ -312,7 +312,7 @@ createConstellation({
 });
 ```
 
-`limits` holds the output token limit, the temperature and the timeouts for that call. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup.
+`limits` holds the output token limit, the temperature and the timeouts for that call. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires, because a cancelled request waits for its calls before it is logged.
 
 ```sh
 curl https://glossary.example.com/api/v1/translate \
@@ -335,7 +335,7 @@ curl https://glossary.example.com/api/v1/translate \
   "status": "partial",
   "results": {
     "fr-FR": {
-      "status": "translated",
+      "status": "success",
       "content": "Votre panier est vide.",
       "modelsUsed": ["claude-sonnet-4-6"],
       "warnings": [],
@@ -368,7 +368,7 @@ curl https://glossary.example.com/api/v1/translate \
 
 | A locale's `status` | Means                                                                                                                           |
 | :------------------ | :------------------------------------------------------------------------------------------------------------------------------ |
-| `translated`        | Every paragraph is translated. There can still be `warnings`.                                                                   |
+| `success`           | Every paragraph is translated. There can still be `warnings`.                                                                   |
 | `partial`           | Some paragraphs failed and **keep their original text** inside `content`. `errors` names each one in `segment`, counted from 1. |
 | `failed`            | No paragraph could be translated, so there is no `content`.                                                                     |
 
@@ -377,8 +377,8 @@ The answer's own `status` sums up all locales the same way.
 **The glossary.** One request uses one release for all its locales: the one the source is pinned to, or its latest. A publish that lands meanwhile changes nothing in it.
 
 - Preferred translations are written for one language. A text in another language than the content source's gets none of them; Do not translate entries and style rules still apply. `en-GB` and `en-US` count as one language.
-- Each release also stores the rules for the locales the project and the source are written in, so translating into those follows them too. It stores the source's language as well. A change that alone cuts no release, such as an edit only in Shared · en-GB or a new source locale, therefore reaches translations with that source's next release.
-- A locale the release has nothing for, because the source has no release yet or is pinned to one older than the locale, is translated without a glossary and gets the warning `NO_GLOSSARY`.
+- Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again.
+- A locale the release has nothing for, because the source has no release yet or its release is older than the locale (or, for the locales it is written in, older than this feature), is translated without a glossary and gets the warning `NO_GLOSSARY`.
 - A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them.
 
 **Placeholders.** `{{name}}` has to come back as it was, or the paragraph fails with `PLACEHOLDER_MISMATCH`. Other placeholder styles aren't checked.

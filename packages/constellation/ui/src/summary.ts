@@ -76,6 +76,12 @@ export function summarizeSources(published: Workspace, changes: Change[], releas
   return { rows, unchanged };
 }
 
+/**
+ * Why a release moves no locale of its bundle: a README changed, or something only translation requests use, which is the
+ * source locale or the rules for translating into it.
+ */
+const NO_LOCALE_MOVES = "README or source locale only";
+
 /** The one-line outcome a source row leads with. */
 export function outcome(row: SourceRow): string {
   if (row.deleted) return "Deleted, with its entries";
@@ -83,7 +89,7 @@ export function outcome(row: SourceRow): string {
   if (row.release) {
     const { locales: moved, dropped } = row.release;
     const what = [...(moved.length > 0 ? [`${moved.join(", ")} change`] : []), ...(dropped.length > 0 ? [dropsText(dropped)] : [])];
-    return `Gets release ${row.release.number}: ${what.length > 0 ? what.join("; ") : "README only"}`;
+    return `Gets release ${row.release.number}: ${what.length > 0 ? what.join("; ") : NO_LOCALE_MOVES}`;
   }
   if (row.settings && locales.length === 0) return "Settings only, no new release";
   return locales.length === 0 ? "Unchanged" : `${locales.join(", ")} change`;
@@ -95,5 +101,5 @@ const dropsText = (dropped: string[]): string => `drops ${dropped.join(", ")}`;
 export function releaseLanguages(releases: Release[], r: Release): string[] {
   const lines = r.locales.map((l) => `${l} → v${localeVersion(releases, r.project, r.source, l, r.number)}`);
   if (r.dropped.length > 0) lines.push(dropsText(r.dropped));
-  return lines.length > 0 ? lines : ["None (README only)"];
+  return lines.length > 0 ? lines : [`None (${NO_LOCALE_MOVES})`];
 }

@@ -1157,6 +1157,7 @@ describe("content sources", () => {
 
       const after = await stateOf();
       expect(after.releases.filter((r) => r.number > 1).map((r) => [r.source, r.locales])).toEqual([
+        ["default", []],
         ["guides", ["de-DE"]],
         ["legal", ["de-DE"]],
       ]);
@@ -1165,12 +1166,15 @@ describe("content sources", () => {
         guides: { basket: "Warenkorb", cart: "Wagen", panier: "Korb" },
         legal: {},
       });
-      expect(JSON.stringify((await fetchBundle("/glossaries/blog/default.json", key)).body)).toBe(defaultBytes);
+      const defaultNow = (await fetchBundle("/glossaries/blog/default.json", key)).body;
+      expect(JSON.stringify({ ...defaultNow, release: 1 })).toBe(defaultBytes);
 
-      // Clearing Guides' own locale makes it follow the project again, which changes nothing now that they agree.
+      // Clearing Guides' own locale makes it follow the project again, which moves no locale: only the region of its source locale changes.
       await draft(shop([DEFAULT, { id: "guides", name: "Guides" }, LEGAL], { sourceLocale: "fr-CA" }));
       await publishAll();
-      expect((await stateOf()).releases).toHaveLength(after.releases.length);
+      const known = new Set(after.releases.map((r) => `${r.source} ${r.number}`));
+      const added = (await stateOf()).releases.filter((r) => !known.has(`${r.source} ${r.number}`));
+      expect(added.map((r) => [r.source, r.locales])).toEqual([["guides", []]]);
     });
 
     it("asks the approver to confirm again when the project's locale changed after the request was made", async () => {

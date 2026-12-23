@@ -1,4 +1,5 @@
 import {
+  type ApplicableGlossary,
   DEFAULT_INPUT_TOKEN_BUDGET,
   DEFAULT_MAX_PROMPT_TOKENS,
   EMPTY_GLOSSARY,
@@ -14,7 +15,6 @@ import {
 } from "@cloudflare/polystella-core";
 import {
   describeTokenValidationIssue,
-  extractTokens,
   validateTokenPreservation,
   withTokenPreservationRule,
 } from "@cloudflare/polystella-core/catalog/translate";
@@ -62,7 +62,7 @@ export interface TranslationProblem {
 }
 
 /** `partial`: some paragraphs couldn't be translated and keep their original text. `failed`: none could. */
-export type TranslationStatus = "translated" | "partial" | "failed";
+export type TranslationStatus = "success" | "partial" | "failed";
 
 export interface LocaleTranslation {
   status: TranslationStatus;
@@ -134,6 +134,9 @@ const keepPlaceholders: TranslationValidator = ({ translations }) =>
     return issue ? [{ id: segment.id, severity: "blocking" as const, message: describeTokenValidationIssue(issue).join("; ") }] : [];
   });
 
+/** Core's instruction to keep placeholders, sent only with paragraphs that have one. */
+const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.map((rule) => ({ ...rule, when: { pattern: "\\{\\{" } }));
+
 interface ChainModel {
   id: string;
   translator: Translator;
@@ -157,7 +160,15 @@ function localeModels(
       ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
       ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     };
-    const [first, ...fallbacks] = chain.map((id): ChainModel => ({ id, translator: translator(id, callLimits) }));
+    const make = (id: string): ChainModel => {
+      try {
+        return { id, translator: translator(id, callLimits) };
+      } catch (error) {
+        // Its message may hold the provider's words or a key, so only its name goes to the log.
+        throw new Error(`translator threw ${error instanceof Error ? error.name : "a value that isn't an Error"} for model "${id}"`);
+      }
+    };
+    const [first, ...fallbacks] = chain.map(make);
     if (!first) throw new Error("The model chain is empty");
     return { first, fallbacks, maxTokens: callLimits.maxTokens };
   } catch (error) {
@@ -167,24 +178,23 @@ function localeModels(
   }
 }
 
-/** What the release says about translating `text` into `locale`, with a warning when it says nothing. */
+/** What the release says about translating into `locale`, with a warning when it says nothing. */
 function guidance(
   { number, byLocale, contentLocale }: PublishedRelease,
   locale: string,
   sourceLocale: string,
-  text: string,
 ): PublishedGlossary & { warnings: TranslationProblem[] } {
   const published = byLocale.get(locale);
   const { glossary, inflectionRules } = published ?? { glossary: EMPTY_GLOSSARY, inflectionRules: undefined };
   // Preferred translations are written for one language, so they don't fit a text in another.
   const fits = contentLocale === undefined || languageOf(contentLocale) === languageOf(sourceLocale);
-  const fitting = fits ? glossary : { ...glossary, preferredTranslations: {} };
+  const preferredTranslations = fits ? glossary.preferredTranslations : {};
   const message =
     number === null
       ? "This content source has no release yet, so no glossary was used"
       : `Release ${number}, which this content source serves, has no glossary for ${locale}, so none was used. A newer release may have one`;
   return {
-    glossary: extractTokens(text).size > 0 ? withTokenPreservationRule(fitting) : fitting,
+    glossary: { ...glossary, preferredTranslations, styleRules: [...glossary.styleRules, ...PLACEHOLDER_RULES] },
     inflectionRules,
     warnings: published ? [] : [{ code: "NO_GLOSSARY", message }],
   };
@@ -211,7 +221,7 @@ export async function translateContent(
   const release = await loadPublishedRelease(services, plan, project && sourceLocaleOf(project, plan.source));
   const targets = models.map((target) => ({
     ...target,
-    ...guidance(release, target.locale, sourceLocale, content.text),
+    ...guidance(release, target.locale, sourceLocale),
     calls: [] as ProviderCall[],
   }));
   for (const target of targets) refuseOversized(segments, content.text, target, { sourceLocale, targetLocale: target.locale });
@@ -245,10 +255,14 @@ export async function translateContent(
     };
   };
 
+  // Ends every call of this request: when the caller leaves, or when one locale crashes. A time limit for the whole
+  // request belongs here too.
+  const stop = new AbortController();
+  const running = AbortSignal.any([signal, stop.signal]);
   let translated: (readonly [string, LocaleTranslation])[];
   try {
-    // The first paid call comes after this line. A time limit for the whole request goes here, joined with `signal`.
-    signal.throwIfAborted();
+    // The first paid call comes after this line.
+    running.throwIfAborted();
     translated = await Promise.all(
       targets.map(async ({ locale, first, fallbacks, maxTokens, calls, glossary, inflectionRules, warnings }) => {
         const scope = { enter, calls, refused: new Map<string, Error>() };
@@ -256,7 +270,6 @@ export async function translateContent(
           translator: meteredTranslator(first.translator, first.id, scope),
           fallbackTranslators: fallbacks.map(({ id, translator }) => meteredTranslator(translator, id, scope)),
           segments,
-          groups: [segments],
           glossary,
           inflectionRules,
           sourceLocale,
@@ -269,7 +282,7 @@ export async function translateContent(
           inputTokenBudget: Math.min(DEFAULT_INPUT_TOKEN_BUDGET, maxTokens / 2),
           partialResults: true,
           validator: keepPlaceholders,
-          signal,
+          signal: running,
         });
         const misses = plan.cache === "bypass" ? 0 : segments.length;
         return [
@@ -283,8 +296,12 @@ export async function translateContent(
       }),
     );
   } catch (error) {
-    log(record(signal.aborted ? "cancelled" : "crashed"));
-    if (signal.aborted) throw new TranslationRequestError("CANCELLED", "The caller cancelled the request");
+    const cancelled = signal.aborted;
+    // Nobody will read what the other locales are still paying for. Every call has to end before its cost can be counted.
+    stop.abort();
+    await Promise.allSettled(targets.flatMap(({ calls }) => calls.map(({ reply }) => reply)));
+    log(record(cancelled ? "cancelled" : "crashed"));
+    if (cancelled) throw new TranslationRequestError("CANCELLED", "The caller cancelled the request");
     throw error;
   }
   const locales = translated.map(([, result]) => result);
@@ -313,14 +330,22 @@ function refuseOversized(
   { glossary, inflectionRules }: PublishedGlossary,
   locales: { sourceLocale: string; targetLocale: string },
 ): void {
-  // Every prompt carries what the whole text uses, so the longest paragraph has the longest one.
-  const applicable = selectApplicableGlossary(glossary, [{ text }], { sourceLocale: locales.sourceLocale, inflectionRules });
+  const match = { sourceLocale: locales.sourceLocale, inflectionRules };
+  const used = selectApplicableGlossary(glossary, [{ text }], match);
+  // A pattern can match only where a paragraph starts or ends, which the whole text doesn't show, so all of them count here.
+  const styleRules = glossary.styleRules.filter((rule) => used.styleRules.includes(rule) || (rule.when && "pattern" in rule.when));
+  const all = { ...used, styleRules, version: "" };
+  const fits = (segment: Segment, applicable: ApplicableGlossary): boolean =>
+    estimatePromptTokens(buildPrompt({ ...locales, segments: [segment], glossary: { ...applicable, version: "" } })) <=
+    DEFAULT_MAX_PROMPT_TOKENS;
+  // When the longest paragraph fits with everything the text uses, each fits with its own share of it.
   const longest = segments.reduce((a, b) => (b.id.length + b.text.length > a.id.length + a.text.length ? b : a));
-  const tokens = estimatePromptTokens(buildPrompt({ ...locales, segments: [longest], glossary: { version: "", ...applicable } }));
-  if (tokens > DEFAULT_MAX_PROMPT_TOKENS)
+  if (fits(longest, all)) return;
+  const oversized = segments.find((segment) => !fits(segment, selectApplicableGlossary(all, [segment], match)));
+  if (oversized)
     throw new TranslationRequestError(
       "SEGMENT_TOO_LARGE",
-      `Paragraph ${longest.id}, with the instructions sent beside it, is too long for one model call. Split it with a blank line`,
+      `Paragraph ${oversized.id}, with the instructions sent beside it, is too long for one model call. Split it with a blank line`,
     );
 }
 
@@ -350,7 +375,7 @@ function localeResult(
     errors.push(...codes.map((code) => problem(code, id, details)));
     return paragraphs[i] ?? "";
   });
-  const status = failed === 0 ? "translated" : failed === segments.length ? "failed" : "partial";
+  const status = failed === 0 ? "success" : failed === segments.length ? "failed" : "partial";
   return {
     status,
     ...(status === "failed" ? {} : { content: joinParagraphs({ paragraphs: translated, gaps }) }),

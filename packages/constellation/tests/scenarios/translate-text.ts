@@ -256,9 +256,9 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       const { status, answer, record } = await translate({ content, targetLocales: ["fr-fr", "pt-PT"] });
       expect(status, JSON.stringify(answer)).toBe(200);
       expect(Object.keys(answer)).toEqual(["requestId", "status", "results", "usage"]);
-      expect(answer.status).toBe("translated");
+      expect(answer.status).toBe("success");
       expect(locale(answer, "fr-FR")).toEqual({
-        status: "translated",
+        status: "success",
         content: "  fr-FR: Hello\nthere\n \n\n\tfr-FR: Second one\r\n\r\nfr-FR: Third \n",
         modelsUsed: ["alpha"],
         warnings: [],
@@ -284,7 +284,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         sourceLanguage: "en",
         segments: 3,
         characters: content.length,
-        status: "translated",
+        status: "success",
         locales: { "fr-FR": [], "pt-PT": [] },
         models: ["alpha"],
         usage: answer.usage,
@@ -304,7 +304,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(answer).toMatchObject({ status: "partial" });
       expect(answer).not.toHaveProperty("code");
       expect(locale(answer, "fr-FR")).toMatchObject({
-        status: "translated",
+        status: "success",
         content: "fr-FR: Hello",
         usage: { estimatedCostUsd: 0.00012 },
       });
@@ -343,9 +343,9 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       provider = (call) => reply(call, () => "Vos favoris");
       const request = { content: "Your Wishlist", targetLocales: ["fr-FR"] };
       const blind = await translate(request);
-      expect(blind.answer.status).toBe("translated");
+      expect(blind.answer.status).toBe("success");
       expect(locale(blind.answer, "fr-FR")).toMatchObject({
-        status: "translated",
+        status: "success",
         content: "Vos favoris",
         errors: [],
         usage: { calls: 1 },
@@ -368,19 +368,19 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       };
       const during = await translate({ content: "Your Basket", targetLocales: ["fr-FR"] });
       expect(calls.map((c) => c.system.includes("- Basket -> Panier"))).toEqual([true, true]);
-      expect(during.answer).toMatchObject({ status: "translated", usage: { calls: 2 } });
+      expect(during.answer).toMatchObject({ status: "success", usage: { calls: 2 } });
       expect(during.record.translation).toMatchObject({ release: 1 });
 
       provider = (call) => reply(call, () => "Votre Caddie");
       const latest = await translate({ content: "Your Basket", targetLocales: ["fr-FR"] });
-      expect(latest.answer.status).toBe("translated");
+      expect(latest.answer.status).toBe("success");
       expect(latest.record.translation).toMatchObject({ release: 2 });
 
       await pin("bookshop", 1);
       provider = (call) => reply(call, () => "Votre Panier");
       const pinned = await translate({ content: "Your Basket", targetLocales: ["fr-FR"] });
       expect(calls.at(-1)?.system).toContain("- Basket -> Panier");
-      expect(pinned.answer.status).toBe("translated");
+      expect(pinned.answer.status).toBe("success");
       expect(pinned.record.translation).toMatchObject({ release: 1 });
     });
 
@@ -388,7 +388,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       await pin("bookshop", 1);
       const content = "Il tuo Basket da Bookshop";
       const other = await translate({ content, sourceLocale: "it-IT", targetLocales: ["fr-FR"] });
-      expect(other.answer.status).toBe("translated");
+      expect(other.answer.status).toBe("success");
       expect(locale(other.answer, "fr-FR").warnings).toEqual([]);
       expect(calls[0]?.system).not.toContain("Panier");
       expect(calls[0]?.system).toContain("- Bookshop");
@@ -406,13 +406,13 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
 
     it("translates into the locales the project and the source are written in, with their rules", async () => {
       const intoEnglish = await translate({ content: "Bonjour", sourceLocale: "fr-FR", targetLocales: ["en-GB"] });
-      expect(intoEnglish.answer.status, JSON.stringify(intoEnglish.answer)).toBe("translated");
+      expect(intoEnglish.answer.status, JSON.stringify(intoEnglish.answer)).toBe("success");
       expect(locale(intoEnglish.answer, "en-GB").warnings).toEqual([]);
       expect(calls[0]?.system).toContain("Use British spelling.");
       expect(calls[0]?.system).toContain("Be warm.");
 
       const guides = await translate({ content: "Hello", source: "guides", sourceLocale: "en-GB", targetLocales: ["de-DE"] });
-      expect(locale(guides.answer, "de-DE")).toMatchObject({ status: "translated", warnings: [] });
+      expect(locale(guides.answer, "de-DE")).toMatchObject({ status: "success", warnings: [] });
       expect(calls.at(-1)?.system).toContain("Be warm.");
       const elsewhere = await translate({ content: "Hello", source: "default", targetLocales: ["de-DE"] });
       expect(elsewhere.answer.code).toBe("TARGET_NOT_AVAILABLE");
@@ -423,7 +423,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       await publish(project("bookclub", ["fr-FR", "es-ES"]));
       await pin("bookclub", 1);
       const { answer, record } = await translate({ project: "bookclub", content: "Hello", targetLocales: ["fr-FR", "es-ES"] });
-      expect(answer.status).toBe("translated");
+      expect(answer.status).toBe("success");
       expect(locale(answer, "fr-FR").warnings).toEqual([]);
       expect(locale(answer, "es-ES").warnings).toMatchObject([
         { code: "NO_GLOSSARY", message: expect.stringContaining("Release 1") as string },
@@ -441,10 +441,15 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     it("judges a text by the language its release was published for, and by today's for a release that doesn't say", async () => {
       const written = (sourceLocale: string) => project("moving", ["fr-FR"], { sourceLocale });
       await publish(written("en-GB"), term("tea", at("moving", "fr-FR"), "Tea", "Infusion"));
-      await publish(written("it-IT"), term("tea2", at("moving", "fr-FR"), "Ciao", "Salut"));
-      await pin("moving", 1);
+      const { releases } = await publish(written("it-IT"));
+      expect(releases.filter((r) => r.project === "moving").map((r) => r.locales)).toEqual([["fr-FR"], []]);
       const request = { project: "moving", content: "Tea", sourceLocale: "en-GB", targetLocales: ["fr-FR"] };
       provider = (call) => reply(call, () => "Infusion");
+      await translate(request);
+      expect(calls.at(-1)?.system).not.toContain("Infusion");
+      await translate({ ...request, sourceLocale: "it-IT" });
+      expect(calls.at(-1)?.system).toContain("- Tea -> Infusion");
+      await pin("moving", 1);
       await translate(request);
       expect(calls.at(-1)?.system).toContain("- Tea -> Infusion");
 
@@ -471,6 +476,45 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(calls.at(-1)?.system).toContain("- Tea -> Infusion");
     });
 
+    it("sends each call only what its own paragraphs need", async () => {
+      await pin("bookshop", 1);
+      const long = "word ".repeat(2000).trim();
+      provider = (call) => reply(call, (text) => (text.includes("{{") ? "Liste de souhaits {{name}}" : "Panier"));
+      const content = `Basket ${long}\n\nWishlist {{name}} ${long}`;
+      const { answer } = await translate({ content, targetLocales: ["fr-FR"] });
+      expect(answer.status, JSON.stringify(locale(answer, "fr-FR").errors)).toBe("success");
+      const parts = ["- Basket -> Panier", "- Wishlist -> Liste de souhaits", "[placeholders]", "Be warm."];
+      expect(calls.map((c) => parts.map((part) => c.system.includes(part)))).toEqual([
+        [true, false, false, true],
+        [false, true, true, true],
+      ]);
+    });
+
+    it("refuses a paragraph for the rules it needs itself, not for those of the whole text", async () => {
+      const when = (word: string): Entity => ({
+        kind: "rule",
+        value: {
+          id: `heavy-${word}`,
+          ruleId: `heavy-${word}`,
+          scope: at("heavy"),
+          category: word,
+          instruction: `${word} `.repeat(4000),
+          send: "contains",
+          terms: [word],
+          pattern: "",
+        },
+      });
+      await publish(project("heavy", ["fr-FR"]), when("Alpha"), when("Gamma"));
+      const request = { project: "heavy", targetLocales: ["fr-FR"] };
+      const { answer } = await translate({ ...request, content: "Alpha\n\nGamma" });
+      expect(answer).toMatchObject({ status: "success", usage: { calls: 2 } });
+      calls = [];
+      const both = await translate({ ...request, content: "Alpha, the longest paragraph here\n\nAlpha Gamma" });
+      expect(both).toMatchObject({ status: 413, answer: { code: "SEGMENT_TOO_LARGE" } });
+      expect(both.answer.error).toContain("Paragraph 2");
+      expect(calls).toEqual([]);
+    });
+
     it("falls back to the next model, and says which one translated", async () => {
       await setModels(at("bookshop"), { chain: ["alpha", "beta"], maxTokens: 1024, firstTokenTimeoutMs: 5000 });
       provider = (call) => {
@@ -480,7 +524,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       const { answer, record } = await translate({ content: "Hello", targetLocales: ["fr-FR"] });
       expect(calls.map((c) => c.model)).toEqual(["alpha", "beta"]);
       expect(calls[0]?.limits).toEqual({ maxTokens: 1024, timeoutMs: 600_000, firstTokenTimeoutMs: 5000 });
-      expect(locale(answer, "fr-FR")).toMatchObject({ status: "translated", modelsUsed: ["beta"], usage: { calls: 2, complete: false } });
+      expect(locale(answer, "fr-FR")).toMatchObject({ status: "success", modelsUsed: ["beta"], usage: { calls: 2, complete: false } });
       expect(record.translation).toMatchObject({ models: ["alpha", "beta"], providerErrors: { other: 1 } });
     });
 
@@ -545,7 +589,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       await setModels(at("bookshop"), null);
       provider = (call) => reply({ ...call, report: () => undefined });
       const unreported = await translate({ content: "Hello", targetLocales: ["fr-FR"] });
-      expect(unreported.answer).toMatchObject({ status: "translated", usage: { calls: 1, inputTokens: 0, complete: false } });
+      expect(unreported.answer).toMatchObject({ status: "success", usage: { calls: 1, inputTokens: 0, complete: false } });
       expect(unreported.answer.usage).not.toHaveProperty("estimatedCostUsd");
       expect(unreported.record.translation?.usage).toEqual(unreported.answer.usage);
     });
@@ -567,7 +611,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       const paragraph = "word ".repeat(2000).trim();
       const content = [paragraph, paragraph, paragraph].join("\n\n");
       const { answer, record } = await translate({ project: "busy", content, targetLocales: NORDIC });
-      expect(answer.status).toBe("translated");
+      expect(answer.status).toBe("success");
       expect(most).toBe(4);
       expect(calls).toHaveLength(24);
       expect(answer.usage).toMatchObject({ calls: 24, complete: false });
@@ -594,6 +638,11 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         providerErrors: {},
       });
       expect(record).not.toHaveProperty("error");
+
+      calls = [];
+      const gone = await translate(request, { signal: AbortSignal.abort() });
+      expect(gone).toMatchObject({ status: 499, record: { translation: { status: "cancelled", usage: { calls: 0, complete: true } } } });
+      expect(calls).toEqual([]);
     });
 
     it("tells the model which placeholder it lost, and gives up with a message that doesn't name it", async () => {
@@ -617,7 +666,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       provider = (call) => reply(call, (text) => (call.number === 1 ? `${text}\n@@note@@\nlost` : text));
       const { answer } = await translate({ content: "Hello\n\nWorld", targetLocales: ["fr-FR"] });
       expect(locale(answer, "fr-FR")).toMatchObject({
-        status: "translated",
+        status: "success",
         content: "Hello\n\nWorld",
         usage: { calls: 2, complete: true },
       });
@@ -680,6 +729,15 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(fewer.record.error).toContain('Model "beta"');
       await setModels(at("bookshop", "pt-PT"), null);
 
+      const noKey = build({
+        translator: () => {
+          throw new TypeError(`no key ${PROVIDER_WORDS}`);
+        },
+      });
+      const unmade = await translate(request, { on: noKey });
+      expect(unmade).toMatchObject({ status: 500, answer: { code: "MODEL_SETTINGS_INVALID" } });
+      expect(unmade.record.error).toContain('translator threw TypeError for model "alpha"');
+
       const stores: [SnapshotStore["get"], string][] = [
         [async () => null, "has no stored file"],
         [async () => "{ Basket", "isn't a valid glossary"],
@@ -693,6 +751,30 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect(broken.record.translation).toEqual({ code: "GLOSSARY_UNAVAILABLE" });
       }
       expect(calls).toEqual([]);
+    });
+
+    it("cuts no release for an upgrade or an unrelated publish, and one that moves no locale for what only translations use", async () => {
+      const calm = async () => {
+        const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+        return state.releases.filter((r) => r.project === "calm").map((r) => r.locales);
+      };
+      const bundle = async () => {
+        const headers = { authorization: `Bearer ${readerKey}` };
+        return (await (await app.fetch(new Request(`${ORIGIN}/glossaries/calm/default.json`, { headers }))).json()) as { locales: unknown };
+      };
+      await publish(project("calm", ["fr-FR"]), term("calm-fr", at("calm", "fr-FR"), "Tea", "Infusion"));
+      const before = await bundle();
+      // As after an upgrade: the release in use has no second file yet.
+      app = build({ snapshots: { put: snapshots.put, get: async (k) => (k.endsWith(".default.json") ? null : snapshots.get(k)) } });
+      await publish(term("calm-other", at("bookshop", "pt-PT"), "Shelf", "Estante"));
+      expect(await calm()).toEqual([["fr-FR"]]);
+
+      app = build();
+      await publish(rule("oxford", at("shared", "en-GB"), "Use Oxford spelling."));
+      expect(await calm()).toEqual([["fr-FR"], []]);
+      expect((await bundle()).locales).toEqual(before.locales);
+      await translate({ project: "calm", content: "Bonjour", sourceLocale: "fr-FR", targetLocales: ["en-GB"] });
+      expect(calls.at(-1)?.system).toContain("Use Oxford spelling.");
     });
   });
 }

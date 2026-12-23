@@ -120,7 +120,7 @@ export interface Release {
   source: string;
   /** Counts up per source within its project. */
   number: number;
-  /** Locales whose glossary changed. Empty when only READMEs changed. */
+  /** Locales of its bundle whose glossary changed. Empty when only READMEs or its `DefaultLocales` changed. */
   locales: string[];
   /** Locales the source stopped serving in this release. Empty for releases published before this was recorded. */
   dropped: string[];
@@ -276,10 +276,12 @@ const usedLocales = (ws: Workspace, project: string, source: string): string[] =
 
 /**
  * Which content sources get a release when `changes` turn `before` into `after`. A locale counts only when
- * the source's glossary really changes, so an edit hidden by an override moves nothing.
+ * the source's glossary really changes, so an edit hidden by an override moves nothing. A change to its `DefaultLocales`
+ * alone gets a release that moves no locale.
  */
 export function planReleases(before: Workspace, after: Workspace, changes: Change[]): ReleasePlan[] {
   const changed = changedSources(before, after);
+  const ruled = new Set([...before.inflections, ...after.inflections].map((r) => r.language));
   return Object.values(after.projects).flatMap((project) =>
     project.sources.flatMap(({ id: source }): ReleasePlan[] => {
       const current = usedLocales(after, project.id, source);
@@ -296,7 +298,16 @@ export function planReleases(before: Workspace, after: Workspace, changes: Chang
           (c.scope.locale === ALL_LOCALES || current.includes(c.scope.locale)),
       );
       const dropped = previous.filter((l) => !current.includes(l));
-      return locales.length > 0 || readmeChanged || dropped.length > 0 ? [{ project: project.id, source, locales, dropped }] : [];
+      const existed = before.projects[project.id]?.sources.some((s) => s.id === source) === true;
+      const defaults = (ws: Workspace): string => {
+        const { sourceLocale, locales } = buildDefaultLocales(ws, project.id, source, 0);
+        // As for the bundle's locales, inflection rules count only where an entry uses them.
+        const rules = Object.entries(locales).map(([locale, g]) => matchingRuleLines(ws, project.id, locale, source, g, ruled));
+        return JSON.stringify([sourceLocale, locales, rules]);
+      };
+      return locales.length > 0 || dropped.length > 0 || readmeChanged || (existed && defaults(before) !== defaults(after))
+        ? [{ project: project.id, source, locales, dropped }]
+        : [];
     }),
   );
 }

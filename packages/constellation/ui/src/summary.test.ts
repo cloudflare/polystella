@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Release, entityRef, entityScope } from "../../src/index.js";
-import { BLOG_DE, GLOBAL, at, inflection, project, term, workspace } from "../../tests/fixtures.js";
+import { BLOG_DE, GLOBAL, at, inflection, project, rule, term, workspace } from "../../tests/fixtures.js";
 import { glossaryDiff, glossaryLineText } from "./describe";
 import { deadGrant, grantSources } from "./sources";
 import { outcome, releaseLanguages, summarizeSources } from "./summary";
@@ -74,7 +74,7 @@ describe("summarizeSources", () => {
 });
 
 describe("releaseLanguages", () => {
-  it("names the locales a release dropped, next to the ones it changed, and README only when it did neither", () => {
+  it("names the locales a release dropped, next to the ones it changed, and what else it can be when it did neither", () => {
     const history: Release[] = [
       { ...release("blog", "default", 1), locales: ["de-DE", "ja-JP"] },
       { ...release("blog", "default", 2), locales: [], dropped: ["ja-JP"] },
@@ -85,7 +85,7 @@ describe("releaseLanguages", () => {
       ["de-DE → v1", "ja-JP → v1"],
       ["drops ja-JP"],
       ["de-DE → v2", "drops fr-FR, pt-PT"],
-      ["None (README only)"],
+      ["None (README or source locale only)"],
     ]);
   });
 
@@ -115,13 +115,19 @@ describe("inflection rules in the publish summary", () => {
 });
 
 describe("outcome", () => {
-  it("says which locales a release changes or drops, and README only when neither", () => {
+  it("says which locales a release changes or drops, and what else it can be when neither", () => {
     const lines = (changes: Change[]) => summarizeSources(published, changes, releases).rows.map(outcome);
     const withoutJa = project("blog", ["de-DE"], { name: "Bookshop", sources: SOURCES });
     expect(lines([add({ kind: "project", value: withoutJa })])[0]).toBe("Gets release 5: drops ja-JP");
     const both = [add({ kind: "project", value: withoutJa }), add({ kind: "term", value: term("p-box", BLOG_DE, "box", "Karton") })];
     expect(lines(both)[0]).toBe("Gets release 5: de-DE change; drops ja-JP");
-    expect(lines([add({ kind: "readme", value: { scope: GLOBAL, body: "Hi" } })])[0]).toBe("Gets release 5: README only");
+    expect(lines([add({ kind: "readme", value: { scope: GLOBAL, body: "Hi" } })])[0]).toBe("Gets release 5: README or source locale only");
+    const spelling = rule("spelling", "spelling", at("shared", "en"), "Use British spelling.");
+    expect(lines([add({ kind: "rule", value: spelling })])).toEqual([
+      "Gets release 5: README or source locale only",
+      "Gets release 3: README or source locale only",
+      "Gets release 1: README or source locale only",
+    ]);
     expect(lines([add({ kind: "term", value: term("m", MOBILE_DE, "cart", "Korb") })])).toEqual([
       "Unchanged",
       "Gets release 3: de-DE change",
@@ -158,14 +164,15 @@ describe("outcome", () => {
 
     const french = move("fr-CA");
     expect(french.rows.map((r) => [r.source, outcome(r), r.settings])).toEqual([
-      ["default", "Unchanged", false],
+      ["default", "Gets release 5: README or source locale only", false],
       ["guides", "Gets release 1: de-DE change", false],
       ["legal", "Gets release 1: de-DE change", false],
     ]);
     expect(french.rows.map((r) => r.diffs.map((d) => [d.removed.length, d.added.length]))).toEqual([[], [[0, 1]], [[1, 0]]]);
-    // Another region of the same language moves nothing.
-    expect(move("en-AU").rows).toEqual([]);
-    expect(move("en-AU").unchanged).toEqual(["Bookshop"]);
+    // Another region of the same language moves no locale, but translations into the source locale follow it.
+    expect(move("en-AU").rows.map((r) => outcome(r).replace(/\d/, "N"))).toEqual(
+      sources.map(() => "Gets release N: README or source locale only"),
+    );
   });
 
   it("gives each source its own dropped locales", () => {
