@@ -12,6 +12,7 @@ const nimbusConfig = defineNimbusConfig({
   editPattern: "https://github.com/cloudflare/polystella/edit/main/docs/{path}",
   socialImageAlt: "PolyStella documentation preview",
   versions: { current: polystellaPackage.version, others: [] },
+  review: { enabled: false },
   sidebar: {
     items: [
       {
