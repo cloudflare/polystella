@@ -103,7 +103,8 @@ const { translations, outcomes } = await translateSegments({
   partialResults: true,
 });
 for (const [id, outcome] of outcomes ?? []) {
-  if (outcome.status === "failed") console.warn(id, outcome.codes, outcome.reasons); // e.g. '["shipping.note"]' ["MARKUP_MISMATCH"]
+  // e.g. '["shipping.note"]' ["GLOSSARY_MISMATCH"] ['"edge" must be translated as "borda"']
+  if (outcome.status === "failed") console.warn(id, outcome.codes, outcome.reasons);
 }
 const output = jsonAdapter.applyTranslations(parsed, source, translations);
 ```

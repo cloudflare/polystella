@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { translateCatalogEntries, type TranslateCatalogEntriesOptions } from "../src/catalog/translate.js";
+import { translateCatalogEntries, translateUiStringsForLocale, type TranslateCatalogEntriesOptions } from "../src/catalog/translate.js";
 import {
   EMPTY_GLOSSARY,
   estimatePromptTokens,
   InlineMarkupError,
+  ModelUnavailableError,
   OutputExhaustedError,
+  PermanentProviderError,
   PromptTooLargeError,
   TRANSLATION_FAILURE_CODES,
   translateSegments,
@@ -122,6 +124,21 @@ const catalogCases: Array<Case & Partial<Omit<TranslateCatalogEntriesOptions, "t
     codes: ["INVALID_MESSAGE"],
     source: "{{count, plural, one {# book} other {# books}}}",
     answer: "{{count, plural, other {# livros}}}",
+  },
+  { name: "a lost ICU placeholder", codes: ["PLACEHOLDER_MISMATCH"], source: "Hi {name}", answer: "Olá", messageSyntax: "icu" },
+  {
+    name: "invalid ICU syntax",
+    codes: ["INVALID_MESSAGE"],
+    source: "{count, plural, one {# book} other {# books}}",
+    answer: "{count, plural, one {# livro}",
+    messageSyntax: "icu",
+  },
+  {
+    name: "a missing ICU plural branch",
+    codes: ["INVALID_MESSAGE"],
+    source: "{count, plural, one {# book} other {# books}}",
+    answer: "{count, plural, other {# livros}}",
+    messageSyntax: "icu",
   },
   { name: "an invalid ICU source", codes: ["INVALID_SOURCE_MESSAGE"], source: "Hi {name", messageSyntax: "icu" },
   { name: "a missed preferred translation", codes: ["GLOSSARY_MISMATCH"], source: "Basket", answer: "Carrinho", glossary: basket },
@@ -422,31 +439,316 @@ describe("every segment ends translated or failed with a code", () => {
       segment.text === "Close" ? [{ id: segment.id, severity: "blocking" as const, message: "too formal" }] : [],
     );
 
+  /** The code each reason these scripts can produce belongs to, so a stale or missing code shows. */
+  const codeOfReason = (reason: string, checkCode: TranslationFailureCode): TranslationFailureCode => {
+    if (/503|has no reply/.test(reason)) return "PROVIDER_ERROR";
+    if (/ran out of output tokens/.test(reason)) return "OUTPUT_TOO_LONG";
+    if (/omitted segment|no segment markers/.test(reason)) return "INCOMPLETE_REPLY";
+    if (/over maxPromptTokens/.test(reason)) return "SEGMENT_TOO_LARGE";
+    return reason === "too formal" ? "BLOCKED_BY_VALIDATOR" : checkCode;
+  };
+
+  const seen = new Set<TranslationFailureCode>();
   const expectAccounted = (
     script: string[],
     ids: string[],
+    checkCode: TranslationFailureCode,
     { outcomes, translations }: { outcomes?: Map<string, TranslationOutcome> | undefined; translations: Map<string, string> },
   ) => {
     expect([...(outcomes?.keys() ?? [])], script.join()).toEqual(ids);
     for (const [id, outcome] of outcomes ?? []) {
       // Reasons are never empty either: the catalog's stand-in code comes without one, so this shows it is never used.
-      const accounted = outcome.status === "failed" ? outcome.codes.length > 0 && outcome.reasons.length > 0 : true;
-      expect(accounted, `${script.join()} ${id}`).toBe(true);
+      if (outcome.status === "failed") {
+        expect(outcome.reasons, `${script.join()} ${id}`).not.toEqual([]);
+        const expected = new Set(outcome.reasons.map((reason) => codeOfReason(reason, checkCode)));
+        expect(outcome.codes, `${script.join()} ${id}`).toEqual([...expected]);
+        for (const code of outcome.codes) seen.add(code);
+      }
       expect(translations.has(id), `${script.join()} ${id}`).toBe(outcome.status === "translated");
     }
   };
 
-  it("across every order of four replies, with retries, splits and a fallback model, on both paths", async () => {
+  const segments = texts.map((text, index): Segment => ({ id: `s${index}`, text: text.replace(/0>/g, "b>"), markup: "html" }));
+  const entries = texts.map((source, index) => ({ key: `k${index}`, source }));
+
+  it.each([
+    ["one batch", 1, false],
+    ["a ceiling that splits the batch and can stop a resend, two requests at once", 2, true],
+  ])("across every order of four replies, with retries and a fallback model, on both paths, with %s", async (_name, concurrency, tight) => {
+    const sizing = scriptedTranslator([prefixReply("PT:"), prefixReply("PT:")]);
+    await translateSegments({ ...base, segments, translator: sizing });
+    await translateCatalogEntries({ ...base, entries, translator: sizing });
+    const [segmentCeiling, catalogCeiling] = sizing.calls.map((call) => (tight ? { maxPromptTokens: estimatePromptTokens(call) - 1 } : {}));
+    seen.clear();
     for (const script of scripts) {
       const run = () => {
         const translator = scriptedTranslator(script.map((name) => moves[name]!));
         return { ...base, translator, fallbackTranslators: [translator], maxRetries: 3, validator: blockClose };
       };
-      const segments = texts.map((text, index): Segment => ({ id: `s${index}`, text: text.replace(/0>/g, "b>"), markup: "html" }));
-      expectAccounted(script, ["s0", "s1", "s2", "s3"], await translateSegments({ ...run(), segments }));
-
-      const entries = texts.map((source, index) => ({ key: `k${index}`, source }));
-      expectAccounted(script, ["k0", "k1", "k2", "k3"], await translateCatalogEntries({ ...run(), entries }));
+      const document = await translateSegments({ ...run(), ...segmentCeiling, segments, concurrency });
+      expectAccounted(script, ["s0", "s1", "s2", "s3"], "MARKUP_MISMATCH", document);
+      const catalog = await translateCatalogEntries({ ...run(), ...catalogCeiling, entries });
+      expectAccounted(script, ["k0", "k1", "k2", "k3"], "PLACEHOLDER_MISMATCH", catalog);
     }
+    const reached = [
+      "MARKUP_MISMATCH",
+      "PLACEHOLDER_MISMATCH",
+      "BLOCKED_BY_VALIDATOR",
+      "INCOMPLETE_REPLY",
+      "OUTPUT_TOO_LONG",
+      "PROVIDER_ERROR",
+    ];
+    expect([...seen].sort()).toEqual([...reached, ...(tight ? ["SEGMENT_TOO_LARGE"] : [])].sort());
+  });
+});
+
+describe("codes where the prompt ceiling meets other work", () => {
+  const big = "word ".repeat(2000);
+  const options = { ...base, maxPromptTokens: 1500, inputTokenBudget: 100_000 };
+
+  it("fails every oversized segment unsent, whatever its position, group or concurrency", async () => {
+    const names = ["big1", "ok1", "ok2", "big2", "big3", "ok3", "big4"];
+    const segments = names.map((id): Segment => ({ id, text: id.startsWith("big") ? big : `Save ${id}` }));
+    const groups = [segments.slice(0, 2), segments.slice(2, 6), segments.slice(6)];
+    for (const concurrency of [1, 3]) {
+      const translator = scriptedTranslator(Array.from({ length: 8 }, () => prefixReply("PT:")));
+      const result = await translateSegments({ ...options, segments, groups, concurrency, translator });
+
+      expect(sentIds(translator).flat().sort(), `concurrency ${concurrency}`).toEqual(["ok1", "ok2", "ok3"]);
+      expect(allCodes(result.outcomes)).toEqual(
+        Object.fromEntries(names.map((id) => [id, id.startsWith("big") ? ["SEGMENT_TOO_LARGE"] : "translated"])),
+      );
+      expect([...result.translations.keys()].sort()).toEqual(["ok1", "ok2", "ok3"]);
+      expect(result.batchCount).toBe(translator.calls.length);
+    }
+  });
+
+  it("counts the segment's own hint, and only that segment's glossary entries, against the ceiling", async () => {
+    const hinted: Segment[] = [
+      { id: "ok", text: "Save" },
+      { id: "hint", text: "Open", context: "note ".repeat(2000) },
+    ];
+    const heavy: Glossary = {
+      ...EMPTY_GLOSSARY,
+      preferredTranslations: { Basket: { translation: "cesto ".repeat(2000), warnOnly: true } },
+    };
+    const withTerm: Segment[] = [
+      { id: "ok", text: "Save" },
+      { id: "term", text: "The Basket" },
+    ];
+    for (const [segmentsToSend, tooLarge, extra] of [
+      [hinted, "hint", {}],
+      [withTerm, "term", { glossary: heavy }],
+    ] as const) {
+      const translator = scriptedTranslator([prefixReply("PT:")]);
+      const result = await translateSegments({ ...options, ...extra, segments: [...segmentsToSend], translator });
+
+      expect(sentIds(translator)).toEqual([["ok"]]);
+      expect(allCodes(result.outcomes)).toEqual({ ok: "translated", [tooLarge]: ["SEGMENT_TOO_LARGE"] });
+
+      const strict = translateSegments({
+        ...options,
+        ...extra,
+        segments: [...segmentsToSend],
+        translator: scriptedTranslator([]),
+        partialResults: false,
+      });
+      await expect(strict).rejects.toHaveProperty("segmentId", tooLarge);
+    }
+  });
+
+  it("fails only the resent segment that no longer fits, and resends the other", async () => {
+    const markup: Segment[] = ["a", "b"].map((id) => ({ id, text: `Read <b>${id}</b>`, markup: "html" }));
+    // `a` comes back so long that quoting it in a correction passes the ceiling; `b`'s correction is short.
+    const first = markerReply([
+      ["a", "x".repeat(4000)],
+      ["b", "Leia b"],
+    ]);
+    const translator = scriptedTranslator([first, prefixReply("PT:")]);
+    const result = await translateSegments({ ...base, segments: markup, translator, maxRetries: 1, maxPromptTokens: 800 });
+
+    expect(allCodes(result.outcomes)).toEqual({ a: ["MARKUP_MISMATCH", "SEGMENT_TOO_LARGE"], b: "translated" });
+    expect(sentIds(translator)).toEqual([["a", "b"], ["b"]]);
+    expect(result.outcomes?.get("a")).toMatchObject({ attempts: 1 });
+    expect(result.outcomes?.get("b")).toMatchObject({ attempts: 2 });
+  });
+
+  it("throws, as for any other segment, when a permanent error, a cancellation or a validator error comes with one", async () => {
+    const segments: Segment[] = [
+      { id: "big", text: big },
+      { id: "ok", text: "Save" },
+    ];
+    const abort = new AbortController();
+    const cancelling: Translator = {
+      modelId: "test/cancel",
+      translate: async (_system, _user, signal) => {
+        abort.abort(new Error("stop"));
+        signal?.throwIfAborted();
+        return "";
+      },
+    };
+    const throwing: TranslationValidator = () => {
+      throw new TypeError("validator broke");
+    };
+    const runs = [
+      [PermanentProviderError, () => ({ translator: scriptedTranslator([new PermanentProviderError("401 Unauthorized")]) })],
+      [Error, () => ({ translator: cancelling, signal: abort.signal })],
+      [TypeError, () => ({ translator: scriptedTranslator([prefixReply("PT:")]), validator: throwing })],
+    ] as const;
+    for (const [kind, extra] of runs) {
+      for (const concurrency of [1, 2]) {
+        await expect(translateSegments({ ...options, ...extra(), segments, concurrency })).rejects.toBeInstanceOf(kind);
+      }
+    }
+  });
+});
+
+describe("codes when a batch is split or changes model", () => {
+  const four = ["One", "Two", "Three", "Four"];
+  const oneAndTwo = markerReply([
+    ["s0", "Um"],
+    ["s1", "Dois"],
+  ]);
+
+  it("keeps each half's own result when one half answers badly and the other runs out of tokens alone", async () => {
+    const segments = four.map((text, index): Segment => ({ id: `s${index}`, text: `<b>${text}</b>`, markup: "html" }));
+    const document = await translateSegments({
+      ...base,
+      segments,
+      translator: scriptedTranslator([exhausted(), oneAndTwo, exhausted()]),
+      maxRetries: 2,
+    });
+    expect(allCodes(document.outcomes)).toEqual({
+      s0: ["MARKUP_MISMATCH"],
+      s1: ["MARKUP_MISMATCH"],
+      s2: ["OUTPUT_TOO_LONG"],
+      s3: ["OUTPUT_TOO_LONG"],
+    });
+
+    const entries = four.map((text, index) => ({ key: `k${index}`, source: index === 1 ? `${text} {{n}}` : text }));
+    const replies = [exhausted(), oneAndTwo.replace(/@@s(\d)@@/g, "@@catalog:$1@@"), exhausted()];
+    const catalog = await translateCatalogEntries({ ...base, entries, translator: scriptedTranslator(replies), maxRetries: 2 });
+    expect(allCodes(catalog.outcomes)).toEqual({
+      k0: "translated",
+      k1: ["PLACEHOLDER_MISMATCH"],
+      k2: ["OUTPUT_TOO_LONG"],
+      k3: ["OUTPUT_TOO_LONG"],
+    });
+  });
+
+  it("gives the code of the last answer when a fallback model fails differently from the first", async () => {
+    const chain = () => ({
+      maxRetries: 2,
+      translator: scriptedTranslator([new ModelUnavailableError("first")], { modelId: "first" }),
+      fallbackTranslators: [scriptedTranslator([new Error("503 Service Unavailable"), "@@other@@\nx"], { modelId: "second" })],
+    });
+    const document = await translateSegments({ ...base, ...chain(), segments: [{ id: "a", text: "Save" }] });
+    expect(document.outcomes?.get("a")).toMatchObject({ status: "failed", codes: ["INCOMPLETE_REPLY"], modelId: "second", attempts: 3 });
+
+    const catalog = await translateCatalogEntries({ ...base, ...chain(), entries: [{ key: "k", source: "Save" }] });
+    expect(catalog.outcomes?.get("k")).toMatchObject({ status: "failed", codes: ["INCOMPLETE_REPLY"], modelId: "second", attempts: 3 });
+  });
+});
+
+describe("codes in a catalog with a prompt ceiling", () => {
+  const entries = [
+    { key: "before", source: "Save" },
+    { key: "big", source: "word ".repeat(8000) },
+    { key: "after", source: "Open" },
+  ];
+
+  it("fails an oversized key of a locale file, leaves it out of dict and filled, and keeps its code out of tokenFailures", async () => {
+    // The ceiling splits the three keys into one request for "before" and one for "after".
+    const translator = scriptedTranslator([prefixReply("PT:"), prefixReply("PT:")]);
+    const result = await translateUiStringsForLocale({
+      ...base,
+      translator,
+      sourceDict: Object.fromEntries(entries.map(({ key, source }) => [key, source])),
+      localeDict: { before: "", big: "", after: "", done: "Feito" },
+      inputTokenBudget: 100_000,
+    });
+
+    expect(result.filled).toEqual(["after", "before"]);
+    expect(result.dict.big).toBe("");
+    expect(result.tokenFailures).toEqual([]);
+    expect(allCodes(result.outcomes)).toEqual({ before: "translated", big: ["SEGMENT_TOO_LARGE"], after: "translated" });
+
+    const lowered = await translateUiStringsForLocale({
+      ...base,
+      translator: scriptedTranslator([]),
+      sourceDict: { save: "Save" },
+      localeDict: { save: "" },
+      maxPromptTokens: 1,
+    });
+    expect(allCodes(lowered.outcomes)).toEqual({ save: ["SEGMENT_TOO_LARGE"] });
+  });
+
+  it("counts a message's hint, and sends the short message around it and an invalid ICU source", async () => {
+    const translator = scriptedTranslator([prefixReply("PT:")]);
+    const result = await translateCatalogEntries({
+      ...base,
+      messageSyntax: "icu",
+      entries: [
+        { key: "bad", source: "Hi {name" },
+        { key: "hinted", source: "Save" },
+        { key: "ok", source: "Hi {name}" },
+      ],
+      messageContext: { hinted: "note ".repeat(8000) },
+      inputTokenBudget: 100_000,
+      translator,
+    });
+
+    expect(sentIds(translator)).toEqual([["catalog:1"]]);
+    expect(allCodes(result.outcomes)).toEqual({ bad: ["INVALID_SOURCE_MESSAGE"], hinted: ["SEGMENT_TOO_LARGE"], ok: "translated" });
+    expect(result.tokenFailures.map(({ key }) => key)).toEqual(["bad"]);
+  });
+
+  it("does not measure a corrective retry, so one past the ceiling is sent", async () => {
+    const source = [{ key: "k", source: "Hi {{name}}" }];
+    const sizing = scriptedTranslator([prefixReply("PT:")]);
+    await translateCatalogEntries({ ...base, entries: source, translator: sizing });
+    const ceiling = estimatePromptTokens(sizing.calls[0]!);
+    const translator = scriptedTranslator([`@@catalog:0@@\n${"x".repeat(4000)}`, markerReply([["catalog:0", "Olá {{name}}"]])]);
+    const result = await translateCatalogEntries({ ...base, entries: source, translator, maxRetries: 1, maxPromptTokens: ceiling });
+
+    expect(estimatePromptTokens(translator.calls[1]!)).toBeGreaterThan(ceiling);
+    expect(result.outcomes?.get("k")).toMatchObject({ status: "translated", attempts: 2 });
+  });
+
+  it("throws a permanent error or a cancellation, even with an oversized message in the call", async () => {
+    const abort = new AbortController();
+    const cancelling: Translator = {
+      modelId: "test/cancel",
+      translate: async (_system, _user, signal) => {
+        abort.abort(new Error("stop"));
+        signal?.throwIfAborted();
+        return "";
+      },
+    };
+    const permanent = translateCatalogEntries({
+      ...base,
+      entries,
+      inputTokenBudget: 100_000,
+      translator: scriptedTranslator([new PermanentProviderError("401 Unauthorized")]),
+    });
+    await expect(permanent).rejects.toBeInstanceOf(PermanentProviderError);
+    const cancelled = translateCatalogEntries({
+      ...base,
+      entries,
+      inputTokenBudget: 100_000,
+      translator: cancelling,
+      signal: abort.signal,
+    });
+    await expect(cancelled).rejects.toThrow();
+  });
+
+  it("keeps codes out of the token failures", async () => {
+    const result = await translateCatalogEntries({
+      ...base,
+      entries: [{ key: "k", source: "Hi {{name}}" }],
+      translator: scriptedTranslator(["@@catalog:0@@\nOlá"]),
+    });
+    expect(result.tokenFailures).toHaveLength(1);
+    expect(result.tokenFailures[0]).not.toHaveProperty("codes");
   });
 });
