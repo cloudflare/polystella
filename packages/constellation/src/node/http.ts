@@ -100,7 +100,7 @@ export function nodeHandler({
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { pathname } = urlOf(req, origin);
-    if (pathname.startsWith("/api/") || pathname.startsWith("/glossaries/")) {
+    if (pathname.startsWith("/api/") || pathname.startsWith("/glossaries/") || pathname === "/health" || pathname === "/ready") {
       return send(res, await app.fetch(await toRequest(req, origin, maxBodyBytes)));
     }
     const asset = pathname.startsWith("/assets/");

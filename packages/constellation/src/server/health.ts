@@ -1,0 +1,50 @@
+import { json } from "./http.js";
+import type { SnapshotStore } from "./ports.js";
+import { type RequestContext, errorDetail } from "./request-log.js";
+import type { SqlDatabase } from "./sql.js";
+
+interface Installation {
+  db: SqlDatabase;
+  snapshots: SnapshotStore;
+  admins: string[];
+  migrated: () => Promise<void>;
+}
+
+/** What has to work before an installation is ready. Checks cost nothing: no model call. */
+const checksOf = ({ db, snapshots, admins, migrated }: Installation): Record<string, () => Promise<unknown>> => ({
+  settings: async () => {
+    if (!admins.some((email) => email.trim() !== "")) throw new Error("admins is empty");
+  },
+  database: async () => {
+    await migrated();
+    await db.all("SELECT version FROM schema_version LIMIT 1");
+  },
+  // A missing key answers null, so this fails only when the store itself does.
+  "snapshot store": async () => snapshots.get("ready"),
+});
+
+async function failedChecks(installation: Installation): Promise<string[]> {
+  const checks = Object.entries(checksOf(installation));
+  const results = await Promise.all(
+    checks.map(([name, check]) =>
+      check().then(
+        () => [],
+        (error: unknown) => [`${name}: ${errorDetail(error)}`],
+      ),
+    ),
+  );
+  return results.flat();
+}
+
+/** GET /health and /ready, which need no sign-in; null for every other request. */
+export async function healthRoute(request: Request, context: RequestContext, installation: Installation): Promise<Response | null> {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const { pathname } = new URL(request.url);
+  if (pathname === "/health") return json({ status: "ok" });
+  if (pathname !== "/ready") return null;
+  const failed = await failedChecks(installation);
+  if (failed.length === 0) return json({ status: "ready" });
+  // The answer is open to anyone, so what failed only goes to the log.
+  context.error = failed.join("\n");
+  return json({ error: "Not ready" }, 503);
+}

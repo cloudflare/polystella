@@ -9,15 +9,16 @@ interface Env {
   SNAPSHOTS: R2Bucket;
   ACCESS_TEAM_DOMAIN: string;
   /** Comma-separated AUD tags: the app's Access application, plus the machine paths' one if they have their own. */
-  ACCESS_AUD: string;
+  ACCESS_AUD?: string;
   /** Comma-separated emails that publish everywhere and manage people. */
-  ADMINS: string;
+  ADMINS?: string;
   /** Set in .dev.vars to be signed in as this email under `wrangler dev`. */
   DEV_EMAIL?: string;
 }
 
 function identity(env: Env): Identity {
-  const audience = env.ACCESS_AUD.split(",")
+  const audience = (env.ACCESS_AUD ?? "")
+    .split(",")
     .map((aud) => aud.trim())
     .filter(Boolean);
   const signedIn = access({ teamDomain: env.ACCESS_TEAM_DOMAIN, audience });
@@ -36,7 +37,8 @@ export default {
       db: d1(env.DB),
       snapshots: r2(env.SNAPSHOTS),
       identity: identity(env),
-      admins: env.ADMINS.split(",")
+      admins: (env.ADMINS ?? "")
+        .split(",")
         .map((email) => email.trim())
         .filter(Boolean),
       formats: [...builtInFormats, plainTextDoNotTranslate],

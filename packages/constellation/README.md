@@ -146,7 +146,7 @@ export default {
   "assets": {
     "directory": "./node_modules/@cloudflare/polystella-constellation/dist/ui",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/glossaries/*"],
+    "run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"],
   },
   "d1_databases": [{ "binding": "DB", "database_name": "constellation", "database_id": "<id>" }],
   "r2_buckets": [{ "binding": "SNAPSHOTS", "bucket_name": "constellation-snapshots" }],
@@ -170,11 +170,11 @@ const app = createConstellation({
 createServer(nodeHandler({ app, origin })).listen(8787, "127.0.0.1");
 ```
 
-`nodeHandler` answers `/api/*` and `/glossaries/*` with the app, serves `dist/ui` for everything else, and builds request URLs from `origin`, not from the `Host` header. Put a server that handles HTTPS, such as Caddy, in front of it.
+`nodeHandler` answers `/api/*`, `/glossaries/*`, [`/health` and `/ready`](#health-and-readiness) with the app, serves `dist/ui` for everything else, and builds request URLs from `origin`, not from the `Host` header. Put a server that handles HTTPS, such as Caddy, in front of it.
 
 ### Elsewhere
 
-Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outside `/api/*` and `/glossaries/*`, with `index.html` for unknown paths.
+Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outside `/api/*`, `/glossaries/*`, `/health` and `/ready`, with `index.html` for unknown paths.
 
 ## Sign-in
 
@@ -353,7 +353,49 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in. Apart from these, [`/health` and `/ready`](#health-and-readiness) are for monitors and take neither.
+
+### Request IDs and logs
+
+Every answer from the app has an `X-Request-Id` header, and a JSON error carries the same value as `requestId`, such as `{ "error": "No such request", "requestId": "…" }`. The app makes the ID itself and ignores one the caller sends. An unexpected error answers `500` with `{ "error": "Something went wrong", "requestId": "…" }`.
+
+The app prints one JSON line per request, so the ID a caller got leads to one record (formatted here to read):
+
+```json
+{
+  "requestId": "0b6f3c1e-6a2d-4c0e-9a4b-2d1f0c9e8a77",
+  "method": "GET",
+  "route": "/glossaries/{project}/{source}.json",
+  "status": 200,
+  "durationMs": 12,
+  "serviceAccountId": "5f0d…"
+}
+```
+
+`route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error and a failed readiness check add `error`: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read. The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
+
+On Node, errors the host answers before the app sees the request (a body over the size cap, or a full URL as the target) have no ID and no record.
+
+### Health and readiness
+
+| Endpoint      | Says                                                                                                   |
+| :------------ | :----------------------------------------------------------------------------------------------------- |
+| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                              |
+| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database, the snapshot store or `admins` isn't there. |
+
+`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does.
+
+The app asks for no sign-in on either, but **a sign-in proxy in front may still block them**. If a load balancer or monitor can't sign in, let `/health` and `/ready` past the proxy (in Cloudflare Access, as public path overrides). Anyone who reaches them can then make `/ready` read storage, so rate-limit it on the open internet.
+
+On Workers, both paths must reach the Worker rather than the web app: list them in `run_worker_first`, as in [On Cloudflare Workers](#on-cloudflare-workers). **An app generated from an earlier template needs this added to its `wrangler.jsonc`**, or both paths answer `200` with the start page whatever state the app is in:
+
+```jsonc
+"run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"],
+```
+
+On Node, `nodeHandler` already passes both to the app, so upgrading the package is enough.
+
+### Workspace endpoints
 
 The workspace endpoints need a signed-in user, whoever the configured `identity` returns; without one they answer 401. Every `POST` body, here and under `/api/auth/*`, must be JSON with `content-type: application/json`, which also stops other sites from posting with a user's sign-in cookie. Workspace writes answer the same body as `GET /api/state` (the `ConstellationState` type from `/server`), so the app never shows stale published entries, with these exceptions: creating a service account answers `{ "id" }`, plus `"key": { "id", "secret" }` when the body has a `key`, and adding a key answers `{ "id", "secret" }`, the only times a key is shown; import adds `imported`, the number of entries it read. `GET /api/export` answers the exported file.
 

@@ -65,6 +65,7 @@ import {
 import { sameEntry } from "../merge.js";
 import { previewDigest } from "../preview.js";
 import { type Release, buildBundle, nextReleases, planReleases, releaseLabel, sourceLabel } from "../releases.js";
+import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
@@ -82,6 +83,7 @@ import {
 } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { removalStatements } from "./removal.js";
+import { type RequestContext, type RequestLog, answerLogged } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
@@ -136,6 +138,8 @@ export interface ConstellationOptions {
   formats?: GlossaryFormat[] | undefined;
   /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
   models?: DeploymentModels | undefined;
+  /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
+  log?: RequestLog | undefined;
 }
 
 /** What GET /api/state and every write route answer. `workspace` is the published state. */
@@ -167,7 +171,7 @@ export interface ConstellationState {
 }
 
 export interface Constellation {
-  /** Answers /api/* and /glossaries/*; everything else is the host's (usually the UI's static files). */
+  /** Answers /api/*, /glossaries/*, /health and /ready; everything else is the host's (usually the UI's static files). */
   fetch(request: Request): Promise<Response>;
 }
 
@@ -293,7 +297,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const formats = options.formats ?? builtInFormats;
   const admins = new Set(options.admins.map((email) => email.toLowerCase()));
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
-  let ready: Promise<void> | undefined;
+  let migration: Promise<void> | undefined;
+  const migrated = (): Promise<void> =>
+    (migration ??= migrate(db).catch((error: unknown) => {
+      migration = undefined;
+      throw error;
+    }));
 
   async function signedIn(request: Request): Promise<Person> {
     const user = await identity(request);
@@ -1114,7 +1123,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
    * The account and credential a machine request proves: a `cst_` key sent as a Bearer token, or else a machine identity
    * the deployment verified and an admin linked. Checked before anything else on the machine paths.
    */
-  async function machineCaller(request: Request): Promise<MachineCaller> {
+  async function machineCaller(request: Request, context: RequestContext): Promise<MachineCaller> {
     const authorization = request.headers.get("authorization");
     let caller: MachineCaller | null = null;
     if (authorization !== null) {
@@ -1127,6 +1136,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
     const at = now();
     if (!caller || caller.account.disabled || !credentialActive(caller.credential, at)) throw new HttpError(401, NO_SERVICE_ACCOUNT);
+    context.serviceAccountId = caller.account.id;
     const { lastUsedAt } = caller.credential;
     if (lastUsedAt === null || Date.parse(at) - Date.parse(lastUsedAt) >= LAST_USED_EVERY_MS) {
       await db.batch([touchCredential(caller.credential.id, at, new Date(Date.parse(at) - LAST_USED_EVERY_MS).toISOString())]);
@@ -1134,8 +1144,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return caller;
   }
 
-  async function bundleRoute(request: Request, project: string, source: string, pinned: string | undefined): Promise<Response> {
-    const caller = await machineCaller(request);
+  async function bundleRoute(
+    request: Request,
+    context: RequestContext,
+    project: string,
+    source: string,
+    pinned: string | undefined,
+  ): Promise<Response> {
+    const caller = await machineCaller(request, context);
     const { account } = caller;
     const [config, retired] = await Promise.all([loadProject(db, project), loadRetiredSources(db)]);
     const scope = { project, source, locale: ALL_LOCALES };
@@ -1187,8 +1203,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** /api/v1/*: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
-  async function machineRoute(request: Request, pathname: string): Promise<Response> {
-    const caller = await machineCaller(request);
+  async function machineRoute(request: Request, context: RequestContext, pathname: string): Promise<Response> {
+    const caller = await machineCaller(request, context);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
     if (pathname === "/api/v1/requests") return machineRequestRoute(caller, await readJson(request));
     const withdraw = MACHINE_WITHDRAW_PATH.exec(pathname);
@@ -1196,13 +1212,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json({ error: "Not found" }, 404);
   }
 
-  async function route(request: Request): Promise<Response> {
+  async function route(request: Request, context: RequestContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
     const bundle = BUNDLE_PATH.exec(pathname);
-    if (bundle?.[1] && bundle[2] && request.method === "GET") return bundleRoute(request, bundle[1], bundle[2], bundle[3]);
+    if (bundle?.[1] && bundle[2] && request.method === "GET") return bundleRoute(request, context, bundle[1], bundle[2], bundle[3]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
-    if (pathname.startsWith("/api/v1/")) return machineRoute(request, pathname);
+    if (pathname.startsWith("/api/v1/")) return machineRoute(request, context, pathname);
     if (passkeys && pathname.startsWith("/api/auth/")) {
       return authRoute(request, pathname, {
         db,
@@ -1248,18 +1264,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   return {
-    async fetch(request) {
-      try {
-        ready ??= migrate(db).catch((error: unknown) => {
-          ready = undefined;
-          throw error;
-        });
-        await ready;
-        return await route(request);
-      } catch (error) {
-        if (error instanceof HttpError) return json({ error: error.message }, error.status);
-        throw error;
-      }
-    },
+    fetch: (request) =>
+      answerLogged(request, options.log, async (context) => {
+        // Before migrating, so /health answers while storage is down.
+        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated });
+        if (health) return health;
+        await migrated();
+        return route(request, context);
+      }),
   };
 }

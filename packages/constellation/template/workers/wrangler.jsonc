@@ -10,7 +10,7 @@
   "assets": {
     "directory": "node_modules/@cloudflare/polystella-constellation/dist/ui",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/glossaries/*"],
+    "run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"],
   },
   // Create these with `npx wrangler d1 create {{name}}` and `npx wrangler r2 bucket create {{name}}-snapshots`.
   "d1_databases": [{ "binding": "DB", "database_name": "{{name}}", "database_id": "<id from wrangler d1 create>" }],

@@ -127,6 +127,10 @@ Also keep `.env` somewhere safe: restoring under a different `ORIGIN` makes ever
 
 To restore, stop the app, replace `data/` with the backup (both the database and `snapshots/`), keep the same `ORIGIN`, and start it again. The restored database brings back the people, passkeys, sessions and sign-in links it had when it was backed up, so remove access again for anyone you removed after that backup. Releases published after the backup are gone, and the next publish reuses their numbers. Service accounts go back to the backup too. Keys and links added after the backup are gone, so add them again and update their callers. A key or link revoked after the backup works again, so revoke it again right away (above all if it leaked). Any grant removed or account disabled after the backup is live again, so remove or disable it again.
 
+## Monitor it
+
+`GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request is refused before it reaches the API: a body over the size cap, or a full URL as the target.
+
 ## Connect a project
 
 In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:

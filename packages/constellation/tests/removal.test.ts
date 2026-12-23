@@ -54,7 +54,9 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
       body: body === undefined ? null : JSON.stringify(body),
     }),
   );
-  return { status: response.status, body: (await response.json()) as Answer["body"] };
+  // A new id on every error (tests/scenarios/request-log.ts), so answers can be compared whole.
+  const { requestId: _requestId, ...answer } = (await response.json()) as Answer["body"];
+  return { status: response.status, body: answer };
 }
 
 const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
