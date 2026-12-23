@@ -20,17 +20,25 @@ export async function withRequestTimeout<T>(
   // Node fires a longer timer at once, so it is capped as the stream deadlines are.
   const timeout = AbortSignal.timeout(Math.min(timeoutMs, 2_147_483_647));
   const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  let stopWaiting: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    stopWaiting = () => reject(combined.reason);
-    combined.addEventListener("abort", stopWaiting, { once: true });
-  });
   try {
-    return await Promise.race([request(combined), aborted]);
+    return await untilAborted(combined, () => request(combined));
   } catch (error) {
     if (timeout.aborted && signal?.aborted !== true) throw new ProviderTimeoutError(timeoutMs);
     throw error;
+  }
+}
+
+/** Waits for `request`, but only until `signal` aborts, then throws its reason. What the request does later is ignored. */
+export async function untilAborted<T>(signal: AbortSignal, request: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  let stopWaiting: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    stopWaiting = () => reject(signal.reason);
+    signal.addEventListener("abort", stopWaiting, { once: true });
+  });
+  try {
+    return await Promise.race([request(), aborted]);
   } finally {
-    if (stopWaiting !== undefined) combined.removeEventListener("abort", stopWaiting);
+    if (stopWaiting !== undefined) signal.removeEventListener("abort", stopWaiting);
   }
 }
