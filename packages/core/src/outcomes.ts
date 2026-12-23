@@ -1,4 +1,5 @@
 import { addTokenUsage, usageFor, type TokenUsage } from "./cost.js";
+import { isDeadlineExceededError } from "./deadline.js";
 import { isIncompleteReplyError } from "./incomplete-reply.js";
 import type { TranslateBatchAttemptEvent } from "./translate-batch.js";
 import { isOutputExhaustedError } from "./translator.js";
@@ -24,6 +25,8 @@ export const TRANSLATION_FAILURE_CODES = [
   "OUTPUT_TOO_LONG",
   /** The prompt for this segment alone is over the prompt ceiling, so it, or its corrective resend, was not sent. */
   "SEGMENT_TOO_LARGE",
+  /** The call's `deadline` passed while this segment still had work to do: a first answer, a retry or a corrective resend. */
+  "DEADLINE_EXCEEDED",
   /** The provider call failed for any other reason. */
   "PROVIDER_ERROR",
 ] as const;
@@ -98,6 +101,12 @@ export interface RequestFailure {
 /** The error that ended a batch. Its reason is the message's first line, so provider response bodies and raw replies stay out. */
 export function requestFailure(error: unknown): RequestFailure {
   const message = error instanceof Error ? error.message : String(error);
-  const code = isOutputExhaustedError(error) ? "OUTPUT_TOO_LONG" : isIncompleteReplyError(error) ? "INCOMPLETE_REPLY" : "PROVIDER_ERROR";
+  const code = isOutputExhaustedError(error)
+    ? "OUTPUT_TOO_LONG"
+    : isIncompleteReplyError(error)
+      ? "INCOMPLETE_REPLY"
+      : isDeadlineExceededError(error)
+        ? "DEADLINE_EXCEEDED"
+        : "PROVIDER_ERROR";
   return { code, reason: message.split("\n", 1)[0] ?? message };
 }

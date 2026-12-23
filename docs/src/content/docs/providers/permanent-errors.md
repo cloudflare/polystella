@@ -202,6 +202,7 @@ each listed once.
 | `INCOMPLETE_REPLY`       | The model's reply left out a translation or held an empty one, so the whole reply was dropped                 |
 | `OUTPUT_TOO_LONG`        | The model ran out of output tokens                                                                            |
 | `SEGMENT_TOO_LARGE`      | The prompt for this text alone is over the prompt ceiling, so it, or its resend with corrections, wasn't sent |
+| `DEADLINE_EXCEEDED`      | The call's [deadline](#deadline-for-a-whole-call) passed before this text was finished                        |
 | `PROVIDER_ERROR`         | The provider call failed for any other reason                                                                 |
 
 ```ts
@@ -228,6 +229,40 @@ for (const [id, outcome] of outcomes ?? []) if (outcome.status === "failed") fai
   throws `PromptTooLargeError`. Catalog retries with corrections aren't
   measured.
 - Later releases can add codes, so handle one you don't know.
+
+## Deadline for a whole call
+
+`translateSegments`, `translateCatalogEntries` and
+`translateUiStringsForLocale` take a `deadline`: the time to stop, in
+epoch milliseconds like `Date.now()`. Pass the same value to several
+calls to give them one shared limit.
+
+```ts
+import { translateSegments } from "@cloudflare/polystella-core";
+
+const deadline = Date.now() + 25_000;
+const { translations, outcomes } = await translateSegments({ ...options, partialResults: true, deadline });
+```
+
+When it passes, no new provider call starts and running ones are
+cancelled. You get every translation that was finished, and the rest
+fails with `DEADLINE_EXCEEDED`.
+
+- Without `partialResults`, the call throws if any work was left.
+- A provider that ignores its signal, such as the Workers AI binding,
+  can't hold the call. Its request may keep running, and its cost is
+  unknown: `usage` counts it in `unreportedCalls`.
+- Replies that came in time are still checked. Your `validator` may
+  start or finish after the deadline and gets only your `signal`, so
+  give a slow one its own limit.
+- A segment that failed a check and had no time for its resend has both
+  codes. If its calls were already used up, it has only its own.
+- When a provider error is waiting for its retry, the segment gets
+  `DEADLINE_EXCEEDED` alone. `onBatchAttempt` reported the error.
+- Cancelling through `signal` still throws, and so do permanent errors.
+
+`timeoutMs` on a provider is different: it limits one request, which is
+then retried.
 
 ## AbortSignal
 

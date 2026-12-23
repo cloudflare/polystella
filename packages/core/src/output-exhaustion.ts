@@ -1,3 +1,4 @@
+import type { Deadline } from "./deadline.js";
 import { confirmsModelUnavailable } from "./model-unavailable.js";
 import type { Segment } from "./segment.js";
 import { isOutputExhaustedError, OutputExhaustedError, type Translator } from "./translator.js";
@@ -14,6 +15,8 @@ export interface AttemptBudget {
   /** Position in `chain` of the model the next call goes to, and the calls that model has made. */
   model: number;
   modelCalls: number;
+  /** The Core call's deadline: no call is counted once it passes, and no model in `chain` is waited for beyond it. */
+  readonly deadline?: Deadline | undefined;
 }
 
 /** Calls a model with another after it in the chain makes before the next one takes over: its first and one retry. */
@@ -24,8 +27,17 @@ export function createAttemptBudget(
   maxRetries: number | undefined,
   translator: Translator,
   fallbackTranslators: readonly Translator[] = [],
+  deadline?: Deadline | undefined,
 ): AttemptBudget {
-  return { total: Math.max(1, (maxRetries ?? 0) + 1), used: 0, chain: [translator, ...fallbackTranslators], model: 0, modelCalls: 0 };
+  const guard = (model: Translator): Translator => deadline?.guard(model) ?? model;
+  return {
+    total: Math.max(1, (maxRetries ?? 0) + 1),
+    used: 0,
+    chain: [guard(translator), ...fallbackTranslators.map(guard)],
+    model: 0,
+    modelCalls: 0,
+    deadline,
+  };
 }
 
 /** One call counted on a budget: the model it goes to and that model's position in the chain. */
@@ -34,8 +46,9 @@ export interface ChainCall {
   position: number;
 }
 
-/** Counts one call and returns the model it goes to; the last model in the chain takes every call left. */
+/** Counts one call and returns the model it goes to; the last model in the chain takes every call left. Throws past the deadline. */
 export function takeCall(budget: AttemptBudget): ChainCall {
+  budget.deadline?.throwIfPassed();
   if (budget.modelCalls >= CALLS_PER_FALLBACK_MODEL && budget.model < budget.chain.length - 1) {
     budget.model += 1;
     budget.modelCalls = 0;
@@ -80,6 +93,7 @@ export async function splitOnOutputExhaustion(
       throw new OutputExhaustedError({ modelId: error.modelId, maxTokens: error.maxTokens, segmentId: only.id }, { cause: error });
     }
     if (budget.total - budget.used < 2) throw error;
+    budget.deadline?.throwIfPassed();
     onSplit?.(error);
     const middle = Math.ceil(segments.length / 2);
     const translations = new Map<string, string>();
