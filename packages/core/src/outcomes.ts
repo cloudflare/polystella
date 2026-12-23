@@ -1,5 +1,5 @@
 import { addTokenUsage, usageFor, type TokenUsage } from "./cost.js";
-import { IncompleteReplyError } from "./incomplete-reply.js";
+import { isIncompleteReplyError } from "./incomplete-reply.js";
 import type { TranslateBatchAttemptEvent } from "./translate-batch.js";
 import { isOutputExhaustedError } from "./translator.js";
 import type { TranslationFinding } from "./validator.js";
@@ -98,10 +98,6 @@ export interface RequestFailure {
 /** The error that ended a batch. Its reason is the message's first line, so provider response bodies and raw replies stay out. */
 export function requestFailure(error: unknown): RequestFailure {
   const message = error instanceof Error ? error.message : String(error);
-  const code = isOutputExhaustedError(error)
-    ? "OUTPUT_TOO_LONG"
-    : error instanceof IncompleteReplyError
-      ? "INCOMPLETE_REPLY"
-      : "PROVIDER_ERROR";
+  const code = isOutputExhaustedError(error) ? "OUTPUT_TOO_LONG" : isIncompleteReplyError(error) ? "INCOMPLETE_REPLY" : "PROVIDER_ERROR";
   return { code, reason: message.split("\n", 1)[0] ?? message };
 }

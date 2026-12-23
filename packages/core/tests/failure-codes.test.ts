@@ -180,6 +180,19 @@ describe("the code of each failure", () => {
     expect(translations.size).toBe(0);
   });
 
+  it("recognises output exhaustion and an incomplete reply thrown by another copy of Core", async () => {
+    for (const [tag, code] of [
+      ["OutputExhaustedError", "OUTPUT_TOO_LONG"],
+      ["IncompleteReplyError", "INCOMPLETE_REPLY"],
+    ]) {
+      const foreign = () => scriptedTranslator([Object.assign(new Error("from another copy"), { _tag: tag })]);
+      const document = await translateSegments({ ...base, segments: [{ id: "a", text: "Save" }], translator: foreign() });
+      expect(codesOf(document.outcomes?.get("a"))).toEqual([code]);
+      const catalog = await translateCatalogEntries({ ...base, entries: [{ key: "k", source: "Save" }], translator: foreign() });
+      expect(codesOf(catalog.outcomes?.get("k"))).toEqual([code]);
+    }
+  });
+
   it("covers every code", () => {
     expect(new Set([...segmentCases, ...catalogCases].flatMap(({ codes }) => codes))).toEqual(new Set(TRANSLATION_FAILURE_CODES));
   });
