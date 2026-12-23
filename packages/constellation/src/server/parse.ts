@@ -150,10 +150,12 @@ export function scope(value: unknown, at: string): Scope {
 export function fieldProblem(path: string, format: ContentFormat | undefined): string | null {
   try {
     const { segments, hasWildcard } = parsePath(path);
-    const oneKey = segments.length === 1 && typeof segments[0] === "string" && !hasWildcard;
-    return hasFrontMatter(format) && !oneKey
-      ? `"${path}" isn't a top-level front matter field, such as title. Nested fields and wildcards don't work in front matter`
-      : null;
+    if (!hasFrontMatter(format)) return null;
+    const [key] = segments;
+    if (segments.length !== 1 || typeof key !== "string" || hasWildcard)
+      return `"${path}" isn't a top-level front matter field, such as title. Nested fields and wildcards don't work in front matter`;
+    // Core names a list item "tags[0]", so it would write the translation of a key with that name into the list.
+    return key.includes("[") ? `${path}: a front matter field with "[" in its name can't be translated` : null;
   } catch (e) {
     return (e instanceof Error ? e.message : String(e)).replace(/^\[polystella\] /, "");
   }
