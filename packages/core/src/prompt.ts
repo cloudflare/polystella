@@ -1,5 +1,6 @@
 import { requestGlossary, type ApplicableGlossary } from "./applicable-glossary.js";
 import { doNotTranslateTerm, entryFlag, preferredTranslationTexts, type Glossary } from "./glossary.js";
+import { IncompleteReplyError } from "./incomplete-reply.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 
 const MARKER = "@@";
@@ -191,7 +192,7 @@ export function parseResponse(rawText: string, expectedIds: string[]): Map<strin
     return new Map([[onlyId, cleaned]]);
   }
   if (parts.length < 3) {
-    throw new Error(
+    throw new IncompleteReplyError(
       `[polystella] no segment markers in the model response. Expected ${expectedIds.length} markers of the form "${MARKER}<id>${MARKER}". Total length: ${rawText.length} chars.\nRaw response was:\n${truncateRaw(rawText)}`,
     );
   }
@@ -203,7 +204,7 @@ export function parseResponse(rawText: string, expectedIds: string[]): Map<strin
     const value = (parts[index + 1] ?? "").trim();
     if (id.length === 0 || !expected.has(id)) continue;
     if (value.length === 0) {
-      throw new Error(`[polystella] model returned an empty translation for segment "${id}"`);
+      throw new IncompleteReplyError(`[polystella] model returned an empty translation for segment "${id}"`);
     }
     result.set(id, value);
   }
@@ -217,7 +218,9 @@ export function parseResponse(rawText: string, expectedIds: string[]): Map<strin
       const hint = looksTruncated
         ? ` Response appears truncated after segment "${lastEmitted}" — the model likely hit its output-token limit. Raise \`provider.maxTokens\` or split the source into smaller files.`
         : "";
-      throw new Error(`[polystella] model omitted segment "${id}" from response.${hint}\nRaw response was:\n${truncateRaw(rawText)}`);
+      throw new IncompleteReplyError(
+        `[polystella] model omitted segment "${id}" from response.${hint}\nRaw response was:\n${truncateRaw(rawText)}`,
+      );
     }
   }
 

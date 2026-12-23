@@ -139,7 +139,14 @@ function outcomeRows(outcomes: ReadonlyMap<string, TranslationOutcome> | undefin
   return [...(outcomes ?? [])].map(([id, outcome]) =>
     outcome.status === "translated"
       ? { id, status: outcome.status, modelId: outcome.modelId, attempts: outcome.attempts, translation: outcome.translation }
-      : { id, status: outcome.status, modelId: outcome.modelId, attempts: outcome.attempts, reasons: outcome.reasons },
+      : {
+          id,
+          status: outcome.status,
+          modelId: outcome.modelId,
+          attempts: outcome.attempts,
+          codes: outcome.codes,
+          reasons: outcome.reasons,
+        },
   );
 }
 
