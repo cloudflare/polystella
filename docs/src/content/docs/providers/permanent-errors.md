@@ -183,6 +183,52 @@ if (response.status === 404) throw new PermanentProviderError("model not found",
 if (response.status === 529) throw new ModelUnavailableError(modelId);
 ```
 
+## Failure codes
+
+Core's `translateSegments`, `translateCatalogEntries` and
+`translateUiStringsForLocale` return one entry per segment or message in
+`outcomes`. A failed one has `reasons`, text for a person, and `codes`,
+fixed names a program can act on. One segment can have several codes,
+each listed once.
+
+| Code                     | What went wrong                                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `PLACEHOLDER_MISMATCH`   | Catalog: `{{name}}`, `%{name}` or a numbered tag was lost, added, repeated or changed                         |
+| `MARKUP_MISMATCH`        | Segments: inline markup was lost, repeated, reordered or emptied                                              |
+| `INVALID_MESSAGE`        | Catalog: the translation isn't a valid message, or its plural or select branches are wrong                    |
+| `INVALID_SOURCE_MESSAGE` | Catalog: the source isn't a valid ICU message, so it was never sent. Fix the source                           |
+| `GLOSSARY_MISMATCH`      | A preferred translation or do-not-translate term was missed                                                   |
+| `BLOCKED_BY_VALIDATOR`   | Your `validator` returned a blocking finding; see `findings`                                                  |
+| `INCOMPLETE_REPLY`       | The model's reply left out a translation or held an empty one, so the whole reply was dropped                 |
+| `OUTPUT_TOO_LONG`        | The model ran out of output tokens                                                                            |
+| `SEGMENT_TOO_LARGE`      | The prompt for this text alone is over the prompt ceiling, so it, or its resend with corrections, wasn't sent |
+| `PROVIDER_ERROR`         | The provider call failed for any other reason                                                                 |
+
+```ts
+import { translateSegments, type TranslationFailureCode } from "@cloudflare/polystella-core";
+
+const { outcomes } = await translateSegments({ ...options, partialResults: true });
+const failed = new Map<string, TranslationFailureCode[]>();
+for (const [id, outcome] of outcomes ?? []) if (outcome.status === "failed") failed.set(id, outcome.codes);
+```
+
+- Without `partialResults`, `translateSegments` throws instead, and a
+  catalog fill throws when a provider call fails. Permanent errors and
+  cancellation throw either way.
+- `INCOMPLETE_REPLY`, `OUTPUT_TOO_LONG` and `PROVIDER_ERROR` are about a
+  request, so every segment still waiting on it gets the code.
+- `reasons` and `warnings` can quote the text and the glossary. Codes
+  never do, so pass on only the codes to someone who may not read the
+  glossary.
+- A kept translation has no codes: glossary problems are in `warnings`
+  and your validator's in `findings`.
+- `maxPromptTokens` sets the prompt ceiling, 8,000 tokens by default. A
+  catalog fill applies that default only with `partialResults`; without
+  it, it has a ceiling only when you set one, and a message over it
+  throws `PromptTooLargeError`. Catalog retries with corrections aren't
+  measured.
+- Later releases can add codes, so handle one you don't know.
+
 ## AbortSignal
 
 Independently of the permanent/retriable distinction, every

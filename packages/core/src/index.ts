@@ -6,7 +6,7 @@ export { parseGlossaryBundle, validateGlossary, type GlossaryBundle } from "./gl
 export type { InlineMarkup } from "./inline-markup.js";
 export * from "./logger.js";
 export { isModelUnavailableError, ModelUnavailableError } from "./model-unavailable.js";
-export type { TranslationOutcome } from "./outcomes.js";
+export { TRANSLATION_FAILURE_CODES, type TranslationFailureCode, type TranslationOutcome } from "./outcomes.js";
 export { buildPrompt, parseResponse, type BuildPromptInput, type BuiltPrompt } from "./prompt.js";
 export type { Segment } from "./segment.js";
 export {

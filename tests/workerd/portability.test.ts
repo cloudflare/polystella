@@ -183,7 +183,46 @@ describe("core in workerd", () => {
       partialResults: true,
     });
     expect([...partial.translations]).toEqual([["ok", "Leia"]]);
-    expect(partial.outcomes?.get("cut")).toMatchObject({ status: "failed", attempts: 1, modelId: "test/outcomes" });
+    expect(partial.outcomes?.get("cut")).toMatchObject({
+      status: "failed",
+      codes: ["MARKUP_MISMATCH"],
+      attempts: 1,
+      modelId: "test/outcomes",
+    });
+  });
+
+  it("reports failure codes, and fails an over-sized segment or message unsent, with partial results", async () => {
+    const sent: string[] = [];
+    const translator: Translator = {
+      modelId: "test/codes",
+      translate: async (_system, user) => {
+        sent.push(user);
+        return "@@catalog:0@@\nGuardar";
+      },
+    };
+    const huge = "word ".repeat(9000);
+    const options = { glossary: EMPTY_GLOSSARY, sourceLocale: "en-US", targetLocale: "pt-BR", partialResults: true, translator };
+
+    const segments = await translateSegments({ ...options, segments: [{ id: "big", text: huge }], maxPromptTokens: 1000 });
+    const catalog = await translateCatalogEntries({
+      ...options,
+      entries: [
+        { key: "save", source: "Save" },
+        { key: "big", source: huge },
+        { key: "bad", source: "Hello {{name}}" },
+      ],
+      inputTokenBudget: 100_000,
+    });
+
+    expect(segments.outcomes?.get("big")).toMatchObject({ status: "failed", codes: ["SEGMENT_TOO_LARGE"], attempts: 0 });
+    expect(
+      Object.fromEntries([...(catalog.outcomes ?? [])].map(([key, outcome]) => [key, outcome.status === "failed" ? outcome.codes : "ok"])),
+    ).toEqual({
+      save: "ok",
+      big: ["SEGMENT_TOO_LARGE"],
+      bad: ["INCOMPLETE_REPLY"],
+    });
+    expect(sent.some((prompt) => prompt.includes("word word"))).toBe(false);
   });
 
   it("moves unresolved work along a fallback chain within one budget", async () => {

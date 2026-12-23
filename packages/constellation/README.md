@@ -44,7 +44,7 @@ So if Bookshop asks for formal French but its Mobile source asks for a casual to
 
 | Setting        | Values                                                           | When unset                                                   |
 | :------------- | :--------------------------------------------------------------- | :----------------------------------------------------------- |
-| Source locale  | A locale tag, such as `fr-FR`                                    | The project's applies                                        |
+| Source locale  | A locale tag, such as `fr-FR`                                    | The project's source locale applies                          |
 | Format         | `text`, `catalog`, `json`, `yaml`, `toml`, `markdown` or `mdx`   | No default                                                   |
 | Fields         | PolyStella key paths, such as `products.*.name`, `**`, `["a.b"]` | No default; in Markdown and MDX, only the text is translated |
 | Message syntax | `polystella` or `icu`                                            | PolyStella's default                                         |

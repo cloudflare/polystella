@@ -1,6 +1,35 @@
 import { addTokenUsage, usageFor, type TokenUsage } from "./cost.js";
+import { isIncompleteReplyError } from "./incomplete-reply.js";
 import type { TranslateBatchAttemptEvent } from "./translate-batch.js";
+import { isOutputExhaustedError } from "./translator.js";
 import type { TranslationFinding } from "./validator.js";
+
+/** Every `TranslationFailureCode`. */
+export const TRANSLATION_FAILURE_CODES = [
+  /** Catalog: a placeholder, `%{name}` or numbered tag was lost, added, repeated, changed or nested differently. */
+  "PLACEHOLDER_MISMATCH",
+  /** Segments: inline markup was lost, repeated, reordered or emptied. */
+  "MARKUP_MISMATCH",
+  /** Catalog: the translation doesn't parse as a message, or its braces or plural and select branches are wrong. */
+  "INVALID_MESSAGE",
+  /** Catalog: the source itself is not a valid ICU message, so it was never sent. */
+  "INVALID_SOURCE_MESSAGE",
+  /** A preferred translation or do-not-translate term whose `warnOnly` is off was missed. */
+  "GLOSSARY_MISMATCH",
+  /** The host's validator returned a blocking finding. */
+  "BLOCKED_BY_VALIDATOR",
+  /** The reply lacked a translation or held an empty one. It is discarded whole, so its other segments fail with it. */
+  "INCOMPLETE_REPLY",
+  /** The model ran out of output tokens on a request, and the batch had no way left to send less. */
+  "OUTPUT_TOO_LONG",
+  /** The prompt for this segment alone is over the prompt ceiling, so it, or its corrective resend, was not sent. */
+  "SEGMENT_TOO_LARGE",
+  /** The provider call failed for any other reason. */
+  "PROVIDER_ERROR",
+] as const;
+
+/** Why a segment or message failed, for a program to act on. New codes may be added. */
+export type TranslationFailureCode = (typeof TRANSLATION_FAILURE_CODES)[number];
 
 /**
  * What happened to one segment, or on the catalog path one message. `attempts` counts the provider calls that carried
@@ -20,6 +49,8 @@ export type TranslationOutcome =
     }
   | {
       status: "failed";
+      /** The kinds of problem in `reasons`, each once. Unlike `reasons`, they never quote the text or the glossary. */
+      codes: TranslationFailureCode[];
       /** Every problem still unresolved, as readable text; a provider error gives only its message's first line. */
       reasons: string[];
       /** The model of its last call, absent when it was never sent. */
@@ -58,8 +89,15 @@ export function createAttemptLedger(): AttemptLedger {
   return ledger;
 }
 
-/** An error as an outcome reason: the first line of its message, so provider response bodies and raw replies stay out. */
-export function failureReason(error: unknown): string {
+/** Why a segment has no usable answer, apart from the checks its translation failed. */
+export interface RequestFailure {
+  code: TranslationFailureCode;
+  reason: string;
+}
+
+/** The error that ended a batch. Its reason is the message's first line, so provider response bodies and raw replies stay out. */
+export function requestFailure(error: unknown): RequestFailure {
   const message = error instanceof Error ? error.message : String(error);
-  return message.split("\n", 1)[0] ?? message;
+  const code = isOutputExhaustedError(error) ? "OUTPUT_TOO_LONG" : isIncompleteReplyError(error) ? "INCOMPLETE_REPLY" : "PROVIDER_ERROR";
+  return { code, reason: message.split("\n", 1)[0] ?? message };
 }

@@ -144,5 +144,8 @@ describe("stored settings the pickers can't select", () => {
       row("www", "de-DE", "removed"),
     ];
     expect(unpickableRows(draft, rows).map((r) => r.scope)).toEqual([rows[1]!.scope, rows[3]!.scope, rows[5]!.scope, rows[6]!.scope]);
+    // The picker shows a lone source written in another language, so its row can be picked.
+    const french = { ...draft.projects.blog!, sources: [{ id: "default", name: "default", sourceLocale: "fr-FR" }] };
+    expect(unpickableRows({ ...draft, projects: { ...draft.projects, blog: french } }, rows)).not.toContain(rows[3]);
   });
 });

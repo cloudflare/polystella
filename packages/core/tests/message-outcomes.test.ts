@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import { estimatePromptTokens } from "../src/batch.js";
 import { jsonAdapter } from "../src/adapters/index.js";
 import { translateCatalogEntries, translateUiStringsForLocale } from "../src/catalog/translate.js";
 import {
@@ -15,7 +14,6 @@ import {
   type Translator,
 } from "../src/index.js";
 import { createWorkersAIHttpTranslator } from "../src/providers/workers-ai.js";
-import { PromptTooLargeError } from "../src/translate-segments.js";
 import {
   fakeFetch,
   markerReply,
@@ -89,7 +87,13 @@ describe("selective recovery in a catalog", () => {
     const result = await translateCatalogEntries({ ...base, translator, entries, maxRetries: 1 });
 
     expect(result.tokenFailures.map(({ key }) => key)).toEqual(["greeting"]);
-    expect(result.outcomes?.get("greeting")).toEqual({ status: "failed", reasons: ["missing {{name}}"], modelId: MODEL, attempts: 2 });
+    expect(result.outcomes?.get("greeting")).toEqual({
+      status: "failed",
+      codes: ["PLACEHOLDER_MISMATCH"],
+      reasons: ["missing {{name}}"],
+      modelId: MODEL,
+      attempts: 2,
+    });
     expect(result.outcomes?.get("save")).toMatchObject({ status: "translated", attempts: 1 });
   });
 
@@ -252,6 +256,7 @@ describe("partial results", () => {
     expect(result.tokenFailures).toEqual([]);
     expect(result.outcomes?.get("open")).toEqual({
       status: "failed",
+      codes: ["PROVIDER_ERROR"],
       reasons: ["[polystella] Workers AI request failed: 500 Internal Server Error"],
       modelId: MODEL,
       attempts: 1,
@@ -369,6 +374,7 @@ describe("each check maps into the outcome", () => {
 
     expect(result.outcomes?.get("strict")).toEqual({
       status: "failed",
+      codes: ["GLOSSARY_MISMATCH"],
       reasons: ['"edge" must be translated as "bordure"'],
       modelId: MODEL,
       attempts: 1,
@@ -377,6 +383,7 @@ describe("each check maps into the outcome", () => {
     expect(result.outcomes?.get("advised")).toMatchObject({ status: "translated", findings: [advisory] });
     expect(result.outcomes?.get("blocked")).toEqual({
       status: "failed",
+      codes: ["BLOCKED_BY_VALIDATOR"],
       reasons: ["longer than 12 characters"],
       modelId: MODEL,
       attempts: 1,
@@ -468,6 +475,7 @@ describe("a provider failure on a corrective resend in a catalog", () => {
     for (const key of ["greeting", "farewell"]) {
       expect(result.outcomes?.get(key)).toEqual({
         status: "failed",
+        codes: ["PLACEHOLDER_MISMATCH", "PROVIDER_ERROR"],
         reasons: ["missing {{name}}", "[polystella] Workers AI request failed: 500 Internal Server Error"],
         modelId: MODEL,
         attempts: 2,
@@ -522,29 +530,6 @@ describe("failures partialResults never turns into outcomes", () => {
       translateSegments({ ...base, translator, segments: markup, validator, maxRetries: 2, partialResults: true }),
     ).rejects.toThrow("validator broke");
     expect(translator.calls).toHaveLength(2);
-  });
-
-  it("rethrows PromptTooLargeError before any call", async () => {
-    const translator = scriptedTranslator([prefixReply("PT:")]);
-    const error = await caught(translateSegments({ ...base, translator, segments, maxPromptTokens: 1, partialResults: true }));
-
-    expect(error).toBeInstanceOf(PromptTooLargeError);
-    expect(translator.calls).toHaveLength(0);
-  });
-
-  it("rethrows PromptTooLargeError when only a corrective resend outgrows the ceiling", async () => {
-    const markup: Segment[] = [{ id: "a", text: "See <b>Alpha</b>", markup: "html" }];
-    const sizing = scriptedTranslator([prefixReply("PT:")]);
-    await translateSegments({ ...base, translator: sizing, segments: markup });
-    // The first request fits exactly; the resend adds the correction to the same prompt.
-    const maxPromptTokens = estimatePromptTokens(sizing.calls[0]!);
-    const translator = scriptedTranslator([answerBreaking(() => true), prefixReply("PT:")]);
-    const error = await caught(
-      translateSegments({ ...base, translator, segments: markup, maxRetries: 1, maxPromptTokens, partialResults: true }),
-    );
-
-    expect(error).toBeInstanceOf(PromptTooLargeError);
-    expect(translator.calls).toHaveLength(1);
   });
 });
 
@@ -668,6 +653,7 @@ describe("repeated corrective resends of one segment", () => {
 
     expect(result.outcomes?.get("c")).toEqual({
       status: "failed",
+      codes: ["BLOCKED_BY_VALIDATOR"],
       reasons: ["pass two is too formal"],
       modelId: MODEL,
       attempts: 2,
@@ -706,6 +692,7 @@ describe("translateUiStringsForLocale with partialResults", () => {
     expect(result.outcomes?.get("open")).toMatchObject({ status: "translated", translation: "Abrir" });
     expect(result.outcomes?.get("close")).toEqual({
       status: "failed",
+      codes: ["PROVIDER_ERROR"],
       reasons: ["[polystella] Workers AI request failed: 500 Internal Server Error"],
       modelId: MODEL,
       attempts: 1,
@@ -831,6 +818,7 @@ describe("parsed replies to smaller catalog requests", () => {
     expect(result.outcomes?.get("k0")).toMatchObject({ status: "translated", attempts: 2 });
     expect(result.outcomes?.get("k3")).toEqual({
       status: "failed",
+      codes: ["PROVIDER_ERROR"],
       reasons: ["[polystella] Workers AI request failed: 503 Service Unavailable"],
       modelId: MODEL,
       attempts: 2,
