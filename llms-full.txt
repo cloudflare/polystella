@@ -1424,9 +1424,10 @@ whole and retried while the batch's budget has a call left; Core never
 guesses where one segment's text ends. Models invent
 segments, so a marker-like line with an unknown id is skipped with the
 text after it, unless the segment's source has such lines itself
-(`@@ -1,3 +1,3 @@`): then as many are kept as text, extra ones may only
-close the answer, and more than that count as unparsed. So does one
-marker that comes twice with different text.
+(`@@ -1,3 +1,3 @@`, also indented or quoted): then as many are kept as
+text and more count as unparsed, after dropping an unindented one that
+closes the answer unless the source has that same line. One marker that
+comes twice with different text counts as unparsed too.
 Only parsed replies to smaller requests after output exhaustion
 survive. A parsed reply's segments that fail a check (placeholders,
 inline markup, a strict glossary entry, a blocking validator finding)

@@ -5,8 +5,8 @@ import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 
 const MARKER = "@@";
 const MARKER_LINE_RE = /^@@([^@\n]+?)@@\s*$/gm;
-/** A marker-like source line, also behind a list indent or quote mark, which a model may leave out. */
-const SOURCE_MARKER_LINE_RE = /^[ \t>]*@@[^@\n]+@@\s*$/gm;
+/** The same line behind a list indent or quote mark too, which a model may leave out. */
+const MARKER_LIKE_LINE_RE = /^[ \t>]*@@([^@\n]+)@@\s*$/gm;
 
 if (MARKER !== "@@") {
   throw new Error(
@@ -247,20 +247,23 @@ export function parseReply(rawText: string, segments: readonly Pick<Segment, "id
 }
 
 /**
- * The part of a reply that answers `source`. Models invent whole segments, so a marker-like line ends the answer unless
- * `source` has such lines: then as many stay, wording aside, and extra ones may only close the answer.
+ * The part of a reply that answers `source`. Models invent whole segments, so a marker line ends the answer unless
+ * `source` has marker-like lines: then as many stay, wording aside, and one that only closes the answer goes.
  */
 function ownText(value: string, id: string, source: string): string {
-  const allowed = [...source.matchAll(SOURCE_MARKER_LINE_RE)].length;
-  const markers = [...value.matchAll(MARKER_LINE_RE)];
-  if (allowed === 0) return value.slice(0, markers[0]?.index).trim();
+  const sourceLines = [...source.matchAll(MARKER_LIKE_LINE_RE)].map((line) => line[1]);
+  if (sourceLines.length === 0) return (value.split(MARKER_LINE_RE)[0] ?? "").trim();
+  const lines = [...value.matchAll(MARKER_LIKE_LINE_RE)];
   let end = value.length;
-  while (markers.length > allowed) {
-    const last = markers.pop();
-    if (last === undefined || value.slice(last.index + last[0].length, end).trim().length > 0) {
-      throw new IncompleteReplyError(`[polystella] segment "${id}" came back with more marker-like lines than its source has`);
-    }
+  for (let last = lines.at(-1); last !== undefined; last = lines.at(-1)) {
+    // A closing marker is never indented, so an indented last line is a reworded one.
+    const closes = last[0].startsWith(MARKER) && value.slice(last.index + last[0].length, end).trim().length === 0;
+    if (!closes || (lines.length <= sourceLines.length && sourceLines.includes(last[1]))) break;
     end = last.index;
+    lines.pop();
+  }
+  if (lines.length > sourceLines.length) {
+    throw new IncompleteReplyError(`[polystella] segment "${id}" came back with more marker-like lines than its source has`);
   }
   return value.slice(0, end).trim();
 }

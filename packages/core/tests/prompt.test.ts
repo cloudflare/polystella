@@ -230,6 +230,7 @@ describe("marker-like lines in the source text", () => {
     ["kept", `@@1@@\nAntes.\n${HUNK}\nDepois.`, `Antes.\n${HUNK}\nDepois.`],
     ["reworded", "@@1@@\nAntes.\n@@ linhas 1 a 3 @@\nDepois.", "Antes.\n@@ linhas 1 a 3 @@\nDepois."],
     ["left at the end", `@@1@@\nAntes. Depois.\n${HUNK}`, `Antes. Depois.\n${HUNK}`],
+    ["dropped before a closing marker", "@@1@@\nAntes. Depois.\n@@END@@", "Antes. Depois."],
     ["followed by a closing marker", `@@1@@\nAntes.\n${HUNK}\nDepois.\n@@END@@`, `Antes.\n${HUNK}\nDepois.`],
   ])("keeps one that is %s", async (_name, reply, expected) => {
     expect(await translate([`Before.\n${HUNK}\nAfter.`], [reply])).toEqual([expected]);
@@ -240,6 +241,23 @@ describe("marker-like lines in the source text", () => {
     ["quoted", `Before.\n> ${HUNK}\n> After.`],
   ])("keeps one that is %s in the source when the reply drops that prefix", async (_name, source) => {
     expect(await translate([source], [`@@1@@\nAntes.\n${HUNK}\nDepois.`])).toEqual([`Antes.\n${HUNK}\nDepois.`]);
+  });
+
+  it("keeps the last line of a source that ends with one, indent or not, and drops a closing marker after it", async () => {
+    for (const source of [`Before.\n${HUNK}`, `- Before.\n  ${HUNK}`]) {
+      for (const closing of ["", "\n@@END@@"]) {
+        expect(await translate([source], [`@@1@@\nAntes.\n${HUNK}${closing}`])).toEqual([`Antes.\n${HUNK}`]);
+      }
+    }
+  });
+
+  it("keeps a reworded last line that is still indented", async () => {
+    expect(await translate(["- Before.\n  @@ Hello @@"], ["@@1@@\n- Antes.\n  @@ Olá @@"])).toEqual(["- Antes.\n  @@ Olá @@"]);
+  });
+
+  it("rejects an invented segment after an indented line the reply kept", async () => {
+    const reply = `@@1@@\n- Antes.\n  ${HUNK}\n  Depois.\n\n@@7@@\nInvented.`;
+    await expect(translate([`- Before.\n  ${HUNK}\n  After.`], [reply])).rejects.toThrow(/more marker-like lines than its source/);
   });
 
   it("counts them per segment of a batch", async () => {
