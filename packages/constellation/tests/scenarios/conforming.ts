@@ -70,7 +70,10 @@ export async function problemsOf(sent: Request, response: Response): Promise<str
       .map((name) => `${where} without ${name}`),
   ];
   if (!response.headers.get("content-type")?.startsWith("application/json")) return [...problems, `${where} with something else than JSON`];
-  const answer = mismatch(closed(declared.content["application/json"].schema) as object, await response.json(), closedSchemas, "answer");
+  const body = (await response.json()) as { requestId?: unknown };
+  if (body.requestId !== undefined && body.requestId !== response.headers.get("x-request-id"))
+    problems.push(`${where} with a requestId that isn't its X-Request-Id`);
+  const answer = mismatch(closed(declared.content["application/json"].schema) as object, body, closedSchemas, "answer");
   problems.push(...answer.map((problem) => `${where}: ${problem}`));
   if (!response.ok || !operation.requestBody) return problems;
   const request = mismatch(

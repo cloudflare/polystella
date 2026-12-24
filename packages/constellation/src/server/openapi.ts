@@ -46,7 +46,9 @@ const REFUSAL_CODES: Record<TranslationRequestErrorCode, string> = {
 
 const RESULT_CODE_MEANINGS: Record<TranslationResultCode, string> = {
   TRANSLATION_FAILED: "No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.",
-  DEADLINE_EXCEEDED: "Time ran out before any locale had usable text. Send fewer texts or locales at a time.",
+  DEADLINE_EXCEEDED:
+    "Time ran out before any locale had usable text. When error says the model provider limits how much may be sent to it, try " +
+    "again later. Otherwise send fewer texts or locales at a time.",
   OUTPUT_TOO_LONG: "Every translation is longer than the model may write in one reply. Send shorter texts.",
   INVALID_CONTENT: "No message of the catalog is valid ICU.",
 };
@@ -84,13 +86,13 @@ const DESCRIPTION = `Translate content with a team's published glossaries, and f
 
 **Signing in.** Send a service account key as \`Authorization: Bearer cst_…\`, or use a machine identity that the installation's sign-in verified, and no \`Authorization\` header. \`/health\` and \`/ready\` need neither, unless something in front of the app blocks them.
 
-**Request IDs.** Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`. An unexpected error answers \`500\` with \`error\` and \`requestId\`.
+**Request IDs.** Every answer from the app has an \`X-Request-Id\` header, and every JSON error from it has the same value as \`requestId\`. An unexpected error answers \`500\` with \`error\` and \`requestId\`. A server or proxy in front of the app can answer on its own, without either.
 
 **Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with \`UNKNOWN_OPTION\`. The keys inside \`content\` and \`context.hints\` are yours.
 
-**Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer \`200\` with some texts in their original words, so check \`status\` for each locale before you publish its \`content\`.
+**Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer \`200\` with some texts in their original words, or left out of a catalog, so check \`status\` for each locale before you publish its \`content\`.
 
-**Limits of a translation request.** These are the defaults. An installation can change them, and a request over one is refused.
+**Limits of a translation request.** These are the defaults, and an installation can change them. A request over one is refused, except for \`timeMs\`, after which you get what is finished, or a \`504\` when no locale has usable text, and \`replayMs\`, which only says how long an answer is kept. A few fixed limits also protect the app from content that is slow to read, and \`error\` says which one a request is over.
 
 | Limit | Default | What it counts |
 | :---- | :------ | :------------- |
@@ -192,7 +194,7 @@ const STATUS_MEANINGS: Record<number, string> = {
   499: "The caller left, so nobody reads this answer.",
   500: "The app couldn't translate. Don't retry blindly: a failed translation may have been paid for.",
   501: "Translation is off.",
-  504: "Time ran out. The same request would run out of time again.",
+  504: "Time ran out before anything was translated. error says whether to send less or to try again later.",
 };
 
 /** Every status a failed translation can have, from the codes the app maps to them. */
@@ -298,7 +300,7 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
       "/glossaries/{project}/{source}@{release}.json": bundleOperation(
         "getGlossaryBundleRelease",
         "An exact release of the content source",
-        [{ name: "release", in: "path", required: true, schema: { type: "integer", minimum: 0 } }],
+        [{ name: "release", in: "path", required: true, schema: { type: "integer", minimum: 1 } }],
       ),
       "/health": {
         get: {
