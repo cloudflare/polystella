@@ -10,6 +10,7 @@ import {
   type ContentSource,
   DEFAULT_SOURCE,
   FIELD_FORMATS,
+  MAX_FIELDS,
   INFLECTION_SCOPE,
   type InflectionRules,
   type ListKind,
@@ -146,6 +147,8 @@ export function scope(value: unknown, at: string): Scope {
   return { project, source, locale: loc };
 }
 
+export const TOO_MANY_FIELDS = `Use at most ${MAX_FIELDS} fields. One with a wildcard, such as products.*.name, covers many texts`;
+
 /** Why a format can't take a key path, or null when it can. */
 export function fieldProblem(path: string, format: ContentFormat | undefined): string | null {
   try {
@@ -169,6 +172,7 @@ function contentSettings(s: Fields, at: string): Pick<ContentSource, "sourceLoca
   const fields = s.fields === undefined ? [] : [...new Set(strings(s.fields, `${at}.fields`))];
   if (fields.length > 0 && !(format && FIELD_FORMATS.includes(format)))
     fail(`${at}.fields needs ${at}.format to be one of ${FIELD_FORMATS.join(", ")}`);
+  if (fields.length > MAX_FIELDS) fail(`${at}.fields: ${TOO_MANY_FIELDS}`);
   const problem = fields.map((path) => fieldProblem(path, format)).find((p) => p !== null);
   if (problem) fail(`${at}.fields: ${problem}`);
   const messageSyntax = oneOf(s.messageSyntax, `${at}.messageSyntax`, MESSAGE_SYNTAXES);

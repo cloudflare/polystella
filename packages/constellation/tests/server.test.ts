@@ -970,10 +970,8 @@ describe("content sources", () => {
     await refused({ format: "json", fields: [""] }, /empty key path/);
     await refused({ format: "json", fields: ["__proto__.x"] }, /reserved segment/);
     await refused({ format: "json", fields: "**" }, /fields must be a list/);
-    await refused(
-      { format: "json", fields: Array.from({ length: 250 }, (_, i) => `k${i}`.padEnd(450, "x")) },
-      /can't exceed 100000 characters/,
-    );
+    const paths = Array.from({ length: 51 }, (_, i) => `k${i}`);
+    await refused({ format: "json", fields: paths }, /sources\[1\].fields: Use at most 50 fields/);
     for (const format of ["text", "catalog", undefined])
       await refused({ format, fields: ["title"] }, /fields needs .*format to be one of json, yaml, toml, markdown, mdx/);
     for (const format of ["markdown", "mdx"]) {
@@ -1236,20 +1234,18 @@ describe("content sources", () => {
   });
 
   it("stops a project's fields at exactly 100,000 characters as stored, counting every source", async () => {
-    const settled = (a: string[], b: string[]): ContentSource[] => [
-      { ...DEFAULT, format: "json", fields: a },
-      { ...MOBILE, format: "yaml", fields: b },
-      { id: "plain", name: "Plain" },
-    ];
     const length = (sources: ContentSource[]) => JSON.stringify(sources.map((s) => s.fields)).length;
-    /** Key paths spread over two sources until the stored lists are `target` characters long. */
+    /** Key paths spread over six sources until the stored lists are `target` characters long. */
     const sourcesOf = (target: number): ContentSource[] => {
-      const lists: string[][] = [["first"], ["second"]];
-      for (let n = 0; target - length(settled(...(lists as [string[], string[]]))) > 503; n++) lists[n % 2]?.push(`k${n}`.padEnd(400, "x"));
-      const gap = target - length(settled(...(lists as [string[], string[]])));
+      const lists = Array.from({ length: 6 }, (_, i) => [`first${i}`]);
+      const settled = (): ContentSource[] => [
+        ...lists.map((fields, i): ContentSource => ({ id: i === 0 ? "default" : `s${i}`, name: `S${i}`, format: "json", fields })),
+        { id: "plain", name: "Plain" },
+      ];
+      for (let n = 0; target - length(settled()) > 503; n++) lists[n % 6]?.push(`k${n}`.padEnd(400, "x"));
       // A comma and two quotes come with each path.
-      lists[1]?.push("z".repeat(gap - 3));
-      return settled(...(lists as [string[], string[]]));
+      lists[5]?.push("z".repeat(target - length(settled()) - 3));
+      return settled();
     };
     const exact = sourcesOf(100_000);
     expect(length(exact)).toBe(100_000);
@@ -1261,9 +1257,12 @@ describe("content sources", () => {
     const refused = await draft(blog(over));
     expect(refused.status).toBe(400);
     expect(refused.body.error).toMatch(/can't exceed 100000 characters/);
-    // Each source's own list stays at 1,000 paths of 500 characters, whatever the total.
-    for (const fields of [Array.from({ length: 1001 }, (_, i) => `k${i}`), [`k${"x".repeat(500)}`]])
-      expect((await draft(blog([DEFAULT, { ...MOBILE, format: "json", fields }]))).status).toBe(400);
+    // Fifty different paths fit in one source; the same one again doesn't count.
+    const fifty = Array.from({ length: 51 }, (_, i) => `k${i % 50}`);
+    expect((await draft(blog([DEFAULT, { ...MOBILE, format: "json", fields: fifty }]))).status).toBe(200);
+    // A path stays at 500 characters, whatever the total.
+    const long = { ...MOBILE, format: "json" as const, fields: [`k${"x".repeat(500)}`] };
+    expect((await draft(blog([DEFAULT, long]))).status).toBe(400);
   });
 
   it("needs the whole project's grant to change content settings, for people and for service accounts", async () => {

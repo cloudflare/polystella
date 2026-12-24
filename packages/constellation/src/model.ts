@@ -142,6 +142,9 @@ export type ContentFormat = (typeof CONTENT_FORMATS)[number];
 /** The formats a source can choose fields for. */
 export const FIELD_FORMATS: readonly ContentFormat[] = ["json", "yaml", "toml", "markdown", "mdx"];
 
+/** Each field walks the whole content, so many of them would make a small request slow. */
+export const MAX_FIELDS = 50;
+
 /** True when a format's fields are front matter, of which PolyStella translates only top-level strings and lists of strings. */
 export const hasFrontMatter = (format: ContentFormat | undefined): boolean => format === "markdown" || format === "mdx";
 
@@ -160,7 +163,7 @@ export interface ContentSource {
   sourceLocale?: string | undefined;
   // The settings below are defaults for translation requests: they never reach a bundle, so changing one makes no release.
   format?: ContentFormat | undefined;
-  /** PolyStella key paths to translate, such as `products.*.name`; one top-level key each in front matter. Only with a format in FIELD_FORMATS. */
+  /** PolyStella key paths to translate, such as `products.*.name`; one top-level key each in front matter. At most MAX_FIELDS, and only with a format in FIELD_FORMATS. */
   fields?: string[] | undefined;
   /** Only with the `catalog` format. */
   messageSyntax?: MessageSyntax | undefined;
