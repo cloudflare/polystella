@@ -1418,6 +1418,45 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       }
     });
 
+    it("translates the words of short links and images on the first call, and keeps where they lead", async () => {
+      const ends = "\n\n[the guide]: https://x.y/g\n[logo]: l.png\n[the `foo` option]: #foo\n";
+      const cases: [string, string, string][] = [
+        ["See [The guide].", "voir [le guide][the guide].", "See [The guide]."],
+        ["See [the guide][].", "voir [le guide][the guide].", "See [the guide][]."],
+        ["![logo] here", "![le dessin][logo] ici", "![logo] here"],
+        ["![logo][] here", "![le dessin][logo] ici", "![logo][] here"],
+        ["[![logo]](https://x.y)", "[![le dessin][logo]](https://x.y)", "[![logo]](https://x.y)"],
+        ["See [the `foo` option]", "voir [le `foo` choix][the `foo` option]", "See [the `foo` option]"],
+        ["> See [the\n> guide]", "> voir [le\n> guide][the guide]", "> See [the\n> guide]"],
+        ["| [the guide] |\n|---|", "| [le guide][the guide] |\n|---|", "| [the guide] |\n|---|"],
+        ["See [another] and [ ]", "voir [another] and [ ]", "See [another] and [ ]"],
+      ];
+      // Translates words but no label, as the prompt asks.
+      const words = (text: string) =>
+        text
+          .replace(/See/, "voir")
+          .replace(/(?<!\]\[)the(?=[\s>]+(guide|`foo`|\{\{ps_\d\}\} option))/i, "le")
+          .replace(/(`|\}\}) option(?!\]$)/, "$1 choix")
+          .replace(/(?<!\]\[)logo/, "le dessin")
+          .replace("here", "ici");
+      for (const format of ["markdown", "mdx"])
+        for (const [source, expected, original] of cases) {
+          calls = [];
+          provider = (call) => reply(call, words);
+          const { answer } = await translate({ content: source + ends, format, targetLocales: ["fr-FR"] });
+          expect(locale(answer, "fr-FR"), JSON.stringify([format, calls[0]?.prompt])).toMatchObject({
+            status: "success",
+            content: expected + ends,
+            usage: { calls: 1 },
+          });
+          expect(calls[0]?.system.includes("[link labels]"), source).toBe(format === "mdx" && !source.includes("another"));
+
+          provider = (call) => reply(call, (text) => (text === "Next" ? "Suite" : "{{lost}}"));
+          const failed = await translate({ content: `${source}\n\nNext${ends}`, format, targetLocales: ["fr-FR"] });
+          expect(locale(failed.answer, "fr-FR").content).toBe(`${original}\n\nSuite${ends}`);
+        }
+    });
+
     it("asks again when a translation changes a link, code or a component, or adds one, and never returns it", async () => {
       const cases: [string, string, string, string][] = [
         ["mdx", "See [this](https://x.y)", "Voir [ceci](https://evil.y)", "missing the link to https://x.y"],
@@ -1427,7 +1466,18 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         ["mdx", "Hello there", "export const a = 1", "one paragraph"],
         ["mdx", "Hello there", "Salut {", "valid MDX"],
         ["markdown", "Hello there", "Salut <script>x</script>", "<script> is not in the source"],
-        ["markdown", "See [guide]\n\n[guide]: https://x.y", "Voir [manuel]", "missing the link reference [guide]"],
+        [
+          "mdx",
+          "See [guide]\n\n[guide]: https://x.y",
+          "Voir [manuel][manuel]",
+          "missing the link reference [guide], written as [translated words][guide]",
+        ],
+        [
+          "mdx",
+          "See ![logo][]\n\n[logo]: l.png",
+          "Voir ![dessin][]",
+          "missing the image reference [logo], written as [translated words][logo]",
+        ],
         ["markdown", "In 1986 it rained", "1986. gadā lija", "one paragraph"],
         ["markdown", "Hello there", "Salut\n\n# Titre", "a line break"],
         ["markdown", "| a |\n|---|", "un | deux", "a | is not in the source"],

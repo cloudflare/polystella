@@ -1,6 +1,7 @@
 import {
   DEFAULT_INPUT_TOKEN_BUDGET,
   EMPTY_GLOSSARY,
+  type StyleRule,
   type TranslateSegmentsOptions,
   type TranslationOutcome,
   type Translator,
@@ -88,6 +89,13 @@ const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.m
   when: { pattern: "\\{\\{(?!ps_\\d+\\}\\})" },
 }));
 
+const LABEL_RULE: StyleRule = {
+  category: "link labels",
+  instruction: "In [words][label] and ![words][label], translate the words and keep the label exactly as written.",
+  example: "[the guide][the guide] -> [le guide][the guide]",
+  when: { pattern: "\\]\\[" },
+};
+
 interface ChainModel {
   id: string;
   translator: Translator;
@@ -144,8 +152,8 @@ function guidance(
     number === null
       ? "This content source has no release yet, so no glossary was used"
       : `Release ${number}, which this content source serves, has no glossary for ${locale}, so none was used. A newer release may have one`;
-  // Core adds a catalog's own rules, which depend on its messages.
-  const rules = content.format === "catalog" ? [] : PLACEHOLDER_RULES;
+  // Core adds a catalog's own rules, which depend on its messages, and hides the labels of Markdown links from the model.
+  const rules = content.format === "catalog" ? [] : content.format === "mdx" ? [...PLACEHOLDER_RULES, LABEL_RULE] : PLACEHOLDER_RULES;
   return {
     glossary: { ...glossary, preferredTranslations, styleRules: [...glossary.styleRules, ...rules] },
     inflectionRules,
