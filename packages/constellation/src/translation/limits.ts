@@ -1,8 +1,13 @@
+import { MAX_BODY_BYTES } from "../server/http.js";
+
 /** What one translation request may hold, and how long it may take. */
 export interface TranslationLimits {
-  /** Bytes in the body. */
+  /** Bytes in the body. At most 16 MB, the app's cap on every body. */
   bytes: number;
-  /** Milliseconds from the request to its answer. Calls stop a little earlier, and what is finished then is the answer. */
+  /**
+   * Milliseconds from when the app starts on the request to its answer; on Node that is once the body is there. Calls stop a
+   * little earlier, and what is finished then is the answer.
+   */
   timeMs: number;
 }
 
@@ -25,8 +30,9 @@ export function translationLimits(own: Partial<TranslationLimits> = {}): Transla
     if (!key) throw new Error(`[constellation] translationLimits: ${name} is not a limit`);
     if (value === undefined) continue;
     const least = key === "timeMs" ? MIN_TIME_MS : 1;
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < least)
-      throw new Error(`[constellation] translationLimits: ${key} must be a whole number of at least ${least}`);
+    const most = key === "bytes" ? MAX_BODY_BYTES : Number.MAX_SAFE_INTEGER;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < least || value > most)
+      throw new Error(`[constellation] translationLimits: ${key} must be a whole number from ${least} to ${most}`);
     limits[key] = value;
   }
   return limits;

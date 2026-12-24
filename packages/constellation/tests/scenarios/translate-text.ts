@@ -19,6 +19,7 @@ import type {
   createConstellation,
 } from "../../src/server/index.js";
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
+import { MAX_BODY_BYTES } from "../../src/server/http.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
 
 export interface TranslateTextHost {
@@ -1469,6 +1470,73 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect(answer.code).toBe("DEADLINE_EXCEEDED");
         expect(seconds * 1000).toBe(callTimes(0, { ...DEFAULT_TRANSLATION_LIMITS, timeMs: 10_000 }).stopAt);
       });
+
+      it.each([
+        ["text", "Hello", undefined],
+        ["catalog", { hello: "Hello" }, "catalog"],
+      ])(
+        "answers on time when a model ignores its signal, and counts the calls it was sent, for a %s",
+        async (_format, content, format) => {
+          // Neither the abort nor the timer of this model ends its reply: only the request can stop waiting for it.
+          provider = (call) => new Promise((done) => setTimeout(() => done(reply(call)), 3600 * 1000));
+          const { status, answer, seconds, record } = await timed({ project: "busy", content, format, targetLocales: NORDIC });
+          expect(seconds * 1000).toBe(stopAt);
+          expect(status).toBe(TRANSLATION_STATUS.DEADLINE_EXCEEDED);
+          // Four places at once, and the two locales behind them never got one.
+          expect(calls).toHaveLength(4);
+          expect(answer.usage).toMatchObject({ calls: 4, complete: false });
+          expect(record.translation?.usage.calls).toBe(4);
+          expect(NORDIC.map((tag) => locale(answer, tag).usage.calls)).toEqual([1, 1, 1, 1, 0, 0]);
+        },
+      );
+
+      it("stops waiting at once for a model that ignores its signal when the caller leaves", async () => {
+        const caller = new AbortController();
+        provider = (call) => {
+          if (call.number === 1) setTimeout(() => caller.abort(), 1000);
+          return new Promise((done) => setTimeout(() => done(reply(call)), 3600 * 1000));
+        };
+        const { status, answer, seconds, record } = await timed(
+          { project: "busy", content: "Hello", targetLocales: NORDIC },
+          { signal: caller.signal },
+        );
+        expect([status, answer.code, seconds]).toEqual([499, "CANCELLED", 1]);
+        expect(record.translation).toMatchObject({ status: "cancelled", usage: { calls: 4, complete: false } });
+        expect(calls).toHaveLength(4);
+      });
+
+      it("counts every call that went out, over retries, three models and answers that miss the glossary", async () => {
+        await setModels(at("bookshop"), { chain: ["alpha", "beta", "gamma"] });
+        // "Basket" has to come back as "Panier", and no reply does: each one is asked for again, on the next model.
+        provider = (call) => after(8, call);
+        const { answer, record } = await timed({ content: "Basket", targetLocales: ["fr-FR"] });
+        expect(calls.length).toBeGreaterThan(3);
+        expect(answer.usage.calls).toBe(calls.length);
+        expect(locale(answer, "fr-FR").usage.calls).toBe(calls.length);
+        expect(record.translation?.usage.calls).toBe(calls.length);
+        expect(new Set(calls.map(({ model }) => model))).toEqual(new Set(["alpha", "beta", "gamma"]));
+      });
+
+      it("puts a locale whose model never answers behind the others, instead of using up their time", async () => {
+        await setModels(at("busy", NORDIC[0]), { chain: ["beta"] });
+        const timeout = Object.assign(new Error("No token yet"), { name: "ProviderTimeoutError" });
+        provider = (call) => (call.model === "beta" ? after(20, call, timeout) : after(1, call));
+        const { answer } = await timed({ project: "busy", content: paragraphs(12), targetLocales: NORDIC });
+        await setModels(at("busy", NORDIC[0]), null);
+        expect(NORDIC.map((tag) => locale(answer, tag).status)).toEqual(["failed", ...Array<string>(5).fill("success")]);
+        expect(answer.usage.calls).toBe(calls.length);
+      });
+
+      it("lets a locale whose calls keep failing take no more places than it needs", async () => {
+        provider = (call) => (call.target === NORDIC[0] ? Promise.reject(http(503)) : after(10, call));
+        const { answer, sentAt: starts } = await timed({ project: "busy", content: "Hello", targetLocales: NORDIC });
+        expect(NORDIC.slice(1).map((tag) => locale(answer, tag).status)).toEqual(Array<string>(5).fill("success"));
+        expect(locale(answer, NORDIC[0] ?? "").status).toBe("failed");
+        // A failed call gives its place back at once, so the fifth locale starts with the others, not after ten seconds.
+        expect(calls.slice(0, 5).map((call) => call.target)).toEqual(expect.arrayContaining(NORDIC.slice(1, 5)));
+        expect(starts.slice(0, 4).map((at) => Math.floor(at))).toEqual([0, 0, 0, 0]);
+        expect(answer.usage.calls).toBe(calls.length);
+      });
     });
 
     it("refuses a body one byte over the limit, before anything else is looked at", async () => {
@@ -1488,9 +1556,10 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
 
     it("stops at startup on a limit that can't work", () => {
       for (const [bad, message] of [
-        [{ bytes: 0 }, "bytes must be a whole number of at least 1"],
+        [{ bytes: 0 }, `bytes must be a whole number from 1 to ${MAX_BODY_BYTES}`],
         [{ bytes: 1.5 }, "bytes must be"],
-        [{ timeMs: 9_999 }, "timeMs must be a whole number of at least 10000"],
+        [{ bytes: MAX_BODY_BYTES + 1 }, "bytes must be"],
+        [{ timeMs: 9_999 }, "timeMs must be a whole number from 10000"],
         [{ timeMs: "60000" }, "timeMs must be"],
         [{ size: 1 }, "size is not a limit"],
       ] as const)

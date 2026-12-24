@@ -85,18 +85,20 @@ describe("the gate", () => {
     await expect(enter(gaveUp.signal)).rejects.toThrow("left");
   });
 
-  it("lets the lowest rank in first, and equal ranks in the order they came", async () => {
+  it("lets the lowest rank at that moment in first, and equal ranks in the order they came", async () => {
     const enter = createGate(1);
-    const leave = await enter(undefined, 9);
+    const leave = await enter();
     const order: string[] = [];
-    const all = (["c2", "a0", "b1", "d2", "e0"] as const).map(async (name) => {
-      const done = await enter(undefined, Number(name[1]));
+    const ranks: Record<string, number> = { c: 2, a: 0, b: 1, d: 2, e: 0 };
+    const all = Object.keys(ranks).map(async (name) => {
+      const done = await enter(undefined, () => ranks[name] ?? 0);
       order.push(name);
       done();
     });
+    ranks.b = 3;
     leave();
     await Promise.all(all);
-    expect(order).toEqual(["a0", "e0", "b1", "c2", "d2"]);
+    expect(order).toEqual(["a", "e", "c", "d", "b"]);
   });
 
   it("keeps every place when someone aborts just as one frees up, in either order", async () => {

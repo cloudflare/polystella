@@ -1,16 +1,17 @@
 /**
- * Lets `limit` holders in at once: the lowest `rank` first, then in the order they came. `enter` resolves to the function
- * that gives the place back. Someone whose signal aborts while waiting leaves the line and never gets in.
+ * Lets `limit` holders in at once: the lowest `rank` at that moment first, then in the order they came. `enter` resolves to
+ * the function that gives the place back. Someone whose signal aborts while waiting leaves the line and never gets in.
  */
-export function createGate(limit: number): (signal?: AbortSignal | undefined, rank?: number) => Promise<() => void> {
+export function createGate(limit: number): (signal?: AbortSignal | undefined, rank?: () => number) => Promise<() => void> {
   let free = limit;
-  const waiting: { rank: number; admit: () => void }[] = [];
+  const waiting: { rank: () => number; admit: () => void }[] = [];
   const leave = (): void => {
-    const next = waiting.shift();
+    const ranks = waiting.map(({ rank }) => rank());
+    const [next] = waiting.splice(ranks.indexOf(Math.min(...ranks)), 1);
     if (next) next.admit();
     else free += 1;
   };
-  return async (signal, rank = 0) => {
+  return async (signal, rank = () => 0) => {
     signal?.throwIfAborted();
     if (free > 0) {
       free -= 1;
@@ -27,8 +28,7 @@ export function createGate(limit: number): (signal?: AbortSignal | undefined, ra
         reject(signal?.reason as Error);
       };
       signal?.addEventListener("abort", giveUp, { once: true });
-      const behind = waiting.findIndex((other) => other.rank > rank);
-      waiting.splice(behind < 0 ? waiting.length : behind, 0, place);
+      waiting.push(place);
     });
     return leave;
   };

@@ -224,8 +224,10 @@ export async function translateContent(
     running.throwIfAborted();
     translated = await Promise.all(
       targets.map(async ({ locale, first, fallbacks, maxTokens, calls, glossary, inflectionRules, warnings }, rank) => {
-        // One locale after another, so that short time leaves whole locales. Places the first can't use go to the next.
-        const place = (waiting: AbortSignal | undefined) => enter(waiting, rank);
+        // One locale after another, so that short time leaves whole locales. Places the first can't use go to the next. A
+        // locale that has had timeouts and no reply yet goes last: its model may hang, and would use up everyone's time.
+        const hangs = (): boolean => calls.some(({ error }) => error === "timeout") && !calls.some(({ answered }) => answered);
+        const place = (waiting: AbortSignal | undefined) => enter(waiting, () => (hangs() ? targets.length : 0) + rank);
         const scope = { enter: place, lastCallAt, calls, refused: new Map<string, Error>() };
         const outcomes = await translateTexts(content, {
           translator: meteredTranslator(first.translator, first.id, scope),

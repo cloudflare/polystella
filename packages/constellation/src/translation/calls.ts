@@ -17,6 +17,8 @@ import { hasStrayMarker, losesFence } from "./text.js";
 /** One call sent to a provider. It counts from the moment it is sent, so a call nobody waited for still has its unknown cost. */
 export interface ProviderCall {
   modelId: string;
+  /** True once a reply came, whether or not it can be used. */
+  answered?: true | undefined;
   /** What the provider reported; absent while it hasn't. */
   info?: ProviderResponseInfo | undefined;
   /** A fixed name for what went wrong, never the provider's words. */
@@ -101,8 +103,8 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, l
       signal?.throwIfAborted();
       const known = refused.get(modelId) ?? refused.get(userPrompt);
       if (known) throw known;
-      // Every batch stops by its own timer. The first to stop would pass its place to one that doesn't know yet that time
-      // is up, whose call is cut off at once and still paid, and so on down the line. So late ones only wait for their timer.
+      // Batches and locales stop by timers of their own. The first to stop would pass its place to one that doesn't know yet
+      // that time is up, whose call is cut off at once and still paid, and so on. So late ones only wait for their timer.
       if (Date.now() >= lastCallAt) await untilAborted(new Promise<never>(() => undefined), signal);
       const call: ProviderCall = { modelId };
       calls.push(call);
@@ -112,6 +114,7 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, l
           onResponse?.(info);
         });
         const reply = await untilAborted(sent, signal);
+        call.answered = true;
         // The tag is how Core recognizes a reply it should discard and ask for again.
         if (hasStrayMarker(reply, userPrompt) || losesFence(reply, userPrompt))
           throw Object.assign(new Error("Core would misread the reply"), { _tag: "IncompleteReplyError" });
