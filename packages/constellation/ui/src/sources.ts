@@ -16,6 +16,7 @@ import {
   credentialActive,
   currentEntity,
   entityScope,
+  hasOtherLanguage,
   isDeletedProject,
   sourceLabel,
   sourceLocales,
@@ -44,9 +45,12 @@ export const trimSources = (sources: ContentSource[], locales: string[]): Conten
 export const draftsIn = (drafts: Change[], project: string, source: string): number =>
   drafts.filter((d) => d.scope.project === project && d.scope.source === source).length;
 
-/** Whether to offer the Source picker: with several sources, or while a lone source's own layers still hold entries. */
+/**
+ * Whether to offer the Source picker: with several sources, while a lone source's own layers still hold entries, or when it's
+ * written in another language, since only its own layers can turn an inherited preferred translation back on.
+ */
 export const showsSources = (ws: Workspace, project: Project): boolean =>
-  project.sources.length > 1 || project.sources.some((s) => entriesIn(ws, project.id, s.id) > 0);
+  project.sources.length > 1 || project.sources.some((s) => entriesIn(ws, project.id, s.id) > 0 || hasOtherLanguage(project, s.id));
 
 /** How many rules, Do not translate entries, terms, READMEs and on or off markers live in one source's layers. */
 export const entriesIn = (ws: Workspace, project: string, source: string): number =>

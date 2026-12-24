@@ -10,7 +10,7 @@ numbers.
 ## Package ownership
 
 The workspace root is private. Dependencies point inward: `astro -> core`,
-`emdash -> core`, and `constellation -> core` (Core's root and `/providers` only). Each package's
+`emdash -> core`, and `constellation -> core` (Core's root, `/adapters`, `/catalog/translate` and `/providers` only). Each package's
 `package.json` `exports` field and the source/tests behind it are authoritative.
 
 - **Core** ([`packages/core/`](./packages/core/), [guide](./packages/core/AGENTS.md), [details](./PACKAGE_ARCHITECTURE.md#core)) — translation contracts, prompts, batching, catalogs, portable adapters, AI transports, and shared catalog CLI commands. Start at [`index.ts`](./packages/core/src/index.ts), [`translator.ts`](./packages/core/src/translator.ts), [`adapters/adapter.ts`](./packages/core/src/adapters/adapter.ts), and [`cli/run-command.ts`](./packages/core/src/cli/run-command.ts). Standard Web APIs only (workerd without `nodejs_compat`); Node imports allowed only under `src/cli/`.

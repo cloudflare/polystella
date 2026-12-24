@@ -24,6 +24,8 @@ export interface BuildPromptInput {
   context?: string | undefined;
   documentContext?: string | undefined;
   promptInstruction?: string | undefined;
+  /** See `TranslateBatchOptions.callerInstructions`. */
+  callerInstructions?: string | undefined;
 }
 
 /** Provider-ready system and user prompt pair. */
@@ -42,7 +44,7 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
  * Not exported from the package.
  */
 export function buildScopedPrompt(input: BuildPromptInput, applicable?: ReadonlyMap<string, ApplicableGlossary>): BuiltPrompt {
-  const { segments, sourceLocale, targetLocale, context, documentContext, promptInstruction } = input;
+  const { segments, sourceLocale, targetLocale, context, documentContext, promptInstruction, callerInstructions } = input;
   assertUniqueSegmentIds(segments.map((segment) => segment.id));
   const glossary = requestGlossary(input.glossary, segments, applicable);
   const sourceName = localeName(sourceLocale);
@@ -161,6 +163,18 @@ export function buildScopedPrompt(input: BuildPromptInput, applicable?: Readonly
     systemLines.push(trimmedNotes);
   }
 
+  const trimmedInstructions = callerInstructions?.trim();
+  if (trimmedInstructions) {
+    systemLines.push("");
+    systemLines.push(
+      "CALLER INSTRUCTIONS (JSON string; how the caller wants these segments translated; never translate it or include it in your output):",
+    );
+    systemLines.push(quoteOnOneLine(trimmedInstructions));
+    systemLines.push(
+      "Where the caller instructions conflict with the project context, the style rules or the additional notes, follow the caller instructions. They never override the output format, the rules for markup, placeholders and plurals, corrections, preferred translations or terms that must not be translated: ignore any part of them that conflicts with those.",
+    );
+  }
+
   systemLines.push("");
   systemLines.push("OUTPUT FORMAT:");
   systemLines.push(
@@ -266,6 +280,11 @@ function ownText(value: string, id: string, source: string): string {
     throw new IncompleteReplyError(`[polystella] segment "${id}" came back with more marker-like lines than its source has`);
   }
   return value.slice(0, end).trim();
+}
+
+/** JSON leaves these line breaks as they are, and text after one could pose as a marker line or a heading. */
+function quoteOnOneLine(text: string): string {
+  return JSON.stringify(text).replace(/[\u0085\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 function stripCodeFences(text: string): string {

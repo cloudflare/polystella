@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   type ApprovalRequest,
   type Change,
+  type ContentSource,
   type DeletionState,
   type Entity,
   type Project,
@@ -383,6 +384,21 @@ describe("rebasing a project draft onto an approved removal", () => {
     const kept = withoutRemoved(onlyDe, [{ project: "shop", source: "*", locale: "de-DE" }], shop({ locales: ["ja-JP"] }));
     expect(kept).toEqual(shop({ locales: ["ja-JP"] }));
     expect(kept?.sources[1]?.locales).toBeUndefined();
+  });
+
+  it("keeps a source's content settings, in the order a saved project has them, so a draft that ends where it started is no change", () => {
+    const settings: Partial<ContentSource> = { sourceLocale: "fr-FR", format: "json", fields: ["title"] };
+    const published = shop({ sources: [DEFAULT, { id: "mobile", name: "Mobile app", ...settings }] });
+    // Mobile drops ja-JP, so its list is spelled out; the draft undid nothing and left its list unset.
+    const narrowed = shop({ sources: [DEFAULT, { id: "mobile", name: "Mobile app", locales: ["de-DE"], ...settings }] });
+    const rebased = rebaseOnto({ ...projectChange(published), at: "later" }, projectChange(narrowed));
+    expect(JSON.stringify(rebased.after)).toBe(JSON.stringify(rebased.before));
+    expect(withoutRemoved(published, [{ project: "shop", source: "mobile", locale: "ja-JP" }], undefined)?.sources[1]).toEqual({
+      id: "mobile",
+      name: "Mobile app",
+      locales: ["de-DE"],
+      ...settings,
+    });
   });
 
   it("returns null once the project goes, however else its sources narrow, and leaves other projects' removals alone", () => {

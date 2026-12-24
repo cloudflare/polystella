@@ -1,4 +1,4 @@
-import { Badge, Button, Dialog, DropdownMenu, Input, Meter, Table, Tabs } from "@cloudflare/kumo";
+import { Badge, Banner, Button, Dialog, DropdownMenu, Input, Meter, Table, Tabs } from "@cloudflare/kumo";
 import { MagnifyingGlassIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UploadSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
 import { Fragment, useMemo, useRef, useState } from "react";
@@ -34,6 +34,7 @@ import {
 import { differingFlags, languageName } from "../describe";
 import { type EntryRow, offCount, rowKey, sameAsSource, termNeedsAttention, termRows, visibleRows } from "../glossary-view";
 import { MatchingSection } from "../MatchingControls";
+import { otherLanguageNote } from "../source-settings";
 import { clashingTerm, editedTerm } from "../terms";
 import { newId, useStore } from "../state";
 import { Card, EntryStateButton, ExportMenu, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
@@ -207,6 +208,7 @@ function LocaleTerms() {
             <Stat value={counts.attention} label="need attention" />
             <Stat value={applying.filter((r) => own(r.entry)).length} label={`in ${label}`} />
           </div>
+          <OtherLanguageNote />
           {imported ? <p className="mt-2 text-sm text-kumo-success">{imported}</p> : null}
           <div className="mt-4">
             <Tabs
@@ -312,6 +314,12 @@ function LocaleTerms() {
       }
     />
   );
+}
+
+function OtherLanguageNote() {
+  const { draft, view } = useStore();
+  const note = otherLanguageNote(draft.projects[view.project], view.source);
+  return note ? <Banner className="mt-3" size="sm" description={note} /> : null;
 }
 
 function QualityBadges({ term, beatsDnt, same }: { term: Term; beatsDnt: boolean; same: boolean }) {
@@ -680,6 +688,7 @@ function Coverage() {
         title={`Preferred translations · ${label(view)}`}
         sub="Translations are per locale, so there's nothing to edit here. This shows every source term and where it's missing."
       />
+      <OtherLanguageNote />
       <div className="mt-4 grid gap-4 sm:grid-cols-[auto_1fr]">
         <div className="flex gap-6">
           <Stat value={sources.length} label="source terms" />

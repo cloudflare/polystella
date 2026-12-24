@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { INFLECTION_SCOPE } from "../../src/index.js";
 import { inflection, project, workspace } from "../../tests/fixtures.js";
-import { builtInRules, inflectionEntity, inflectionLanguages, parseSuffixes, parseWords, suffixText, wordsText } from "./inflections";
+import {
+  builtInRules,
+  inflectionEntity,
+  inflectionLanguages,
+  parseSuffixes,
+  parseWords,
+  suffixText,
+  wordsText,
+  writtenIn,
+} from "./inflections";
 
 describe("inflection rule lists", () => {
   it("round-trips suffix rules and whole-word rules through their text", () => {
@@ -67,6 +76,18 @@ describe("inflection rule lists", () => {
       inflections: [inflection("pl", { words: [["nowy", "nowa"]] })],
     });
     expect(inflectionLanguages(ws)).toEqual(["de", "en", "pl", "pt"]);
+  });
+
+  it("counts a content source's own source locale, naming only the sources written in the language", () => {
+    const sources = [
+      { id: "default", name: "Help" },
+      { id: "guides", name: "Guides", sourceLocale: "fr-FR" },
+    ];
+    const ws = workspace({
+      projects: { blog: project("blog", ["de-DE"], { sources }), www: project("www", ["de-DE"]) },
+    });
+    expect(inflectionLanguages(ws)).toEqual(["de", "en", "fr"]);
+    expect(["en", "fr", "de"].map((language) => writtenIn(ws, language))).toEqual([["blog · Help", "www"], ["blog · Guides"], []]);
   });
 
   it("knows PolyStella's built-in lists, as copies", () => {
