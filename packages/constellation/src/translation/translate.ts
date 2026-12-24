@@ -214,7 +214,7 @@ export async function translateContent(
     retired,
   );
   // One gate per request, not one for the installation: on Workers a request whose caller left may never give its places back.
-  const enter = createGate(MAX_CALLS_AT_ONCE);
+  const enter = createGate(MAX_CALLS_AT_ONCE, lastCallAt);
   const record = (
     status: Extract<TranslationRecord, { status: string }>["status"],
     locales: Record<string, string[]> = {},

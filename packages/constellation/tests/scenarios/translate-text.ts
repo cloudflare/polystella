@@ -633,7 +633,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         running -= 1;
         if (call.segments[0]?.[0] === "1" && !failedOnce.has(call.target)) {
           failedOnce.add(call.target);
-          throw http(429);
+          throw http(503);
         }
         return reply(call, (text) => `ok ${text.length}`);
       };
@@ -644,7 +644,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(most).toBe(4);
       expect(calls).toHaveLength(24);
       expect(answer.usage).toMatchObject({ calls: 24, complete: false });
-      expect(record.translation).toMatchObject({ providerErrors: { http_429: 6 } });
+      expect(record.translation).toMatchObject({ providerErrors: { http_503: 6 } });
     });
 
     it("stops when the caller leaves: calls that were sent count, calls still waiting don't", async () => {
@@ -1403,7 +1403,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
           }
           const seconds = (Date.now() - began) / 1000;
           const [first = 0] = sentAt;
-          return { ...(await answer), seconds, sentAt: sentAt.map((at) => (at - first) / 1000) };
+          return { ...(await answer), seconds, sentAt: sentAt.map((at) => (at - first) / 1000), timers: vi.getTimerCount() };
         } finally {
           vi.useRealTimers();
         }
@@ -1560,6 +1560,60 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect(calls.slice(0, 5).map((call) => call.target)).toEqual(expect.arrayContaining(NORDIC.slice(1, 5)));
         expect(starts.slice(0, 4).map((at) => Math.floor(at))).toEqual([0, 0, 0, 0]);
         expect(answer.usage.calls).toBe(calls.length);
+      });
+
+      describe("after a rate limit", () => {
+        const limited = (call: Call) => after(0.1, call, http(429));
+
+        it("makes the whole request wait, and loses nothing when the limit ends after three seconds", async () => {
+          provider = (call) => (Date.now() < (sentAt[0] ?? Infinity) + 3000 ? limited(call) : after(1, call));
+          const { answer, record, sentAt: starts } = await timed({ project: "busy", content: paragraphs(6), targetLocales: NORDIC });
+          expect(answer.status).toBe("success");
+          // Two rounds of four calls met the limit, and everything else went out once.
+          expect(record.translation).toMatchObject({ usage: { calls: 6 * 6 + 8 }, providerErrors: { http_429: 8 } });
+          expect(starts.slice(0, 4)).toEqual([0, 0, 0, 0]);
+          expect(starts[4]).toBeGreaterThanOrEqual(1);
+          expect(starts[8]).toBeGreaterThanOrEqual(3);
+          // Whoever was refused first is still ahead of later locales.
+          expect(calls.slice(0, 12).map((call) => call.target)).toEqual([...Array<string>(12).fill("cs-CZ")].fill("da-DK", 14));
+        });
+
+        it.each([
+          ["from the start", 0, "failed"],
+          ["after some good replies", 8, "partial"],
+        ])("sends few calls when the limit starts %s and never ends", async (_when, good, expected) => {
+          provider = (call) => (call.number <= good ? after(1, call) : limited(call));
+          const {
+            status,
+            answer,
+            seconds,
+            sentAt: starts,
+          } = await timed({
+            project: "busy",
+            content: paragraphs(6),
+            targetLocales: NORDIC,
+          });
+          expect([status, answer.status]).toEqual([good === 0 ? TRANSLATION_STATUS.DEADLINE_EXCEEDED : 200, expected]);
+          expect(seconds * 1000).toBe(stopAt);
+          expect(Math.max(...starts) * 1000).toBeLessThan(lastCallAt);
+          // Waits of 1, 2 and 4 seconds, then 8 each time.
+          expect(calls.length - good).toBeLessThanOrEqual(4 * (4 + Math.floor((lastCallAt - 7000) / 8000)));
+          expect(calls.length - good).toBeGreaterThanOrEqual(4 * 6);
+        });
+
+        it("ends the wait when the caller leaves, and leaves no timer behind", async () => {
+          const caller = new AbortController();
+          provider = (call) => {
+            if (call.number === 1) setTimeout(() => caller.abort(), 500);
+            return limited(call);
+          };
+          const { status, seconds, timers } = await timed(
+            { project: "busy", content: "Hello", targetLocales: NORDIC },
+            { signal: caller.signal },
+          );
+          expect([status, seconds, timers]).toEqual([499, 0.5, 0]);
+          expect(calls).toHaveLength(4);
+        });
       });
     });
 

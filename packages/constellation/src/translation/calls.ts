@@ -12,6 +12,7 @@ import {
   usageFor,
 } from "@cloudflare/polystella-core";
 import type { ModelCatalog } from "../models.js";
+import type { Leave } from "./gate.js";
 import { hasStrayMarker, losesFence } from "./text.js";
 
 /** One call sent to a provider. It counts from the moment it is sent, so a call nobody waited for still has its unknown cost. */
@@ -73,7 +74,7 @@ function errorKind(error: unknown): string {
 /** What the calls for one target locale share. */
 export interface CallScope {
   /** Waits for one of the request's places and resolves to the function that gives it back. */
-  enter: (signal: AbortSignal | undefined) => Promise<() => void>;
+  enter: (signal: AbortSignal | undefined) => Promise<Leave>;
   /** No call starts from this time on, in epoch milliseconds. */
   lastCallAt: number;
   calls: ProviderCall[];
@@ -105,6 +106,7 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, l
   modelId,
   async translate(systemPrompt, userPrompt, signal, onResponse) {
     const leave = await enter(signal);
+    const call: ProviderCall = { modelId };
     try {
       signal?.throwIfAborted();
       const known = refused.get(modelId) ?? refused.get(userPrompt);
@@ -112,7 +114,6 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, l
       // Batches and locales stop by timers of their own. The first to stop would pass its place to one that doesn't know yet
       // that time is up, whose call is cut off at once and still paid, and so on. So late ones only wait for their timer.
       if (Date.now() >= lastCallAt) await untilAborted(new Promise<never>(() => undefined), signal);
-      const call: ProviderCall = { modelId };
       calls.push(call);
       try {
         const sent = inner.translate(systemPrompt, userPrompt, signal, (info) => {
@@ -136,7 +137,7 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, l
         throw refusal;
       }
     } finally {
-      leave();
+      leave(call.error === "http_429" ? "rate limited" : call.answered && "answered");
     }
   },
 });

@@ -1,7 +1,7 @@
 import { getEventListeners } from "node:events";
 
 import { parseGlossaryBundle } from "@cloudflare/polystella-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { buildBundle, buildDefaultLocales } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
@@ -69,7 +69,7 @@ describe("paragraphs", () => {
 describe("a provider call", () => {
   it("leaves nothing behind on the request's signal, whether it answers or fails", async () => {
     const { signal } = new AbortController();
-    const scope = { enter: createGate(1), calls: [], refused: new Map<string, Error>() };
+    const scope = { enter: createGate(1), lastCallAt: Infinity, calls: [], refused: new Map<string, Error>() };
     const translate = (prompt: string) => (prompt === "fail" ? Promise.reject(new Error("down")) : Promise.resolve("Bonjour"));
     const translator = meteredTranslator({ modelId: "m", translate }, "m", scope);
     await expect(translator.translate("", "", signal)).resolves.toBe("Bonjour");
@@ -114,6 +114,33 @@ describe("the gate", () => {
     leave();
     await Promise.all(all);
     expect(order).toEqual(["a", "e", "c", "d", "b"]);
+  });
+
+  it("waits after a rate limit, twice as long each time until a reply comes, and never past the last call", async () => {
+    vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const enter = createGate(2, 9_000);
+      /** Two calls at once, and when they got in. */
+      const round = async (outcome: "answered" | "rate limited") => {
+        const places = Promise.all([enter(), enter()]);
+        if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+        for (const leave of await places) leave(outcome);
+        return Date.now();
+      };
+      // Both of a round meet the same limit, which counts once.
+      expect(await round("rate limited")).toBe(0);
+      expect(await round("rate limited")).toBe(1000);
+      expect(await round("rate limited")).toBe(3000);
+      expect(await round("answered")).toBe(7000);
+      expect(await round("rate limited")).toBe(7000);
+      expect(await round("rate limited")).toBe(8000);
+      expect(await round("rate limited")).toBe(9000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps every place when someone aborts just as one frees up, in either order", async () => {
