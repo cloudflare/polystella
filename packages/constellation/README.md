@@ -527,11 +527,12 @@ These are limits of one request. How many requests an account sends, and what th
 
 **A few fixed limits protect the app itself.** Some content is slow to read, whatever its size, so it is refused before it is read:
 
-| Content                                | Most allowed                                                                                                                             |
-| :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
-| Markdown and MDX                       | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together. |
-| Markers of lists, quotes and footnotes | 32 at the start of one line                                                                                                              |
-| Keys in JSON, YAML, TOML or a catalog  | 2,000,000 characters. A key counts again for every text below it.                                                                        |
+| Content                                                  | Most allowed                                                                                                                             |
+| :------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| Markdown and MDX                                         | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together. |
+| Markers of lists, quotes and footnotes                   | 32 at the start of one line                                                                                                              |
+| Keys in JSON, YAML, TOML or a catalog                    | 2,000,000 characters. A key counts again for every text below it.                                                                        |
+| Names of the texts, such as a key with all keys above it | 500,000 characters × target locales, because each locale's errors repeat them. Only the texts to translate count.                        |
 
 Long to read are very long paragraphs, tables or HTML without an empty line, lists with thousands of items, and data or code in MDX, which is read again from its start at each `}`. Code blocks hardly count, except in MDX below an `export` or a component over several lines: only a JavaScript parser could tell where such code ends. Of 1,566 real README files, changelogs and docs pages with up to 50 KB of text, two were refused, both generated API references of 76 and 128 KB. Splitting such a page helps, or an empty line between its blocks.
 
@@ -558,7 +559,7 @@ Raise `timeMs` only after raising those.
 
 A slower model finishes less than the default sizes. New apps start with Llama 3.3 70B, where a request with the full 1,000 translations may come back partly done. At most four calls run at once, so at a steady speed 16 calls finish in the time limit when each takes 10 s, and 4 when it takes 30 s. Those were counted with **fake models that only wait** (`pnpm --filter @cloudflare/polystella-constellation bench`). Measure yours: `durationMs` and `usage.calls` in the [log](#request-ids-and-logs) show what fitted.
 
-**Your provider can have a lower limit of its own.** Workers AI allows [20 calls a minute](https://developers.cloudflare.com/workers-ai/platform/limits/#paid-models) for a model that needs the paid plan, such as DeepSeek, which is about 500 short texts, or 50 with prepaid AI Gateway credits. Other text models, such as Llama 3.3 70B, get 300. When a provider answers with a rate limit (`429`), no new call of the request starts for about 1 second, whatever its locale or model, then for 2, 4 and at most 8 seconds while the limit lasts. A refused call still counts as one of the text's calls, so a small request fails after a few seconds and a large one keeps what is finished.
+**Your provider can have a lower limit of its own.** Workers AI allows [20 calls a minute](https://developers.cloudflare.com/workers-ai/platform/limits/#paid-models) for a model that needs the paid plan, such as DeepSeek, which is about 500 short texts, or 50 with prepaid AI Gateway credits. Other text models, such as Llama 3.3 70B, get 300. When a provider answers with a rate limit (`429`, or the Workers AI binding's own code for it), no new call of the request starts for about 1 second, whatever its locale or model, then for 2, 4 and at most 8 seconds while the limit lasts. A refused call still counts as one of the text's calls, so a small request fails after a few seconds and a large one keeps what is finished.
 
 **Sending a partly finished request again starts over and pays for the finished texts again,** or, with the same [`Idempotency-Key`](#repeating-a-request), gives the same partial answer. Send only the locales and texts that are missing.
 

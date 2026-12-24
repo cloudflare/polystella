@@ -46,6 +46,8 @@ const refuseSource = (): never =>
 
 /** A longer path may be content sent in the wrong place, and explaining it would repeat parts of it. */
 const MAX_EXPLAINED_FIELD = 60;
+/** Every locale's errors repeat the name of each text, so long names can make the answer fill the memory. */
+const MAX_NAME_CHARACTERS = 500_000;
 
 /** Where a request's content belongs, when the account may translate it there into every target. A refusal doesn't say what exists. */
 export function allowedSource(
@@ -124,6 +126,12 @@ export function planTranslation(
   });
   const { texts } = content;
   checkLimit(requestLimits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);
+  if (texts.reduce((sum, { name }) => sum + name.length, 0) * locales > MAX_NAME_CHARACTERS)
+    refuse(
+      "REQUEST_TOO_LARGE",
+      `The request has more than ${MAX_NAME_CHARACTERS} characters in the names of its texts, which count again for each of its ` +
+        `${locales} target locales. Send fewer target locales, or split the content`,
+    );
   if (format !== "catalog") {
     const bytes = new TextEncoder().encode(texts.map(({ text }) => text).join("")).length;
     checkLimit(requestLimits, "documentBytes", bytes * locales, `bytes of text to translate (${bytes} bytes, ${locales} target locales)`);

@@ -1424,7 +1424,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       it.each([
         ["catalog", catalog(150)],
         ["text", paragraphs(6)],
-        ["markdown", paragraphs(18, 500)],
+        ["markdown", paragraphs(36, 250)],
       ])("keeps whole locales of a %s when it runs out, and sends no call that can't finish", async (format, content) => {
         provider = (call) => after(10, call);
         const { status, answer, record, seconds } = await timed({ project: "busy", content, format, targetLocales: NORDIC });
@@ -1503,6 +1503,32 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect(answer.code).toBe("DEADLINE_EXCEEDED");
         expect(seconds * 1000).toBe(callTimes(0, { ...DEFAULT_TRANSLATION_LIMITS, timeMs: 10_000 }).stopAt);
       });
+
+      it.each([1.7, 3.9])(
+        "with the least time, 10 seconds, starts no call 6 seconds before the end, answers 5 seconds before it with what is finished, when a call takes %d s",
+        async (callSeconds) => {
+          const timeMs = 10_000;
+          const times = callTimes(0, { ...DEFAULT_TRANSLATION_LIMITS, timeMs });
+          expect([times.lastCallAt, times.stopAt]).toEqual([timeMs - 6_000, timeMs - 5_000]);
+          provider = (call) => after(callSeconds, call);
+          const on = build({ translationLimits: { ...ROOMY, timeMs } });
+          const request = { project: "busy", content: paragraphs(6), targetLocales: NORDIC };
+          const { status, answer, seconds, sentAt: starts } = await timed(request, { on });
+          // Four calls at once, one round after another, as long as a round can still start.
+          const sent = 4 * Math.ceil(times.lastCallAt / (callSeconds * 1000));
+          const finished = 4 * Math.floor(times.stopAt / (callSeconds * 1000));
+          expect(starts).toHaveLength(sent);
+          expect(Math.max(...starts) * 1000).toBeLessThan(times.lastCallAt);
+          expect(seconds * 1000).toBe(times.stopAt);
+          expect(cutOff).toBe(sent - finished);
+          expect([status, answer.status, answer.usage.calls]).toEqual([200, "partial", sent]);
+          // Six calls a locale: the first ones are whole, and the one after them has what the finished calls gave it.
+          const whole = Math.floor(finished / 6);
+          expect(NORDIC.map((tag) => locale(answer, tag).status)).toEqual(
+            NORDIC.map((_, i) => (i < whole ? "success" : i === whole && finished % 6 > 0 ? "partial" : "failed")),
+          );
+        },
+      );
 
       it.each([
         ["text", "Hello", undefined],
@@ -1652,6 +1678,42 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       });
       expect(await translate("x".repeat(DEFAULT_TRANSLATION_LIMITS.bytes + 1))).toMatchObject({ status: 413 });
       expect(calls).toEqual([]);
+    });
+
+    it("takes a body of exactly the default number of bytes, counted in bytes and not characters, and refuses one more", async () => {
+      const { bytes } = DEFAULT_TRANSLATION_LIMITS;
+      const body = (extraSpaces: number) => {
+        const content = Array.from({ length: 240 }, () => "é".repeat(500)).join("\n\n");
+        const json = JSON.stringify({ project: "bookshop", content, targetLocales: ["fr-FR"] });
+        // A text that is longer in bytes than in characters; trailing spaces are valid JSON.
+        const size = new TextEncoder().encode(json).length;
+        return json + " ".repeat(bytes - size + extraSpaces);
+      };
+      expect(new TextEncoder().encode(body(0)).length).toBe(bytes);
+      expect(body(0).length).toBeLessThan(bytes - 100_000);
+      expect((await translate(body(0))).status).toBe(200);
+      calls = [];
+      const over = await translate(body(1));
+      expect(over).toMatchObject({
+        status: 413,
+        answer: { code: "REQUEST_TOO_LARGE", error: `The request has more than ${bytes} bytes. Send less at a time` },
+      });
+      expect(calls).toEqual([]);
+    });
+
+    it("keeps the default of every limit that a deployment leaves out when it sets one", async () => {
+      const { documentBytes, bytes } = DEFAULT_TRANSLATION_LIMITS;
+      const text = (size: number) => Array.from({ length: 10 }, () => "z".repeat(size / 10)).join("\n\n");
+      const request = { project: "busy", targetLocales: ["cs-CZ"] };
+      const refusedFor = async (content: string, translationLimits: object) => {
+        const { status, answer } = await translate({ ...request, content }, { on: build({ translationLimits }) });
+        return [status, answer.error?.match(/\((\w+)\)\. /)?.[1]];
+      };
+      // Only the time is set, and `documentBytes` still decides.
+      expect(await refusedFor(text(documentBytes), { timeMs: 10_000 })).toEqual([200, undefined]);
+      expect(await refusedFor(`${text(documentBytes)}\n\nz`, { timeMs: 10_000 })).toEqual([413, "documentBytes"]);
+      // Only `bytes` is raised: a body over the old limit is read, and then meets the other defaults.
+      expect(await refusedFor(text(bytes), { bytes: 4 * bytes })).toEqual([413, "documentBytes"]);
     });
 
     it("takes what is exactly at a default limit, and refuses more before any call", async () => {

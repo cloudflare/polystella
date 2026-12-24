@@ -5,7 +5,7 @@ const MAX_LENGTH = 100_000;
 const MAX_MARKERS_ON_A_LINE = 32;
 /**
  * The most that reading one request's Markdown may cost, over all its locales. The unit is one character that the parser goes
- * back over, at most 14 ns, so this is about two seconds. Each text is also read alone, which can double that.
+ * back over, at most 14 ns, so this is about two seconds. Each text is also read alone, so a page that is a single text takes longer.
  */
 const MAX_COST = 150_000_000;
 // What else costs time, in the same unit. All of them were measured.
@@ -25,7 +25,8 @@ const FILLED_LINE = 2_000;
 /** The markers of lists, quotes and footnotes with nothing before them on their line. */
 const MARKERS = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?!\S)|\[\^[^\]\s]+\]:))+/;
 const ONE_MARKER = />|[-+*](?!\S)|\d[.)](?!\S)|\[\^/g;
-const SIGN = /[^\p{L}\p{M}\p{N}\s]/gu;
+/** What the parser stops at in a paragraph. A "w" could be the start of "www.". */
+const MARK = /[^\p{L}\p{M}\p{N}\s]|w/giu;
 const WORD = /(?<![a-z\d])[a-z\d]/gi;
 const WORD_LIKE_AN_ADDRESS = /(?<![a-z\d])[hw]/gi;
 
@@ -115,7 +116,8 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
   // Markdown isn't read in front matter. Below one that never ends, the parser takes a list item for more of the paragraph above it.
   const frontMatterEnd = lines[0] === "---" ? lines.findIndex((line, i) => i > 0 && FRONT_MATTER_END.test(line)) : -1;
   const endsFrontMatter = !text.startsWith("---") || frontMatterEnd > 0;
-  let [cost, length, markers, innerFootnotes] = [lines.length * LINE, 0, 0, 0];
+  // The last line has no line break.
+  let [cost, length, markers, innerFootnotes] = [lines.length * LINE, -1, 0, 0];
   const longHtml = new Set<RegExp>();
   // MDX reads code again from its start at every `}`, and an export at every blank line, until it is complete. Code in a
   // sentence ends with its paragraph. Code that starts a line can go on below, and is then taken to be open for good.
@@ -204,7 +206,7 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
     if (block === "html") continue;
     paragraph.length += line.length + 1;
     // The line counts as a mark too: below a quote or list, the parser goes back for each line without a marker.
-    paragraph.marks += 1 + count(line, SIGN) + (line.split("]").length - 1) * CLOSING_BRACKET;
+    paragraph.marks += 1 + count(line, MARK) + (line.split("]").length - 1) * CLOSING_BRACKET;
     paragraph.words += count(line, WORD) + count(line, WORD_LIKE_AN_ADDRESS);
     paragraph.hasBracket ||= line.includes("[");
   }

@@ -11,11 +11,11 @@ import {
   type Workspace,
   modelCatalog,
 } from "../src/index.js";
-import { DEFAULT_TRANSLATION_LIMITS, type TranslationLimits } from "../src/translation/limits.js";
+import { DEFAULT_TRANSLATION_LIMITS, type TranslationLimits, translationLimits } from "../src/translation/limits.js";
 import { checkMarkup } from "../src/translation/markup.js";
 import { planTranslation } from "../src/translation/plan.js";
 import { TranslationRequestError, parseTranslationRequest, translationRequestSchema } from "../src/translation/request.js";
-import { project, workspace } from "./fixtures.js";
+import { WORLD_LOCALES, project, workspace } from "./fixtures.js";
 
 // This file also runs in workerd, from tests/workerd/translation.test.ts.
 
@@ -487,9 +487,11 @@ describe("how much a request may hold", () => {
     // The object, its list and its text count too.
     const flat = (length: number) => ({ a: Array<number>(length).fill(1), t: "Hi" });
     const yaml = (length: number) => `a: [${flat(length).a.join(",")}]\nt: Hi`;
+    const toml = (length: number) => `a = [${flat(length).a.join(",")}]\nt = "Hi"`;
     for (const [format, content] of [
       ["json", flat],
       ["yaml", yaml],
+      ["toml", toml],
     ] as const) {
       expect(texts(content(values - 3), { format, fields: ["t"] })).toEqual(["Hi"]);
       expect(refusal(request(content(values - 2), { format, fields: ["t"] }))).toEqual({
@@ -498,6 +500,10 @@ describe("how much a request may hold", () => {
       });
     }
     expect(code(request(messagesOf(values), { format: "catalog" }))).toBe("REQUEST_TOO_LARGE");
+    // Blank messages count as values but aren't texts, so a catalog can reach the limit with one text.
+    const blanks = (count: number) => ({ t: "Hi", ...Object.fromEntries(Array.from({ length: count }, (_, i) => [`b${i}`, ""])) });
+    expect(messages(blanks(values - 2))).toEqual([["t", "Hi"]]);
+    expect(code(request(blanks(values - 1), { format: "catalog" }))).toBe("REQUEST_TOO_LARGE");
     const shared = "base: &base {ok: OK, no: Cancel}\nform: *base\n";
     const setup = (most: number) => limited({ values: most });
     expect(texts(shared, { format: "yaml", fields: ["**"] }, setup(7))).toEqual(["OK", "Cancel"]);
@@ -532,6 +538,77 @@ describe("how much a request may hold", () => {
     });
     expect(texts(content, { fields: ["k0"] }, saved)).toEqual(["Hi"]);
   });
+
+  it("takes as many target locales and translations as the defaults say, and refuses one more", () => {
+    const { locales, translations } = DEFAULT_TRANSLATION_LIMITS;
+    const tags = (count: number) => WORLD_LOCALES.slice(0, count);
+    const text = (count: number) => Array.from({ length: count }, (_, i) => `Text ${i}`).join("\n\n");
+    const setup = { workspace: shop({}, { locales: WORLD_LOCALES }) };
+    expect(plan(request("Hi", { targetLocales: tags(locales) }), setup).targetLocales).toHaveLength(locales);
+    expect(refusal(request("Hi", { targetLocales: tags(locales + 1) }), setup).message).toContain(`${locales + 1} target locales`);
+    // 1,000 is 100 texts into 10 locales, and 1,001 is 77 into 13.
+    expect(translations).toBe(1_000);
+    expect(plan(request(text(100), { targetLocales: tags(10) }), setup).targetLocales).toHaveLength(10);
+    const { code, message } = refusal(request(text(77), { targetLocales: tags(13) }), setup);
+    expect([code, message]).toEqual(["REQUEST_TOO_LARGE", expect.stringContaining("1001 translations (77 texts, 13 target locales)")]);
+  });
+
+  it("counts the depth of lists, YAML and TOML as it does that of JSON", () => {
+    const { depth } = DEFAULT_TRANSLATION_LIMITS;
+    const cases: [string, (levels: number) => unknown][] = [
+      ["json", (levels) => JSON.parse(`${"[".repeat(levels)}"x"${"]".repeat(levels)}`)],
+      ["yaml", (levels) => `${"{a: ".repeat(levels)}x${"}".repeat(levels)}`],
+      // The top level is the first, and each table in the header is another.
+      ["toml", (levels) => `[${"a.".repeat(levels - 2)}a]\nt = "x"`],
+    ];
+    for (const [format, content] of cases) {
+      expect(texts(content(depth), { format, fields: ["**"] }), format).toEqual(["x"]);
+      expect(refusal(request(content(depth + 1), { format, fields: ["**"] })), format).toEqual({
+        code: "INVALID_CONTENT",
+        message: `content is nested more than ${depth} levels deep`,
+      });
+    }
+  });
+
+  it("takes keys of 2,000,000 characters in all, and refuses one more", () => {
+    // A blank message and a value that isn't selected have a key too, but no name in an answer.
+    const keys = (length: number) => ({ ["k".repeat(length - 1)]: "", t: "Hi" });
+    const most = 2_000_000;
+    for (const [format, extra] of [
+      ["catalog", {}],
+      ["json", { fields: ["t"] }],
+    ] as const) {
+      expect(texts(keys(most), { format, ...extra }), format).toEqual(["Hi"]);
+      const { code, message } = refusal(request(keys(most + 1), { format, ...extra }));
+      expect([code, message], format).toEqual(["REQUEST_TOO_LARGE", expect.stringContaining("characters in its keys")]);
+    }
+  });
+
+  it("counts the names of the selected texts for every target locale, because each one's errors repeat them", () => {
+    // 125,000 characters into four locales are 500,000.
+    const key = "k".repeat(125_000);
+    const targetLocales = LOCALES;
+    for (const [format, extra] of [
+      ["catalog", {}],
+      ["json", { fields: ["**"] }],
+    ] as const) {
+      expect(texts({ [key]: "Hi" }, { format, targetLocales, ...extra }), format).toEqual(["Hi"]);
+      const { code, message } = refusal(request({ [`${key}k`]: "Hi" }, { format, targetLocales, ...extra }));
+      expect([code, message], format).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/^The request has more than 500000 .* names/)]);
+      expect(message).not.toContain("kkk");
+    }
+    const mostlyLeftOut = { [key]: { a: "Hi", b: "Ho" }, title: "Hey" };
+    expect(texts(mostlyLeftOut, { format: "json", targetLocales, fields: ["title"] })).toEqual(["Hey"]);
+    expect(code(request(mostlyLeftOut, { format: "json", targetLocales, fields: ["**"] }))).toBe("REQUEST_TOO_LARGE");
+  });
+
+  it("starts from the defaults for every limit a deployment leaves out", () => {
+    const times: Partial<TranslationLimits> = { timeMs: 10_000, replayMs: 7_200_000 };
+    for (const name of Object.keys(DEFAULT_TRANSLATION_LIMITS) as (keyof TranslationLimits)[]) {
+      const own = times[name] ?? 7;
+      expect(translationLimits({ [name]: own }), name).toEqual({ ...DEFAULT_TRANSLATION_LIMITS, [name]: own });
+    }
+  });
 });
 
 describe("Markdown that would keep the parser busy", () => {
@@ -544,6 +621,7 @@ describe("Markdown that would keep the parser busy", () => {
     ["closing brackets", fill("a](")],
     ["emphasis", fill("*a_ ")],
     ["web addresses", fill("https://a.b_")],
+    ["starts of web addresses", fill("www._", 10_000)],
     ["lines of one paragraph", fill("a*\n")],
     ["a table without its first pipe", `a|b\n-|-\n${fill("a|*b\n")}`],
     ["brackets below front matter", `---\na: b\n---\n${fill("[a")}`],
@@ -586,6 +664,33 @@ describe("Markdown that would keep the parser busy", () => {
     const page = (length: number) => `${fill("const a = 1;\n", 100_000).replace(/^/, "```js\n")}\`\`\`\n\n${fill(line, length)}`;
     expect(texts(page(90_000), { format: "markdown" }, wide).length).toBeGreaterThan(4_000);
     expect(refusal(request(page(101_000), { format: "markdown" }), wide).message).toMatch(/^The request has more than 100000 characters/);
+  });
+
+  it.each(["markdown", "mdx"].flatMap((format) => ["", "\n"].map((end) => [format, end] as const)))(
+    "takes exactly 100,000 characters outside code blocks, and refuses one more: %s, ending in %j",
+    (format, end) => {
+      /** `length` characters in all: letters, then `end`. */
+      const page = (length: number) => `${"a".repeat(length - end.length)}${end}`;
+      expect(texts(page(100_000), { format }, wide)).toHaveLength(1);
+      const { code, message } = refusal(request(page(100_001), { format }), wide);
+      expect([code, message]).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/^The request has more than 100000 characters/)]);
+    },
+  );
+
+  it.each([
+    ["quotes", "> "],
+    ["bullets", "- "],
+    ["numbers", "1. "],
+    ["footnotes", "[^a]: "],
+  ])("takes 32 markers of %s at the start of a line, and refuses 33", (_name, marker) => {
+    for (const format of ["markdown", "mdx"]) {
+      expect(texts(`${marker.repeat(32)}Hi`, { format }, wide), format).toHaveLength(1);
+      const { code, message } = refusal(request(`${marker.repeat(33)}Hi`, { format }), wide);
+      expect([code, message], format).toEqual([
+        "REQUEST_TOO_LARGE",
+        expect.stringContaining("more than 32 list, quote and footnote markers"),
+      ]);
+    }
   });
 
   it("counts the time for every target locale, because each result is read again", () => {

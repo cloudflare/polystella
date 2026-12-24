@@ -331,14 +331,18 @@ no value.
   [`markdown-size.ts`](../packages/constellation/src/translation/markdown-size.ts)
   estimates that time in one pass. Whatever it can't tell apart for sure counts
   as one paragraph or as code. A document is read again for each locale, to
-  check its result, so the limit holds for all of that together. A model's
-  replies have a limit of the same kind, and outside code blocks a document has
-  at most 100,000 characters. This is an estimate, not a proof: in a random
-  search over about 120,000 documents, the slowest accepted request (one
-  paragraph of `www._` over and over) held up the app for 7.3 seconds in all,
-  and the slowest invalid MDX for 5.6 seconds before it was refused. Slower
-  ones may exist. Only accounts with `translate` can send them. Keys in data
-  have a limit too, because each is part of the path of every text below it.
+  check its result, so the limit holds for all of that together. Each text is
+  also read alone, which isn't counted. A model's replies have a limit of the
+  same kind for what they cost beyond three times their sources, and outside
+  code blocks a document has at most 100,000 characters. This is an estimate,
+  not a proof: in a random search over about 120,000 documents, the slowest
+  accepted request (100 KB of MDX with `~~~&#!\\` over and over, into 30
+  locales) held up the app for 6.9 seconds in all, and the slowest invalid MDX
+  for 3.3 seconds before it was refused. Slower ones may exist. Only accounts
+  with `translate` can send them.
+  Keys in data have a limit too, because each is part of the path of every text
+  below it, and so have these paths times the locales, because each locale's
+  errors repeat them. The largest answer measured was 17 MB.
 - **Repeated requests:** with an `Idempotency-Key`, a request's answer is
   stored and given again to the same service account for the same request. Of
   several at once, one runs: one database statement decides. The account's
@@ -353,20 +357,20 @@ no value.
   one hour by default (`translationLimits.replayMs`, up to 30 days) in the
   database, not encrypted, so whoever can read the database can read it. After
   that nobody gets it through the API, and later requests with a key that run a
-  translation delete it.
-  Copies last longer: up to 30 days in D1's own history, and possibly longer in
-  the database file and the backups of a Node app. A request without the header
-  stores nothing.
+  translation delete it. Copies last longer: up to 30 days in D1's own history,
+  and possibly longer in the database file and the backups of a Node app. A
+  request without the header stores nothing.
 - **The key and the request** are stored only as SHA-256 hashes, and the
   request's includes the key. With a random key, a leaked database can't
   confirm a guess of a short text; with a guessable one, such as `order-1`, it
   can. The key reaches neither the log nor an error.
 - **Stored answers can fill the database** (code only). One has at most 1.9 MB,
-  and a larger one is not kept. Nothing limits how many an account makes: about
-  5,200 of the largest in one hour fill a D1 database of 10 GB, and about 260
-  one of 500 MB on the free plan. They are cheap to make: a big file with one
-  selected text needs only one short model call per locale. Only accounts with
-  `translate` can do this, and disabling the account stops it.
+  and a larger one, such as the 17 MB above, is not kept: only a mark that it
+  was too large. Nothing limits how many an account makes: about 5,200 of the
+  largest in one hour fill a D1 database of 10 GB, and about 260 one of 500 MB
+  on the free plan. They are cheap to make: a big file with one selected text
+  needs only one short model call per locale. Only accounts with `translate` can
+  do this, and disabling the account stops it.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts),
