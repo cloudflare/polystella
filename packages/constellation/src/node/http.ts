@@ -105,6 +105,7 @@ export interface NodeHandlerOptions {
   origin: string;
   /** The web app's directory; defaults to the packaged dist/ui. */
   ui?: string | undefined;
+  /** The largest request body in bytes. It can only lower the app's own cap of 16 MB, so a higher value changes nothing. */
   maxBodyBytes?: number | undefined;
 }
 
