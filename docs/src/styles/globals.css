@@ -68,6 +68,28 @@
   --nb-toc-width: 18rem;
   --nb-content-max: 43.5rem;
 
+  /* API reference */
+  --nb-header-height: calc(3.5rem + 1px);
+  --nb-code-rail-width: 34rem;
+  --nb-radius: 0.5rem;
+  --nb-h2-leading: 2rem;
+  --nb-h3-leading: 1.75rem;
+  --nb-m-get: var(--nb-success);
+  --nb-m-get-tint: var(--nb-success-muted);
+  --nb-m-get-line: oklch(0.596 0.145 163.225 / 0.25);
+  --nb-m-post: var(--nb-info);
+  --nb-m-post-tint: var(--nb-info-muted);
+  --nb-m-post-line: oklch(0.685 0.169 237.323 / 0.25);
+  --nb-m-put: oklch(0.5 0.13 55);
+  --nb-m-put-tint: var(--nb-warning-muted);
+  --nb-m-put-line: oklch(0.739 0.177 58.2 / 0.25);
+  --nb-m-delete: var(--nb-danger);
+  --nb-m-delete-tint: var(--nb-danger-muted);
+  --nb-m-delete-line: oklch(0.637 0.237 25.331 / 0.25);
+  --nb-m-other: var(--nb-muted-foreground);
+  --nb-m-other-tint: var(--nb-accent);
+  --nb-m-other-line: var(--nb-border);
+
   /* Typography — self-hosted via @fontsource-variable in BaseLayout.astro */
   --nb-font-sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --nb-font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, monospace;
@@ -139,6 +161,11 @@
   --nb-shadow-sm: 0 1px 2px oklch(0 0 0 / 0.2);
   --nb-shadow: 0 1px 3px oklch(0 0 0 / 0.3), 0 1px 2px oklch(0 0 0 / 0.2);
   --nb-shadow-lg: 0 4px 12px oklch(0 0 0 / 0.4), 0 2px 4px oklch(0 0 0 / 0.2);
+
+  --nb-m-get-line: oklch(0.765 0.177 163.223 / 0.25);
+  --nb-m-put: var(--nb-warning);
+  --nb-m-put-line: oklch(0.645 0.168 50 / 0.25);
+  --nb-m-delete-line: oklch(0.577 0.245 27.325 / 0.25);
 }
 
 /* ---- Tailwind theme mapping ----
@@ -486,4 +513,47 @@ pre.astro-code .highlighted-word {
 /* Hide hamburger on pages without a sidebar dialog. */
 body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
   display: none;
+}
+
+/* ---- Sidebar rows ---- */
+/* The sidebar's rows carry no classes, so they are styled by position: a link row, a group row and a group's list. */
+@layer components {
+  :is([data-nb-sidebar], [data-nb-api-nav]) :is(li > a, details > summary) {
+    @apply flex min-h-[2rem] items-center gap-2 rounded-lg px-3 py-1 text-[0.8125rem] font-medium break-words text-muted-foreground no-underline transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-offset-[-2px];
+  }
+  :is([data-nb-sidebar], [data-nb-api-nav]) li > a[aria-current="page"],
+  :is([data-nb-sidebar], [data-nb-api-nav]) details > summary[data-nb-active] {
+    @apply font-semibold text-foreground;
+  }
+  :is([data-nb-sidebar], [data-nb-api-nav]) li > a[aria-current="page"] {
+    @apply bg-accent;
+  }
+  :is([data-nb-sidebar], [data-nb-api-nav]) details > summary {
+    @apply cursor-pointer list-none select-none;
+  }
+  :is([data-nb-sidebar], [data-nb-api-nav]) details > summary::-webkit-details-marker {
+    display: none;
+  }
+  :is([data-nb-sidebar], [data-nb-api-nav]) details > summary::after {
+    content: "";
+    flex-shrink: 0;
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-inline: auto -1px;
+    background-color: currentColor;
+    opacity: 0.5;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M181.66 133.66l-80 80a8 8 0 0 1-11.32-11.32L164.69 128 90.34 53.66a8 8 0 0 1 11.32-11.32l80 80a8 8 0 0 1 0 11.32Z'/%3E%3C/svg%3E")
+      no-repeat center / contain;
+    transition: rotate 250ms cubic-bezier(0.87, 0, 0.13, 1);
+  }
+  :is([data-nb-sidebar], [data-nb-api-nav]) details[open] > summary::after {
+    rotate: 90deg;
+  }
+  :is([data-nb-sidebar], [data-nb-api-nav]) details > ul {
+    @apply mt-0.5 ml-3 flex list-none flex-col gap-px border-l border-border p-0 pl-2;
+  }
+  /* Safari still lays out closed <details> content. */
+  :is([data-nb-sidebar], [data-nb-api-nav]) details:not([open]) > ul {
+    display: none;
+  }
 }

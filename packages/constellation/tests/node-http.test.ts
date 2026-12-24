@@ -20,6 +20,11 @@ const ui = join(web, "ui");
 mkdirSync(join(ui, "assets"), { recursive: true });
 writeFileSync(join(ui, "index.html"), "<!doctype html><title>Constellation</title>");
 writeFileSync(join(ui, "assets", "app.js"), "console.log('app');");
+mkdirSync(join(ui, "reference", "translate"), { recursive: true });
+mkdirSync(join(ui, "reference", "_astro"));
+writeFileSync(join(ui, "reference", "index.html"), "<!doctype html><title>Reference</title>");
+writeFileSync(join(ui, "reference", "translate", "index.html"), "<!doctype html><title>Translate</title>");
+writeFileSync(join(ui, "reference", "_astro", "page.js"), "console.log('page');");
 
 const app = createConstellation({
   db: sqlite(),
@@ -86,6 +91,55 @@ describe("nodeHandler", () => {
     const missing = await call("/assets/missing.js");
     expect(missing.status).toBe(404);
     expect(missing.body).not.toContain("<title>");
+  });
+
+  it("serves the API reference's pages and files, and sends /reference to /reference/", async () => {
+    for (const [path, title] of [
+      ["/reference/", "Reference"],
+      ["/reference/translate/", "Translate"],
+      ["/reference/translate", "Translate"],
+      ["/reference/no/such/page", "Constellation"],
+    ] as const) {
+      const res = await call(path);
+      expect(res.body, path).toContain(`<title>${title}</title>`);
+      expect(res.headers["cache-control"]).toBe("no-cache");
+      expect(res.headers["x-frame-options"]).toBe("DENY");
+    }
+    const redirect = await call("/reference?x=1");
+    expect(redirect.status).toBe(307);
+    expect(redirect.headers.location).toBe("/reference/?x=1");
+
+    const script = await call("/reference/_astro/page.js");
+    expect(script.body).toBe("console.log('page');");
+    expect(script.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    for (const path of ["/reference/_astro/missing.js", "/reference/_nimbus/missing.css"]) {
+      expect((await call(path)).status, path).toBe(404);
+    }
+  });
+
+  it("answers 404 for everything under /reference when the reference is off, however the path is written", async () => {
+    const port = await listen({ reference: false });
+    for (const path of [
+      "/reference",
+      "/reference/",
+      "/reference/translate/",
+      "/reference/index.html",
+      "/reference/_astro/page.js",
+      "/reference/no/such/page",
+      "//reference/",
+      "/%72eference/",
+      "/Reference/",
+      "/REFERENCE/index.html",
+      "/reference%2findex.html",
+      "/assets/..%2freference/",
+    ]) {
+      const res = await call(path, { port });
+      expect(res.status, path).toBe(404);
+      expect(res.body, path).not.toContain("<title>");
+    }
+    for (const path of ["/", "/references", "/some/reference"]) {
+      expect((await call(path, { port })).body, path).toContain("<title>Constellation</title>");
+    }
   });
 
   it("404s other methods on app paths", async () => {

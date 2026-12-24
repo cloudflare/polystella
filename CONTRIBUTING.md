@@ -45,7 +45,7 @@ pnpm install
 
 Required:
 
-- Node 22.12+ (24 recommended). The docs site needs 22.23.4+.
+- Node 22.23.4+ (24 recommended).
 - pnpm 9+ (the lockfile is `pnpm-lock.yaml`).
 
 ## Commands

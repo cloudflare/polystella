@@ -44,6 +44,10 @@ With the binding, `npm run dev` needs `npx wrangler login` too, and translating 
 
 `src/models.ts` lists the models. Their list prices, which cost estimates use, come from Workers AI once a day, so the first translation has no estimate. To set one yourself, use the **Models** screen, or add a `price` to the model in that file; the screen wins. Give a service account the `translate` permission to call it: see [Translating text](https://github.com/cloudflare/polystella/tree/main/packages/constellation#translating-text).
 
+## API reference
+
+The Worker serves a reference of its HTTP API at `/reference/`, with **Try it** to send requests from the browser. It's static pages, like the web app: behind Cloudflare Access only people who can sign in see it, and with passkey sign-in anyone who can open the app can read it. To turn it off, add `"/reference"` and `"/reference/*"` to `run_worker_first` in `wrangler.jsonc` and deploy; it then answers `404`.
+
 ## Monitor it
 
 `GET /health` says the Worker runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer, `ADMINS` is empty, or translation is half set up. The app asks for no sign-in on either, but Cloudflare Access still blocks them: to let a monitor in, add `/health` and `/ready` to the public path overrides. Every answer from the Worker has an `X-Request-Id` header that matches one line in its logs; the web app's own files are served without it.

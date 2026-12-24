@@ -11,6 +11,7 @@ playgrounds/*/i18n-preview/
 .astro/
 docs/.astro/
 docs/.nimbus/
+docs/installation/.nimbus/
 playgrounds/*/.astro/
 
 # `docs/src/content/docs/configuration/reference.md` is auto-

@@ -1,6 +1,7 @@
 ---
 import { Icon } from "astro-icon/components";
 import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
+import { ShortcutsToggle } from "@/components/ui/shortcuts";
 ---
 
 <Dialog aria-label="Search documentation" data-search-dialog>
@@ -39,6 +40,7 @@ import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
       <span>↑↓ navigate</span>
       <span>↵ select</span>
       <span>Esc close</span>
+      <ShortcutsToggle class="ms-auto" />
     </div>
   </DialogContent>
 </Dialog>

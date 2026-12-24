@@ -149,10 +149,12 @@ const packages = [
       "dist/cloudflare.js",
       "dist/node/index.js",
       "dist/ui/index.html",
+      "dist/ui/reference/index.html",
       "src/index.ts",
     ],
     // The UI is a Vite bundle of third-party code; its maps would point outside the package.
     prebuiltDirectory: "dist/ui/",
+    openapi: "openapi.json",
     executable: "dist/node/cli.js",
   },
 ];
@@ -236,6 +238,7 @@ async function main() {
       const packedManifest = JSON.parse(packedManifestFile.contents.toString("utf8"));
       assertManifest(packageInfo, packedManifest, files);
       assertTarball(packageInfo, files);
+      if (packageInfo.openapi !== undefined) await assertReferencePages(packageInfo, files);
       packedPackages.set(packageInfo.name, { manifest: packedManifest, tarballPath });
     }
 
@@ -381,6 +384,10 @@ async function checkConstellationNodeApp(directory) {
     const page = await fetch(`http://127.0.0.1:${port}/`);
     if (!page.ok || !/<div id="root">/.test(await page.text()))
       throw new Error(`Constellation Node app didn't serve the UI (${page.status})`);
+    const reference = await fetch(`http://127.0.0.1:${port}/reference/`);
+    if (!reference.ok || !(await reference.text()).includes("Constellation API")) {
+      throw new Error(`Constellation Node app didn't serve the API reference (${reference.status})`);
+    }
     const status = await fetch(`http://127.0.0.1:${port}/api/auth/status`);
     if (!status.ok || !status.headers.get("content-type")?.startsWith("application/json")) {
       throw new Error(`Constellation Node app /api/auth/status answered ${status.status}`);
@@ -666,6 +673,16 @@ function assertTarball(packageInfo, files) {
     if (!executable.contents.toString("utf8").startsWith("#!/usr/bin/env node\n")) {
       throw new Error(`${packageInfo.name}: ${packageInfo.executable} has no Node shebang`);
     }
+  }
+}
+
+// The API reference is built apart from the package, so a new operation must not be left without its page.
+async function assertReferencePages(packageInfo, files) {
+  const openapi = JSON.parse(await readFile(path.join(packageInfo.directory, packageInfo.openapi), "utf8"));
+  const operations = Object.values(openapi.paths).flatMap((methods) => Object.values(methods).map(({ operationId }) => operationId));
+  for (const operationId of operations.filter(Boolean)) {
+    const page = `dist/ui/reference/${operationId}/index.html`;
+    if (!files.has(`package/${page}`)) throw new Error(`${packageInfo.name}: ${page} is missing`);
   }
 }
 

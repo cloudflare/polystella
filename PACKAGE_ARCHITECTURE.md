@@ -234,7 +234,8 @@ equal to the committed
 adapts `node:sqlite`, the filesystem and `node:http`
 ([`node/http.ts`](./packages/constellation/src/node/http.ts)). The web UI lives in
 [`packages/constellation/ui/`](./packages/constellation/ui/) and ships prebuilt
-in `dist/ui`. Deployment-specific wiring and formats belong to the host, not
+in `dist/ui`, with the API reference that [`docs/installation/`](./docs/installation/)
+builds from `openapi.json` under `dist/ui/reference`. Deployment-specific wiring and formats belong to the host, not
 this package. The `polystella-constellation init` bin
 ([`node/init.ts`](./packages/constellation/src/node/init.ts)) copies
 [`template/`](./packages/constellation/template/): `common/` plus `workers/`
