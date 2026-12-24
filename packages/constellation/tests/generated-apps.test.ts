@@ -153,7 +153,7 @@ it("would notice a connection beyond this machine", () => {
 const FAKE_FETCH = `
 const PROVIDERS = {
   "https://api.anthropic.com/v1/messages": "anthropic",
-  "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/openai/gpt-oss-120b": "workers-ai",
+  "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast": "workers-ai",
 };
 const CATALOG = "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/models/search?search=";
 globalThis.fetch = async (input, init) => {
@@ -240,7 +240,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
     [
       "Workers AI over HTTP",
       { AI_PROVIDER: "workers-ai", CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID, CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN },
-      "@cf/openai/gpt-oss-120b",
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       0.0000425,
     ],
   ])("translates through %s, and keeps the key out of every answer and log line", async (_name, env, model, cost) => {
@@ -424,7 +424,7 @@ describe("the generated Workers app, in workerd", () => {
     const first = await translate(on.url, key, "Your basket is empty.");
     expect(first).toMatchObject({
       status: 200,
-      answer: { results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: ["@cf/openai/gpt-oss-120b"] } } },
+      answer: { results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"] } } },
     });
     expect(first.text).not.toContain("estimatedCostUsd");
     // No request comes in meanwhile, so only `waitUntil` keeps the refresh alive.

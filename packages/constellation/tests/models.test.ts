@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_PROMPT_TOKENS } from "@cloudflare/polystella-core";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -23,6 +24,7 @@ import {
   scopeKey,
   shownBreaks,
 } from "../src/index.js";
+import { workersAIModels } from "../template/common/src/models.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, project, workspace } from "./fixtures.js";
 
 const DEPLOYMENT: DeploymentModels = {
@@ -660,5 +662,13 @@ describe("describeBreak wording", () => {
     const chain = { view, problem: "not-allowed", models: ["llama"], from: GLOBAL } satisfies ModelSettingsBreak;
     expect(describeBreak(catalog, ws, temperature, unused)).toContain("send no temperature on blog · Mobile,");
     expect(describeBreak(catalog, ws, chain, unused)).toContain("Change the chain on Global to allowed models");
+  });
+});
+
+describe("the generated apps' Workers AI models", () => {
+  it("start with Llama 3.3, whose 24,000 tokens hold Core's longest prompt and the longest reply a setting may ask for", () => {
+    const catalog = modelCatalog(workersAIModels);
+    expect(catalog.available[0]?.id).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+    expect(DEFAULT_MAX_PROMPT_TOKENS + catalog.limits.maxTokens).toBeLessThan(24_000);
   });
 });
