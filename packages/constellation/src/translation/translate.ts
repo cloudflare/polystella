@@ -41,6 +41,7 @@ import {
   failure,
   localeResult,
   overallStatus,
+  withoutGlossary,
 } from "./outcomes.js";
 import { type TranslationPlan, planTranslation } from "./plan.js";
 import { TranslationRequestError, cut, listed } from "./request.js";
@@ -352,7 +353,7 @@ export async function translateContent(
         return [
           locale,
           {
-            ...localeResult(content, outcomes, warnings, mayReadGlossary),
+            ...localeResult(content, outcomes, warnings),
             usage: usageOf(calls, catalog),
             cache: { hits: 0, misses, bypassed: content.texts.length - misses },
           },
@@ -376,7 +377,7 @@ export async function translateContent(
       Object.fromEntries(translated.map(([locale, r]) => [locale, [...new Set([...r.errors, ...r.warnings].map(({ code }) => code))]])),
     ),
   );
-  return {
+  const result: TranslationResult = {
     ...(status === "failed" ? failure(locales) : {}),
     status,
     results: Object.fromEntries(translated),
@@ -385,6 +386,7 @@ export async function translateContent(
       catalog,
     ),
   };
+  return mayReadGlossary ? result : withoutGlossary(result);
 }
 
 type CoreOptions = Pick<
