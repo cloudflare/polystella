@@ -278,6 +278,17 @@ no value.
 - **Hints** are the caller's own text. They are cut to one line and sent as
   quoted JSON notes, so they can't pose as a marker or a heading of the prompt.
   They can still influence the translation, like the content itself.
+- **Instructions and the document note** are the caller's own text too, at most
+  2,000 and 4,000 characters, each sent on one line for the same reason. The
+  prompt lets instructions win over style rules only, and the checks on each
+  translation ignore them. The model may ignore the prompt: someone who can write
+  them can ask for the rest of the prompt, style rules included. Neither
+  reaches the log or an error, and the answer holds one only if the model repeats
+  it in a translation.
+- **A named model** must be allowed by the stored settings for every target
+  locale. The refusal reads the same for a model that isn't allowed and one the
+  installation doesn't have, and only the answer names it, never the log.
+  `maxTokens`, temperature and timeouts stay within the deployment's limits.
 - **YAML** is refused when it contains itself, holds more than 100,000 values
   with its aliases expanded, or has a value that can't be written back as it
   was. A document is read once and then again for each locale, without a time
