@@ -456,27 +456,41 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(await rows()).toHaveLength(2);
     });
 
-    it("measures an answer in bytes, and lets a retry run when it is too large to keep", async () => {
+    it("keeps an answer of 1.9 MB, and refuses to repeat a larger one without saying so", async () => {
       const on = build({ translationLimits: { bytes: 3_000_000 } });
-      const send3 = (data: string, key: string) =>
-        send({ ...HELLO, format: "json", fields: ["title"], content: { title: "Hello", data } }, key, { on });
-      // 1.86 MB each: one byte a character, then three.
-      for (const [key, data] of [
-        ["ascii", "a".repeat(1_860_000)],
-        ["wide", "語".repeat(620_000)],
-      ] as const) {
-        const first = await send3(data, key);
-        const again = await send3(data, key);
-        expect(again.answer.replayOf).toBe(first.answer.requestId);
-        expect(again.answer.results).toEqual(first.answer.results);
-      }
-      expect(calls).toHaveLength(2);
+      const bodyOf = (data: string) => ({ ...HELLO, format: "json", fields: ["title"], content: { title: "Hello", data } });
+      const bytes = (text: unknown) => new TextEncoder().encode(String(text)).length;
+      await send(bodyOf(""), "empty", { on });
+      const spare = 1_900_000 - bytes((await rows())[0]?.answer);
+      // Three bytes a character, so that a count of characters would keep every one of these.
+      const fits = "語".repeat(Math.floor(spare / 3)) + "a".repeat(spare % 3);
+      const first = await send(bodyOf(fits), "fits", { on });
+      expect(bytes((await rows()).find((r) => r.request_id === first.answer.requestId)?.answer)).toBe(1_900_000);
+      const again = await send(bodyOf(fits), "fits", { on });
+      expect(again.answer.replayOf).toBe(first.answer.requestId);
+      expect(again.answer.results).toEqual(first.answer.results);
 
-      // 1.95 MB, but only 650,000 characters.
-      const large = "語".repeat(650_000);
-      expect((await send3(large, "large")).status).toBe(200);
-      expect(await rows()).toHaveLength(2);
-      expect((await send3(large, "large")).answer).not.toHaveProperty("replayOf");
+      const larger = await send(bodyOf(`${fits}a`), "larger", { on });
+      expect(larger).toMatchObject({ status: 200, answer: { status: "success" } });
+      const row = (await rows()).find((r) => r.request_id === larger.answer.requestId);
+      expect(row?.answer).toBe("");
+      expect(Date.parse(String(row?.expires_at)) - Date.now()).toBeGreaterThan(HOUR - 60_000);
+      const repeat = () => send(bodyOf(`${fits}a`), "larger", { on });
+      const refused = await repeat();
+      expect(refused).toMatchObject({ status: 409, retryAfter: null, answer: { code: "ANSWER_NOT_KEPT" } });
+      expect(refused.answer.error).toContain(`${larger.answer.requestId}, finished and was paid for`);
+      expect(refused.answer.error).toContain("too large to keep");
+      expect(refused.answer.error).toContain("a new key translates and pays again");
+      expect(refused.record.translation).toEqual({ code: "ANSWER_NOT_KEPT" });
+      expect((await send(HELLO, "larger", { on })).answer.code).toBe("IDEMPOTENCY_KEY_REUSED");
+      await setGrants(account, [grant(["translate"], { project: "library" })]);
+      expect((await repeat()).answer.code).toBe("SOURCE_NOT_AVAILABLE");
+      await setGrants(account, [grant(["translate"])]);
+      expect((await repeat()).answer.code).toBe("ANSWER_NOT_KEPT");
+      expect(calls).toHaveLength(3);
+
+      await endAt(Date.now());
+      expect((await repeat()).status).toBe(200);
       expect(calls).toHaveLength(4);
       expect(printedLines()).toBe("");
     });

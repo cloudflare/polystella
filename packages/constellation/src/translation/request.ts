@@ -25,6 +25,7 @@ export type TranslationRequestErrorCode =
   | "GLOSSARY_UNAVAILABLE"
   | "REQUEST_IN_PROGRESS"
   | "IDEMPOTENCY_KEY_REUSED"
+  | "ANSWER_NOT_KEPT"
   | "CANCELLED";
 
 /**

@@ -127,8 +127,8 @@ const MIGRATIONS: string[][] = [
     `CREATE TABLE IF NOT EXISTS model_price_refreshes (asked TEXT PRIMARY KEY, started_at TEXT NOT NULL, next_at TEXT NOT NULL)`,
   ],
   [
-    // One row per Idempotency-Key in use, named by a hash of its account, operation and key. answer is NULL while request_id runs,
-    // and only that request may fill or delete it. expires_at ends the lock first, and later the answer.
+    // One row per Idempotency-Key in use, named by a hash of its account, operation and key. answer is NULL while request_id runs
+    // and '' when it was too large to keep. Only request_id may fill or delete it. expires_at ends the lock, then the answer.
     `CREATE TABLE IF NOT EXISTS translation_replays (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, request_id TEXT NOT NULL, project TEXT NOT NULL, source TEXT NOT NULL, answer TEXT, expires_at TEXT NOT NULL)`,
     `CREATE INDEX IF NOT EXISTS translation_replays_expiry ON translation_replays (expires_at)`,
   ],

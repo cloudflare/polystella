@@ -12,6 +12,8 @@ const LOCK_MARGIN_MS = 10_000;
 const MAX_LOCK_MS = 24 * 3_600_000;
 /** In bytes of UTF-8. D1 takes rows of up to 2 MB. */
 const MAX_ANSWER_BYTES = 1_900_000;
+/** Stands for an answer that was larger. */
+const NOT_KEPT = "";
 const RETRY_AFTER_SECONDS = 5;
 
 /** One request's `Idempotency-Key`. While another request has it, this one gets that request's answer or has to wait. */
@@ -20,7 +22,10 @@ export interface ReplayKey {
   holder(): Promise<StoredReplay | undefined>;
   /** Takes a key that nobody has, or whose time is over. Of several requests at once, one gets it. */
   claim(ranIn: { project: string; source: string }): Promise<boolean>;
-  /** Keeps `result` for retries. Like `free`, it never rejects, sends its write at once and is over by the request's time limit. */
+  /**
+   * Keeps `result` for retries, or only that there was one when it is too large. Like `free`, it never rejects, sends its write
+   * at once and is over by the request's time limit.
+   */
   save(result: TranslationResult): Promise<void>;
   /** Gives the key back, so that a retry runs. */
   free(): Promise<void>;
@@ -36,7 +41,23 @@ export function stillRunning(lockedUntil: number): never {
   );
 }
 
-/** What the caller sent, as one text. Our defaults aren't in it, so give a new option none, or a retry during a deploy won't match. */
+/** The result of the request that has the key. Throws while there is none, and when it wasn't kept. */
+export function keptResult({ answer, requestId, expiresAt }: StoredReplay): TranslationResult {
+  if (answer === null) return stillRunning(expiresAt);
+  // Without a time to try again: a client would wait, and then pay again without anyone deciding to.
+  if (answer === NOT_KEPT)
+    throw new TranslationRequestError(
+      "ANSWER_NOT_KEPT",
+      `The first request with this Idempotency-Key, ${requestId}, finished and was paid for, but its answer was too large to keep. ` +
+        "Sending this with a new key translates and pays again",
+    );
+  return JSON.parse(answer) as TranslationResult;
+}
+
+/**
+ * What the caller sent, as one text, without anything the deployment sets. A new option must have no default in the schema, or a
+ * retry sent after the update that adds it wouldn't match its first request.
+ */
 function written(key: string, request: TranslationRequest): string {
   try {
     return JSON.stringify([key, request]);
@@ -94,9 +115,8 @@ export async function openReplayKey(
     },
     async save(result) {
       const answer = JSON.stringify(result);
-      // Too large to keep: a retry runs, and is paid for, again.
-      if (new TextEncoder().encode(answer).length > MAX_ANSWER_BYTES) return free();
-      return write(saveReplay(id, requestId, answer, Date.now() + requestLimits.replayMs), "keep the answer");
+      const kept = new TextEncoder().encode(answer).length > MAX_ANSWER_BYTES ? NOT_KEPT : answer;
+      return write(saveReplay(id, requestId, kept, Date.now() + requestLimits.replayMs), "keep the answer");
     },
     free,
   };

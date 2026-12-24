@@ -44,7 +44,7 @@ import {
   withoutGlossary,
 } from "./outcomes.js";
 import { type TranslationPlan, allowedSource, planTranslation } from "./plan.js";
-import { openReplayKey, stillRunning } from "./replay.js";
+import { keptResult, openReplayKey, stillRunning } from "./replay.js";
 import { TranslationRequestError, cut, idempotencyKey, listed, parseTranslationRequest } from "./request.js";
 
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
@@ -309,9 +309,9 @@ export async function translateContent(
   const replay = (first: StoredReplay): TranslationAnswer => {
     // Where the first request ran: one that names no project or source can mean another by now.
     allowedSource(account, { ...request, project: first.project, source: first.source }, workspace, retired);
-    if (first.answer === null) return stillRunning(first.expiresAt);
+    const result = keptResult(first);
     log({ replayOf: first.requestId });
-    return { replayOf: first.requestId, ...shown(JSON.parse(first.answer) as TranslationResult, first) };
+    return { replayOf: first.requestId, ...shown(result, first) };
   };
   // Before the other checks: a setting that changed since then must not refuse a retry.
   if (holder) return replay(holder);

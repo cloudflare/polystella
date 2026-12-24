@@ -408,7 +408,7 @@ export interface StoredReplay {
   requestId: string;
   project: string;
   source: string;
-  /** The whole `TranslationResult` as JSON; null while the request runs. */
+  /** The whole `TranslationResult` as JSON; null while the request runs, and empty when it was too large to keep. */
   answer: string | null;
   expiresAt: number;
 }
