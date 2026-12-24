@@ -22,6 +22,8 @@ export interface SourceRow {
   release: { number: number; locales: string[]; dropped: string[] } | null;
   /** The publish deletes this source, or its whole project. */
   deleted: boolean;
+  /** The source's own settings change, such as its format. That alone makes no release. */
+  settings: boolean;
 }
 
 export interface PublishSummary {
@@ -43,14 +45,15 @@ export function summarizeSources(published: Workspace, changes: Change[], releas
     const before = published.projects[id];
     const config = now ?? before;
     if (!config) continue;
-    const sourceIds = (p: typeof now) => (p?.sources ?? []).map((s) => s.id).join("\n");
-    // A source can come or go without changing any glossary line, but its row still matters.
-    if (!plans.some((p) => p.project === id) && !diffs.some((d) => d.project === id) && now && sourceIds(now) === sourceIds(before)) {
+    // A source can come, go or change its settings without changing any glossary line, but its row still matters.
+    const sameSources = JSON.stringify(now?.sources) === JSON.stringify(before?.sources);
+    if (!plans.some((p) => p.project === id) && !diffs.some((d) => d.project === id) && now && sameSources) {
       unchanged.push(now.name);
       continue;
     }
     const sources = [...(now?.sources ?? []), ...(before?.sources ?? []).filter((s) => !now?.sources.some((n) => n.id === s.id))];
     for (const source of sources) {
+      const old = before?.sources.find((s) => s.id === source.id);
       const plan = plans.find((p) => p.project === id && p.source === source.id);
       rows.push({
         project: id,
@@ -66,6 +69,7 @@ export function summarizeSources(published: Workspace, changes: Change[], releas
               }
             : null,
         deleted: !now?.sources.some((s) => s.id === source.id),
+        settings: old !== undefined && JSON.stringify(old) !== JSON.stringify(source),
       });
     }
   }
@@ -81,6 +85,7 @@ export function outcome(row: SourceRow): string {
     const what = [...(moved.length > 0 ? [`${moved.join(", ")} change`] : []), ...(dropped.length > 0 ? [dropsText(dropped)] : [])];
     return `Gets release ${row.release.number}: ${what.length > 0 ? what.join("; ") : "README only"}`;
   }
+  if (row.settings && locales.length === 0) return "Settings only, no new release";
   return locales.length === 0 ? "Unchanged" : `${locales.join(", ")} change`;
 }
 

@@ -2,6 +2,7 @@ import pRetry from "p-retry";
 
 import { applicableBySegment, type ApplicableGlossary } from "./applicable-glossary.js";
 import { estimateInputTokens } from "./batch.js";
+import { isDeadlineExceededError } from "./deadline.js";
 import {
   doNotTranslateTerm,
   preferredTranslationTexts,
@@ -28,9 +29,18 @@ export interface TranslateBatchOptions {
   glossary: Glossary;
   sourceLocale: string;
   targetLocale: string;
+  /** The project context: what the project is and how it is translated in general. */
   context?: string | undefined;
+  /** What the whole input is about. Glossary entries and style rules that match it apply too. Blank is the same as not set. */
   documentContext?: string | undefined;
+  /** The file format's or host's own instruction, such as which markers to keep. Core adds its markup rule and corrections. */
   promptInstruction?: string | undefined;
+  /**
+   * How the caller wants this one call translated, such as "address the reader informally". They win over `context`, style
+   * rules and notes, and over nothing else; Core's checks ignore them. Named for who writes them, unlike
+   * `promptInstruction` (the file format or host) and `context` (the project). Blank is the same as not set.
+   */
+  callerInstructions?: string | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
@@ -65,7 +75,7 @@ export interface TranslateBatchAttemptEvent {
   sourceCharacters: number;
   systemPrompt: string;
   userPrompt: string;
-  /** The glossary terms this batch's prompt carried, out of all of them. */
+  /** The glossary terms and rules this prompt carried, out of all; a catalog's message rules count only without `callerInstructions`. */
   glossary: GlossaryStats;
   /** What the provider reported about the reply, when it reports anything. */
   providerResponse?: ProviderResponseInfo | undefined;
@@ -105,6 +115,7 @@ type BatchPromptOptions = Pick<
   | "context"
   | "documentContext"
   | "promptInstruction"
+  | "callerInstructions"
   | "matchInflections"
   | "inflectionRules"
 >;
@@ -222,6 +233,7 @@ async function sendBatch(
     context,
     documentContext,
     promptInstruction,
+    callerInstructions,
     onRetry,
     onBatchAttempt,
     retryMinTimeoutMs = 0,
@@ -239,6 +251,7 @@ async function sendBatch(
     context,
     documentContext,
     promptInstruction,
+    callerInstructions,
     matchInflections: options.matchInflections,
     inflectionRules: options.inflectionRules,
   };
@@ -252,12 +265,13 @@ async function sendBatch(
   // Requests sharing a budget can run at once, so a retry claims its call, and with it its model, as it starts, and
   // stops with the error it would have retried when another request took the last call first.
   let lastError: unknown;
+  let answer: Map<string, string> | undefined;
 
   const runAttempt = async (): Promise<Map<string, string>> => {
     signal?.throwIfAborted();
-    switchedModel = false;
     if (lastError !== undefined && budget.used >= budget.total) throw lastError;
     const call = takeCall(budget);
+    switchedModel = false;
     const { translator } = call;
     const attempt = budget.used;
     const startedAt = performance.now();
@@ -282,12 +296,14 @@ async function sendBatch(
       });
       const translations = parseResponse(response, expectedIds);
       if (onBatchAttempt !== undefined) notifyBatchAttempt(onBatchAttempt, { ...event(), response, translations: new Map(translations) });
+      answer = translations;
       return translations;
     } catch (error) {
       if (onBatchAttempt !== undefined) {
         notifyBatchAttempt(onBatchAttempt, { ...event(), ...(response === undefined ? {} : { response }), error });
       }
-      switchedModel = signal?.aborted !== true && switchModelAfter(budget, call, error, segments.length);
+      const cancelled = signal?.aborted === true && !isDeadlineExceededError(signal.reason);
+      switchedModel = !cancelled && switchModelAfter(budget, call, error, segments.length);
       lastError = attachProviderResponse(error, providerResponse);
       throw lastError;
     }
@@ -303,10 +319,15 @@ async function sendBatch(
     shouldConsumeRetry: () => !switchedModel,
     shouldRetry: ({ error }) => willRetry(error),
     onFailedAttempt: ({ error, retriesLeft }) => {
-      if (retriesLeft > 0 && willRetry(error)) {
+      if (retriesLeft > 0 && willRetry(error) && budget.deadline?.passed() !== true) {
         onRetry?.({ attempt: budget.used, totalAttempts, error });
       }
     },
+  }).catch((error: unknown) => {
+    // p-retry reports an aborted signal over how the attempt ended. An answer or a final error that came first stands.
+    if (!isDeadlineExceededError(error)) throw error;
+    if (answer !== undefined) return answer;
+    throw lastError !== undefined && !willRetry(lastError) ? lastError : error;
   });
 }
 

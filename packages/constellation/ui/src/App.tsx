@@ -8,6 +8,7 @@ import {
   SHARED,
   type Scope,
   allLocales,
+  bulkOff,
   canPublishChange,
   layersFor,
   localeVersion,
@@ -264,7 +265,8 @@ function WhatWins() {
   const cells = LISTS.length * layers.length;
 
   const cell = (kind: ListKind, layer: Scope): string => {
-    if (view.project !== SHARED && layer.project === SHARED && draft.projects[view.project]?.useShared[kind] === false) return "off";
+    const setting = bulkOff(view, draft.projects, kind);
+    if ((setting.useShared && layer.project === SHARED) || (setting.sourceLocale && layer.source === ALL_SOURCES)) return "off";
     if (kind === "terms" && layer.locale === ALL_LOCALES) return "–";
     const entries = (kind === "rules" ? draft.rules : kind === "terms" ? draft.terms : draft.dnt).filter((e) => sameScope(e.scope, layer));
     const off = draft.markers.filter((m) => m.list === kind && m.state === "off" && sameScope(m.scope, layer)).length;

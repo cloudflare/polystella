@@ -54,6 +54,8 @@ policy; and AI spend.
 - Replies must contain every requested segment; missing or empty segments fail.
 - Protected placeholders and `{{tokens}}` must survive, and ICU messages must
   stay valid, or the translation is rejected.
+- Free-text caller instructions are sent as one quoted line, so they can't pose
+  as another part of the prompt, and these checks ignore them.
 - Values written into MDX attributes or JS strings are escaped for their quote
   style. Key paths refuse `__proto__`, `prototype` and `constructor`.
 - EmDash replaces only the text fields it located.
@@ -62,6 +64,7 @@ These checks cover structure only. They do not make translated text safe to
 render; see assumption 7.
 
 Tests: [prompt](../packages/core/tests/prompt.test.ts),
+[caller instructions](../packages/core/tests/caller-instructions.test.ts),
 [catalog tokens](../packages/core/tests/catalog-translate.test.ts),
 [MDX](../packages/core/tests/adapters/mdx.test.ts),
 [key paths](../packages/astro/tests/parsing/key-paths.test.ts),
@@ -363,12 +366,13 @@ Observed behaviour, not retention guarantees:
    - **Workers** ([template](../packages/constellation/template/workers/)):
      Cloudflare Access policy, the `/glossaries/*` and `/api/v1/*` bypasses
      (they cover the two-segment bundle paths) and the `DEV_EMAIL` localhost
-     rule. Only those two paths bypass Access, and the service account key is
-     their only guard; every other `/api/*` path stays behind Access. Access
-     doesn't log bypassed requests, and the app's activity (a bundle fetch only
-     when it brings a newer release) and each key's last use (at most once a
-     minute) aren't a log of every key request; a deployment that needs one
-     logs requests in front of the app.
+     rule. Only those two paths bypass Access for machines, and the service
+     account key is their only guard; every other `/api/*` path stays behind
+     Access. Access doesn't log bypassed requests, and the app's activity (a
+     bundle fetch only when it brings a newer release) and each key's last use
+     (at most once a minute) aren't a log of every key request. The app's
+     request record is one for each request that reaches it, naming the service
+     account but not the key; keeping those records is up to the deployment.
      To accept Access service tokens on those paths too, a second Access
      application covers them with a Service Auth policy listed above a Bypass
      policy, since Access checks those in order; `ACCESS_AUD` then lists both

@@ -3,6 +3,7 @@ import pRetry, { AbortError as StopRetrying } from "p-retry";
 
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "../batch.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
+import { isDeadlineExceededError, withDeadline, type Deadline } from "../deadline.js";
 import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
 import type { TokenUsage } from "../cost.js";
 import { checkGlossaryOutput } from "../glossary-check.js";
@@ -368,6 +369,10 @@ export interface CatalogTranslationOptions {
   /** BCP 47 tag of the translation; names the language and selects its plural categories. */
   targetLocale: string;
   context?: string | undefined;
+  /** What the messages of this call are about, together: see `TranslateBatchOptions.documentContext`. */
+  documentContext?: string | undefined;
+  /** How the caller wants this one call translated: see `TranslateBatchOptions.callerInstructions`. */
+  callerInstructions?: string | undefined;
   /** See `GlossaryMatchOptions`. */
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. */
@@ -405,6 +410,8 @@ export interface CatalogTranslationOptions {
    * checks is in `tokenFailures` either way. Cancellation, `PermanentProviderError` and a validator that throws still throw.
    */
   partialResults?: boolean | undefined;
+  /** When to stop, in epoch milliseconds: see `TranslateSegmentsOptions.deadline`. */
+  deadline?: number | undefined;
 }
 
 export interface TranslateCatalogEntriesOptions extends CatalogTranslationOptions {
@@ -417,7 +424,7 @@ export interface TranslateCatalogEntriesResult {
   batchCount: number;
   /**
    * Each message's outcome, by catalog key; a message with an empty source has none. A failed message is also in
-   * `tokenFailures`, unless with `partialResults` its batch's provider call failed or it was too large to send.
+   * `tokenFailures`, unless with `partialResults` its batch's provider call failed, it was too large to send or time ran out.
    */
   outcomes?: Map<string, TranslationOutcome> | undefined;
   /** Token usage per model id, summed over every provider call. */
@@ -440,7 +447,17 @@ export interface TranslateUiStringsResult {
   usage?: Map<string, TokenUsage> | undefined;
 }
 
-export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
+export async function translateCatalogEntries({
+  deadline,
+  ...opts
+}: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
+  return withDeadline(deadline, opts.signal, (running) => translateCatalogEntriesUntil(running, opts));
+}
+
+async function translateCatalogEntriesUntil(
+  deadline: Deadline | undefined,
+  opts: Omit<TranslateCatalogEntriesOptions, "deadline">,
+): Promise<TranslateCatalogEntriesResult> {
   assertUniqueSegmentIds(opts.entries.map(({ key }) => key));
   const syntax = opts.messageSyntax ?? DEFAULT_MESSAGE_SYNTAX;
   const tokenFailures: TokenValidationIssue[] = [];
@@ -475,7 +492,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
     return { id, text: source, ...(typeof context === "string" ? { context } : {}) };
   });
   const promptTokens = (batch: Segment[]) =>
-    estimatePromptTokens(buildBatchPrompt({ ...opts, segments: batch, glossary: withSegmentRules(opts, batch, syntax) }));
+    estimatePromptTokens(buildBatchPrompt({ ...opts, segments: batch, ...segmentRules(opts, batch, syntax) }));
   const maxPromptTokens = opts.maxPromptTokens ?? (opts.partialResults === true ? DEFAULT_MAX_PROMPT_TOKENS : undefined);
   const packed = packUiStringBatches(segments, opts);
   const batches =
@@ -484,7 +501,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
       : packed.flatMap((batch) =>
           splitToPromptCeiling(batch, maxPromptTokens, promptTokens, ({ id }, tokens) => {
             const key = keysById.get(id) ?? id;
-            const error = new PromptTooLargeError(key, tokens, maxPromptTokens);
+            const error = new PromptTooLargeError(key, tokens, maxPromptTokens, opts);
             if (opts.partialResults !== true) throw error;
             codes.set(key, ["SEGMENT_TOO_LARGE"]);
             requestFailures.set(key, [error.message]);
@@ -492,9 +509,11 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
         );
   const onBatchAttempt = ledger.observe(opts.onBatchAttempt);
 
+  let batchCount = 0;
   for (const segments of batches) {
     opts.signal?.throwIfAborted();
-    const result = await translateUiBatchWithRetries({ ...opts, onBatchAttempt, segments, keysById, messageSyntax: syntax });
+    if (deadline?.passed() !== true) batchCount += 1;
+    const result = await translateUiBatchWithRetries({ ...opts, deadline, onBatchAttempt, segments, keysById, messageSyntax: syntax });
     const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
     for (const [id, text] of result.translations) {
       const key = keysById.get(id);
@@ -510,7 +529,7 @@ export async function translateCatalogEntries(opts: TranslateCatalogEntriesOptio
     for (const [id, reasons] of result.failures) requestFailures.set(keysById.get(id) ?? id, reasons);
   }
 
-  return finish(batches.length);
+  return finish(batchCount);
 }
 
 /** One outcome per message with a source, in entry order. */
@@ -616,6 +635,8 @@ type TranslateUiBatchOptions = Pick<
   | "sourceLocale"
   | "targetLocale"
   | "context"
+  | "documentContext"
+  | "callerInstructions"
   | "matchInflections"
   | "inflectionRules"
   | "maxRetries"
@@ -632,6 +653,7 @@ type TranslateUiBatchOptions = Pick<
   glossary: Glossary;
   keysById: ReadonlyMap<string, string>;
   messageSyntax: MessageSyntax;
+  deadline: Deadline | undefined;
 };
 
 interface TranslateUiBatchResult {
@@ -681,7 +703,8 @@ class RetriableTypeError extends Error {
 async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promise<TranslateUiBatchResult> {
   const maxRetries = opts.maxRetries ?? 0;
   // Corrective retries, smaller requests after output exhaustion and fallback models share this budget of provider calls.
-  const budget = createAttemptBudget(maxRetries, opts.translator, opts.fallbackTranslators);
+  const budget = createAttemptBudget(maxRetries, opts.translator, opts.fallbackTranslators, opts.deadline);
+  const requestSignal = opts.deadline?.signal ?? opts.signal;
   const totalAttempts = budget.total;
   // Set by each failed attempt that moved the batch to the next model, which retries there whatever the error.
   let switchedModel = false;
@@ -697,6 +720,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   const findingsByKey = new Map<string, TranslationFinding[]>();
   const codes = new Map<string, TranslationFailureCode[]>();
   let validatorFailed = false;
+  let lastError: unknown;
 
   /** Checks the replies received for pending segments: accepts what passes and returns the rest with their problems. */
   const checkReceived = async (): Promise<{ issues: TokenValidationIssue[]; failed: TranslationCorrection[] }> => {
@@ -768,29 +792,41 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
     return { issues, failed };
   };
 
+  const complete = (): TranslateUiBatchResult => ({
+    translations: accepted,
+    tokenFailures: [],
+    warnings,
+    findings: [...findingsByKey.values()].flat(),
+    codes,
+    failures: new Map(),
+  });
   try {
-    const translations = await pRetry(
+    await pRetry(
       async () => {
         switchedModel = false;
+        lastError = undefined;
         try {
           const send = async (segments: Segment[]) => {
             const call = takeCall(budget);
             const ids = new Set(segments.map(({ id }) => id));
             const correctionText = formatCorrections(corrections.filter(({ id }) => ids.has(id)));
             // Rules follow the messages each request sends, so a retry or a smaller request of plain messages drops the ICU rule.
+            const { glossary, promptInstruction } = segmentRules(opts, segments, opts.messageSyntax);
             const result = await translateBatch({
               translator: call.translator,
               segments,
-              glossary: withSegmentRules(opts, segments, opts.messageSyntax),
+              glossary,
               sourceLocale: opts.sourceLocale,
               targetLocale: opts.targetLocale,
               maxRetries: 0,
-              ...(correctionText === undefined ? {} : { promptInstruction: correctionText }),
+              promptInstruction: [promptInstruction, correctionText].filter((text) => text !== undefined).join("\n\n"),
               ...(opts.onBatchAttempt === undefined ? {} : { onBatchAttempt: opts.onBatchAttempt }),
               ...(opts.context === undefined ? {} : { context: opts.context }),
+              ...(opts.documentContext === undefined ? {} : { documentContext: opts.documentContext }),
+              ...(opts.callerInstructions === undefined ? {} : { callerInstructions: opts.callerInstructions }),
               ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
               ...(opts.inflectionRules === undefined ? {} : { inflectionRules: opts.inflectionRules }),
-              ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+              ...(requestSignal === undefined ? {} : { signal: requestSignal }),
             }).catch((error: unknown) => {
               switchedModel = opts.signal?.aborted !== true && switchModelAfter(budget, call, error, segments.length);
               throw error;
@@ -813,9 +849,10 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
               issues,
             );
           }
-          return accepted;
+          pending = [];
         } catch (error) {
-          throw error instanceof TypeError && !isPermanentProviderError(error) ? new RetriableTypeError(error) : error;
+          lastError = error instanceof TypeError && !isPermanentProviderError(error) ? new RetriableTypeError(error) : error;
+          throw lastError;
         }
       },
       {
@@ -823,12 +860,12 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         minTimeout: opts.retryMinTimeoutMs ?? 0,
         factor: opts.retryFactor ?? 2,
         randomize: opts.retryRandomize ?? false,
-        ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+        ...(requestSignal === undefined ? {} : { signal: requestSignal }),
         // The next model gets its call without the backoff meant for this one; the budget still counts it.
         shouldConsumeRetry: () => !switchedModel,
         shouldRetry: ({ error }) => willRetry(error),
         onFailedAttempt: ({ error, retriesLeft }) => {
-          if (retriesLeft > 0 && willRetry(error)) {
+          if (retriesLeft > 0 && willRetry(error) && opts.deadline?.passed() !== true) {
             opts.onRetry?.({
               attempt: budget.used,
               totalAttempts,
@@ -838,8 +875,13 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         },
       },
     );
-    return { translations, tokenFailures: [], warnings, findings: [...findingsByKey.values()].flat(), codes, failures: new Map() };
-  } catch (error) {
+    return complete();
+  } catch (thrown) {
+    // p-retry reports an aborted signal over how the attempt ended. Accepted messages or a final error that came first stand.
+    const outOfTime = isDeadlineExceededError(thrown);
+    if (outOfTime && pending.length === 0) return complete();
+    const isFinal = outOfTime && lastError !== undefined && (validatorFailed || !willRetry(lastError));
+    const error = !isFinal ? thrown : lastError instanceof StopRetrying ? lastError.originalError : lastError;
     if (error instanceof TokenValidationError) {
       const findings = [...findingsByKey.values()].flat();
       return { translations: error.translations, tokenFailures: error.issues, warnings, findings, codes, failures: new Map() };
@@ -852,9 +894,11 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       const { issues, failed } = await checkReceived().catch((checkError: unknown) => {
         throw checkError instanceof StopRetrying ? checkError.originalError : checkError;
       });
-      const answered = new Set(failed.map(({ id }) => id));
-      const { code, reason } = requestFailure(failure);
-      const problems = new Map(corrections.map(({ id, problems }) => [id, problems]));
+      // With a call left, only time stopped the resend of a message that failed its checks.
+      const resendCut = isDeadlineExceededError(failure) && budget.used < totalAttempts;
+      const answered = new Set(resendCut ? [] : failed.map(({ id }) => id));
+      const { code, reason } = requestFailure(failure, opts.deadline);
+      const problems = new Map([...corrections, ...failed].map(({ id, problems }) => [id, problems]));
       const failures = new Map<string, string[]>();
       for (const { id } of pending) {
         if (accepted.has(id) || answered.has(id)) continue;
@@ -862,24 +906,40 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         codes.set(key, [...(codes.get(key) ?? []), code]);
         failures.set(id, [...(problems.get(id) ?? []), reason]);
       }
-      return { translations: accepted, tokenFailures: issues, warnings, findings: [...findingsByKey.values()].flat(), codes, failures };
+      return {
+        translations: accepted,
+        tokenFailures: resendCut ? [] : issues,
+        warnings,
+        findings: [...findingsByKey.values()].flat(),
+        codes,
+        failures,
+      };
     }
     throw failure;
   }
 }
 
-/** The glossary one request sends: `withMessageRules` for exactly its messages. */
-function withSegmentRules(
-  { glossary, targetLocale }: Pick<CatalogTranslationOptions, "glossary" | "targetLocale">,
+/**
+ * The glossary one request sends: `withMessageRules` for exactly its messages. Caller instructions win over style rules,
+ * so with them Core's own rules go in the prompt instruction instead, which they never override.
+ */
+function segmentRules(
+  { glossary, targetLocale, callerInstructions }: Pick<CatalogTranslationOptions, "glossary" | "targetLocale" | "callerInstructions">,
   segments: readonly Segment[],
   syntax: MessageSyntax,
-): Glossary {
-  return withMessageRules(
+): { glossary: Glossary; promptInstruction?: string | undefined } {
+  const withRules = withMessageRules(
     glossary,
     segments.map(({ text }) => text),
     targetLocale,
     syntax,
   );
+  const messageRules = withRules.styleRules.slice(glossary.styleRules.length);
+  if (!callerInstructions?.trim() || messageRules.length === 0) return { glossary: withRules };
+  const lines = messageRules.map(
+    ({ category, instruction, example }) => `- [${category}] ${instruction}${example === undefined ? "" : `\n  Example: ${example}`}`,
+  );
+  return { glossary, promptInstruction: ["PLACEHOLDER AND PLURAL RULES (always apply):", ...lines].join("\n") };
 }
 
 /** Names the catalog key, not the internal segment id, when one message alone ran out of output tokens. */

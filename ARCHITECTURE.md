@@ -724,6 +724,38 @@ on `TokenValidationIssue`, because EmDash returns those to its clients.
 Glossary `warnings` and validator `findings` are separate fields, so a
 kept translation needs no code.
 
+<a id="deadline"></a>
+
+**Deadline.** `translateSegments`, `translateCatalogEntries` and
+`translateUiStringsForLocale` take `deadline`, a
+[time](./UBIQUITOUS_LANGUAGE.md#deadline) in epoch milliseconds that
+several calls can share. When it passes, no provider call starts,
+running ones are cancelled and finished work is kept; segments that
+still had work to do fail with `DEADLINE_EXCEEDED` beside the codes of
+their last check. As with any failure, that needs `partialResults`:
+without it, a call with work left throws. Not set by Astro, EmDash or
+the CLIs.
+
+- [`deadline.ts`](./packages/core/src/deadline.ts) owns one controller,
+  one timer and one listener per Core call. Its signal, for cancellation
+  or the deadline, goes to provider requests and retry waits, never to
+  the host's validator.
+- It hangs on the attempt budget, which every call of both paths goes
+  through: `takeCall` checks the clock before it counts a call, and each
+  model of the chain is wrapped so that waiting for it ends in time even
+  when it ignores its signal, as the Workers AI binding does.
+- Checks still run on replies that came in time. The host's validator is
+  one of them: it gets only the caller's `signal`, so a slow one holds
+  the call past the deadline, and the host has to bound it.
+- It never counts against a model: no retry, fallback or split follows.
+  A cut call has its attempt event and counts in `unreportedCalls`.
+- What came first stands. A permanent error still throws, and a segment
+  that failed with no call left keeps only its own codes. p-retry
+  reports an aborted signal over how the attempt ended, so both retry
+  loops restore that result. Cancellation wins when both happened.
+- A provider error whose retry the deadline cuts off gives
+  `DEADLINE_EXCEEDED` alone; its attempt event has the error.
+
 **Model resolution.** `resolveModelId(spec, locale)` returns either the
 string `spec` directly or `spec[locale] ?? spec.default`. The result
 folds into the cache key — switching models for a locale invalidates
@@ -798,7 +830,11 @@ into every batch's system prompt under a `DOCUMENT CONTEXT (for
 terminology only; do not translate this block):` preamble. The "do
 not translate this block" clause is load-bearing — small instruct
 models occasionally echo context segments back as translation markers
-without it.
+without it. Catalog callers pass the same `documentContext` option for
+what a call's messages are about together; there too it decides which
+glossary entries and conditional style rules apply.
+It is sent as plain text, not escaped: like the text to translate, it can
+imitate a prompt section, so Core relies on its checks of the reply.
 
 **Segment context.** A `Segment` can carry `context`, a short hint on
 what its text means (two "Save" buttons: one saves a draft, one stores
@@ -841,8 +877,28 @@ have placeholders (`%{name}` and numbered tags included), the apostrophe
 rule only for brace placeholders, the ICU rule only when they branch.
 Catalog retries and splits recompute the rules from the
 messages each request sends. The caller's `context` and `promptInstruction`,
-style rules without `when`, notes and the marker-protocol `OUTPUT
-FORMAT` are always sent.
+style rules without `when`, notes, the document context, the caller
+instructions and the marker-protocol `OUTPUT FORMAT` are always sent.
+
+**Caller instructions.** `callerInstructions` (segments, catalogs and
+`buildPrompt`) is free text on how the caller wants one call translated,
+such as "address the reader informally". Every request of the call
+carries it, retries, splits, resends and fallback models included, in a
+`CALLER INSTRUCTIONS` block between the notes and `OUTPUT FORMAT`. It is
+one JSON string on one line, with the Unicode line breaks JSON leaves
+alone escaped too, so its text can't pose as a segment, a marker line or
+another section. The sentence after it gives the order: it wins over the
+project `context`, style rules and notes, never over the output format,
+the markup, placeholder and plural rules, corrections, preferred
+translations or do-not-translate terms. Because it wins over style
+rules, a catalog call that sets it sends Core's own message rules
+(`withMessageRules`) at the top, in the prompt instruction, instead of
+among the style rules. That order is only a request to the model: the checks on
+its reply never read the instructions, and neither does glossary
+selection. Blank text is the same as none, and without it the prompt
+keeps its exact bytes. It is in no cache key, so Astro, EmDash and the CLIs, whose
+caches would return a result written for other instructions, don't
+expose it. Core sets no length limit of its own.
 
 **Per-batch retry isolation.** Each batch has its own budget of
 `maxRetries + 1` provider calls, made once after packing and the
@@ -959,11 +1015,12 @@ their order with repeats removed.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document
-context, section headings and segments, estimated at 4 characters per token. After
+context, caller instructions, section headings and segments, estimated at 4 characters per token. After
 packing by `batchInputTokenBudget`, a batch over the ceiling is split
 in half until it fits, each part measured from the exact prompt it
 sends, with its own instructions and context; a single segment over it throws
 `PromptTooLargeError` instead of sending a prompt the model may not fit.
+Its message names the document context and caller instructions only when set.
 With `partialResults` that segment fails alone with `SEGMENT_TOO_LARGE`,
 unsent. The rest of its group is still translated, in the smaller
 requests the split leaves, with the glossary chosen for the whole group.
@@ -1424,7 +1481,10 @@ CLI / integration
 The CLI installs SIGINT/SIGTERM handlers; second Ctrl-C exits with
 code 130. Always forward `signal` when adding a new async function
 on the hot path; check `signal?.throwIfAborted()` at await
-boundaries that could otherwise run indefinitely.
+boundaries that could otherwise run indefinitely. A
+[deadline](#deadline) adds its own signal beside the caller's: check the
+caller's `signal`, not the combined one, to tell a cancellation from
+time running out.
 
 ---
 

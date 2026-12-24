@@ -67,6 +67,30 @@ describe("core in workerd", () => {
     expect(result.translations.get("greeting")).toBe("Ola");
   });
 
+  it("sends the document context and caller instructions on both paths, escaping a lone surrogate", async () => {
+    const sent: string[] = [];
+    const translator: Translator = {
+      modelId: "test/texts",
+      translate: async (system, user) => {
+        sent.push(system);
+        return user.includes("@@catalog:0@@") ? "@@catalog:0@@\nOla {{name}}" : "@@body:0@@\nOla";
+      },
+    };
+    const texts = { documentContext: "About the bakery", callerInstructions: "Be warm \ud800" };
+    const options = { ...texts, translator, glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-PT" };
+
+    await translateSegments({ ...options, segments: [segment] });
+    await translateCatalogEntries({ ...options, entries: [{ key: "greeting", source: "Hello {{name}}" }] });
+
+    expect(sent).toHaveLength(2);
+    for (const system of sent) {
+      expect(system).toContain("About the bakery");
+      expect(system).toContain('"Be warm \\ud800"');
+    }
+    expect(sent[1]).toContain("PLACEHOLDER AND PLURAL RULES (always apply):");
+    expect(sent[0]).not.toContain("PLACEHOLDER AND PLURAL RULES");
+  });
+
   it("checks glossary terms in translations exactly as on Node", async () => {
     for (const check of OUTPUT_CHECK_CASES) {
       expect(await outputCheckOutcome(check, translateSegments, EMPTY_GLOSSARY), check.name).toBe(check.expected);
@@ -284,6 +308,65 @@ describe("core in workerd", () => {
   });
 });
 
+describe("a deadline in workerd", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps finished work and stops waiting for a binding that takes no signal, on both paths", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const calls: string[] = [];
+    // Answers the first text of each path at once and the second long after the deadline.
+    const translator = createWorkersAIBindingTranslator({
+      modelId: "@cf/test/model",
+      maxTokens: 64,
+      run: (_model, input) => {
+        const prompt = JSON.stringify(input);
+        const id = /@@(body:\d|catalog:\d)@@\\n(?:One|Two)/.exec(prompt)?.[1] ?? "none";
+        calls.push(id);
+        return new Promise((resolve) => setTimeout(resolve, id.endsWith("0") ? 10 : 5_000, { response: `@@${id}@@\nOla` }));
+      },
+    });
+    const options = {
+      translator,
+      glossary: EMPTY_GLOSSARY,
+      sourceLocale: "en-US",
+      targetLocale: "pt-BR",
+      partialResults: true,
+      maxRetries: 2,
+    };
+    const segments = ["One", "Two"].map((text, index): Segment => ({ id: `body:${index}`, text }));
+    const both = async (deadline: number) => {
+      const results = Promise.all([
+        translateSegments({ ...options, deadline, segments, groups: segments.map((one) => [one]), inputTokenBudget: 1 }),
+        translateCatalogEntries({
+          ...options,
+          deadline,
+          entries: segments.map(({ id, text }) => ({ key: id, source: text })),
+          maxSegmentsPerBatch: 1,
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(100);
+      return (await results).map(({ outcomes }) =>
+        [...(outcomes?.values() ?? [])].map((outcome) => (outcome.status === "failed" ? outcome.codes : outcome.translation)),
+      );
+    };
+
+    expect(await both(Date.now() + 100)).toEqual([
+      ["Ola", ["DEADLINE_EXCEEDED"]],
+      ["Ola", ["DEADLINE_EXCEEDED"]],
+    ]);
+    expect(calls.toSorted()).toEqual(["body:0", "body:1", "catalog:0", "catalog:1"]);
+    // The answers that come too late change nothing.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await both(Date.now())).toEqual([
+      [["DEADLINE_EXCEEDED"], ["DEADLINE_EXCEEDED"]],
+      [["DEADLINE_EXCEEDED"], ["DEADLINE_EXCEEDED"]],
+    ]);
+    expect(calls).toHaveLength(4);
+  });
+});
+
 describe("adapters in workerd", () => {
   it("round-trips JSON and applies a translation", () => {
     const source = '{"entry":{"title":"Hello"}}';
@@ -494,7 +577,7 @@ describe("constellation in workerd", () => {
             locales: ["de-DE"],
             sourceLocale: "en-US",
             useShared: { rules: true, dnt: true, terms: true },
-            sources: [{ id: "default", name: "Default" }],
+            sources: [{ id: "default", name: "Default", format: "json", fields: ["products.*.name"] }],
           },
         },
       },
