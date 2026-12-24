@@ -5,6 +5,7 @@ import {
   type TranslationOutcome,
   type Translator,
   estimateInputTokens,
+  estimatePromptTokens,
   translateSegments,
 } from "@cloudflare/polystella-core";
 import {
@@ -27,7 +28,7 @@ import { type ProviderCall, type TranslationUsage, meteredTranslator, providerEr
 import type { ReadContent, SourceText } from "./content.js";
 import { createGate } from "./gate.js";
 import { type PublishedGlossary, type PublishedRelease, loadPublishedRelease } from "./glossary.js";
-import { type TranslationLimits, callTimes } from "./limits.js";
+import { type TranslationLimits, callTimes, checkLimit } from "./limits.js";
 import { checkMarkup } from "./markup.js";
 import {
   type LocaleTranslation,
@@ -97,6 +98,8 @@ const DEFAULT_MAX_TOKENS = 8192;
 const RETRY_BACKOFF_MS = 250;
 /** Estimated tokens of text in one call. Half of Core's default, so that slower models finish some calls before time runs out. */
 const BATCH_INPUT_TOKENS = 2_000;
+/** A translation can be longer than its source, so a batch fills at most half of what the model may write. */
+const batchTokens = (maxTokens: number): number => Math.min(BATCH_INPUT_TOKENS, maxTokens / 2);
 
 /** Core's instruction to keep placeholders, sent only with texts that have one. */
 const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.map((rule) => ({
@@ -195,7 +198,7 @@ export async function translateContent(
   const { db, catalog } = services;
   const { lastCallAt, stopAt } = callTimes(startedAt, services.requestLimits);
   const [projects, retired, settings] = await Promise.all([loadProjects(db), loadRetiredSources(db), loadModelSettings(db)]);
-  const plan = planTranslation(body, { account, workspace: { projects }, retired });
+  const plan = planTranslation(body, { account, workspace: { projects }, retired, limits: services.requestLimits });
   const { content, sourceLocale, targetLocales } = plan;
   const models = targetLocales.map((locale) => ({ locale, ...localeModels(services, settings, projects, plan, locale) }));
   const project = projects[plan.project];
@@ -205,7 +208,9 @@ export async function translateContent(
     ...guidance(release, target.locale, plan),
     calls: [] as ProviderCall[],
   }));
-  for (const target of targets) await refuseOversized(content, target, sourceLocale);
+  let inputTokens = 0;
+  for (const target of targets) inputTokens += await inputTokensOf(content, target, sourceLocale);
+  checkLimit(services.requestLimits, "inputTokens", inputTokens, "input tokens in its prompts for all target locales, by estimate");
 
   const mayReadGlossary = accountCan(
     account,
@@ -262,8 +267,7 @@ export async function translateContent(
           // call only when an earlier one is unavailable.
           maxRetries: fallbacks.length > 1 ? 4 : 2,
           retryMinTimeoutMs: RETRY_BACKOFF_MS,
-          // A translation can be longer than its source, so a batch fills at most half of what the model may write.
-          inputTokenBudget: Math.min(BATCH_INPUT_TOKENS, maxTokens / 2),
+          inputTokenBudget: batchTokens(maxTokens),
           validator: checkMarkup(content),
           signal: running,
           deadline: stopAt,
@@ -317,11 +321,10 @@ type CoreOptions = Pick<
   | "targetLocale"
   | "maxRetries"
   | "retryMinTimeoutMs"
-  | "inputTokenBudget"
   | "validator"
   | "signal"
   | "deadline"
->;
+> & { inputTokenBudget: number };
 
 /** Translates every text into one locale with Core, which has one way for catalogs and one for everything else. */
 async function translateTexts(content: ReadContent, options: CoreOptions): Promise<ReadonlyMap<string, TranslationOutcome>> {
@@ -353,7 +356,7 @@ async function translateTexts(content: ReadContent, options: CoreOptions): Promi
 }
 
 /** Core's two limits for one call, on tokens and on messages, applied together: never more calls than Core would send. */
-function catalogBatches(texts: SourceText[], inputTokenBudget = BATCH_INPUT_TOKENS): SourceText[][] {
+function catalogBatches(texts: SourceText[], inputTokenBudget: number): SourceText[][] {
   const batches: SourceText[][] = [];
   let batch: SourceText[] = [];
   let tokens = 0;
@@ -370,25 +373,31 @@ function catalogBatches(texts: SourceText[], inputTokenBudget = BATCH_INPUT_TOKE
   return batches;
 }
 
-/** Only for `refuseOversized`: Core builds its prompts, and nothing is sent. */
-const SENDS_NOTHING: Translator = {
-  modelId: "none",
-  translate: () => Promise.reject(new Error("Nothing is sent while the sizes are checked")),
-};
-
-/** Refuses a text whose prompt Core wouldn't send, before anything is paid for the others. */
-async function refuseOversized(
+/**
+ * The estimated size of all prompts for one locale, from Core building them with a translator that sends nothing. Refuses a
+ * text whose prompt Core wouldn't send, before anything is paid for the others.
+ */
+async function inputTokensOf(
   content: ReadContent,
-  { locale, glossary, inflectionRules }: PublishedGlossary & { locale: string },
+  { locale, glossary, inflectionRules, maxTokens }: PublishedGlossary & { locale: string; maxTokens: number },
   sourceLocale: string,
-): Promise<void> {
+): Promise<number> {
+  let tokens = 0;
+  const sendsNothing: Translator = {
+    modelId: "none",
+    translate: (systemPrompt, userPrompt) => {
+      tokens += estimatePromptTokens({ systemPrompt, userPrompt });
+      return Promise.reject(new Error("Nothing is sent while the sizes are checked"));
+    },
+  };
   const outcomes = await translateTexts(content, {
-    translator: SENDS_NOTHING,
+    translator: sendsNothing,
     glossary,
     inflectionRules,
     sourceLocale,
     targetLocale: locale,
     maxRetries: 0,
+    inputTokenBudget: batchTokens(maxTokens),
   });
   const oversized = content.texts.find(({ id }) => {
     const outcome = outcomes.get(id);
@@ -401,4 +410,5 @@ async function refuseOversized(
         ? `Paragraph ${oversized.name}, with the instructions sent beside it, is too long for one model call. Split it with a blank line`
         : `The text "${cut(oversized.name)}", with the instructions sent beside it, is too long for one model call. Split it, or shorten its hint`,
     );
+  return tokens;
 }

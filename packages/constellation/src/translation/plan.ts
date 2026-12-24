@@ -1,6 +1,7 @@
 import {
   type ContentFormat,
   FIELD_FORMATS,
+  MAX_FIELDS,
   type RetiredSource,
   type ServiceAccount,
   type Workspace,
@@ -10,8 +11,9 @@ import {
   resolveSource,
   sourceLocaleOf,
 } from "../model.js";
-import { fieldProblem } from "../server/parse.js";
+import { TOO_MANY_FIELDS, fieldProblem } from "../server/parse.js";
 import { type ReadContent, readContent } from "./content.js";
+import { type TranslationLimits, checkLimit } from "./limits.js";
 import {
   type TranslationRequest,
   TranslationRequestError,
@@ -53,13 +55,18 @@ export function planTranslation(
     account,
     workspace,
     retired,
+    limits,
   }: {
     account: ServiceAccount;
     workspace: Pick<Workspace, "projects">;
     retired: RetiredSource[];
+    limits: TranslationLimits;
   },
 ): TranslationPlan {
   const request = parseTranslationRequest(body);
+  const locales = request.targetLocales.length;
+  checkLimit(limits, "locales", locales, "target locales", "Send fewer target locales");
+  if ((request.fields?.length ?? 0) > MAX_FIELDS) refuse("REQUEST_TOO_LARGE", `fields: ${TOO_MANY_FIELDS}`);
 
   const resolved = resolveSource(account, "translate", request, workspace, retired);
   const project = resolved && workspace.projects[resolved.project];
@@ -93,17 +100,25 @@ export function planTranslation(
   if (request.context?.hints !== undefined && format === "text")
     refuse("OPTION_NOT_ALLOWED", "context.hints can't be used with the text format, whose paragraphs have no names");
 
+  const content = readContent(format, request.content, {
+    fields: selection(format, request.fields, saved?.fields),
+    messageSyntax: request.messageSyntax ?? saved?.messageSyntax ?? "polystella",
+    hints: request.context?.hints ?? {},
+    limits,
+  });
+  const { texts } = content;
+  checkLimit(limits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);
+  if (format !== "catalog") {
+    const bytes = new TextEncoder().encode(texts.map(({ text }) => text).join("")).length;
+    checkLimit(limits, "documentBytes", bytes * locales, `bytes of text to translate (${bytes} bytes, ${locales} target locales)`);
+  }
   return {
     project: project.id,
     source: source.id,
     sourceLocale,
     targetLocales: request.targetLocales,
     cache: request.cache,
-    content: readContent(format, request.content, {
-      fields: selection(format, request.fields, saved?.fields),
-      messageSyntax: request.messageSyntax ?? saved?.messageSyntax ?? "polystella",
-      hints: request.context?.hints ?? {},
-    }),
+    content,
   };
 }
 
@@ -113,6 +128,12 @@ function selection(format: ContentFormat, requested: string[] | undefined, saved
     return [];
   }
   const fields = requested ?? saved ?? [];
+  // Only a source saved before there was a limit can have more.
+  if (fields.length > MAX_FIELDS)
+    refuse(
+      "INVALID_FIELDS",
+      `This content source is saved with more than ${MAX_FIELDS} fields. Take some out in its settings, or send fields with the request`,
+    );
   for (const [i, field] of fields.entries()) {
     const problem = fieldProblem(field, format);
     const reason = field.length > MAX_EXPLAINED_FIELD ? `"${cut(field)}" isn't a property path this format can use` : problem;

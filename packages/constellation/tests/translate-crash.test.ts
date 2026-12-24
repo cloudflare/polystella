@@ -31,11 +31,11 @@ it("answers and logs at once when one locale crashes, and sends no more calls fo
     await german;
     throw new Error("A bug of ours");
   });
-  const long = "word ".repeat(2000).trim();
-  const answer = await translate({ content: Array.from({ length: 6 }, () => long).join("\n\n"), targetLocales: ["de-DE", "fr-FR"] });
+  const long = "word ".repeat(900).trim();
+  const answer = await translate({ content: Array.from({ length: 5 }, () => long).join("\n\n"), targetLocales: ["de-DE", "fr-FR"] });
   expect(answer.status).toBe(500);
   expect(await answer.json()).toMatchObject({ error: "Something went wrong" });
-  // Six paragraphs of one call each, four at once: two were still waiting. No tokens, because no call had answered yet.
+  // Five paragraphs of one call each, four at once: one was still waiting. No tokens, because no call had answered yet.
   expect(records).toMatchObject([{ status: "crashed", usage: { calls: 4, inputTokens: 0, complete: false } }]);
   await new Promise((done) => setTimeout(done, 500));
   expect(sent).toBe(4);

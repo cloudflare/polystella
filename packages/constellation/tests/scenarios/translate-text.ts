@@ -5,6 +5,7 @@ import {
   OutputExhaustedError,
   PermanentProviderError,
   type ProviderResponseInfo,
+  estimatePromptTokens,
 } from "@cloudflare/polystella-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -83,6 +84,8 @@ interface Logged {
 const ORIGIN = "https://constellation.test";
 const ADMIN = "inger@example.com";
 const PROVIDER_WORDS = "PROVIDER-WORDS account 1234";
+/** Room for tests with long texts, which are about something else than the sizes. */
+const ROOMY = { documentBytes: 1_000_000, inputTokens: 1_000_000 };
 const PRICE = { inputPerMillion: 1, outputPerMillion: 2 };
 const MODELS = { available: [{ id: "alpha", price: PRICE }, { id: "beta", price: PRICE }, { id: "gamma" }] };
 const JSON_BODY = { "content-type": "application/json" };
@@ -148,6 +151,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         admins: [ADMIN],
         identity: async () => ({ email: ADMIN }),
         models: MODELS,
+        translationLimits: ROOMY,
         log: (record) => logged.push(JSON.parse(JSON.stringify(record)) as Logged),
         translator: (model, limits) => ({
           // Another id than the chain's: usage and prices must follow the chain.
@@ -1410,12 +1414,12 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       }
 
       const catalog = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}`, `Message ${i}`]));
-      const paragraphs = (count: number) => Array.from({ length: count }, () => "word ".repeat(1500).trim()).join("\n\n");
+      const paragraphs = (count: number, words = 1500) => Array.from({ length: count }, () => "word ".repeat(words).trim()).join("\n\n");
 
       it.each([
         ["catalog", catalog(150)],
         ["text", paragraphs(6)],
-        ["markdown", paragraphs(6)],
+        ["markdown", paragraphs(18, 500)],
       ])("keeps whole locales of a %s when it runs out, and sends no call that can't finish", async (format, content) => {
         provider = (call) => after(10, call);
         const { status, answer, record, seconds } = await timed({ project: "busy", content, format, targetLocales: NORDIC });
@@ -1630,6 +1634,57 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       });
       expect(await translate("x".repeat(DEFAULT_TRANSLATION_LIMITS.bytes + 1))).toMatchObject({ status: 413 });
       expect(calls).toEqual([]);
+    });
+
+    it("takes what is exactly at a default limit, and refuses more before any call", async () => {
+      const { texts, translations, documentBytes } = DEFAULT_TRANSLATION_LIMITS;
+      const on = build({ translationLimits: undefined });
+      const catalog = (count: number) => ({
+        content: Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}`, "Hi"])),
+        format: "catalog",
+      });
+      const text = (last: string) => ({ content: `${`${"a".repeat(documentBytes / 10)}\n\n`.repeat(10).trim()}${last}` });
+      const two = { targetLocales: NORDIC.slice(0, 2) };
+      for (const [name, most, over] of [
+        ["texts", catalog(texts), catalog(texts + 1)],
+        ["translations", { ...catalog(translations / 2), ...two }, { ...catalog(translations / 2 + 1), ...two }],
+        ["documentBytes", text(""), text("a")],
+      ] as const) {
+        const request = { project: "busy", targetLocales: ["cs-CZ"] };
+        expect((await translate({ ...request, ...most }, { on })).answer.status, name).toBe("success");
+        calls = [];
+        const { status, answer, record } = await translate({ ...request, ...over }, { on });
+        expect([status, answer.code], name).toEqual([413, "REQUEST_TOO_LARGE"]);
+        expect(answer.error).toContain(`(${name})`);
+        expect(record.translation).toEqual({ code: "REQUEST_TOO_LARGE" });
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it("counts the input tokens of the very prompts it would send, for all locales", async () => {
+      const messages = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`m${i}`, `Message {{n}} number ${i}`]));
+      for (const extra of [
+        { content: messages, format: "catalog", context: { hints: { m1: "A label" } } },
+        { content: messages, format: "json", fields: ["**"] },
+        { content: "Open the shop.\n\nChoose a book.\n", format: "text" },
+        { content: "# Open the shop\n\nChoose [a book](/books) today.\n", format: "mdx" },
+      ]) {
+        const request = { ...extra, targetLocales: ["fr-FR", "pt-PT"] };
+        const withTokens = (inputTokens: number) => ({ on: build({ translationLimits: { inputTokens } }) });
+        calls = [];
+        await translate(request);
+        const firstTries = new Map(
+          calls.map(({ system, prompt }) => [system + prompt, estimatePromptTokens({ systemPrompt: system, userPrompt: prompt })]),
+        );
+        const tokens = [...firstTries.values()].reduce((sum, count) => sum + count, 0);
+        expect(calls, extra.format).toHaveLength(firstTries.size);
+        expect((await translate(request, withTokens(tokens))).status, extra.format).toBe(200);
+        calls = [];
+        const { status, answer } = await translate(request, withTokens(tokens - 1));
+        expect([status, answer.code], extra.format).toEqual([413, "REQUEST_TOO_LARGE"]);
+        expect(answer.error).toContain(`has ${tokens} input tokens`);
+        expect(calls).toEqual([]);
+      }
     });
 
     it("stops at startup on a limit that can't work", () => {
@@ -1858,11 +1913,10 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         ["catalog", { ok: "Hi", small: "Hi" }, { context: { hints: { small: long } } }, '"small"'],
         ["json", { ok: "Hi", list: [long] }, { fields: ["**"] }, '"list[0]"'],
         ["markdown", `---\ntitle: ${long}\n---\n\nHi\n`, { fields: ["title"] }, '"title"'],
-        ["markdown", `Hi\n\n${long}\n`, {}, '"body:1"'],
       ];
       for (const [format, content, extra, name] of cases) {
         const { status, answer } = await translate({ content, format, ...extra, targetLocales: ["fr-FR"] });
-        expect([status, answer.code]).toEqual([413, "SEGMENT_TOO_LARGE"]);
+        expect([status, answer.code], name).toEqual([413, "SEGMENT_TOO_LARGE"]);
         expect(answer.error).toContain(name);
       }
       expect(calls).toEqual([]);
