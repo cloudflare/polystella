@@ -1948,10 +1948,29 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect((await translate({ ...request, model: { id: picky, temperature: null } }, { on })).status).toBe(200);
 
       await setModels(at("bookshop"), { chain: ["alpha"], temperature: 0.3 });
-      const stored = await translate({ ...request, model: { id: picky } }, { on });
-      expect(stored).toMatchObject({ status: 500, answer: { code: "MODEL_SETTINGS_INVALID" } });
+      for (const fallback of [undefined, true]) {
+        const saved = await translate({ ...request, model: { id: picky, fallback } }, { on });
+        expect([saved.status, saved.answer.code]).toEqual([400, "OPTION_NOT_ALLOWED"]);
+        expect(saved.answer.error).toBe(`Model "${picky}" doesn't take the temperature saved for fr-FR. Send model.temperature: null`);
+        expect(saved.record).not.toHaveProperty("error");
+        expect((await translate({ ...request, model: { id: picky, fallback, temperature: null } }, { on })).status).toBe(200);
+      }
       const behind = await translate({ ...request, model: { id: picky, fallback: true, temperature: 0.5 } }, { on });
       expect(behind.answer.code).toBe("OPTION_NOT_ALLOWED");
+
+      // The app refuses to save this, but the installation can offer other models later.
+      const chainOf = (...chain: string[]) => JSON.stringify({ chain, temperature: 0.3 });
+      const save = (settings: string) =>
+        db.batch([{ sql: "UPDATE model_settings SET settings = ? WHERE project = 'bookshop'", params: [settings] }]);
+      await save(chainOf(picky));
+      for (const model of [undefined, {}, { id: picky }, { id: picky, fallback: true }, { id: "alpha", fallback: true }]) {
+        const { status, answer, record } = await translate({ ...request, model }, { on });
+        expect([status, answer.code], JSON.stringify(model)).toEqual([500, "MODEL_SETTINGS_INVALID"]);
+        expect(record.error).toContain("doesn't accept a temperature");
+      }
+      expect((await translate({ ...request, model: { id: "alpha" } }, { on })).status).toBe(200);
+      await save(chainOf("alpha"));
+
       broken = true;
       const down = await translate({ ...request, model: { temperature: 0.5 } }, { on });
       expect(down).toMatchObject({ status: 500, answer: { code: "MODEL_SETTINGS_INVALID" } });

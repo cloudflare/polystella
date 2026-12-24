@@ -165,8 +165,8 @@ function refuseUnavailableModel(
 }
 
 /**
- * The locale's models, ready to call, or an error for the whole request. Only a temperature the caller sent is the
- * caller's to fix; a stored setting isn't.
+ * The locale's models, ready to call, or an error for the whole request. The caller can fix a temperature they sent, or a
+ * saved one that only the model they named can't take. The rest of the stored settings are the operator's to fix.
  */
 function localeModels(
   { catalog, limits, translator }: TranslationServices,
@@ -183,14 +183,22 @@ function localeModels(
     if (!first) throw new Error("The model chain is empty");
     return { first, fallbacks, maxTokens: callLimits.maxTokens };
   };
+  const works = (request: ModelRequest): boolean => succeeds(() => build(request));
   try {
     return build(model);
   } catch (error) {
-    if (typeof model.temperature === "number" && succeeds(() => build({ ...model, temperature: null })))
-      throw new TranslationRequestError(
-        "OPTION_NOT_ALLOWED",
-        `A model this request would use for ${locale} doesn't take model.temperature ${model.temperature}. Send another value, or null for none`,
-      );
+    if (model.temperature !== null && works({ ...model, temperature: null })) {
+      const refuse = (message: string): never => {
+        throw new TranslationRequestError("OPTION_NOT_ALLOWED", message);
+      };
+      if (model.temperature !== undefined)
+        refuse(
+          `A model this request would use for ${locale} doesn't take model.temperature ${model.temperature}. Send another value, or null for none`,
+        );
+      const chainRefusesItsOwn = !works({}) && works({ temperature: null });
+      if (model.model !== undefined && !chainRefusesItsOwn)
+        refuse(`Model "${model.model}" doesn't take the temperature saved for ${locale}. Send model.temperature: null`);
+    }
     throw new TranslationRequestError("MODEL_SETTINGS_INVALID", `The model settings for ${locale} don't work, so nothing was translated`, {
       cause: new Error(`No models for ${project}/${source} in ${locale}`, { cause: error }),
     });

@@ -52,8 +52,8 @@ export const listed = (names: string[]): string =>
     .join(", ") + (names.length > MAX_LISTED ? ` and ${names.length - MAX_LISTED} more` : "");
 
 /**
- * In characters. Both go in every prompt: together about 1,500 of the 8,000 tokens Core allows one, which leaves room for a
- * full batch of texts and the project's own rules.
+ * In characters. Both go in every prompt. Core counts four characters as a token in every language, so together they take
+ * about 1,650 of the 8,000 it allows. Chinese or Japanese really takes several times that, which Core doesn't see.
  */
 export const MAX_DOCUMENT_CONTEXT = 4000;
 export const MAX_INSTRUCTIONS = 2000;
