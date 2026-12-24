@@ -99,6 +99,7 @@ import {
   string,
 } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
+import { type ModelPriceSources, modelPrices } from "./prices.js";
 import { removalStatements } from "./removal.js";
 import { type RequestContext, type RequestLog, answerLogged, errorDetail } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
@@ -156,6 +157,8 @@ export interface ConstellationOptions {
   formats?: GlossaryFormat[] | undefined;
   /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
   models?: DeploymentModels | undefined;
+  /** Where to read list prices, once a day, for `models` without a `price` of their own. Unset, only those with one have a price. */
+  modelPrices?: ModelPriceSources | undefined;
   /** Makes the translator for one of `models`. It turns on `POST /api/v1/translate`; unset, only glossaries are served. */
   translator?: TranslatorFactory | undefined;
   /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
@@ -291,6 +294,8 @@ const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/
 // One answer for every refused credential (missing, unknown, expired, revoked, unlinked or disabled), so none can tell which.
 const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
 const KEY = /^cst_[A-Za-z0-9_-]{43}$/;
+/** The requests whose answers use model prices, which also keep them fresh. */
+const SHOWS_PRICES = new Set(["/api/state", "/api/v1/translate"]);
 const LAST_USED_EVERY_MS = 60_000;
 
 /** "cst_" makes a leaked key easy to spot; the rest is 32 random bytes. */
@@ -345,6 +350,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
   if (options.translator && !catalog)
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
+  if (options.modelPrices && !catalog) throw new Error("[constellation] modelPrices needs models, which lists the models to price");
+  const prices = catalog && options.modelPrices ? modelPrices(db, catalog, options.modelPrices) : undefined;
   let migration: Promise<void> | undefined;
   const migrated = (): Promise<void> =>
     (migration ??= migrate(db).catch((error: unknown) => {
@@ -404,6 +411,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       requests,
       events,
       modelSettingRows,
+      pricedCatalog,
     ] = await Promise.all([
       loadWorkspace(db),
       loadDrafts(db),
@@ -417,6 +425,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       loadRequests(db),
       loadEvents(db),
       loadModelSettings(db),
+      prices?.priced() ?? catalog,
     ]);
     return {
       me: { ...me, admin: admins.has(me.email) },
@@ -433,7 +442,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
-      models: catalog,
+      models: pricedCatalog,
       modelSettings: modelSettingRows,
     };
   }
@@ -1266,7 +1275,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         throw new TranslationRequestError("INVALID_REQUEST", error.message);
       });
       const result = await translateContent(
-        { db, snapshots, catalog, limits: options.models?.limits ?? {}, translator: options.translator },
+        {
+          db,
+          snapshots,
+          catalog: (await prices?.priced()) ?? catalog,
+          limits: options.models?.limits ?? {},
+          translator: options.translator,
+        },
         { account, body, signal: request.signal, log: (record) => (context.translation = record) },
       );
       return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
@@ -1341,13 +1356,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   return {
-    fetch: (request) =>
-      answerLogged(request, options.log, async (context) => {
+    async fetch(request) {
+      const response = await answerLogged(request, options.log, async (context) => {
         // Before migrating, so /health answers while storage is down.
         const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
         if (health) return health;
         await migrated();
         return route(request, context);
-      }),
+      });
+      // Only once the answer is ready, so reading prices can't slow it down, and only for callers who proved who they are.
+      if (response.status === 200 && SHOWS_PRICES.has(new URL(request.url).pathname)) prices?.refreshWhenDue();
+      return response;
+    },
   };
 }

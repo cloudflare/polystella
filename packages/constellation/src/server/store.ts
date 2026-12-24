@@ -14,6 +14,7 @@ import type { RemovedScope } from "../deletions.js";
 import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
 import type { ReviewFlag } from "../reviews.js";
+import type { StoredPrice } from "./prices.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
 
 // Every JSON column holds values this module wrote, so parsing trusts their shape.
@@ -342,4 +343,38 @@ export const withinRemoved = (project: string, source: string, locale: string): 
 export const deleteModelSettingsOf = (removed: RemovedScope[]): SqlStatement => ({
   sql: `DELETE FROM model_settings WHERE ${withinRemoved("project", "source", "locale")}`,
   params: [JSON.stringify(removed)],
+});
+
+export const loadModelPrices = async (db: SqlDatabase): Promise<StoredPrice[]> =>
+  (await db.all("SELECT model, source, price FROM model_prices")).map((r) => ({
+    model: text(r.model),
+    source: text(r.source),
+    price: json(r.price),
+  }));
+
+/** One statement and one JSON parameter however many prices, to stay within D1's limits on both. */
+export const saveModelPrices = (prices: StoredPrice[], at: number): SqlStatement => ({
+  sql: `INSERT INTO model_prices (model, source, price, updated_at)
+        SELECT json_extract(p.value, '$.model'), json_extract(p.value, '$.source'), json_extract(p.value, '$.price'), ? FROM json_each(?) AS p WHERE true
+        ON CONFLICT(model, source) DO UPDATE SET price = excluded.price, updated_at = excluded.updated_at`,
+  params: [new Date(at).toISOString(), JSON.stringify(prices)],
+});
+
+/** Whether this caller does the refresh: one statement, so of two at the same moment only one gets it. */
+export const claimPriceRefresh = async (
+  db: SqlDatabase,
+  { asked, now, next }: { asked: string; now: number; next: number },
+): Promise<boolean> =>
+  (
+    await db.all(
+      `INSERT INTO model_price_refreshes (asked, started_at, next_at) VALUES (?, ?, ?)
+       ON CONFLICT(asked) DO UPDATE SET started_at = excluded.started_at, next_at = excluded.next_at
+       WHERE model_price_refreshes.next_at <= excluded.started_at RETURNING asked`,
+      [asked, new Date(now).toISOString(), new Date(next).toISOString()],
+    )
+  ).length > 0;
+
+export const finishPriceRefresh = ({ asked, next }: { asked: string; next: number }): SqlStatement => ({
+  sql: "UPDATE model_price_refreshes SET next_at = ? WHERE asked = ?",
+  params: [new Date(next).toISOString(), asked],
 });

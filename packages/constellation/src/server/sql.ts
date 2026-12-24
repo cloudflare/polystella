@@ -120,6 +120,12 @@ const MIGRATIONS: string[][] = [
   ],
   // Locales a release stopped serving; older releases have none recorded.
   [`ALTER TABLE releases ADD COLUMN dropped TEXT NOT NULL DEFAULT '[]'`],
+  [
+    // One price per model and source, so a source that goes away uncovers the next one's.
+    `CREATE TABLE IF NOT EXISTS model_prices (model TEXT NOT NULL, source TEXT NOT NULL, price TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, source))`,
+    // asked is the sources and models a refresh reads. Whoever moves next_at on does the refresh, whatever other copies do.
+    `CREATE TABLE IF NOT EXISTS model_price_refreshes (asked TEXT PRIMARY KEY, started_at TEXT NOT NULL, next_at TEXT NOT NULL)`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {
