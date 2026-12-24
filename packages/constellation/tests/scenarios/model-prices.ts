@@ -61,6 +61,8 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
     let searches: string[];
     let downloads: string[];
     let modelsDev: () => Response | Promise<Response>;
+    /** While true, every read and write of stored prices fails, as it would on a database that lacks their tables. */
+    let pricesDown: boolean;
 
     const binding = {
       models: ({ search }: { search: string }) => {
@@ -74,6 +76,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       ({ db, snapshots } = host.storage());
       user = { email: ADMIN };
       [refreshes, searches, downloads] = [[], [], []];
+      pricesDown = false;
       catalog = async () => [entry("alpha", 1, 2), entry("beta", 3, 4)];
       modelsDev = () => Response.json(file({}));
       printed = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -90,6 +93,13 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       vi.restoreAllMocks();
     });
 
+    const touchesPrices = ({ sql }: { sql: string }) => /^\s*(SELECT|INSERT|UPDATE|DELETE)[\s\S]*model_price/i.test(sql);
+    const flaky: SqlDatabase = {
+      all: (sql, params) =>
+        pricesDown && touchesPrices({ sql }) ? Promise.reject(new Error("no such table: model_prices")) : db.all(sql, params),
+      batch: (statements) =>
+        pricesDown && statements.some(touchesPrices) ? Promise.reject(new Error("no such table: model_prices")) : db.batch(statements),
+    };
     const build = (options: Partial<ConstellationOptions>): Constellation =>
       host.createConstellation({
         db,
@@ -100,6 +110,13 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         log: () => {},
         ...options,
       });
+    /** Makes the Workers AI catalog wait for `release()`; `started()` resolves once a read is waiting. */
+    function holdCatalog(answer: () => unknown[]) {
+      let release!: () => void;
+      const held = new Promise<void>((done) => (release = done));
+      catalog = async () => (await held, answer());
+      return { release, started: () => vi.waitFor(() => expect(searches.length).toBeGreaterThan(0)) };
+    }
     const settle = async (): Promise<void> => void (await Promise.all(refreshes));
     /** The prices the app answers with, before any refresh this read starts. */
     async function pricesOf(app: Constellation): Promise<Record<string, ModelPrice | undefined>> {
@@ -302,6 +319,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
 
     it("estimates a translation with the stored price of the model its request names, and reads prices after its answer", async () => {
       const app = build({
+        db: flaky,
         modelPrices: { workersAI: { binding }, waitUntil },
         translator: (modelId) => ({
           modelId,
@@ -353,6 +371,22 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       expect(await cost({ id: "beta" })).toBe(0);
       await post("/api/model-prices", { model: "beta", price: null });
       expect(await cost({ id: "beta" })).toBeCloseTo(0.00034, 10);
+
+      // Without its stored prices the app still translates and answers its state, only with no estimate.
+      pricesDown = true;
+      expect(await cost({ id: "beta" })).toBeUndefined();
+      expect(await pricesOf(app)).toEqual({ alpha: undefined, beta: undefined });
+      expect(lines()).toContain("Couldn't read the stored model prices");
+      expect((await setPrice(app, "beta", usd(1, 1))).status).toBe(500);
+      pricesDown = false;
+      expect(await cost({ id: "beta" })).toBeCloseTo(0.00034, 10);
+
+      // A removal that couldn't happen says so.
+      await setPrice(app, "beta", usd(5, 6));
+      pricesDown = true;
+      expect((await setPrice(app, "beta", null)).status).toBe(500);
+      pricesDown = false;
+      expect(await pricesOf(app)).toMatchObject({ beta: usd(5, 6) });
     });
 
     it("puts the price set on the screen first, and shows the next one once it is removed", async () => {
@@ -382,6 +416,83 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       const count = (await stateOf(app)).events.length;
       expect((await setPrice(app, "alpha", null)).status).toBe(200);
       expect((await stateOf(app)).events).toHaveLength(count);
+    });
+
+    it("keeps the screen's choice when it changes while a refetch is reading", async () => {
+      const models = { available: [{ id: "coded", price: usd(7, 7) }, { id: "alpha" }, { id: "beta" }] };
+      const app = build({ models, modelPrices: { workersAI: { binding }, waitUntil } });
+      await refreshed(app);
+      /** Runs `during` once a refetch is waiting on the catalog, then lets it finish. */
+      async function whileRefetching(during: () => Promise<unknown>): Promise<void> {
+        const hold = holdCatalog(() => [entry("alpha", 8, 9)]);
+        searches = [];
+        await startedAgo(61);
+        const reading = refetch(app);
+        await hold.started();
+        await during();
+        hold.release();
+        expect((await reading).status).toBe(200);
+      }
+
+      // Saved meanwhile: the price used is the saved one, and the fetched one is what shows once it is removed.
+      await whileRefetching(() => Promise.all([setPrice(app, "alpha", usd(5, 6)), setPrice(app, "coded", usd(4, 4))]));
+      expect(await pricesOf(app)).toMatchObject({ alpha: usd(5, 6), coded: usd(4, 4) });
+      expect(await originsOf(app)).toEqual(["coded: screen", "alpha: screen", "beta: workers-ai"]);
+      await Promise.all([setPrice(app, "alpha", null), setPrice(app, "coded", null)]);
+      expect(await pricesOf(app)).toMatchObject({ alpha: usd(8, 9), coded: usd(7, 7) });
+
+      // Removed meanwhile: it stays removed, and the fetched or code price shows.
+      await Promise.all([setPrice(app, "alpha", usd(5, 6)), setPrice(app, "coded", usd(4, 4))]);
+      catalog = async () => [entry("alpha", 10, 11)];
+      await whileRefetching(() => Promise.all([setPrice(app, "alpha", null), setPrice(app, "coded", null)]));
+      expect(await pricesOf(app)).toMatchObject({ alpha: usd(8, 9), coded: usd(7, 7) });
+      expect(await originsOf(app)).toEqual(["coded: code", "alpha: workers-ai", "beta: workers-ai"]);
+    });
+
+    it("keeps the old prices when a refetch's caller leaves or it never finishes, and allows the next one after a minute", async () => {
+      for (const [index, how] of (["aborted", "answer never read", "killed"] as const).entries()) {
+        const app = build({ modelPrices: how === "killed" ? { workersAI: { binding } } : { workersAI: { binding }, waitUntil } });
+        const before = await refreshed(app);
+        const hold = holdCatalog(() => []);
+        searches = [];
+        await startedAgo(61);
+        const caller = new AbortController();
+        const request = new Request("https://constellation.test/api/model-prices/refresh", { ...POST, body: "{}", signal: caller.signal });
+        const stuck = (how === "aborted" ? app.fetch(request) : refetch(app)).catch(() => undefined);
+        await hold.started();
+        if (how === "aborted") caller.abort();
+
+        expect(await pricesOf(app)).toEqual(before);
+        const early = await refetch(app);
+        expect(early.status, how).toBe(429);
+        expect(Number(early.headers.get("retry-after"))).toBeGreaterThan(0);
+        expect(Number(early.headers.get("retry-after"))).toBeLessThanOrEqual(60);
+        expect(searches).toHaveLength(2);
+
+        catalog = async () => [entry("alpha", 20 + index, 21)];
+        await startedAgo(61);
+        expect(await (await refetch(app)).json(), how).toEqual({ failed: [] });
+        expect(await pricesOf(app)).toEqual({ alpha: usd(20 + index, 21), beta: before.beta });
+        // Tidy up: let the stuck one end.
+        hold.release();
+        await Promise.all([stuck, settle()]);
+      }
+    });
+
+    it("keeps a screen price while its model is out of the code, and shows it again when the model returns", async () => {
+      const sources = { modelPrices: { workersAI: { binding }, waitUntil } };
+      const both = build(sources);
+      await refreshed(both);
+      expect((await setPrice(both, "beta", usd(5, 6))).status).toBe(200);
+
+      const alphaOnly = build({ ...sources, models: { available: [{ id: "alpha" }] } });
+      expect(await refreshed(alphaOnly)).toEqual({ alpha: usd(1, 2) });
+      expect(await originsOf(alphaOnly)).toEqual(["alpha: workers-ai"]);
+      await startedAgo(61);
+      expect((await refetch(alphaOnly)).status).toBe(200);
+      expect((await setPrice(alphaOnly, "beta", null)).status).toBe(400);
+
+      expect(await pricesOf(build(sources))).toEqual({ alpha: usd(1, 2), beta: usd(5, 6) });
     });
 
     it("takes a price without any source to read, and then has nothing to refetch", async () => {

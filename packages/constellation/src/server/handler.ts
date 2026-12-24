@@ -158,7 +158,7 @@ export interface ConstellationOptions {
   formats?: GlossaryFormat[] | undefined;
   /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
   models?: DeploymentModels | undefined;
-  /** Where to read list prices, once a day, for `models` without a `price` of their own. Unset, only those with one have a price. */
+  /** Where to read list prices, once a day, for `models` without a `price` of their own. Unset, only that one or one set on the Models screen counts. */
   modelPrices?: ModelPriceSources | undefined;
   /** Makes the translator for one of `models`. It turns on `POST /api/v1/translate`; unset, only glossaries are served. */
   translator?: TranslatorFactory | undefined;
@@ -1099,7 +1099,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const model = string(body.model, "model", 200);
     if (!catalog.available.some((m) => m.id === model)) throw new HttpError(400, "model must be one this installation offers");
     const price = body.price === null ? null : modelPrice(body.price, "price");
-    const before = await prices.priced();
+    const before = await prices.priced({ strict: true });
     const old = before.catalog.available.find((m) => m.id === model)?.price;
     const entered = before.from.some((p) => p.model === model && p.source === SCREEN);
     if (!price && !entered) return json(await state(me));

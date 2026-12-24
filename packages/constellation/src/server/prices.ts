@@ -134,8 +134,11 @@ export interface PriceOrigin {
 export interface ModelPrices {
   /** Whether there is anything to refetch. */
   refetchable: boolean;
-  /** The deployment's models with the prices known now, and their origins. It reads the database only, never a price source. */
-  priced(): Promise<{ catalog: ModelCatalog; from: PriceOrigin[] }>;
+  /**
+   * The deployment's models with the prices known now, and their origins. It reads the database only, never a price source.
+   * When that fails it leaves the stored prices out, or throws with `strict`.
+   */
+  priced(options?: { strict: boolean }): Promise<{ catalog: ModelCatalog; from: PriceOrigin[] }>;
   /** Starts a refresh when one is due, and returns at once. Nothing it does can fail the request it runs after. */
   refreshWhenDue(): void;
   /**
@@ -214,8 +217,9 @@ export function modelPrices(db: SqlDatabase, catalog: ModelCatalog, sources: Mod
 
   return {
     refetchable: reads.length > 0,
-    async priced() {
+    async priced({ strict } = { strict: false }) {
       const stored = await loadModelPrices(db).catch((error: unknown) => {
+        if (strict) throw error;
         console.error(`Couldn't read the stored model prices: ${errorDetail(error)}`);
         return [];
       });

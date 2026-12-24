@@ -467,7 +467,7 @@ createConstellation({
 });
 ```
 
-- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep the Workers AI list in `src/models.ts`, and the Node app its Anthropic list in `src/anthropic-models.ts`, without prices, which they [read](#model-prices); leave `models` out to turn model settings off.
+- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is optional, and [other sources](#model-prices) can give one. A bad option stops the app at startup. The generated apps keep the Workers AI list in `src/models.ts`, and the Node app its Anthropic list in `src/anthropic-models.ts`, without prices, which they [read](#model-prices); leave `models` out to turn model settings off.
 - **`limits`** caps output tokens, temperature and the three timeouts (total, first token, idle) for every setting and request. A limit left out takes PolyStella's ceiling, the same as EmDash's: output tokens from 256 to 131,072, temperature from 0 to 2, timeouts from 1 second to 10 minutes. Claude models before 4.7 take a temperature from 0 to 1 only, which PolyStella's provider enforces.
 
 <a id="model-prices"></a>**Model prices.** A price set on the **Models** screen wins, then a `price` in `available`. For models without one, `modelPrices` says where to read list prices:
