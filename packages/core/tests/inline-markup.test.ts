@@ -25,6 +25,10 @@ describe("inline markup placeholders", () => {
     ["markdown", '[x](https://x.y "Like `path.parse`") and ![y](a\\_b.png)', "{{ps_1}}x{{ps_2}} and {{ps_3}}y{{ps_4}}"],
     ["markdown", "[a <b>b</b>][a <b>b</b>]", "{{ps_1}}a {{ps_2}}b{{ps_3}}{{ps_4}}"],
     ["markdown", "Escaped \\`a\\` and \\\\`b\\`", "Escaped {{ps_1}}a{{ps_2}} and {{ps_3}}{{ps_4}}"],
+    ["markdown", "An open ``run and `code`", "An open ``run and {{ps_1}}"],
+    ["markdown", "**open __bold__ and ~~gone~~ *it*", "**open {{ps_1}}bold{{ps_2}} and {{ps_3}}gone{{ps_4}} {{ps_5}}it{{ps_6}}"],
+    ["markdown", "**a __b *c* d__ e**", "{{ps_1}}a {{ps_2}}b {{ps_3}}c{{ps_4}} d{{ps_5}} e{{ps_6}}"],
+    ["html", "</i><b>x<i>y</b>z</i>", "{{ps_1}}{{ps_2}}x{{ps_3}}y{{ps_4}}z{{ps_5}}"],
   ] as const)("masks %s markup in reading order and restores it: %s", (markup, source, expected) => {
     const masked = maskInlineMarkup(source, markup);
     expect(masked?.text).toBe(expected);
@@ -47,6 +51,21 @@ describe("inline markup placeholders", () => {
     const masked = maskInlineMarkup("build <gradient>everywhere</gradient>", "html");
     if (masked === null) throw new Error("expected markup");
     expect(restoreInlineMarkup(translation, masked).problems).toContain(problem);
+  });
+
+  // Each took seconds, or overflowed the stack, when every marker searched the rest of the text again.
+  it.each([
+    ["backticks", "`".repeat(100_000) + "a".repeat(100_000)],
+    ["bold", "**a ".repeat(50_000)],
+    ["bold that closes late", "**a ".repeat(25_000) + " b**".repeat(25_000)],
+    ["emphasis", "*a _b ".repeat(30_000)],
+    ["tags that nothing closes", "<a>".repeat(25_000) + "</b>".repeat(25_000)],
+    ["nested tags", "<a>".repeat(25_000) + "x" + "</a>".repeat(25_000)],
+  ])("masks a long text of %s soon, and restores it", (_name, source) => {
+    const start = performance.now();
+    const masked = maskInlineMarkup(source, "markdown");
+    if (masked !== null) expect(restoreInlineMarkup(masked.text, masked).text ?? source).toBe(source);
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 
   it("allows pairs to move but not to cross", () => {
