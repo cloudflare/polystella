@@ -544,6 +544,7 @@ describe("Markdown that would keep the parser busy", () => {
     ["closing brackets", fill("a](")],
     ["emphasis", fill("*a_ ")],
     ["web addresses", fill("https://a.b_")],
+    ["starts of web addresses", fill("www._", 10_000)],
     ["lines of one paragraph", fill("a*\n")],
     ["a table without its first pipe", `a|b\n-|-\n${fill("a|*b\n")}`],
     ["brackets below front matter", `---\na: b\n---\n${fill("[a")}`],

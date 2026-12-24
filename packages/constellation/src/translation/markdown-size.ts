@@ -25,7 +25,8 @@ const FILLED_LINE = 2_000;
 /** The markers of lists, quotes and footnotes with nothing before them on their line. */
 const MARKERS = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?!\S)|\[\^[^\]\s]+\]:))+/;
 const ONE_MARKER = />|[-+*](?!\S)|\d[.)](?!\S)|\[\^/g;
-const SIGN = /[^\p{L}\p{M}\p{N}\s]/gu;
+/** What the parser stops at in a paragraph. A "w" could be the start of "www.". */
+const MARK = /[^\p{L}\p{M}\p{N}\s]|w/giu;
 const WORD = /(?<![a-z\d])[a-z\d]/gi;
 const WORD_LIKE_AN_ADDRESS = /(?<![a-z\d])[hw]/gi;
 
@@ -204,7 +205,7 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
     if (block === "html") continue;
     paragraph.length += line.length + 1;
     // The line counts as a mark too: below a quote or list, the parser goes back for each line without a marker.
-    paragraph.marks += 1 + count(line, SIGN) + (line.split("]").length - 1) * CLOSING_BRACKET;
+    paragraph.marks += 1 + count(line, MARK) + (line.split("]").length - 1) * CLOSING_BRACKET;
     paragraph.words += count(line, WORD) + count(line, WORD_LIKE_AN_ADDRESS);
     paragraph.hasBracket ||= line.includes("[");
   }
