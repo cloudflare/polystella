@@ -14,6 +14,7 @@ import {
   type Glossary,
   type Segment,
 } from "../src/index.js";
+import { buildScopedPrompt } from "../src/prompt.js";
 import { markerReply, prefixReply, promptSegments, scriptedTranslator } from "./fixtures/engine/fakes.js";
 
 const locales = { sourceLocale: "en", targetLocale: "pt-PT" };
@@ -317,6 +318,35 @@ describe("glossary guidance per message in a batch", () => {
     const { systemPrompt } = buildBatchPrompt({ ...locales, glossary: flagged, segments: [drafts, close], matchInflections: true });
     expect(glossaryLines(systemPrompt)).toEqual(new Map<string, Scope>([["draft -> rascunho (ignore case, inflect)", ["plural"]]]));
     expect(glossaryLines(buildBatchPrompt({ ...locales, glossary: flagged, segments: [close] }).systemPrompt).size).toBe(0);
+  });
+
+  it("lists ids in the order the request sends them when groups that share a selection are mixed", () => {
+    const text = (id: string, words: string): Segment => ({ id, text: words });
+    const segments = [
+      text("a1", "Draft"),
+      text("b1", "Ledger draft"),
+      text("a2", "draft"),
+      text("none", "x"),
+      text("b2", "y"),
+      text("c", "z"),
+    ];
+    const [a1, b1, a2, none, b2, c] = segments as [Segment, Segment, Segment, Segment, Segment, Segment];
+    const applicable = applicableBySegment(glossary, [[b1, b2], [a1, a2], [none], [c]], locales);
+    applicable.delete("c");
+    const shown = (sent: Segment[]) => {
+      const { systemPrompt } = buildScopedPrompt({ ...locales, segments: sent, glossary }, applicable);
+      return systemPrompt.split("\n").filter((line) => line.startsWith("- "));
+    };
+    expect(shown(segments)).toEqual([
+      '- Ledger [only: "b1", "b2"]',
+      '- draft -> rascunho [except: "none", "c"]',
+      '- [tone] Use the informal you. [except: "c"]',
+    ]);
+    expect(shown([b2, a1, none, b1, c, text("d", "z"), text("e", "z"), text("f", "z")])).toEqual([
+      '- Ledger [only: "b2", "b1"]',
+      '- draft -> rascunho [only: "b2", "a1", "b1"]',
+      '- [tone] Use the informal you. [only: "b2", "a1", "none", "b1"]',
+    ]);
   });
 
   it("emits a segment id with quotes and brackets as one JSON string in the scope", () => {

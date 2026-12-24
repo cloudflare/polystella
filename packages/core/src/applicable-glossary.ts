@@ -1,5 +1,6 @@
 import {
   doNotTranslateTerm,
+  EMPTY_GLOSSARY,
   selectGlossaryForText,
   type DoNotTranslateEntry,
   type Glossary,
@@ -43,24 +44,20 @@ export function selectApplicableGlossary(
   options: ApplicableGlossaryOptions = {},
 ): ApplicableGlossary {
   const { documentContext, ...match } = options;
-  return applicableTo(glossary, unit, match, documentSelection(glossary, documentContext, match));
+  // Each text on its own, so a term can't match across the join between two segments.
+  const selections = unit.map(({ text }) => selectGlossaryForText(glossary, text, match).glossary);
+  return mergeSelections(glossary, [...selections, selectForDocument(glossary, documentContext, match)]);
 }
 
 /** What the document context uses, the same for every unit of a call. */
-function documentSelection(glossary: Glossary, documentContext: string | undefined, match: GlossaryMatchOptions): Glossary[] {
+function selectForDocument(glossary: Glossary, documentContext: string | undefined, match: GlossaryMatchOptions): Glossary {
   return documentContext === undefined || documentContext.trim() === ""
-    ? []
-    : [selectGlossaryForText(glossary, documentContext, match).glossary];
+    ? EMPTY_GLOSSARY
+    : selectGlossaryForText(glossary, documentContext, match).glossary;
 }
 
-function applicableTo(
-  glossary: Glossary,
-  unit: readonly Pick<Segment, "text">[],
-  match: GlossaryMatchOptions,
-  fromDocument: readonly Glossary[],
-): ApplicableGlossary {
-  // Each text on its own, so a term can't match across the join between two segments.
-  const selections = [...unit.map(({ text }) => selectGlossaryForText(glossary, text, match).glossary), ...fromDocument];
+/** Every entry of `glossary` that one of `selections` holds, in canonical form and order. */
+function mergeSelections(glossary: Glossary, selections: readonly Glossary[]): ApplicableGlossary {
   const used = <T>(pick: (selection: Glossary) => readonly T[]): Set<T> => new Set(selections.flatMap(pick));
   const doNotTranslate = used((selection) => selection.doNotTranslate);
   const preferred = used((selection) => Object.keys(selection.preferredTranslations));
@@ -101,14 +98,33 @@ export function applicableBySegment(
       (rule) => rule.when === undefined || "pattern" in rule.when || joined.glossary.styleRules.includes(rule),
     ),
   };
-  const fromDocument = documentSelection(candidates, documentContext, match);
+  const fromDocument = selectForDocument(candidates, documentContext, match);
+  const shared = mergeSelections(candidates, [fromDocument]);
+  // Units are searched only for what isn't in `shared`, which every unit that adds nothing gets.
+  const rest: Glossary = {
+    ...EMPTY_GLOSSARY,
+    doNotTranslate: without(candidates.doNotTranslate, fromDocument.doNotTranslate),
+    preferredTranslations: Object.fromEntries(
+      Object.entries(candidates.preferredTranslations).filter(([source]) => !Object.hasOwn(fromDocument.preferredTranslations, source)),
+    ),
+    styleRules: without(candidates.styleRules, shared.styleRules),
+  };
   const bySegment = new Map<string, ApplicableGlossary>();
   for (const unit of units) {
-    const applicable = applicableTo(candidates, unit, match, fromDocument);
+    const added = unit.map(({ text }) => selectGlossaryForText(rest, text, match).glossary).filter(hasEntries);
+    const applicable = added.length === 0 ? shared : mergeSelections(candidates, [fromDocument, ...added]);
     for (const { id } of unit) bySegment.set(id, applicable);
   }
   return bySegment;
 }
+
+function without<T>(items: readonly T[], excluded: readonly T[]): T[] {
+  const skip = new Set(excluded);
+  return items.filter((item) => !skip.has(item));
+}
+
+const hasEntries = ({ doNotTranslate, preferredTranslations, styleRules }: Glossary): boolean =>
+  doNotTranslate.length > 0 || styleRules.length > 0 || Object.keys(preferredTranslations).length > 0;
 
 /** One request's glossary: each entry its segments use, with the ids it applies to, or none when it applies to all of them. */
 export interface RequestGlossary {
@@ -135,24 +151,36 @@ export function requestGlossary(
       notes: glossary.notes,
     };
   }
-  // Which segments use each entry, by its canonical form, source term or rule.
-  const doNotTranslateUsers = new Map<string, string[]>();
-  const preferredUsers = new Map<string, string[]>();
-  const ruleUsers = new Map<StyleRule, string[]>();
-  const addUser = <K>(users: Map<K, string[]>, key: K, id: string): void => {
-    const ids = users.get(key);
-    if (ids === undefined) users.set(key, [id]);
-    else if (ids.at(-1) !== id) ids.push(id);
-  };
-  for (const { id } of segments) {
+  // Many segments can share one selection, so entries are read once per selection. Each segment keeps its place, because
+  // an entry lists its ids in segment order.
+  const segmentsOf = new Map<ApplicableGlossary, Array<{ id: string; place: number }>>();
+  for (const [place, { id }] of segments.entries()) {
     const unit = applicable.get(id);
     if (unit === undefined) continue;
-    for (const entry of unit.doNotTranslate) addUser(doNotTranslateUsers, JSON.stringify(entry), id);
-    for (const source of Object.keys(unit.preferredTranslations)) addUser(preferredUsers, source, id);
-    for (const rule of unit.styleRules) addUser(ruleUsers, rule, id);
+    const members = segmentsOf.get(unit);
+    if (members === undefined) segmentsOf.set(unit, [{ id, place }]);
+    else members.push({ id, place });
+  }
+  // Which selections use each entry, by its canonical form, source term or rule.
+  const doNotTranslateUsers = new Map<string, ApplicableGlossary[]>();
+  const preferredUsers = new Map<string, ApplicableGlossary[]>();
+  const ruleUsers = new Map<StyleRule, ApplicableGlossary[]>();
+  const addUser = <K>(users: Map<K, ApplicableGlossary[]>, key: K, unit: ApplicableGlossary): void => {
+    const units = users.get(key);
+    if (units === undefined) users.set(key, [unit]);
+    else if (units.at(-1) !== unit) units.push(unit);
+  };
+  for (const unit of segmentsOf.keys()) {
+    for (const entry of unit.doNotTranslate) addUser(doNotTranslateUsers, JSON.stringify(entry), unit);
+    for (const source of Object.keys(unit.preferredTranslations)) addUser(preferredUsers, source, unit);
+    for (const rule of unit.styleRules) addUser(ruleUsers, rule, unit);
   }
   // An entry every segment uses needs no list of ids.
-  const scoped = (ids: string[] | undefined): string[] | undefined => (ids?.length === segments.length ? [] : ids);
+  const scoped = (units: ApplicableGlossary[] | undefined): string[] | undefined => {
+    const members = units?.flatMap((unit) => segmentsOf.get(unit) ?? []);
+    if (members?.length === segments.length) return [];
+    return members?.sort((a, b) => a.place - b.place).map(({ id }) => id);
+  };
   const result: RequestGlossary = { doNotTranslate: [], preferredTranslations: [], styleRules: [], notes: glossary.notes };
   for (const entry of glossary.doNotTranslate) {
     const only = scoped(doNotTranslateUsers.get(JSON.stringify(canonicalTermEntry("term", doNotTranslateTerm(entry), entryFlags(entry)))));
