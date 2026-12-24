@@ -133,6 +133,8 @@ function readDocument(format: DocumentFormat, content: unknown, fields: string[]
       checkFrontMatter(parsed, keys);
       segments = adapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
     } else {
+      // Only YAML can repeat a value. Reading a field walks every repeat, so a tiny request could run for ever.
+      if (format === "yaml") refuseEndlessAliases(parsed);
       segments = selectedTexts(parsed, fields);
     }
   } catch (error) {
@@ -166,6 +168,41 @@ function unreadable(format: DocumentFormat, error: unknown): string {
   // Front matter has its own line count, which starts below the document's first line.
   const at = typeof line === "number" ? line : linePos?.[0] && linePos[0].line + (hasFrontMatter(format) ? 1 : 0);
   return `content can't be read as ${name}${at === undefined ? "" : ` (line ${at})`}. Check that it is valid and not nested too deeply`;
+}
+
+// shortcut: a fixed number, until the limits for a whole request make it a setting.
+const MAX_YAML_VALUES = 100_000;
+
+/** Refuses YAML that contains itself or grows too large with its aliases expanded. Visits each value once. */
+function refuseEndlessAliases(data: unknown): void {
+  // How many values each list or object holds, itself included; 0 while its children are being counted.
+  const sizes = new Map<unknown, number>();
+  const pending = [data];
+  while (pending.length > 0) {
+    const node = pending.at(-1);
+    if (typeof node !== "object" || node === null || sizes.get(node)) {
+      pending.pop();
+      continue;
+    }
+    const children: unknown[] = Object.values(node);
+    if (!sizes.has(node)) {
+      sizes.set(node, 0);
+      for (const child of children) {
+        if (sizes.get(child) === 0) invalid("content has a YAML alias inside the value it stands for");
+        if (typeof child === "object" && child !== null) pending.push(child);
+      }
+      continue;
+    }
+    let size = 1;
+    for (const child of children) {
+      size += sizes.get(child) ?? 1;
+      if (size > MAX_YAML_VALUES)
+        invalid(
+          `content has more than ${MAX_YAML_VALUES} values with its YAML aliases expanded: the aliases repeat too much, or there is too much content`,
+        );
+    }
+    sizes.set(node, size);
+  }
 }
 
 function selectedTexts(data: unknown, fields: string[]): Segment[] {
@@ -207,7 +244,6 @@ const QUOTED_KEY = /\["(?:[^"\\]|\\.)*"\]/g;
 
 /**
  * Refuses a selection the plan would leave out: a path to a list or an object, or a text Core can't address.
- * Runs after Core walked the same fields, so content that loops back on itself never gets here.
  */
 function refuseUnplanned(field: string, segments: (string | number)[], data: unknown): void {
   // `parsePath` reads the key ["*"] like the wildcard, so look for wildcards with every quoted key replaced.

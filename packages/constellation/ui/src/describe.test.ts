@@ -270,6 +270,17 @@ describe("content source helpers", () => {
     expect(showsSources(workspace({ markers: [marker("m", DEFAULT_DE, "dnt", "Acme", "off")] }), alone)).toBe(true);
   });
 
+  it("offers the Source picker for a lone source in another language, where inherited entries can only be turned on in its layers", () => {
+    const alone = (sourceLocale?: string) =>
+      project("blog", ["de-DE"], { sourceLocale: "en-GB", sources: [{ id: "default", name: "Help", sourceLocale }] });
+    expect([undefined, "en-GB", "en-US", "fr-FR"].map((own) => showsSources(workspace({}), alone(own)))).toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
   it("tells whether a source, or any source, publishes a locale", () => {
     const narrowed = {
       ...blog,

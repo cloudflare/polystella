@@ -339,12 +339,57 @@ describe("content per format", () => {
     ];
     const extra = { format: "yaml", fields: ["**"] };
     expect(code(request(bomb.join("\n"), extra))).toBe("INVALID_CONTENT");
-    expect(code(request("a: &a\n  - *a\n  - *a\n", extra))).toBe("INVALID_CONTENT");
     expect(segments("a: &a {name: Hi}\nb: *a\n", extra)).toEqual([
       ["a.name", "Hi"],
       ["b.name", "Hi"],
     ]);
   });
+
+  it("refuses YAML that contains itself before it walks any field, and keeps repeated values", () => {
+    const loops = ["a: &a [*a, *a]", "&a\nk: *a", "x: &x {y: &y [{z: *x}]}\nb: *y", "a: &a [Hi, {b: [*a]}]"];
+    const fields = [["title"], ["**"], [`a${".*".repeat(200)}`], ['["**"]']];
+    for (const content of loops)
+      for (const selected of fields) {
+        const { code, message } = refusal(
+          request(`${content}\n${content.startsWith("&") ? "" : `title: ${SECRET}\n`}`, { format: "yaml", fields: selected }),
+        );
+        expect([code, message]).toEqual(["INVALID_CONTENT", "content has a YAML alias inside the value it stands for"]);
+      }
+    const shared = "a: &a [Hi]\nb: [*a, *a, {c: *a}]\nd: &d {e: *a, f: *a}\ng: [*d, *d]\n";
+    expect(texts(shared, { format: "yaml", fields: ["**"] })).toEqual(Array(10).fill("Hi"));
+    expect(texts(shared, { format: "yaml", fields: ["g.*.*.*"] })).toEqual(Array(4).fill("Hi"));
+  });
+
+  it("refuses YAML whose aliases repeat too much, before it walks any field", () => {
+    const doubled = (leaf: string, levels: number) =>
+      [`t: ${SECRET}`, `a0: &a0 [${leaf}, ${leaf}]`]
+        .concat(Array.from({ length: levels }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}]`))
+        .join("\n");
+    const list = (length: number, item: string) => `[${Array(length).fill(item).join(",")}]`;
+    const refused = [doubled("[]", 20), doubled("[]", 40), doubled("{}", 40), `b: &b ${list(4_000, "x")}\nc: ${list(99, "*b")}`];
+    const started = performance.now();
+    for (const content of refused)
+      for (const field of ["**", "t", `a20${".*".repeat(21)}`]) {
+        const { code, message } = refusal(request(content, { format: "yaml", fields: [field] }));
+        expect(code).toBe("INVALID_CONTENT");
+        expect(message).toContain("more than 100000 values with its YAML aliases expanded: the aliases repeat too much");
+      }
+    expect(performance.now() - started).toBeLessThan(2_000);
+    // Front matter is never expanded: only the named fields are read, one level deep.
+    const page = `---\n${doubled("[]", 40).replace(SECRET, "Hi")}\n---\n\nBody\n`;
+    expect(texts(page, { format: "markdown", fields: ["t"] })).toEqual(["Body", "Hi"]);
+    expect(code(request(page, { format: "markdown", fields: ["a40"] }))).toBe("INVALID_FIELDS");
+  });
+
+  it("allows exactly 100,000 YAML values, and a large catalog with a few aliases", () => {
+    // The object and its list count too.
+    const flat = (length: number) => `a: [${Array(length).fill("1").join(",")}]\nt: Hi`;
+    expect(texts(flat(99_997), { format: "yaml", fields: ["t"] })).toEqual(["Hi"]);
+    expect(code(request(flat(99_998), { format: "yaml", fields: ["t"] }))).toBe("INVALID_CONTENT");
+    const catalog = Array.from({ length: 20_000 }, (_, i) => `${i % 200 ? "" : `group${i}:\n`}  k${i}: Text ${i}`).join("\n");
+    const shared = "\nbase: &base {ok: OK, no: Cancel}\nform: *base\ndialog: {buttons: *base}\n";
+    expect(texts(catalog + shared, { format: "yaml", fields: ["**"] })).toHaveLength(20_006);
+  }, 30_000);
 
   it("answers content nested too deeply for a reader, and reads a deep catalog", () => {
     const nested = (depth: number): unknown => JSON.parse(`${'{"a":'.repeat(depth)}"x"${"}".repeat(depth)}`);
@@ -534,13 +579,10 @@ describe("fields", () => {
     expect(code(request("constructor: Ferrari", { format: "yaml", fields: ["**"] }))).toBe("INVALID_CONTENT");
   });
 
-  it("reads quoted wildcards as keys and positions as list items, also in content that loops", () => {
+  it("reads quoted wildcards as keys and positions as list items", () => {
     const content = { "*": "star", "**": "stars", constructor: SECRET, a: { "0": { constructor: SECRET } } };
     expect(texts(content, json(['["*"]', '["**"]', "*[0].*"]))).toEqual(["star", "stars"]);
     expect(texts({ x: { "*": "in", b: { constructor: SECRET } } }, json(['*["*"]']))).toEqual(["in"]);
-    const yaml = (field: string) => ({ format: "yaml", fields: ["title", field] });
-    for (const field of ['["**"]', 'a["**"]', "a.b.b.c"]) expect(texts("title: Hi\na: &a {b: *a}\n", yaml(field))).toEqual(["Hi"]);
-    expect(code(request("title: Hi\na: &a {b: *a}\n", yaml("a.**")))).toBe("INVALID_CONTENT");
   });
 
   it("ignores a reserved key whose text isn't selected", () => {
