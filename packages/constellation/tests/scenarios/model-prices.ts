@@ -282,6 +282,54 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       expect([refreshes, searches, downloads]).toEqual([[], [], []]);
     });
 
+    it("estimates a translation with the stored price of the model its request names, and reads prices after its answer", async () => {
+      const app = build({
+        modelPrices: { workersAI: { binding }, waitUntil },
+        translator: (modelId) => ({
+          modelId,
+          async translate(_system, prompt, _signal, onResponse) {
+            onResponse?.({ inputTokens: 100, outputTokens: 10 });
+            return [...prompt.matchAll(/^@@([^@\n]+)@@$/gm)].map(([, id]) => `@@${id}@@\nVotre panier est vide.\n`).join("");
+          },
+        }),
+      });
+      async function post<T>(path: string, body: unknown, headers = {}): Promise<T> {
+        const init = { ...POST, headers: { ...POST.headers, ...headers }, body: JSON.stringify(body) };
+        const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
+        const answer = await response.json();
+        expect(response.status, JSON.stringify(answer)).toBe(200);
+        return answer as T;
+      }
+      const project = {
+        id: "priced",
+        name: "Bookshop",
+        locales: ["fr-FR"],
+        sourceLocale: "en-GB",
+        useShared: { rules: true, dnt: true, terms: true },
+        sources: [{ id: "default", name: "Default" }],
+      };
+      const { drafts } = await post<ConstellationState>("/api/drafts", { items: [{ after: { kind: "project", value: project } }] });
+      await post("/api/publish", { refs: drafts.map((d) => d.ref), note: "first" });
+      const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
+      const { key } = await post<{ key: { secret: string } }>("/api/service-accounts", { name: "Prices", grants, key: { name: "CI" } });
+      const cost = async (model?: object): Promise<number | undefined> => {
+        const body = { project: "priced", content: "Your basket is empty.", targetLocales: ["fr-FR"], model };
+        const answer = await post<{ usage: { estimatedCostUsd?: number } }>("/api/v1/translate", body, {
+          authorization: `Bearer ${key.secret}`,
+        });
+        return answer.usage.estimatedCostUsd;
+      };
+
+      expect(refreshes).toEqual([]);
+      expect(await cost({ id: "beta" })).toBeUndefined();
+      expect(refreshes).toHaveLength(1);
+      await settle();
+      expect(await cost({ id: "beta" })).toBeCloseTo(0.00034, 10);
+      expect(await cost({ id: "beta", fallback: true })).toBeCloseTo(0.00034, 10);
+      expect(await cost()).toBeCloseTo(0.00012, 10);
+      expect(searches.sort()).toEqual(["alpha", "beta"]);
+    });
+
     it("answers while a source hangs, and starts nothing for a caller it doesn't know", async () => {
       catalog = () => new Promise(() => {});
       const app = build({ modelPrices: { workersAI: { binding }, waitUntil } });
