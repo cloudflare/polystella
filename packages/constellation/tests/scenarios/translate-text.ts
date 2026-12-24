@@ -746,6 +746,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     it("refuses what it can't translate before any call, with a code and the request's id", async () => {
       const text = { content: "Hello", targetLocales: ["fr-FR"] };
       const long = { ...text, content: `Hello\n\n${"long ".repeat(8000)}` };
+      const unclosed = { ...text, format: "mdx", content: 'Hello [<img src="secret.png">](https://x.y)' };
       const cases: [string | Record<string, unknown>, number, string][] = [
         ["{", 400, "INVALID_REQUEST"],
         ["[]", 400, "INVALID_REQUEST"],
@@ -757,6 +758,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         [{ ...text, content: "\uFEFF@@1@@\nWorld" }, 400, "INVALID_CONTENT"],
         [{ ...text, format: "yaml", fields: ["**"], content: "a: [" }, 400, "INVALID_CONTENT"],
         [{ ...text, format: "yaml", fields: ["**"], content: "a: Hi\nn: 12345678901234567890" }, 400, "INVALID_CONTENT"],
+        [unclosed, 400, "INVALID_CONTENT"],
         [{ ...text, context: { hints: { "1": "A greeting" } } }, 400, "OPTION_NOT_ALLOWED"],
         [{ ...text, format: "catalog", content: { a: "Hi" }, context: { hints: { b: "A greeting" } } }, 400, "INVALID_HINTS"],
         [{ ...text, format: "catalog", content: { a: "Hi\n@@catalog:0@@" } }, 400, "INVALID_CONTENT"],
@@ -771,6 +773,10 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect(record.translation).toEqual({ code });
       }
       expect((await translate(long)).answer.error).toContain("Paragraph 2");
+      // The parser's development build, which these tests load, fails here on an assertion that has no line.
+      expect((await translate(unclosed)).answer.error).toMatch(
+        /^content can't be read as MDX( \(line 1\))?\. Check that it is valid and not nested too deeply$/,
+      );
       expect(calls).toEqual([]);
     });
 
