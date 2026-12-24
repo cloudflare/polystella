@@ -388,3 +388,47 @@ describe("markdownAdapter — documentContext", () => {
     expect(out).toBe("Title: Hello");
   });
 });
+
+describe("markdownAdapter — files with a byte order mark", () => {
+  const rewrite = (bytes: string, markdownParser: "satteri" | "remark") =>
+    markdownAdapter.rewriteUrls?.(bytes, {
+      paths: ["heroImage"],
+      rewriter: (url) => (url.startsWith("/pt-BR/") ? null : localePrefix(url)),
+      markdownParser,
+    });
+
+  it.each(["satteri", "remark"] as const)("changes only the rewritten value and keeps the mark (%s)", (parser) => {
+    const source = "\uFEFF---\nheroImage: /a.png\n---\n\nBody.\n";
+    const once = rewrite(source, parser);
+    expect(once).toBe("\uFEFF---\nheroImage: /pt-BR/a.png\n---\n\nBody.\n");
+    expect(rewrite(once ?? "", parser)).toBe(once);
+  });
+
+  it.each(["satteri", "remark"] as const)("keeps CRLF line endings outside the front matter (%s)", (parser) => {
+    const plain = rewrite("---\r\nheroImage: /a.png\r\n---\r\n\r\nBody.\r\n", parser);
+    expect(plain).toContain("/pt-BR/a.png");
+    expect(rewrite("\uFEFF---\r\nheroImage: /a.png\r\n---\r\n\r\nBody.\r\n", parser)).toBe(`\uFEFF${plain}`);
+  });
+});
+
+describe("markdownAdapter — YAML warnings", () => {
+  const source = "---\ntitle: Hello\nheroImage: /a.png\nsecret: !custom my private text\n---\n\nBody.\n";
+  const options = { sourcePath: "docs/sample.md", contextKeys: { "docs/**": ["title"] }, translatableKeys: {} };
+
+  it("does not let the yaml package quote the file in the log", () => {
+    const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    const parsed = markdownAdapter.parse(source, options.sourcePath);
+    markdownAdapter.peekNoTranslate(parsed);
+    markdownAdapter.selectedValuesForHash(parsed, source, options);
+    markdownAdapter.documentContext?.(parsed, options);
+    markdownAdapter.rewriteUrls?.(source, { paths: ["heroImage"], rewriter: localePrefix });
+    expect(emitWarning).not.toHaveBeenCalled();
+    emitWarning.mockRestore();
+  });
+
+  it("still treats broken YAML as an error", () => {
+    const broken = "---\ntitle: [unclosed\n---\n\nBody.\n";
+    expect(() => markdownAdapter.rewriteUrls?.(broken, { paths: ["title"], rewriter: localePrefix })).toThrow(/Flow sequence/);
+    expect(markdownAdapter.documentContext?.(markdownAdapter.parse(broken, options.sourcePath), options)).toBeUndefined();
+  });
+});

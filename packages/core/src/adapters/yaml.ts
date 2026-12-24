@@ -1,5 +1,6 @@
 import type { Segment } from "../segment.js";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parseYaml } from "../parse-yaml.js";
+import { stringify as stringifyYaml } from "yaml";
 
 import type { FileAdapter } from "./adapter.js";
 import { parsePath, readAtPath, resolveConcretePaths, writeAtPath, type PathSegment } from "./key-paths.js";
@@ -10,7 +11,7 @@ export const yamlAdapter: FileAdapter<YamlData> = {
   extensions: [".yaml", ".yml"],
 
   parse(source) {
-    return parseYaml(source) as YamlData;
+    return parseYaml(source);
   },
 
   extractSegments(parsed, _source, options) {
