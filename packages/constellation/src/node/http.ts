@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MAX_BODY_BYTES, bodyTooLarge } from "../server/http.js";
+import { BodyTooLargeError, MAX_BODY_BYTES } from "../server/http.js";
 import { type Constellation, HttpError } from "../server/index.js";
 
 const UI = fileURLToPath(new URL("../ui/", import.meta.url));
@@ -66,7 +66,7 @@ export async function toRequest(
   if (method === "GET" || method === "HEAD") return new Request(url, init);
   const body = await readBody(req, maxBodyBytes);
   if (body) return new Request(url, { ...init, body });
-  const refused = new ReadableStream({ start: (stream) => stream.error(bodyTooLarge(maxBodyBytes)) });
+  const refused = new ReadableStream({ start: (stream) => stream.error(new BodyTooLargeError(maxBodyBytes)) });
   return new Request(url, { ...init, body: refused });
 }
 

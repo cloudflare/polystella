@@ -9,7 +9,11 @@ export const json = (body: unknown, status = 200, headers: HeadersInit = {}): Re
 /** The most any request body may hold. A host or a route can allow less. */
 export const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
-export const bodyTooLarge = (max: number): HttpError => new HttpError(413, `The request has more than ${max} bytes. Send less at a time`);
+export class BodyTooLargeError extends HttpError {
+  constructor(readonly max: number) {
+    super(413, `The request has more than ${max} bytes. Send less at a time`);
+  }
+}
 
 async function readText(request: Request, max: number): Promise<string> {
   const reader = request.body?.getReader();
@@ -21,7 +25,7 @@ async function readText(request: Request, max: number): Promise<string> {
     const { done, value } = await reader.read();
     if (done) return text + decoder.decode();
     size += value.byteLength;
-    if (size > max) throw bodyTooLarge(max);
+    if (size > max) throw new BodyTooLargeError(max);
     text += decoder.decode(value, { stream: true });
   }
 }
@@ -33,6 +37,8 @@ export async function readJson(request: Request, max = MAX_BODY_BYTES): Promise<
   try {
     return object(JSON.parse(await readText(request, max)), "body");
   } catch (error) {
+    // The host may have refused the body by a higher cap of its own, but this is the one the caller has to meet.
+    if (error instanceof BodyTooLargeError && error.max > max) throw new BodyTooLargeError(max);
     throw error instanceof HttpError ? error : new HttpError(400, "The body is not valid JSON");
   }
 }

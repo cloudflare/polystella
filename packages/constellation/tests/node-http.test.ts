@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { type IncomingHttpHeaders, type Server, createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { Agent, type IncomingHttpHeaders, type Server, createServer, request } from "node:http";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -171,6 +171,54 @@ describe("nodeHandler", () => {
     expect(status).toBe(413);
     await closed;
     clearInterval(upload);
+  });
+
+  it("closes a refused upload that stops sending without closing, as it closes one that never stops", async () => {
+    const port = await listen({ maxBodyBytes: 100 });
+    const server = servers.at(-1) as Server;
+    const head = "POST /api/drafts HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\ncontent-length: 100000000\r\n\r\n";
+    const started = Date.now();
+    const closing = Array.from({ length: 5 }, async () => {
+      const socket = connect(port, "127.0.0.1").on("error", () => undefined);
+      let answer = "";
+      socket.on("data", (chunk) => (answer += String(chunk)));
+      socket.write(head + "x".repeat(1000));
+      await new Promise((done) => socket.on("close", done));
+      expect(answer.startsWith("HTTP/1.1 413")).toBe(true);
+    });
+    await Promise.all(closing);
+    // It waits for the rest of the upload for a moment, and no longer.
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(await new Promise((done) => server.getConnections((_, count) => done(count)))).toBe(0);
+  });
+
+  it("never cancels a request whose caller is still there, on a connection that serves many", async () => {
+    const signals: AbortSignal[] = [];
+    const stub = {
+      async fetch(request: Request) {
+        signals.push(request.signal);
+        return new Response(await request.text());
+      },
+    } as Constellation;
+    const port = await listen({ app: stub });
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const sockets = new Set<unknown>();
+    for (let i = 0; i < 20; i++) {
+      const echoed = await new Promise<string>((done, fail) => {
+        const req = request({ host: "127.0.0.1", port, path: "/api/echo", method: "POST", agent }, (res) => {
+          sockets.add(res.socket);
+          let body = "";
+          res.setEncoding("utf8").on("data", (chunk: string) => (body += chunk));
+          res.on("end", () => done(body));
+        });
+        req.on("error", fail).end(`body ${i}`);
+      });
+      expect(echoed).toBe(`body ${i}`);
+    }
+    await new Promise((done) => setTimeout(done, 20));
+    agent.destroy();
+    expect(sockets.size).toBe(1);
+    expect(signals.map((signal) => signal.aborted)).toEqual(Array<boolean>(20).fill(false));
   });
 
   it("cancels a translation's calls and starts no more when the caller hangs up", async () => {
