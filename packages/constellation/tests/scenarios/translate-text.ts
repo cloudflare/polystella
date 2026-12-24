@@ -852,6 +852,13 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect((await bundle()).locales).toEqual(before.locales);
       await translate({ project: "calm", content: "Bonjour", sourceLocale: "fr-FR", targetLocales: ["en-GB"] });
       expect(calls.at(-1)?.system).toContain("Use Oxford spelling.");
+
+      // Without target locales too: the first publish already releases the rules for its source locale.
+      const { releases } = await publish(project("script", [], { sourceLocale: "en-GB" }));
+      expect(releases.filter((r) => r.project === "script").map((r) => r.locales)).toEqual([[]]);
+      const { answer } = await translate({ project: "script", content: "Bonjour", sourceLocale: "fr-FR", targetLocales: ["en-GB"] });
+      expect(locale(answer, "en-GB")).toMatchObject({ status: "success", warnings: [] });
+      expect(calls.at(-1)?.system).toContain("Use Oxford spelling.");
     });
 
     it("gives back every character of the text: odd whitespace between and inside paragraphs, and code", async () => {

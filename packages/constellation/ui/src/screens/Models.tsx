@@ -191,7 +191,7 @@ function LayerSettings({ catalog, details }: { catalog: ModelCatalog; details: b
           title={`Settings for ${name}`}
           sub={
             current
-              ? "This layer isn't published any more, so its stored settings apply nowhere. You can reset them."
+              ? "This layer isn't published any more, so its stored settings can only be reset."
               : "Publish this project, source or locale first; model settings apply to what's published."
           }
           actions={
