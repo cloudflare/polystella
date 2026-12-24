@@ -14,7 +14,7 @@ import {
 import { DEFAULT_TRANSLATION_LIMITS, type TranslationLimits } from "../src/translation/limits.js";
 import { checkMarkup } from "../src/translation/markup.js";
 import { planTranslation } from "../src/translation/plan.js";
-import { TranslationRequestError, translationRequestSchema } from "../src/translation/request.js";
+import { TranslationRequestError, parseTranslationRequest, translationRequestSchema } from "../src/translation/request.js";
 import { project, workspace } from "./fixtures.js";
 
 // This file also runs in workerd, from tests/workerd/translation.test.ts.
@@ -49,7 +49,7 @@ interface Setup {
 }
 const { limits } = modelCatalog({ available: [{ id: "alpha" }] });
 const plan = (body: unknown, setup: Setup = {}) =>
-  planTranslation(body, {
+  planTranslation(parseTranslationRequest(body), {
     account: account(),
     workspace: shop(),
     retired: [],

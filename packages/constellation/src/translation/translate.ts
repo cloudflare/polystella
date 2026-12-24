@@ -26,7 +26,7 @@ import {
 } from "../models.js";
 import type { SnapshotStore } from "../server/ports.js";
 import type { SqlDatabase } from "../server/sql.js";
-import { loadModelSettings, loadProjects, loadRetiredSources } from "../server/store.js";
+import { type StoredReplay, loadModelSettings, loadProjects, loadRetiredSources } from "../server/store.js";
 import { type ProviderCall, type TranslationUsage, meteredTranslator, providerErrorsOf, usageOf } from "./calls.js";
 import type { ReadContent, SourceText } from "./content.js";
 import { createGate } from "./gate.js";
@@ -43,8 +43,9 @@ import {
   overallStatus,
   withoutGlossary,
 } from "./outcomes.js";
-import { type TranslationPlan, planTranslation } from "./plan.js";
-import { TranslationRequestError, cut, listed } from "./request.js";
+import { type TranslationPlan, allowedSource, planTranslation } from "./plan.js";
+import { openReplayKey, stillRunning } from "./replay.js";
+import { TranslationRequestError, cut, idempotencyKey, listed, parseTranslationRequest } from "./request.js";
 
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
 export type TranslatorLimits = Omit<ResolvedModelSettings, "chain" | "maxTokens"> & { maxTokens: number };
@@ -63,12 +64,16 @@ export interface TranslationServices {
   limits: Partial<ModelLimits>;
   translator: TranslatorFactory;
   requestLimits: TranslationLimits;
+  /** Lets work that never rejects go on after the answer, or once the caller has left. */
+  keepRunning: (work: Promise<unknown>) => void;
 }
 
 /** One translation in the log. It holds no content, glossary text or provider message, only counts and fixed names. */
 export type TranslationRecord =
   /** Refused before any call. */
   | { code: string }
+  /** Answered with the result of this earlier request, whose record has the cost. */
+  | { replayOf: string }
   | {
       project: string;
       source: string;
@@ -256,25 +261,62 @@ function guidance(
   };
 }
 
+/** `replayOf` is the id of the request that made the result, when that was an earlier one with the same `Idempotency-Key`. */
+export type TranslationAnswer = { replayOf?: string } & TranslationResult;
+
 /**
- * Checks and translates one request, with one published release for all its locales. Throws a `TranslationRequestError`
- * when the request is refused or cancelled; failed translations are in the result. `log` gets at most one record.
+ * Checks and translates one request, with one published release for all its locales, or answers with what an earlier request
+ * with its `Idempotency-Key` got. Throws a `TranslationRequestError` when the request is refused or cancelled; failed
+ * translations are in the result. `log` gets at most one record.
  */
 export async function translateContent(
   services: TranslationServices,
   {
     account,
     body,
+    idempotencyKey: header,
+    requestId,
     startedAt,
     signal,
     log,
-  }: { account: ServiceAccount; body: unknown; startedAt: number; signal: AbortSignal; log: (record: TranslationRecord) => void },
-): Promise<TranslationResult> {
-  const { db, catalog } = services;
-  const { lastCallAt, stopAt } = callTimes(startedAt, services.requestLimits);
-  const [projects, retired, settings] = await Promise.all([loadProjects(db), loadRetiredSources(db), loadModelSettings(db)]);
-  const { requestLimits } = services;
-  const plan = planTranslation(body, { account, workspace: { projects }, retired, limits: catalog.limits, requestLimits });
+  }: {
+    account: ServiceAccount;
+    body: unknown;
+    /** As it was sent; null when it wasn't. */
+    idempotencyKey: string | null;
+    requestId: string;
+    startedAt: number;
+    signal: AbortSignal;
+    log: (record: TranslationRecord) => void;
+  },
+): Promise<TranslationAnswer> {
+  const { db, catalog, requestLimits } = services;
+  const { lastCallAt, stopAt } = callTimes(startedAt, requestLimits);
+  const key = idempotencyKey(header);
+  const request = parseTranslationRequest(body);
+  const replayKey =
+    key === undefined ? undefined : await openReplayKey(services, { key, account: account.id, request, requestId, startedAt });
+  const [projects, retired, settings, holder] = await Promise.all([
+    loadProjects(db),
+    loadRetiredSources(db),
+    loadModelSettings(db),
+    replayKey?.holder(),
+  ]);
+  const workspace = { projects };
+  /** What the account may see of a result, by its rights now, whether the result is new or kept. */
+  const shown = (result: TranslationResult, { project, source }: { project: string; source: string }): TranslationResult =>
+    accountCan(account, "glossary:read", { project, source, locale: ALL_LOCALES }, retired) ? result : withoutGlossary(result);
+  const replay = (first: StoredReplay): TranslationAnswer => {
+    // Where the first request ran: one that names no project or source can mean another by now.
+    allowedSource(account, { ...request, project: first.project, source: first.source }, workspace, retired);
+    if (first.answer === null) return stillRunning(first.expiresAt);
+    log({ replayOf: first.requestId });
+    return { replayOf: first.requestId, ...shown(JSON.parse(first.answer) as TranslationResult, first) };
+  };
+  // Before the other checks: a setting that changed since then must not refuse a retry.
+  if (holder) return replay(holder);
+
+  const plan = planTranslation(request, { account, workspace, retired, limits: catalog.limits, requestLimits });
   const { content, sourceLocale, targetLocales } = plan;
   refuseUnavailableModel(catalog, settings, plan);
   const models = targetLocales.map((locale) => ({ locale, ...localeModels(services, settings, projects, plan, locale) }));
@@ -289,12 +331,6 @@ export async function translateContent(
   for (const target of targets) inputTokens += await inputTokensOf(release, target, plan);
   checkLimit(requestLimits, "inputTokens", inputTokens, "input tokens in its prompts for all target locales, by estimate");
 
-  const mayReadGlossary = accountCan(
-    account,
-    "glossary:read",
-    { project: plan.project, source: plan.source, locale: ALL_LOCALES },
-    retired,
-  );
   // One gate per request, not one for the installation: on Workers a request whose caller left may never give its places back.
   const enter = createGate(MAX_CALLS_AT_ONCE, lastCallAt);
   const validator = checkMarkup(content);
@@ -324,6 +360,12 @@ export async function translateContent(
   const stop = new AbortController();
   const running = AbortSignal.any([signal, stop.signal]);
   let translated: (readonly [string, LocaleTranslation])[];
+  // After every check, so a refused request never takes the key.
+  if (replayKey && !(await replayKey.claim(plan))) {
+    const faster = await replayKey.holder();
+    // Already gone again when that request failed at once.
+    return faster ? replay(faster) : stillRunning(Date.now());
+  }
   try {
     // The first paid call comes after this line.
     running.throwIfAborted();
@@ -366,7 +408,9 @@ export async function translateContent(
     // stays unknown: a Worker whose caller left can be stopped at any moment, and the record with it.
     stop.abort();
     log(record(cancelled ? "cancelled" : "crashed"));
+    const freed = replayKey?.free();
     if (cancelled) throw new TranslationRequestError("CANCELLED", "The caller cancelled the request");
+    await freed;
     throw error;
   }
   const locales = translated.map(([, result]) => result);
@@ -386,7 +430,9 @@ export async function translateContent(
       catalog,
     ),
   };
-  return mayReadGlossary ? result : withoutGlossary(result);
+  // Kept with every glossary detail, since the rights of whoever asks again can differ.
+  await (status === "failed" ? replayKey?.free() : replayKey?.save(result));
+  return shown(result, plan);
 }
 
 type CoreOptions = Pick<

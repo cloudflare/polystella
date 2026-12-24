@@ -1,0 +1,597 @@
+// Web APIs only: tests/translate-replay.test.ts runs this on the source with SQLite, and tests/workerd/translate-replay.test.ts
+// on the built package with D1 and R2.
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AccountGrant, Entity, Permission } from "../../src/index.js";
+import type {
+  Constellation,
+  ConstellationOptions,
+  ConstellationState,
+  SnapshotStore,
+  SqlDatabase,
+  createConstellation,
+} from "../../src/server/index.js";
+import { DEFAULT_TRANSLATION_LIMITS } from "../../src/translation/limits.js";
+
+export interface TranslateReplayHost {
+  createConstellation: typeof createConstellation;
+  storage(): { db: SqlDatabase; snapshots: SnapshotStore };
+}
+
+const ORIGIN = "https://constellation.test";
+const ADMIN = "inger@example.com";
+const JSON_BODY = { "content-type": "application/json" };
+const HOUR = 3_600_000;
+const HELLO = { project: "bookshop", content: "Hello", targetLocales: ["fr-FR"] };
+const PROVIDER_WORDS = "PROVIDER-WORDS account 1234";
+
+interface Answer {
+  requestId: string;
+  replayOf?: string;
+  status?: string;
+  code?: string;
+  error?: string;
+  results: Record<string, { content?: unknown; errors: object[]; warnings: object[] }>;
+  usage: { calls: number };
+}
+interface Logged {
+  requestId: string;
+  route: string;
+  status: number;
+  translation?: Record<string, unknown>;
+}
+interface Sent {
+  status: number;
+  answer: Answer;
+  text: string;
+  retryAfter: string | null;
+  record: Logged;
+}
+interface Account {
+  id: string;
+  secret: string;
+}
+
+const project = (id: string): Entity => ({
+  kind: "project",
+  value: {
+    id,
+    name: id,
+    locales: ["fr-FR", "pt-PT"],
+    sourceLocale: "en-GB",
+    useShared: { rules: true, dnt: true, terms: true },
+    sources: [{ id: "default", name: "Default" }],
+  },
+});
+const grant = (permissions: Permission[], where: Partial<AccountGrant> = {}): AccountGrant => ({
+  project: "*",
+  source: "*",
+  locale: "*",
+  permissions,
+  ...where,
+});
+
+export function defineTranslateReplayScenario(host: TranslateReplayHost, where: string): void {
+  describe(`requests with an Idempotency-Key ${where}`, () => {
+    let store: SqlDatabase;
+    let snapshots: SnapshotStore;
+    let app: Constellation;
+    let account: Account;
+    /** The texts of every call the fake provider got. */
+    let calls: string[];
+    let provider: (text: string, target: string, signal: AbortSignal | undefined) => string | Promise<string>;
+    let logged: Logged[];
+    let background: Promise<unknown>[];
+    let printed: ReturnType<typeof vi.spyOn>;
+    /** Every statement sent to the database. */
+    let statements: string[];
+    /** Makes a write fail or wait. */
+    let beforeWrite: (sql: string) => Promise<void> | undefined;
+
+    const db: SqlDatabase = {
+      all: (sql, params) => {
+        statements.push(sql);
+        return store.all(sql, params);
+      },
+      batch: async (batch) => {
+        statements.push(...batch.map(({ sql }) => sql));
+        for (const { sql } of batch) await beforeWrite(sql);
+        return store.batch(batch);
+      },
+    };
+    const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
+      host.createConstellation({
+        db,
+        snapshots,
+        admins: [ADMIN],
+        identity: async () => ({ email: ADMIN }),
+        models: { available: [{ id: "alpha", price: { inputPerMillion: 1, outputPerMillion: 2 } }, { id: "beta" }] },
+        log: (record) => logged.push(JSON.parse(JSON.stringify(record)) as Logged),
+        waitUntil: (work) => background.push(work),
+        translator: (modelId) => ({
+          modelId,
+          async translate(system, prompt, signal, onResponse) {
+            const target = /^Translate from .* \(([\w-]+)\)\.$/m.exec(system)?.[1] ?? "?";
+            const parts = prompt.split(/^@@([^@\n]+)@@$/m).slice(1);
+            calls.push(parts.filter((_, i) => i % 2 === 1).join(" "));
+            const replies: string[] = [];
+            for (let i = 0; i < parts.length; i += 2)
+              replies.push(`@@${parts[i]}@@\n${await provider((parts[i + 1] ?? "").trim(), target, signal)}\n`);
+            onResponse?.({ inputTokens: 100, outputTokens: 10 });
+            return replies.join("\n");
+          },
+        }),
+        ...options,
+      });
+
+    async function admin(path: string, body: unknown): Promise<unknown> {
+      const request = new Request(`${ORIGIN}${path}`, { method: "POST", headers: JSON_BODY, body: JSON.stringify(body) });
+      const response = await app.fetch(request);
+      const answer = (await response.json()) as { error?: string };
+      expect(response.status, answer.error).toBe(200);
+      return answer;
+    }
+    async function publish(...items: { ref?: string; after: Entity | null }[]): Promise<void> {
+      const { drafts } = (await admin("/api/drafts", { items })) as ConstellationState;
+      await admin("/api/publish", { refs: drafts.map((d) => d.ref), note: "" });
+    }
+    async function createAccount(...grants: AccountGrant[]): Promise<Account> {
+      const { id, key } = (await admin("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as {
+        id: string;
+        key: { secret: string };
+      };
+      return { id, secret: key.secret };
+    }
+    const setGrants = ({ id }: Account, grants: AccountGrant[], disabled = false) =>
+      admin(`/api/service-accounts/${id}`, { name: "CI", grants, disabled });
+
+    async function send(
+      body: object,
+      key: string | undefined,
+      { as = account.secret, on = app, signal }: { as?: string; on?: Constellation; signal?: AbortSignal } = {},
+    ): Promise<Sent> {
+      const headers = { ...JSON_BODY, authorization: `Bearer ${as}`, ...(key === undefined ? {} : { "idempotency-key": key }) };
+      const init = { method: "POST", headers, body: JSON.stringify(body), ...(signal ? { signal } : {}) };
+      const response = await on.fetch(new Request(`${ORIGIN}/api/v1/translate`, init));
+      const text = await response.text();
+      const answer = JSON.parse(text) as Answer;
+      const records = logged.filter((r) => r.requestId === response.headers.get("x-request-id"));
+      expect(records).toHaveLength(1);
+      expect(answer.requestId).toBe(records[0]?.requestId);
+      return { status: response.status, answer, text, retryAfter: response.headers.get("retry-after"), record: records[0] as Logged };
+    }
+    const rows = () => store.all("SELECT * FROM translation_replays ORDER BY expires_at");
+    /** Moves the end of every lock and kept answer. */
+    const endAt = (at: number) =>
+      store.batch([{ sql: "UPDATE translation_replays SET expires_at = ?", params: [new Date(at).toISOString()] }]);
+    const printedLines = (): string => printed.mock.calls.flat().join("\n");
+    /** A provider that answers once told to, and says when it was first asked. */
+    function slowProvider(): { asked: Promise<void>; answer: (text: string) => void } {
+      let answer: (text: string) => void = () => undefined;
+      let ask: () => void = () => undefined;
+      const answered = new Promise<string>((resolve) => (answer = resolve));
+      const asked = new Promise<void>((resolve) => (ask = resolve));
+      provider = () => {
+        ask();
+        return answered;
+      };
+      return { asked, answer };
+    }
+
+    beforeAll(async () => {
+      ({ db: store, snapshots } = host.storage());
+      [calls, logged, background, statements] = [[], [], [], []];
+      beforeWrite = () => undefined;
+      app = build();
+      const basket = {
+        id: "basket",
+        scope: { project: "bookshop", source: "all", locale: "fr-FR" },
+        source: "Basket",
+        translation: "Panier",
+      };
+      const wish = { ...basket, id: "wish", source: "Wishlist", translation: "Souhaits", inflections: true };
+      await publish(
+        { after: project("bookshop") },
+        { after: project("library") },
+        { after: { kind: "term", value: basket } },
+        { after: { kind: "term", value: wish } },
+      );
+      account = await createAccount(grant(["translate"]));
+    });
+    beforeEach(async () => {
+      await store.batch([{ sql: "DELETE FROM translation_replays" }]);
+      [calls, logged, background, statements] = [[], [], [], []];
+      beforeWrite = () => undefined;
+      provider = (text, target) => `${target}: ${text}`;
+      printed = vi.spyOn(console, "error").mockImplementation(() => {});
+      await setGrants(account, [grant(["translate"])]);
+    });
+    afterEach(async () => {
+      await Promise.all(background);
+      vi.restoreAllMocks();
+    });
+
+    it("answers the same request again without a call, and says whose answer it is", async () => {
+      const first = await send(HELLO, "order-1");
+      expect(first).toMatchObject({ status: 200, answer: { status: "success", results: { "fr-FR": { content: "fr-FR: Hello" } } } });
+      expect(first.answer).not.toHaveProperty("replayOf");
+      const again = await send(HELLO, "order-1");
+      expect(again.status).toBe(200);
+      const { requestId, replayOf, ...rest } = again.answer;
+      expect(requestId).not.toBe(first.answer.requestId);
+      expect(replayOf).toBe(first.answer.requestId);
+      expect({ requestId: replayOf, ...rest }).toEqual(first.answer);
+      expect(calls).toHaveLength(1);
+      // The first record has the cost, so adding up the log counts it once.
+      expect(first.record.translation).toMatchObject({ usage: { calls: 1 } });
+      expect(again.record.translation).toEqual({ replayOf: first.answer.requestId });
+
+      expect((await send(HELLO, "order-2")).answer).not.toHaveProperty("replayOf");
+      expect(calls).toHaveLength(2);
+    });
+
+    it("replays a partial answer, and one that asked to bypass the cache", async () => {
+      provider = (text, target) => {
+        if (target === "pt-PT") throw new Error(PROVIDER_WORDS);
+        return text;
+      };
+      const body = { ...HELLO, targetLocales: ["fr-FR", "pt-PT"], cache: "bypass" };
+      const first = await send(body, "partial");
+      expect(first.answer.status).toBe("partial");
+      const paid = calls.length;
+      expect((await send(body, "partial")).answer).toMatchObject({
+        replayOf: first.answer.requestId,
+        status: "partial",
+        results: first.answer.results,
+      });
+      expect(calls).toHaveLength(paid);
+    });
+
+    it("knows the request by what was sent, not by how it was written", async () => {
+      const body = { ...HELLO, content: { a: "One", b: "Two" }, format: "catalog", model: { id: "alpha", fallback: false } };
+      const first = await send(body, "k");
+      const { targetLocales: _, model: __, ...others } = body;
+      const reordered = { model: { fallback: false, id: "alpha" }, targetLocales: ["fr-fr"], ...others };
+      expect((await send(reordered, "k")).answer.replayOf).toBe(first.answer.requestId);
+
+      for (const other of [
+        { ...body, content: { a: "One", b: "Three" } },
+        { ...body, content: { b: "Two", a: "One" } },
+        { ...body, targetLocales: ["pt-PT"] },
+        { ...body, cache: "bypass" },
+      ]) {
+        const refused = await send(other, "k");
+        expect(refused).toMatchObject({ status: 409, retryAfter: null, answer: { code: "IDEMPOTENCY_KEY_REUSED" } });
+        expect(refused.record.translation).toEqual({ code: "IDEMPOTENCY_KEY_REUSED" });
+      }
+      expect(calls).toHaveLength(1);
+    });
+
+    it("runs one of several identical requests sent at once, and tells the others to come back", async () => {
+      const { asked, answer } = slowProvider();
+      // Every lookup waits for the others, so all four find the key free and the claim has to decide.
+      let looked = 0;
+      let allLooked: () => void = () => undefined;
+      const together = new Promise<void>((resolve) => (allLooked = resolve));
+      const on = build({
+        db: {
+          ...db,
+          all: async (sql, params) => {
+            const found = await db.all(sql, params);
+            if (sql.startsWith("SELECT * FROM translation_replays") && ++looked === 4) allLooked();
+            if (sql.startsWith("SELECT * FROM translation_replays")) await together;
+            return found;
+          },
+        },
+      });
+      let answered = 0;
+      const all = [1, 2, 3, 4].map(() => send(HELLO, "at-once", { on }).finally(() => (answered += 1)));
+      await asked;
+      await vi.waitFor(() => expect(answered).toBe(3));
+      expect((await send({ ...HELLO, content: "Other" }, "at-once")).answer.code).toBe("IDEMPOTENCY_KEY_REUSED");
+      answer("Bonjour");
+      const results = await Promise.all(all);
+      const ran = results.filter((r) => r.status === 200);
+      expect(ran).toHaveLength(1);
+      for (const waiting of results.filter((r) => r !== ran[0])) {
+        expect(waiting).toMatchObject({ status: 409, retryAfter: "5", answer: { code: "REQUEST_IN_PROGRESS" } });
+        expect(waiting.record.translation).toEqual({ code: "REQUEST_IN_PROGRESS" });
+      }
+      expect(calls).toHaveLength(1);
+      expect(statements.filter((sql) => sql.startsWith("INSERT INTO translation_replays"))).toHaveLength(4);
+      expect((await send(HELLO, "at-once")).answer).toMatchObject({ replayOf: ran[0]?.answer.requestId, status: "success" });
+    });
+
+    it("lets one retry take over after a crash, and never lets a late first run replace its answer", async () => {
+      const first = slowProvider();
+      const late = send(HELLO, "crash");
+      await first.asked;
+      const [lock] = await rows();
+      const { timeMs } = DEFAULT_TRANSLATION_LIMITS;
+      const locked = Date.parse(String(lock?.expires_at)) - Date.now();
+      expect(locked).toBeGreaterThan(timeMs);
+      expect(locked).toBeLessThanOrEqual(timeMs + 10_000);
+      await endAt(Date.now() + 1_500);
+      expect(Number((await send(HELLO, "crash")).retryAfter)).toBeLessThanOrEqual(2);
+
+      await endAt(Date.now());
+      const second = slowProvider();
+      const retries = [send(HELLO, "crash"), send(HELLO, "crash")];
+      await second.asked;
+      expect((await Promise.race(retries)).answer.code).toBe("REQUEST_IN_PROGRESS");
+      first.answer("Too late");
+      expect((await late).answer.results["fr-FR"]?.content).toBe("Too late");
+      expect((await send(HELLO, "crash")).answer.code).toBe("REQUEST_IN_PROGRESS");
+      second.answer("Bonjour");
+      expect((await Promise.all(retries)).map((r) => r.status).sort()).toEqual([200, 409]);
+      expect((await send(HELLO, "crash")).answer.results["fr-FR"]?.content).toBe("Bonjour");
+      expect(calls).toHaveLength(2);
+    });
+
+    it("never lets a late first run that fails free the key of the retry", async () => {
+      const first = slowProvider();
+      const caller = new AbortController();
+      const late = send(HELLO, "crash", { signal: caller.signal });
+      await first.asked;
+      await endAt(Date.now());
+      const second = slowProvider();
+      const retry = send(HELLO, "crash");
+      await second.asked;
+      caller.abort();
+      first.answer("");
+      expect((await late).status).toBe(499);
+      await Promise.all(background);
+      expect((await send(HELLO, "crash")).answer.code).toBe("REQUEST_IN_PROGRESS");
+      second.answer("Bonjour");
+      expect((await retry).status).toBe(200);
+    });
+
+    it("replays whatever the deployment changed since then", async () => {
+      const first = await send(HELLO, "k");
+      const scope = { project: "bookshop", source: "all", locale: "global" };
+      await admin("/api/model-settings", { scope, settings: { chain: ["beta"], allowed: ["beta"] }, revision: 0 });
+      const now = build({ translationLimits: { inputTokens: 1 } });
+      expect((await send(HELLO, undefined, { on: now })).answer.code).toBe("REQUEST_TOO_LARGE");
+      expect((await send(HELLO, "k", { on: now })).answer.replayOf).toBe(first.answer.requestId);
+      const { modelSettings } = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      await admin("/api/model-settings", { scope, settings: null, revision: modelSettings[0]?.revision });
+    });
+
+    it("leaves the key free when a request is refused, fails completely or loses its caller", async () => {
+      expect((await send({ ...HELLO, format: "json" }, "k")).status).toBe(400);
+      expect((await send({ ...HELLO, targetLocales: ["de-DE"] }, "k")).status).toBe(403);
+      expect(statements.join()).not.toContain("INSERT INTO translation_replays");
+
+      provider = () => Promise.reject(new Error(PROVIDER_WORDS));
+      expect((await send(HELLO, "k")).answer.code).toBe("TRANSLATION_FAILED");
+      expect(await rows()).toEqual([]);
+
+      const caller = new AbortController();
+      provider = (_text, _target, signal) =>
+        new Promise((_, fail) => {
+          signal?.addEventListener("abort", () => fail(new Error("stopped")));
+          caller.abort();
+        });
+      background = [];
+      const left = await send(HELLO, "k", { signal: caller.signal });
+      expect(left).toMatchObject({ status: 499, record: { translation: { status: "cancelled", usage: { calls: 1 } } } });
+      // A Worker whose caller left stops at once, except for what it handed to `waitUntil`.
+      expect(background).toHaveLength(1);
+      await Promise.all(background);
+      expect((await send(HELLO, "k", { signal: AbortSignal.abort() })).status).toBe(499);
+      await Promise.all(background);
+      expect(await rows()).toEqual([]);
+
+      provider = () => "Bonjour";
+      expect((await send(HELLO, "k")).answer).toMatchObject({ status: "success", results: { "fr-FR": { content: "Bonjour" } } });
+      expect(printedLines()).toBe("");
+    });
+
+    it("keeps the answer of a caller who leaves once it is ready", async () => {
+      const caller = new AbortController();
+      beforeWrite = async (sql) => {
+        if (sql.startsWith("UPDATE translation_replays")) caller.abort();
+      };
+      await send(HELLO, "k", { signal: caller.signal });
+      await Promise.all(background);
+      expect((await send(HELLO, "k")).answer).toHaveProperty("replayOf");
+      expect(calls).toHaveLength(1);
+    });
+
+    it("gives the caller an answer it can't keep, and frees the key only when the lock ends", async () => {
+      beforeWrite = (sql) => (sql.startsWith("UPDATE translation_replays") ? Promise.reject(new Error("disk is full")) : undefined);
+      const { status, answer } = await send(HELLO, "k");
+      expect([status, answer.status]).toEqual([200, "success"]);
+      expect(printed.mock.calls).toHaveLength(1);
+      expect(printedLines()).toContain(`Couldn't keep the answer for request ${answer.requestId}: Error: disk is full`);
+      expect(printedLines()).not.toContain("Hello");
+
+      beforeWrite = () => undefined;
+      expect((await send(HELLO, "k")).answer.code).toBe("REQUEST_IN_PROGRESS");
+      await endAt(Date.now());
+      expect((await send(HELLO, "k")).answer).not.toHaveProperty("replayOf");
+      expect(calls).toHaveLength(2);
+    });
+
+    it("gives the key back when the claim's reply is lost, and calls nobody", async () => {
+      const lossy: SqlDatabase = {
+        ...db,
+        all: async (sql, params) => {
+          const found = await db.all(sql, params);
+          if (sql.startsWith("INSERT INTO translation_replays")) throw new Error("connection lost");
+          return found;
+        },
+      };
+      expect((await send(HELLO, "k", { on: build({ db: lossy }) })).status).toBe(500);
+      await Promise.all(background);
+      expect(calls).toEqual([]);
+      expect(await rows()).toEqual([]);
+    });
+
+    it("keeps an answer for an hour, or for as long as the deployment says, and clears old ones a few at a time", async () => {
+      await send(HELLO, "hour");
+      await send(HELLO, "days", { on: build({ translationLimits: { replayMs: 48 * HOUR } }) });
+      const [hour, days] = (await rows()).map((r) => (Date.parse(String(r.expires_at)) - Date.now()) / HOUR);
+      expect(hour).toBeCloseTo(1, 1);
+      expect(days).toBeCloseTo(48, 1);
+
+      await endAt(Date.now());
+      expect((await send(HELLO, "hour")).answer).not.toHaveProperty("replayOf");
+      expect(calls).toHaveLength(3);
+
+      const old = Array.from({ length: 15 }, (_, i) => ({
+        sql: "INSERT INTO translation_replays VALUES (?, 'f', 'r', 'bookshop', 'default', '{}', ?)",
+        params: [`old-${i}`, new Date(Date.now() - (i + 1) * 1000).toISOString()],
+      }));
+      await store.batch([{ sql: "DELETE FROM translation_replays" }, ...old]);
+      await send(HELLO, "a");
+      expect((await rows()).map((r) => r.id).filter((id) => String(id).startsWith("old-"))).toEqual([
+        "old-4",
+        "old-3",
+        "old-2",
+        "old-1",
+        "old-0",
+      ]);
+      await send(HELLO, "b");
+      expect(await rows()).toHaveLength(2);
+    });
+
+    it("measures an answer in bytes, and lets a retry run when it is too large to keep", async () => {
+      const on = build({ translationLimits: { bytes: 3_000_000 } });
+      const send3 = (data: string, key: string) =>
+        send({ ...HELLO, format: "json", fields: ["title"], content: { title: "Hello", data } }, key, { on });
+      // 1.86 MB each: one byte a character, then three.
+      for (const [key, data] of [
+        ["ascii", "a".repeat(1_860_000)],
+        ["wide", "語".repeat(620_000)],
+      ] as const) {
+        const first = await send3(data, key);
+        const again = await send3(data, key);
+        expect(again.answer.replayOf).toBe(first.answer.requestId);
+        expect(again.answer.results).toEqual(first.answer.results);
+      }
+      expect(calls).toHaveLength(2);
+
+      // 1.95 MB, but only 650,000 characters.
+      const large = "語".repeat(650_000);
+      expect((await send3(large, "large")).status).toBe(200);
+      expect(await rows()).toHaveLength(2);
+      expect((await send3(large, "large")).answer).not.toHaveProperty("replayOf");
+      expect(calls).toHaveLength(4);
+      expect(printedLines()).toBe("");
+    });
+
+    it("belongs to the service account, not to the API key it was sent with", async () => {
+      const first = await send(HELLO, "k");
+      const rotated = (await admin(`/api/service-accounts/${account.id}/keys`, { name: "New" })) as { secret: string };
+      expect((await send(HELLO, "k", { as: rotated.secret })).answer.replayOf).toBe(first.answer.requestId);
+      const other = await createAccount(grant(["translate"]));
+      expect((await send(HELLO, "k", { as: other.secret })).answer).not.toHaveProperty("replayOf");
+      expect((await send({ ...HELLO, content: "Other" }, "k", { as: other.secret })).answer.code).toBe("IDEMPOTENCY_KEY_REUSED");
+    });
+
+    it("checks the account's rights again before each replay", async () => {
+      const body = { ...HELLO, targetLocales: ["fr-FR", "pt-PT"] };
+      const first = await send(body, "k");
+      const refusal = async (...grants: AccountGrant[]) => {
+        await setGrants(account, grants);
+        const { status, answer, text } = await send(body, "k");
+        expect(text).not.toContain("fr-FR: Hello");
+        return [status, answer.code];
+      };
+      expect(await refusal(grant(["glossary:read"]))).toEqual([403, "SOURCE_NOT_AVAILABLE"]);
+      expect(await refusal(grant(["translate"], { project: "library" }))).toEqual([403, "SOURCE_NOT_AVAILABLE"]);
+      expect(await refusal(grant(["translate"], { locale: "fr-FR" }))).toEqual([403, "TARGET_NOT_AVAILABLE"]);
+      await setGrants(account, [grant(["translate"])], true);
+      expect((await send(body, "k")).status).toBe(401);
+      await setGrants(account, [grant(["translate"])]);
+      expect((await send(body, "k")).answer.replayOf).toBe(first.answer.requestId);
+    });
+
+    it("checks them where the first request ran, when the request names no project", async () => {
+      const { project: _, ...unnamed } = HELLO;
+      const only = (id: string) => setGrants(account, [grant(["translate"], { project: id })]);
+      await only("bookshop");
+      const first = await send(unnamed, "k");
+      expect(first.record.translation).toMatchObject({ project: "bookshop" });
+      await only("library");
+      expect((await send(unnamed, "k")).answer.code).toBe("SOURCE_NOT_AVAILABLE");
+      expect((await send(unnamed, "new")).record.translation).toMatchObject({ project: "library" });
+      await setGrants(account, [grant(["translate"])]);
+      expect((await send(unnamed, "k")).answer.replayOf).toBe(first.answer.requestId);
+    });
+
+    it("shows a missed glossary entry by the account's rights at that moment, and never in the log", async () => {
+      // One entry is an error, and the other only warns.
+      provider = (text) => (text.includes("Basket") ? "Votre sac" : text.includes("Wishlist") ? "Vos favoris" : text);
+      const body = { ...HELLO, content: "Your Basket\n\nYour Wishlist\n\nHello" };
+      const problems = ({ answer }: Sent) => [answer.results["fr-FR"]?.errors, answer.results["fr-FR"]?.warnings];
+      const message = "The translation doesn't follow the glossary";
+      const hidden = [[{ code: "GLOSSARY_MISMATCH", message, segment: "1" }], [{ code: "GLOSSARY_MISMATCH", message, segment: "2" }]];
+      const detailed = [
+        [{ ...hidden[0]?.[0], details: [expect.stringContaining("Panier")] }],
+        [{ ...hidden[1]?.[0], details: [expect.stringContaining("Souhaits")] }],
+      ];
+      const rights = (...permissions: Permission[]) => setGrants(account, [grant(permissions)]);
+
+      const first = await send(body, "blind");
+      expect(problems(first)).toEqual(hidden);
+      expect(problems(await send(body, "blind"))).toEqual(hidden);
+      await rights("translate", "glossary:read");
+      expect(problems(await send(body, "blind"))).toEqual(detailed);
+
+      expect(problems(await send(body, "reader"))).toEqual(detailed);
+      expect(problems(await send(body, "reader"))).toEqual(detailed);
+      await rights("translate");
+      const lost = await send(body, "reader");
+      expect(lost.answer.replayOf).toEqual(expect.any(String));
+      expect(problems(lost)).toEqual(hidden);
+      expect(lost.text).not.toMatch(/Panier|Souhaits/);
+      expect(JSON.stringify(logged)).not.toMatch(/Panier|Souhaits|Votre sac|Basket/);
+    });
+
+    it("refuses a key it can't use, and never stores or repeats one", async () => {
+      for (const bad of ["", "two words", "one, two", "k".repeat(256), "clé"]) {
+        const { status, answer, text, record } = await send(HELLO, bad);
+        expect([status, answer.code], bad).toEqual([400, "INVALID_REQUEST"]);
+        expect(answer.error).toContain("Idempotency-Key must be 1 to 255");
+        if (bad !== "") expect(text + JSON.stringify(record)).not.toContain(bad);
+      }
+      expect(calls).toEqual([]);
+      const long = "!~Key/".repeat(43).slice(0, 255);
+      await send(HELLO, long);
+      expect((await send(HELLO, long)).answer).toHaveProperty("replayOf");
+      expect((await send({ ...HELLO, content: "Other" }, long)).text).not.toContain("Key/");
+      expect(JSON.stringify([await rows(), logged])).not.toContain("Key/");
+
+      // The content is only there as a fingerprint, which differs by key: without the key, guessing a short text proves nothing.
+      await send(HELLO, "k");
+      expect(JSON.stringify(await rows())).not.toContain('"Hello"');
+      expect(new Set((await rows()).map((r) => r.fingerprint)).size).toBe(2);
+    });
+
+    it("refuses content nested too deep to compare, like any other", async () => {
+      const deep = `${'{"a":'.repeat(20_000)}"Hello"${"}".repeat(20_000)}`;
+      const body = `{"project":"bookshop","format":"json","fields":["**"],"targetLocales":["fr-FR"],"content":${deep}}`;
+      const headers = { ...JSON_BODY, authorization: `Bearer ${account.secret}`, "idempotency-key": "k" };
+      const response = await app.fetch(new Request(`${ORIGIN}/api/v1/translate`, { method: "POST", headers, body }));
+      expect([response.status, ((await response.json()) as Answer).code]).toEqual([400, "INVALID_CONTENT"]);
+    });
+
+    it("asks the database nothing more for a request without a key", async () => {
+      // The first request of an app may also note when the API key was last used.
+      await send(HELLO, undefined);
+      statements = [];
+      await send(HELLO, undefined);
+      const plain = statements;
+      statements = [];
+      await send(HELLO, "k");
+      const about = (sql: string) => sql.includes("translation_replays");
+      expect(plain.filter(about)).toEqual([]);
+      expect(statements.filter((sql) => !about(sql))).toEqual(plain);
+      // Looking it up, claiming it, and saving the answer in one write with the cleanup.
+      expect(statements.filter(about).map((sql) => sql.split(/\s/)[0])).toEqual(["SELECT", "INSERT", "UPDATE", "DELETE"]);
+      expect(await rows()).toHaveLength(1);
+    });
+  });
+}

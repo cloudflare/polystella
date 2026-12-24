@@ -1,0 +1,103 @@
+import { errorDetail } from "../server/request-log.js";
+import type { SqlStatement } from "../server/sql.js";
+import { type StoredReplay, claimReplay, freeReplay, loadReplay, saveReplay, sweepReplays } from "../server/store.js";
+import { sha256 } from "../sha256.js";
+import type { TranslationResult } from "./outcomes.js";
+import { type TranslationRequest, TranslationRequestError } from "./request.js";
+import type { TranslationServices } from "./translate.js";
+
+/** How long after its time limit a request can still be busy with its answer. A key held longer belongs to one that crashed. */
+const LOCK_MARGIN_MS = 10_000;
+/** The longest a crash can hold a key, however long the deployment lets a request take. */
+const MAX_LOCK_MS = 24 * 3_600_000;
+/** In bytes of UTF-8. D1 takes rows of up to 2 MB. */
+const MAX_ANSWER_BYTES = 1_900_000;
+const RETRY_AFTER_SECONDS = 5;
+
+/** One request's `Idempotency-Key`. While another request has it, this one gets that request's answer or has to wait. */
+export interface ReplayKey {
+  /** The request that has the key. Throws when it asked for something else. */
+  holder(): Promise<StoredReplay | undefined>;
+  /** Takes a key that nobody has, or whose time is over. Of several requests at once, one gets it. */
+  claim(ranIn: { project: string; source: string }): Promise<boolean>;
+  /** Keeps `result` for retries. Like `free`, it never rejects, sends its write at once and is over by the request's time limit. */
+  save(result: TranslationResult): Promise<void>;
+  /** Gives the key back, so that a retry runs. */
+  free(): Promise<void>;
+}
+
+/** Refuses a retry while the first request still runs, until `lockedUntil` at the latest. */
+export function stillRunning(lockedUntil: number): never {
+  const left = Math.ceil((lockedUntil - Date.now()) / 1000);
+  throw new TranslationRequestError(
+    "REQUEST_IN_PROGRESS",
+    "A request with this Idempotency-Key is still running. Send the same request again in a few seconds",
+    { retryAfterSeconds: Math.max(1, Math.min(left, RETRY_AFTER_SECONDS)) },
+  );
+}
+
+/** What the caller sent, as one text. Our defaults aren't in it, so give a new option none, or a retry during a deploy won't match. */
+function written(key: string, request: TranslationRequest): string {
+  try {
+    return JSON.stringify([key, request]);
+  } catch (error) {
+    if (error instanceof RangeError) throw new TranslationRequestError("INVALID_CONTENT", "content is nested too deep");
+    throw error;
+  }
+}
+
+/** Only hashes of `key` are stored. The fingerprint holds it too, so a leaked one can't confirm a guess of a short text. */
+export async function openReplayKey(
+  { db, requestLimits, keepRunning }: Pick<TranslationServices, "db" | "requestLimits" | "keepRunning">,
+  {
+    key,
+    account,
+    request,
+    requestId,
+    startedAt,
+  }: { key: string; account: string; request: TranslationRequest; requestId: string; startedAt: number },
+): Promise<ReplayKey> {
+  const [id, fingerprint] = await Promise.all([sha256(JSON.stringify([account, "translate", key])), sha256(written(key, request))]);
+  const endsAt = startedAt + Math.min(requestLimits.timeMs, MAX_LOCK_MS);
+
+  async function write(statement: SqlStatement, what: string): Promise<void> {
+    const done = db
+      .batch([statement, sweepReplays(Date.now())])
+      .catch((error: unknown) => console.error(`Couldn't ${what} for request ${requestId}: ${errorDetail(error)}`));
+    keepRunning(done);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeIsUp = new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, endsAt - Date.now()))));
+    await Promise.race([done, timeIsUp]);
+    clearTimeout(timer);
+  }
+  const free = (): Promise<void> => write(freeReplay(id, requestId), "free the Idempotency-Key");
+
+  return {
+    async holder() {
+      const row = await loadReplay(db, id, Date.now());
+      if (row && row.fingerprint !== fingerprint)
+        throw new TranslationRequestError(
+          "IDEMPOTENCY_KEY_REUSED",
+          "This Idempotency-Key was sent with another request. Send this one with a new key",
+        );
+      return row;
+    },
+    async claim({ project, source }) {
+      const row = { id, fingerprint, requestId, project, source, expiresAt: endsAt + LOCK_MARGIN_MS };
+      try {
+        return await claimReplay(db, row, Date.now());
+      } catch (error) {
+        // The database may have written it all the same, and nothing will run under this claim.
+        void free();
+        throw error;
+      }
+    },
+    async save(result) {
+      const answer = JSON.stringify(result);
+      // Too large to keep: a retry runs, and is paid for, again.
+      if (new TextEncoder().encode(answer).length > MAX_ANSWER_BYTES) return free();
+      return write(saveReplay(id, requestId, answer, Date.now() + requestLimits.replayMs), "keep the answer");
+    },
+    free,
+  };
+}

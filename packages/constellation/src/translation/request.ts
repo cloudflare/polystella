@@ -23,6 +23,8 @@ export type TranslationRequestErrorCode =
   | "TRANSLATION_OFF"
   | "MODEL_SETTINGS_INVALID"
   | "GLOSSARY_UNAVAILABLE"
+  | "REQUEST_IN_PROGRESS"
+  | "IDEMPOTENCY_KEY_REUSED"
   | "CANCELLED";
 
 /**
@@ -30,13 +32,17 @@ export type TranslationRequestErrorCode =
  * for the operator's log only, and holds no content or glossary text either.
  */
 export class TranslationRequestError extends Error {
+  /** When the same request can be sent again, for one that only came too early. */
+  readonly retryAfterSeconds: number | undefined;
+
   constructor(
     readonly code: TranslationRequestErrorCode,
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { retryAfterSeconds?: number },
   ) {
     super(message, options);
     this.name = "TranslationRequestError";
+    this.retryAfterSeconds = options?.retryAfterSeconds;
   }
 }
 
@@ -172,6 +178,17 @@ const issuePath = (path: PropertyKey[]): string =>
   path.map((part, i) => (typeof part === "number" ? `[${part}]` : `${i === 0 ? "" : "."}${cut(String(part))}`)).join("") || "request";
 
 const localeTag = (value: string, at: string): string => canonicalLocale(value) ?? invalid(`${at} must be a locale tag like pt-PT`);
+
+/**
+ * The request's `Idempotency-Key`, or undefined when it has none. An empty one is refused, because its sender counts on it, and
+ * so is a space, which stands between two keys sent at once.
+ */
+export function idempotencyKey(header: string | null): string | undefined {
+  if (header === null) return undefined;
+  return /^[\x21-\x7E]{1,255}$/.test(header)
+    ? header
+    : invalid("Idempotency-Key must be 1 to 255 ASCII letters, digits or punctuation marks, without spaces");
+}
 
 function checkShape(body: unknown) {
   try {
