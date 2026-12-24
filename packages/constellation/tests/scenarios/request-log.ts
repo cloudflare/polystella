@@ -459,6 +459,31 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       }
     });
 
+    it("asks the translator for every model, calling no provider, and is not ready while it refuses one", async () => {
+      const models = { available: [{ id: "alpha" }, { id: "beta" }] };
+      const made: string[] = [];
+      const translate = vi.fn(down);
+      const working = build({ models, translator: (modelId) => (made.push(modelId), { modelId, translate }) });
+      expect((await call("/ready", {}, working)).status).toBe(200);
+      expect(made).toEqual(["alpha", "beta"]);
+      expect(translate).not.toHaveBeenCalled();
+
+      class BadKeyError extends Error {}
+      // Too short for any masking to catch.
+      const key = "abc123";
+      const refusing = build({
+        models,
+        translator: (modelId) => {
+          if (modelId === "beta") throw new BadKeyError(`key ${key} was refused`, { cause: new Error(key) });
+          return { modelId, translate };
+        },
+      });
+      const answer = await call("/ready", {}, refusing);
+      expect(answer.body).toEqual({ error: "Not ready", requestId: answer.id });
+      expect(answer.record.error).toContain('translator: Error: translator threw BadKeyError for model "beta"');
+      expect(answer.record.error).not.toContain(key);
+    });
+
     it("is ready again once a database that was down at the first request is back", async () => {
       let broken = true;
       const flaky: SqlDatabase = {

@@ -87,6 +87,7 @@ const PRICE = { inputPerMillion: 1, outputPerMillion: 2 };
 const MODELS = { available: [{ id: "alpha", price: PRICE }, { id: "beta", price: PRICE }, { id: "gamma" }] };
 const JSON_BODY = { "content-type": "application/json" };
 const NORDIC = ["cs-CZ", "da-DK", "el-GR", "fi-FI", "hu-HU", "sv-SE"];
+const WORLD = ["de-DE", "ja-JP", "ar-SA", "zh-CN", "lv-LV", "fr-FR", "pl-PL"];
 
 const at = (project: string, locale = "global", source = "all") => ({ project, source, locale });
 const project = (id: string, locales: string[], extra: Partial<Project> = {}) => ({
@@ -250,6 +251,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
           ],
         }),
         project("busy", NORDIC),
+        project("worldwide", WORLD),
         term("basket-fr", at("bookshop", "fr-FR"), "Basket", "Panier"),
         term("wish-fr", at("bookshop", "fr-FR"), "Wishlist", "Liste de souhaits", { inflections: true }),
         { kind: "dnt", value: { id: "d1", scope: at("shared"), term: "Bookshop" } },
@@ -554,6 +556,15 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(calls.at(-1)?.limits).toEqual(limits);
     });
 
+    it("builds /ready's translators with the limits a request would", async () => {
+      const models = { ...MODELS, limits: { maxTokens: 16_384, idleTimeoutMs: 4000 } };
+      await translate({ content: "Hello", targetLocales: ["fr-FR"] }, { on: build({ models }) });
+      const made: TranslatorLimits[] = [];
+      const on = build({ models, translator: (modelId, limits) => (made.push(limits), { modelId, translate: async () => "" }) });
+      expect((await on.fetch(new Request(`${ORIGIN}/ready`))).status).toBe(200);
+      expect(made).toEqual(MODELS.available.map(() => calls.at(-1)?.limits));
+    });
+
     it("answers 500 with every locale's errors when the provider fails completely", async () => {
       provider = () => {
         throw http(500);
@@ -749,6 +760,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     it("refuses what it can't translate before any call, with a code and the request's id", async () => {
       const text = { content: "Hello", targetLocales: ["fr-FR"] };
       const long = { ...text, content: `Hello\n\n${"long ".repeat(8000)}` };
+      const unclosed = { ...text, format: "mdx", content: 'Hello [<img src="secret.png">](https://x.y)' };
       const cases: [string | Record<string, unknown>, number, string][] = [
         ["{", 400, "INVALID_REQUEST"],
         ["[]", 400, "INVALID_REQUEST"],
@@ -760,6 +772,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         [{ ...text, content: "\uFEFF@@1@@\nWorld" }, 400, "INVALID_CONTENT"],
         [{ ...text, format: "yaml", fields: ["**"], content: "a: [" }, 400, "INVALID_CONTENT"],
         [{ ...text, format: "yaml", fields: ["**"], content: "a: Hi\nn: 12345678901234567890" }, 400, "INVALID_CONTENT"],
+        [unclosed, 400, "INVALID_CONTENT"],
         [{ ...text, context: { hints: { "1": "A greeting" } } }, 400, "OPTION_NOT_ALLOWED"],
         [{ ...text, format: "catalog", content: { a: "Hi" }, context: { hints: { b: "A greeting" } } }, 400, "INVALID_HINTS"],
         [{ ...text, format: "catalog", content: { a: "Hi\n@@catalog:0@@" } }, 400, "INVALID_CONTENT"],
@@ -774,6 +787,10 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect(record.translation).toEqual({ code });
       }
       expect((await translate(long)).answer.error).toContain("Paragraph 2");
+      // The parser's development build, which these tests load, fails here on an assertion that has no line.
+      expect((await translate(unclosed)).answer.error).toMatch(
+        /^content can't be read as MDX( \(line 1\))?\. Check that it is valid and not nested too deeply$/,
+      );
       expect(calls).toEqual([]);
     });
 
@@ -846,6 +863,13 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(await calm()).toEqual([["fr-FR"], []]);
       expect((await bundle()).locales).toEqual(before.locales);
       await translate({ project: "calm", content: "Bonjour", sourceLocale: "fr-FR", targetLocales: ["en-GB"] });
+      expect(calls.at(-1)?.system).toContain("Use Oxford spelling.");
+
+      // Without target locales too: the first publish already releases the rules for its source locale.
+      const { releases } = await publish(project("script", [], { sourceLocale: "en-GB" }));
+      expect(releases.filter((r) => r.project === "script").map((r) => r.locales)).toEqual([[]]);
+      const { answer } = await translate({ project: "script", content: "Bonjour", sourceLocale: "fr-FR", targetLocales: ["en-GB"] });
+      expect(locale(answer, "en-GB")).toMatchObject({ status: "success", warnings: [] });
       expect(calls.at(-1)?.system).toContain("Use Oxford spelling.");
     });
 
@@ -1647,6 +1671,45 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       }
     });
 
+    it("translates the words of short links and images on the first call, and keeps where they lead", async () => {
+      const ends = "\n\n[the guide]: https://x.y/g\n[logo]: l.png\n[the `foo` option]: #foo\n";
+      const cases: [string, string, string][] = [
+        ["See [The guide].", "voir [le guide][the guide].", "See [The guide]."],
+        ["See [the guide][].", "voir [le guide][the guide].", "See [the guide][]."],
+        ["![logo] here", "![le dessin][logo] ici", "![logo] here"],
+        ["![logo][] here", "![le dessin][logo] ici", "![logo][] here"],
+        ["[![logo]](https://x.y)", "[![le dessin][logo]](https://x.y)", "[![logo]](https://x.y)"],
+        ["See [the `foo` option]", "voir [le `foo` choix][the `foo` option]", "See [the `foo` option]"],
+        ["> See [the\n> guide]", "> voir [le\n> guide][the guide]", "> See [the\n> guide]"],
+        ["| [the guide] |\n|---|", "| [le guide][the guide] |\n|---|", "| [the guide] |\n|---|"],
+        ["See [another] and [ ]", "voir [another] and [ ]", "See [another] and [ ]"],
+      ];
+      // Translates words but no label, as the prompt asks.
+      const words = (text: string) =>
+        text
+          .replace(/See/, "voir")
+          .replace(/(?<!\]\[)the(?=[\s>]+(guide|`foo`|\{\{ps_\d\}\} option))/i, "le")
+          .replace(/(`|\}\}) option(?!\]$)/, "$1 choix")
+          .replace(/(?<!\]\[)logo/, "le dessin")
+          .replace("here", "ici");
+      for (const format of ["markdown", "mdx"])
+        for (const [source, expected, original] of cases) {
+          calls = [];
+          provider = (call) => reply(call, words);
+          const { answer } = await translate({ content: source + ends, format, targetLocales: ["fr-FR"] });
+          expect(locale(answer, "fr-FR"), JSON.stringify([format, calls[0]?.prompt])).toMatchObject({
+            status: "success",
+            content: expected + ends,
+            usage: { calls: 1 },
+          });
+          expect(calls[0]?.system.includes("[link labels]"), source).toBe(format === "mdx" && !source.includes("another"));
+
+          provider = (call) => reply(call, (text) => (text === "Next" ? "Suite" : "{{lost}}"));
+          const failed = await translate({ content: `${source}\n\nNext${ends}`, format, targetLocales: ["fr-FR"] });
+          expect(locale(failed.answer, "fr-FR").content).toBe(`${original}\n\nSuite${ends}`);
+        }
+    });
+
     it("asks again when a translation changes a link, code or a component, or adds one, and never returns it", async () => {
       const cases: [string, string, string, string][] = [
         ["mdx", "See [this](https://x.y)", "Voir [ceci](https://evil.y)", "missing the link to https://x.y"],
@@ -1656,10 +1719,25 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         ["mdx", "Hello there", "export const a = 1", "one paragraph"],
         ["mdx", "Hello there", "Salut {", "valid MDX"],
         ["markdown", "Hello there", "Salut <script>x</script>", "<script> is not in the source"],
-        ["markdown", "See [guide]\n\n[guide]: https://x.y", "Voir [manuel]", "missing the link reference [guide]"],
+        [
+          "mdx",
+          "See [guide]\n\n[guide]: https://x.y",
+          "Voir [manuel][manuel]",
+          "missing the link reference [guide], written as [translated words][guide]",
+        ],
+        [
+          "mdx",
+          "See ![logo][]\n\n[logo]: l.png",
+          "Voir ![dessin][]",
+          "missing the image reference [logo], written as [translated words][logo]",
+        ],
         ["markdown", "In 1986 it rained", "1986. gadā lija", "one paragraph"],
         ["markdown", "Hello there", "Salut\n\n# Titre", "a line break"],
         ["markdown", "| a |\n|---|", "un | deux", "a | is not in the source"],
+        // Each would end the heading, or join the cell to the next, and so break the whole document.
+        ["markdown", "# Heading", "Titre #", "a # at the end is not in the source"],
+        ["markdown", "|a|\n|-|", "un\\", "a \\ at the end is not in the source"],
+        ["markdown", "Hello\n\n[a\u00a0b]: https://x.y", "Salut [a\u00a0b]", "the link reference [a\u00a0b] is not in the source"],
       ];
       for (const [format, content, wrong, correction] of cases) {
         calls = [];
@@ -1672,16 +1750,16 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     });
 
     it("fails only the locale whose translation breaks the document, and counts what it cost", async () => {
-      // Markdown takes a # at the end of a heading for its closing mark.
-      provider = (call) => reply(call, (text) => (call.target === "fr-FR" && text === "Heading" ? "Titre #" : `ok ${text}`));
-      const request = { content: "# Heading\n\nText\n", format: "markdown" };
+      // Fine alone, but in a list it becomes a checkbox.
+      provider = (call) => reply(call, (text) => (call.target === "fr-FR" && text === "Hello" ? "[ ] Salut" : `ok ${text}`));
+      const request = { content: "- Hello\n\nText\n", format: "markdown" };
       const { status, answer, record } = await translate({ ...request, targetLocales: ["fr-FR", "pt-PT"] });
       expect(status).toBe(200);
       const broken = locale(answer, "fr-FR");
       expect(broken).toMatchObject({ status: "failed", modelsUsed: [], usage: { calls: 1, inputTokens: 100 } });
       expect(broken).not.toHaveProperty("content");
       expect(broken.errors).toEqual([{ code: "STRUCTURE_CHANGED", message: expect.any(String) as string }]);
-      expect(locale(answer, "pt-PT")).toMatchObject({ status: "success", content: "# ok Heading\n\nok Text\n" });
+      expect(locale(answer, "pt-PT")).toMatchObject({ status: "success", content: "- ok Hello\n\nok Text\n" });
       expect(record.translation).toMatchObject({ locales: { "fr-FR": ["STRUCTURE_CHANGED"], "pt-PT": [] }, usage: { calls: 2 } });
       const alone = await translate({ ...request, targetLocales: ["fr-FR"] });
       expect(alone).toMatchObject({ status: 500, answer: { code: "TRANSLATION_FAILED" } });
@@ -1746,6 +1824,256 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(blind.text).not.toContain("Panier");
       const reading = await translate(request, { as: readerKey });
       expect(locale(reading.answer, "fr-FR").errors[0]?.details?.join()).toContain("Panier");
+    });
+
+    it("takes good translations into six languages on the first call, with the words in the order each language needs", async () => {
+      // What the model sees and writes: Markdown links, code and emphasis are placeholders, and MDX components are <ph> pairs.
+      type Say = Record<string, string>;
+      const markdown: [string, string, Say][] = [
+        [
+          "Read the [installation guide](https://docs.example.com/install) before you run `npm install`, then open **Settings** and choose *Language*.\n",
+          "Read the {{ps_1}}installation guide{{ps_2}} before you run {{ps_3}}, then open {{ps_4}}Settings{{ps_5}} and choose {{ps_6}}Language{{ps_7}}.",
+          {
+            "de-DE":
+              "Lesen Sie die {{ps_1}}Installationsanleitung{{ps_2}}, bevor Sie {{ps_3}} ausführen, öffnen Sie dann {{ps_4}}Einstellungen{{ps_5}} und wählen Sie {{ps_6}}Sprache{{ps_7}}.",
+            "ja-JP":
+              "{{ps_3}} を実行する前に{{ps_1}}インストールガイド{{ps_2}}をお読みください。その後、{{ps_4}}設定{{ps_5}}を開き、{{ps_6}}言語{{ps_7}}を選択します。",
+            "ar-SA": "اقرأ {{ps_1}}دليل التثبيت{{ps_2}} قبل تشغيل {{ps_3}}، ثم افتح {{ps_4}}الإعدادات{{ps_5}} واختر {{ps_6}}اللغة{{ps_7}}.",
+            "zh-CN": "在运行 {{ps_3}} 之前，请阅读{{ps_1}}安装指南{{ps_2}}，然后打开{{ps_4}}设置{{ps_5}}并选择{{ps_6}}语言{{ps_7}}。",
+            "lv-LV":
+              "Pirms palaižat {{ps_3}}, izlasiet {{ps_1}}instalēšanas rokasgrāmatu{{ps_2}}, pēc tam atveriet {{ps_4}}Iestatījumi{{ps_5}} un izvēlieties {{ps_6}}Valoda{{ps_7}}.",
+            "fr-FR":
+              "Lisez le {{ps_1}}guide d'installation{{ps_2}} avant d'exécuter {{ps_3}}, puis ouvrez {{ps_4}}Paramètres{{ps_5}} et choisissez {{ps_6}}Langue{{ps_7}}.",
+          },
+        ],
+        [
+          "10 minutes is all it takes: **install**, *configure* and [deploy](https://example.com/deploy) your first site.\n",
+          "10 minutes is all it takes: {{ps_1}}install{{ps_2}}, {{ps_3}}configure{{ps_4}} and {{ps_5}}deploy{{ps_6}} your first site.",
+          {
+            "de-DE":
+              "In nur 10 Minuten: {{ps_1}}installieren{{ps_2}}, {{ps_3}}konfigurieren{{ps_4}} und {{ps_5}}bereitstellen{{ps_6}} Sie Ihre erste Website.",
+            "ja-JP": "わずか10分で、最初のサイトを{{ps_1}}インストール{{ps_2}}、{{ps_3}}設定{{ps_4}}、{{ps_5}}デプロイ{{ps_6}}できます。",
+            "ar-SA": "10 دقائق هي كل ما تحتاجه: {{ps_1}}ثبّت{{ps_2}} و{{ps_3}}اضبط{{ps_4}} و{{ps_5}}انشر{{ps_6}} موقعك الأول.",
+            "zh-CN": "只需 10 分钟：{{ps_1}}安装{{ps_2}}、{{ps_3}}配置{{ps_4}}并{{ps_5}}部署{{ps_6}}您的第一个站点。",
+            "lv-LV":
+              "Pietiek ar 10 minūtēm: {{ps_1}}instalējiet{{ps_2}}, {{ps_3}}konfigurējiet{{ps_4}} un {{ps_5}}izvietojiet{{ps_6}} savu pirmo vietni.",
+            "fr-FR":
+              "10 minutes suffisent : {{ps_1}}installez{{ps_2}}, {{ps_3}}configurez{{ps_4}} et {{ps_5}}déployez{{ps_6}} votre premier site.",
+          },
+        ],
+        [
+          "See https://example.com/pricing for details, or email <support@example.com>.\n",
+          "See https://example.com/pricing for details, or email <support@example.com>.",
+          {
+            "de-DE": "Details finden Sie unter https://example.com/pricing, oder schreiben Sie an <support@example.com>.",
+            "ja-JP": "詳細は https://example.com/pricing をご覧いただくか、<support@example.com> までメールでお問い合わせください。",
+            "ar-SA": "للمزيد من التفاصيل، راجع https://example.com/pricing أو راسلنا على <support@example.com>.",
+            "zh-CN": "详情请参阅 https://example.com/pricing ，或发送电子邮件至 <support@example.com>。",
+            "lv-LV": "Skatiet https://example.com/pricing, lai uzzinātu vairāk, vai rakstiet uz <support@example.com>.",
+            "fr-FR": "Consultez https://example.com/pricing pour plus de détails, ou écrivez à <support@example.com>.",
+          },
+        ],
+        [
+          "Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save.[^1]\n\n[^1]: Or use the File menu.\n",
+          "Press {{ps_1}}Ctrl{{ps_2}} + {{ps_3}}S{{ps_4}} to save.{{ps_5}}",
+          {
+            "de-DE": "Drücken Sie {{ps_1}}Strg{{ps_2}} + {{ps_3}}S{{ps_4}} zum Speichern.{{ps_5}}",
+            "ja-JP": "保存するには {{ps_1}}Ctrl{{ps_2}} + {{ps_3}}S{{ps_4}} を押します。{{ps_5}}",
+            "ar-SA": "اضغط على {{ps_1}}Ctrl{{ps_2}} + {{ps_3}}S{{ps_4}} للحفظ.{{ps_5}}",
+            "zh-CN": "按 {{ps_1}}Ctrl{{ps_2}} + {{ps_3}}S{{ps_4}} 保存。{{ps_5}}",
+            "lv-LV": "Nospiediet {{ps_1}}Ctrl{{ps_2}} + {{ps_3}}S{{ps_4}}, lai saglabātu.{{ps_5}}",
+            "fr-FR": "Appuyez sur {{ps_1}}Ctrl{{ps_2}} + {{ps_3}}S{{ps_4}} pour enregistrer.{{ps_5}}",
+          },
+        ],
+        [
+          "Or use the File menu.",
+          "Or use the File menu.",
+          {
+            "de-DE": "Oder verwenden Sie das Menü „Datei“.",
+            "ja-JP": "または「ファイル」メニューを使用します。",
+            "ar-SA": "أو استخدم قائمة «ملف».",
+            "zh-CN": "或使用“文件”菜单。",
+            "lv-LV": "Vai izmantojiet izvēlni „Fails”.",
+            "fr-FR": "Ou utilisez le menu « Fichier ».",
+          },
+        ],
+      ];
+      const mdx: [string, string, Say][] = [
+        [
+          "Use the <Badge>beta</Badge> API with your [access token](/docs/tokens) and `Authorization` header.\n",
+          'Use the <ph id="0">beta</ph> API with your [access token](/docs/tokens) and `Authorization` header.',
+          {
+            "de-DE": 'Verwenden Sie die <ph id="0">Beta</ph>-API mit Ihrem [Zugriffstoken](/docs/tokens) und dem Header `Authorization`.',
+            "ja-JP": '<ph id="0">ベータ</ph> API を、[アクセストークン](/docs/tokens)と `Authorization` ヘッダーとともに使用します。',
+            "ar-SA":
+              'استخدم واجهة برمجة التطبيقات <ph id="0">التجريبية</ph> مع [رمز الوصول](/docs/tokens) الخاص بك والرأس `Authorization`.',
+            "zh-CN": '将 <ph id="0">测试版</ph> API 与您的[访问令牌](/docs/tokens)和 `Authorization` 标头一起使用。',
+            "lv-LV": 'Izmantojiet <ph id="0">beta</ph> API kopā ar savu [piekļuves pilnvaru](/docs/tokens) un `Authorization` galveni.',
+            "fr-FR": "Utilisez l'API <ph id=\"0\">bêta</ph> avec votre [jeton d'accès](/docs/tokens) et l'en-tête `Authorization`.",
+          },
+        ],
+        [
+          "You have {count} new messages. Open the [inbox](/inbox) to read them.\n",
+          "You have {count} new messages. Open the [inbox](/inbox) to read them.",
+          {
+            "de-DE": "Sie haben {count} neue Nachrichten. Öffnen Sie den [Posteingang](/inbox), um sie zu lesen.",
+            "ja-JP": "新しいメッセージが {count} 件あります。[受信トレイ](/inbox)を開いて確認してください。",
+            "ar-SA": "لديك {count} رسائل جديدة. افتح [البريد الوارد](/inbox) لقراءتها.",
+            "zh-CN": "您有 {count} 条新消息。打开[收件箱](/inbox)阅读。",
+            "lv-LV": "Jums ir {count} jaunas ziņas. Atveriet [iesūtni](/inbox), lai tās izlasītu.",
+            "fr-FR": "Vous avez {count} nouveaux messages. Ouvrez la [boîte de réception](/inbox) pour les lire.",
+          },
+        ],
+      ];
+      const tags = Object.keys(markdown[0]?.[2] ?? {});
+      for (const [format, documents] of [
+        ["markdown", markdown],
+        ["mdx", mdx],
+      ] as const)
+        for (const [content, sent, say] of documents) {
+          calls = [];
+          provider = (call) => reply(call, (text) => (text === sent ? (say[call.target] ?? "MISSING") : "MISSING"));
+          const { status, answer } = await translate({ project: "worldwide", content, format, targetLocales: tags });
+          expect(status, `${format}: ${sent}`).toBe(200);
+          for (const tag of tags)
+            expect(locale(answer, tag), `${format} ${tag}: ${sent}`).toMatchObject({ status: "success", errors: [], usage: { calls: 1 } });
+        }
+
+      // Plurals: every category a language has, in ICU, from a source that only has one and other.
+      const plural: Say = {
+        "ar-SA": "{count, plural, zero {لا توجد عناصر} one {عنصر واحد} two {عنصران} few {# عناصر} many {# عنصرًا} other {# عنصر}}",
+        "pl-PL": "{count, plural, one {# element} few {# elementy} many {# elementów} other {# elementu}}",
+        "lv-LV": "{count, plural, zero {# vienumu} one {# vienums} other {# vienumi}}",
+        "fr-FR": "{count, plural, one {# élément} many {# d’éléments} other {# éléments}}",
+        "ja-JP": "{count, plural, other {# 個のアイテム}}",
+        "zh-CN": "{count, plural, other {# 个项目}}",
+        "de-DE": "{count, plural, one {# Element} other {# Elemente}}",
+      };
+      calls = [];
+      provider = (call) => reply(call, () => plural[call.target] ?? "MISSING");
+      const items = "{count, plural, one {# item} other {# items}}";
+      const { answer } = await translate({
+        project: "worldwide",
+        content: { items },
+        format: "catalog",
+        messageSyntax: "icu",
+        targetLocales: WORLD,
+      });
+      for (const tag of WORLD)
+        expect(locale(answer, tag), tag).toMatchObject({ status: "success", content: { items: plural[tag] }, usage: { calls: 1 } });
+    });
+
+    it("tells the model what a bare URL swallowed, and asks again when a sentence starts with a number", async () => {
+      // A URL ends at a space: a Chinese comma or an Arabic one right after it becomes part of the link.
+      const cases: [string, string, string, string, string, string][] = [
+        [
+          "zh-CN",
+          "Visit www.example.com to start.\n",
+          "\u8bbf\u95ee\uff08www.example.com\uff09\u5f00\u59cb\u3002",
+          "\u5f00\u59cb\uff1awww.example.com",
+          "missing the link to http://www.example.com; put a space after a web address",
+          "Visit www.example.com to start.",
+        ],
+        [
+          "zh-CN",
+          "Visit https://example.com/help, then restart.\n",
+          "请访问 https://example.com/help，然后重新启动。",
+          "请访问 https://example.com/help ，然后重新启动。",
+          "https://example.com/help，然后重新启动。 is not in the source",
+          "Visit https://example.com/help, then restart.",
+        ],
+        [
+          "ar-SA",
+          "Visit https://example.com/help, then restart.\n",
+          "قم بزيارة https://example.com/help، ثم أعد التشغيل.",
+          "قم بزيارة https://example.com/help ، ثم أعد التشغيل.",
+          "missing the link to https://example.com/help; put a space after a web address",
+          "Visit https://example.com/help, then restart.",
+        ],
+        [
+          "ja-JP",
+          "Open https://example.com/help now.\n",
+          "https://example.com/helpを開いてください。",
+          "https://example.com/help を開いてください。",
+          "https://example.com/helpを開いてください。 is not in the source",
+          "Open https://example.com/help now.",
+        ],
+        [
+          "lv-LV",
+          "2026 was a good year.\n",
+          "2026. gads bija labs gads.",
+          "2026\\. gads bija labs gads.",
+          "Write a number at its start as 1\\.",
+          "2026 was a good year.",
+        ],
+      ];
+      for (const [target, content, wrong, right, correction, sent] of cases) {
+        calls = [];
+        provider = (call) => reply(call, (text) => (text !== sent ? "MISSING" : call.number === 1 ? wrong : right));
+        const { status, answer } = await translate({ project: "worldwide", content, format: "markdown", targetLocales: [target] });
+        expect([target, status, calls.length], JSON.stringify(answer)).toEqual([target, 200, 2]);
+        expect(calls[1]?.system, target).toContain(correction);
+        expect(locale(answer, target)).toMatchObject({ status: "success", content: right + "\n", errors: [] });
+      }
+    });
+
+    it("puts each translation in its own place when a reply lists the texts in another order, in every format", async () => {
+      const cases: [string, unknown, string[]][] = [
+        ["catalog", { "a.b": "Alpha", c: { d: "Beta" }, e: "Gamma" }, []],
+        ["json", { "x[0]": "Alpha", y: { "@@z@@": "Beta" }, "": "Gamma" }, ["**"]],
+        ["yaml", "a: Alpha\nb: [Beta, Gamma]\n", ["**"]],
+        ["toml", 'a = "Alpha"\n[t]\nb = "Beta"\n"c.d" = "Gamma"\n', ["**"]],
+        ["markdown", "Alpha\n\n- Beta\n\nGamma\n", []],
+      ];
+      for (const [format, content, fields] of cases) {
+        calls = [];
+        provider = (call) => {
+          call.report({ inputTokens: 100, outputTokens: 10 });
+          return [...call.segments]
+            .reverse()
+            .map(([id, text]) => `@@${id}@@\nfr ${text}\n`)
+            .join("\n");
+        };
+        const { status, answer } = await translate({ content, format, ...(fields.length ? { fields } : {}), targetLocales: ["fr-FR"] });
+        expect([format, status, calls.length], JSON.stringify(answer)).toEqual([format, 200, 1]);
+        const out = locale(answer, "fr-FR").content;
+        const flat = typeof out === "string" ? out : JSON.stringify(out);
+        // Every text stays where it came from, whatever the order of the reply.
+        const order = [...flat.matchAll(/fr (Alpha|Beta|Gamma)/g)].map((m) => m[1]);
+        expect(order, format).toEqual(["Alpha", "Beta", "Gamma"]);
+      }
+    });
+
+    it("keeps keys, paths and hint keys out of the log, whether the request is refused or fails", async () => {
+      const LEAK = "LEAKYKEY";
+      const refused: Record<string, unknown>[] = [
+        { content: { [LEAK]: { b: "Hi" } }, format: "json", fields: [LEAK] },
+        { content: { [LEAK]: "Hi" }, format: "json", fields: [`${LEAK}[[`] },
+        { content: { a: "Hi" }, format: "catalog", context: { hints: { [LEAK]: "A note" } } },
+        { content: { a: "Hi" }, format: "json", fields: ["**"], context: { hints: { [`${LEAK}.*`]: "A note" } } },
+        { content: { [LEAK]: 5 }, format: "catalog" },
+        { content: { [`${LEAK}.b`]: "Hi", [LEAK]: { b: "Hi" } }, format: "catalog" },
+        { content: { [LEAK]: "x\n@@catalog:0@@\ny" }, format: "catalog" },
+        { content: { [LEAK]: "long ".repeat(9000) }, format: "catalog" },
+        { content: `${LEAK}: 12345678901234567890`, format: "yaml", fields: ["**"] },
+        { content: `---\n${LEAK}: {a: b}\n---\n\nHi\n`, format: "markdown", fields: [LEAK] },
+        { content: { a: "Hi" }, format: "catalog", [LEAK]: true },
+      ];
+      for (const body of refused) {
+        const { status, record } = await translate({ ...body, targetLocales: ["fr-FR"] });
+        expect(status, JSON.stringify(body).slice(0, 80)).toBeGreaterThanOrEqual(400);
+        expect(JSON.stringify(record), JSON.stringify(body).slice(0, 80)).not.toContain(LEAK);
+      }
+      const failing: [Record<string, unknown>, (call: Call) => string][] = [
+        [{ content: { [LEAK]: "Hi {{x}}" }, format: "catalog" }, (call) => reply(call, () => "Salut")],
+        [{ content: { [LEAK]: { "a.b": "Hi" } }, format: "json", fields: ["**"] }, (call) => reply(call, () => "Salut {{x}}")],
+        [{ content: `# ${LEAK}\n\nSee [x](https://x.y)\n`, format: "markdown" }, (call) => reply(call, () => "Voir")],
+      ];
+      for (const [body, answerWith] of failing) {
+        provider = answerWith;
+        const { record } = await translate({ ...body, targetLocales: ["fr-FR"] });
+        expect(JSON.stringify(record), JSON.stringify(body).slice(0, 80)).not.toContain(LEAK);
+      }
     });
   });
 }

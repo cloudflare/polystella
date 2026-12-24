@@ -11,7 +11,7 @@ import {
 } from "@cloudflare/polystella-core/adapters";
 import { type ContentFormat, type MessageSyntax, hasFrontMatter } from "../model.js";
 import { TranslationRequestError, cut } from "./request.js";
-import { definitionsIn } from "./markup.js";
+import { definitionsIn, withFullReferences } from "./markup.js";
 import { joinParagraphs, markersIn, splitParagraphs } from "./text.js";
 import { type WriteTranslations, catalogWriter, dataWriter, markdownWriter } from "./write.js";
 
@@ -164,7 +164,7 @@ function readData(format: DataFormat, content: unknown, fields: string[], hints:
   // Only YAML can repeat a value. Reading a field walks every repeat, so a tiny request could run for ever.
   if (format === "yaml") checkYaml(parsed, MAX_YAML_VALUES);
   const select = (data: unknown): SourceText[] => {
-    const paths = new Set(fields.flatMap((field) => concretePaths(field, data)));
+    const paths = new Set([...new Set(fields)].flatMap((field) => concretePaths(field, data)));
     return textsAt(
       data,
       [...paths].map((path) => ({ id: path, name: path })),
@@ -184,11 +184,18 @@ function readMarkdown(format: "markdown" | "mdx", content: unknown, fields: stri
   const parsed = markdownAdapter.parse(text, sourcePath);
   const keys = [...new Set(fields.map((field) => String(parsePath(field).segments[0])))];
   const segments = markdownAdapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
-  const body = segments.filter(({ id }) => id.startsWith("body:")).map((segment): SourceText => ({ ...segment, name: segment.id }));
+  const isBody = ({ id }: Segment): boolean => id.startsWith("body:");
+  // Only what the model sees: a text that fails keeps the words and links of `text`.
+  const full = withFullReferences(text, parsed);
+  const sentBody =
+    full === text
+      ? segments.filter(isBody)
+      : markdownAdapter.extractSegments(markdownAdapter.parse(full, sourcePath), full, { sourcePath, translatableKeys: {} });
+  const body = sentBody.map((segment): SourceText => ({ ...segment, name: segment.id }));
   const data = keys.length > 0 ? readFrontMatter(parsed.children.find((child) => child.type === "yaml")?.value ?? "", keys) : {};
   // Core lists the same texts in the same order, but its ids don't quote a key such as "a.b", as a path must.
   const names = keys.flatMap((key) => expandPath(`[${JSON.stringify(key)}].**`, data)).filter((path) => textAt(data, path) !== "");
-  const ids = segments.slice(body.length).map(({ id }) => id);
+  const ids = segments.filter((segment) => !isBody(segment)).map(({ id }) => id);
   const front = textsAt(
     data,
     ids.flatMap((id, i) => (names[i] === undefined ? [] : [{ id, name: names[i] }])),
@@ -196,7 +203,7 @@ function readMarkdown(format: "markdown" | "mdx", content: unknown, fields: stri
   addHints(data, front, hints);
   const texts = [...body, ...front];
   const sent = texts.filter((t) => !isBlank(t.text));
-  const write = markdownWriter(text, { sourcePath, keys, texts });
+  const write = markdownWriter(text, { parsed, sourcePath, keys, texts });
   return {
     texts,
     groups: markdownAdapter.groupSegments?.(parsed, sent),

@@ -30,12 +30,13 @@ const MAX_ANCHORS_LISTED = 50_000_000;
 
 /**
  * Reads YAML like `yaml`'s own `parse`, but in time that grows with the file: `parse` compares each key with every other
- * key of its map, and searches the file, or visits all of it, again for each alias.
+ * key of its map, and searches the file, or visits all of it, again for each alias. Unlike `parse`, it refuses keys such
+ * as `1` and `"1"` in one map: as JavaScript properties they are one, so a value would go missing.
  */
 export function parseYaml(source: string): unknown {
   const lineCounter = new LineCounter();
   const doc = parseDocument(source, { ...QUIET, uniqueKeys: false, lineCounter });
-  const { duplicateKeyAt, keyComparisons, anchorsListed, targets, empty } = inspect(doc);
+  const { duplicateKeyAt, sameNameAt, keyComparisons, anchorsListed, targets, empty } = inspect(doc);
   const [error] = doc.errors;
   if (duplicateKeyAt === undefined) {
     if (error !== undefined) throw error;
@@ -44,13 +45,19 @@ export function parseYaml(source: string): unknown {
     // only enough of it stays for the line an error quotes.
     if (keyComparisons <= MAX_KEY_COMPARISONS) return parse(source.slice(0, doc.range[2] + 100), QUIET);
     if (error !== undefined && error.pos[0] < duplicateKeyAt) throw error;
-    const at = lineCounter.linePos(duplicateKeyAt);
-    const message = `Map keys must be unique at line ${at.line}, column ${at.col}`;
-    throw Object.assign(new YAMLParseError([duplicateKeyAt, duplicateKeyAt + 1], "DUPLICATE_KEY", message), { linePos: [at] });
+    throw duplicateKey("Map keys must be unique", duplicateKeyAt, lineCounter);
   }
   if (anchorsListed > MAX_ANCHORS_LISTED) throw tooSlow("anchors beside keys that are lists or maps");
   resolveDirectly(targets, empty);
-  return doc.toJS();
+  const value: unknown = doc.toJS();
+  if (sameNameAt !== undefined) throw duplicateKey("Two keys of a map have the same name once read", sameNameAt, lineCounter);
+  return value;
+}
+
+function duplicateKey(problem: string, offset: number, lineCounter: LineCounter): YAMLParseError {
+  const at = lineCounter.linePos(offset);
+  const message = `${problem} at line ${at.line}, column ${at.col}`;
+  return Object.assign(new YAMLParseError([offset, offset + 1], "DUPLICATE_KEY", message), { linePos: [at] });
 }
 
 /** The type `yaml` throws when it finds an alias used too much. */
@@ -63,6 +70,8 @@ type AnchorCounts = NonNullable<Parameters<Alias["resolve"]>[1]>["anchors"];
 interface Inspection {
   /** Where the first repeated key starts. */
   duplicateKeyAt: number | undefined;
+  /** Where the first key starts that differs from an earlier one but reads as the same property, such as `"1"` after `1`. */
+  sameNameAt: number | undefined;
   keyComparisons: number;
   anchorsListed: number;
   /** The value each alias stands for. An alias with no anchor before it has none. */
@@ -72,7 +81,14 @@ interface Inspection {
 }
 
 function inspect(doc: Document.Parsed): Inspection {
-  const found: Inspection = { duplicateKeyAt: undefined, keyComparisons: 0, anchorsListed: 0, targets: new Map(), empty: new Set() };
+  const found: Inspection = {
+    duplicateKeyAt: undefined,
+    sameNameAt: undefined,
+    keyComparisons: 0,
+    anchorsListed: 0,
+    targets: new Map(),
+    empty: new Set(),
+  };
   const anchors = new Map<string, Anchored>();
   let otherKeys = 0;
   const read = (node: unknown): boolean => {
@@ -89,6 +105,7 @@ function inspect(doc: Document.Parsed): Inspection {
     if ((isScalar(node) || isCollection(node)) && node.anchor !== undefined) anchors.set(node.anchor, node);
     if (!isCollection(node)) return false;
     const keys = new Set<unknown>();
+    const names = new Set<string>();
     let isEmpty = true;
     for (const item of node.items) {
       if (isMap(node) && isPair(item)) {
@@ -96,8 +113,16 @@ function inspect(doc: Document.Parsed): Inspection {
         found.keyComparisons += keys.size;
         if (!isScalar(item.key)) otherKeys += 1;
         // NaN never equals itself, in `yaml` either.
-        if (keys.has(key) && !Number.isNaN(key)) found.duplicateKeyAt ??= (item.key as { range?: [number] } | null)?.range?.[0] ?? 0;
+        const start = (item.key as { range?: [number] } | null)?.range?.[0] ?? 0;
+        if (keys.has(key) && !Number.isNaN(key)) found.duplicateKeyAt ??= start;
         keys.add(key);
+        // shortcut: a key that is a list or a map isn't compared by name; do so if real files repeat one.
+        const named = isAlias(item.key) ? anchors.get(item.key.source) : item.key;
+        if (isScalar(named) && typeof named.value !== "symbol") {
+          const name = String(named.value ?? "");
+          if (names.has(name)) found.sameNameAt ??= start;
+          names.add(name);
+        }
       }
       if (!read(item)) isEmpty = false;
     }

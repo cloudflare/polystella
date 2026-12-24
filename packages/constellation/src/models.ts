@@ -216,12 +216,28 @@ export interface ModelSettingsBreak {
   models: string[];
   /** The layer whose chain (or, for "temperature", whose temperature) causes it; null for the deployment's default chain. */
   from: Scope | null;
+  /** For "no-models": the layers whose allowed lists exclude every model, broadest first. */
+  excludedBy?: Scope[] | undefined;
 }
 
-function breaksAt(catalog: ModelCatalog, effective: EffectiveModelSettings, view: Scope): ModelSettingsBreak[] {
-  const { allowed, chain, chainFrom, values } = effective;
+/** The layers whose allowed lists leave `view` no model: those that allow nothing offered, or else all that leave something out. */
+function excludingLayers(catalog: ModelCatalog, index: ModelSettingsIndex, view: Scope): Scope[] {
+  const offered = catalog.available.length;
+  const lists = layersFor(view)
+    .reverse()
+    .map((layer) => {
+      const allowed = index.get(scopeKey(layer))?.allowed;
+      return { layer, left: allowed ? catalog.available.filter((m) => allowed.includes(m.id)).length : offered };
+    });
+  const empty = lists.filter(({ left }) => left === 0);
+  return (empty.length > 0 ? empty : lists.filter(({ left }) => left < offered)).map(({ layer }) => layer);
+}
+
+function breaksAt(catalog: ModelCatalog, index: ModelSettingsIndex, view: Scope): ModelSettingsBreak[] {
+  const { allowed, chain, chainFrom, values } = effectiveModelSettings(catalog, index, view);
   // Requests fail on an empty allowed list before the chain matters, so it's its own break even beside a failing chain.
-  const breaks: ModelSettingsBreak[] = allowed.length === 0 ? [{ view, problem: "no-models", models: [], from: null }] : [];
+  const breaks: ModelSettingsBreak[] =
+    allowed.length === 0 ? [{ view, problem: "no-models", models: [], from: null, excludedBy: excludingLayers(catalog, index, view) }] : [];
   if (chain.length === 0) return breaks;
   const unavailable = chain.filter((id) => !catalog.available.some((m) => m.id === id));
   if (unavailable.length > 0) breaks.push({ view, problem: "unavailable", models: unavailable, from: chainFrom });
@@ -246,7 +262,7 @@ export function modelViews(ws: Workspace): Scope[] {
 /** Every view whose requests would fail with these settings. */
 export function modelSettingsBreaks(catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): ModelSettingsBreak[] {
   const index = modelSettingsIndex(rows);
-  return modelViews(ws).flatMap((view) => breaksAt(catalog, effectiveModelSettings(catalog, index, view), view));
+  return modelViews(ws).flatMap((view) => breaksAt(catalog, index, view));
 }
 
 /** The breaks to tell people about: "not allowed" follows from "no model left" on the same view, so it's left out there. */
@@ -270,16 +286,26 @@ export function describeBreak(catalog: ModelCatalog, ws: Workspace, b: ModelSett
   const from = b.from ? layerName(ws, b.from) : "the deployment";
   // A fix only works on a layer narrower than the one it overrides, so it lands on the edited layer only when that is.
   const narrower = (a: Scope, than: Scope) => !sameScope(a, than) && layersFor(a).some((l) => sameScope(l, than));
-  const fixAt = (origin: Scope | null) => layerName(ws, editing && (!origin || narrower(editing, origin)) ? editing : (origin ?? b.view));
+  // A layer that can only be reset is no place for a fix either.
+  const edited = editing && liveLayer(ws, editing) && (!b.from || narrower(editing, b.from)) ? editing : undefined;
+  // Nobody can save a layer for a locale that content is only written in, so name the narrowest layer they can.
+  const own = layersFor(b.view).find((layer) => liveLayer(ws, layer)) ?? b.view;
+  const origin = b.from && liveLayer(ws, b.from) ? b.from : own;
   switch (b.problem) {
-    case "no-models":
-      return `${where} has no model left to use: every model is excluded by an allowed list. Allow at least one model there.`;
+    case "no-models": {
+      const layers = b.excludedBy ?? [];
+      if (layers.length === 0) return `${where} has no model to use: this installation offers none.`;
+      const names = new Intl.ListFormat("en-GB").format(layers.map((layer) => layerName(ws, layer)));
+      const [lists, those] = layers.length === 1 ? ["list", "that list"] : ["lists", "those lists, broadest first,"];
+      const change = layers.every((layer) => liveLayer(ws, layer)) ? "Change or reset" : "Reset";
+      return `${where} has no model left to use: every model is excluded by the allowed ${lists} on ${names}. ${change} ${those} until a model is left.`;
+    }
     case "unavailable":
-      return `${where} uses the chain set on ${from}, but this installation no longer offers ${models}. Change that chain.`;
+      return `${where} uses the chain set on ${from}, but this installation no longer offers ${models}. ${b.from && origin !== b.from ? `Set another chain on ${layerName(ws, own)}` : "Change that chain"}.`;
     case "not-allowed":
-      return `${where} uses the chain set on ${from}, but ${models} isn't allowed there. Change the chain on ${fixAt(b.from)} to allowed models, or keep ${models} allowed.`;
+      return `${where} uses the chain set on ${from}, but ${models} isn't allowed there. Change the chain on ${layerName(ws, edited ?? origin)} to allowed models, or keep ${models} allowed.`;
     case "temperature":
-      return `${where} uses the temperature set on ${from}, but ${models} doesn't accept a temperature. Choose to send no temperature on ${editing && b.from && narrower(editing, b.from) ? layerName(ws, editing) : where}, or remove ${models} from its chain.`;
+      return `${where} uses the temperature set on ${from}, but ${models} doesn't accept a temperature. Choose to send no temperature on ${layerName(ws, edited ?? own)}, or remove ${models} from its chain.`;
   }
 }
 

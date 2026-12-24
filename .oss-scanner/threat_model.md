@@ -220,7 +220,12 @@ Tests: [model settings](../packages/constellation/tests/models.test.ts),
 ### Translation requests (Constellation)
 
 `POST /api/v1/translate` spends the deployment's AI budget. It is off until
-the deployment sets `translator`.
+the deployment sets `translator`. The generated apps set it only when the
+operator names a provider: `AI_PROVIDER` in the Node app's environment, or in
+the Workers app `AI_PROVIDER` with the `AI` binding. A credential lying in the
+environment alone turns nothing on. The Node app's credentials are read from
+its environment at startup, and a missing one stops it, naming the setting and
+no value.
 
 - **Order:** the credential, then the request itself, then the project and
   source, then the target locales, and only then anything that depends on
@@ -237,7 +242,10 @@ the deployment sets `translator`.
   translations by design. Someone who may translate can collect the glossary
   term by term, or ask the model for its instructions in the text.
 - **Provider errors** reach neither the answer nor the log: only a fixed kind
-  and the HTTP status do. An error `translator` throws is logged by its name.
+  and the HTTP status do. Of an error `translator` throws, during a request or
+  `GET /ready`, only the class name and the model id are logged, never the
+  message. The generated Workers app prints which setting is missing itself,
+  from setting names only.
   A failed text gives the caller's own words back, or is left out of a catalog.
 - **The log record** holds ids, counts, codes, model ids and the language of
   the text, never the text, a translation, a hint, a key or path, a glossary
@@ -278,7 +286,8 @@ the deployment sets `translator`.
 - **YAML** is refused when it contains itself, holds more than 100,000 values
   with its aliases expanded, or has a value that can't be written back as it
   was. A document is read once and then again for each locale, without a time
-  limit (code only): Markdown tables take the parser quadratic time.
+  limit (code only): tables, long lists and runs of brackets take the Markdown
+  parser quadratic time.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).
@@ -297,8 +306,9 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   Raw service-token headers without a verified JWT count for nothing.
 - `POST` bodies must be JSON.
 - **Open checks:** `GET /health` answers without touching storage. `GET
-  /ready` reads the database and the snapshot store on every call, makes no
-  model call and answers only ready or not; which check failed goes to the log.
+  /ready` reads the database and the snapshot store on every call, asks
+  `translator` for every offered model, makes no model call and answers only
+  ready or not; which check failed goes to the log.
   Neither is rate-limited (code only), and a sign-in proxy may still block
   both.
 - **Request IDs and logs:** the server makes every request ID and ignores a
@@ -433,12 +443,13 @@ Observed behaviour, not retention guarantees:
    - **Workers** ([template](../packages/constellation/template/workers/)):
      Cloudflare Access policy, the `/glossaries/*` and `/api/v1/*` bypasses
      (they cover the two-segment bundle paths) and the `DEV_EMAIL` localhost
-     rule. Only those two paths bypass Access, and the service account key is
-     their only guard; every other `/api/*` path stays behind Access. Access
-     doesn't log bypassed requests, and the app's activity (a bundle fetch only
-     when it brings a newer release) and each key's last use (at most once a
-     minute) aren't a log of every key request; a deployment that needs one
-     logs requests in front of the app.
+     rule. Only those two paths bypass Access for machines, and the service
+     account key is their only guard; every other `/api/*` path stays behind
+     Access. Access doesn't log bypassed requests, and the app's activity (a
+     bundle fetch only when it brings a newer release) and each key's last use
+     (at most once a minute) aren't a log of every key request. The app's
+     request record is one for each request that reaches it, naming the service
+     account but not the key; keeping those records is up to the deployment.
      To accept Access service tokens on those paths too, a second Access
      application covers them with a Service Auth policy listed above a Bypass
      policy, since Access checks those in order; `ACCESS_AUD` then lists both

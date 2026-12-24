@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { markdownAdapter } from "@cloudflare/polystella-core/adapters";
 import * as z from "zod";
 
 import type { AccountGrant, ContentSource, Project, RetiredSource, ServiceAccount, Workspace } from "../src/index.js";
+import { checkMarkup } from "../src/translation/markup.js";
 import { planTranslation } from "../src/translation/plan.js";
 import { TranslationRequestError, translationRequestSchema } from "../src/translation/request.js";
 import { project, workspace } from "./fixtures.js";
@@ -1099,6 +1101,68 @@ describe("the check on the whole translated content", () => {
   it("keeps odd front matter, and content whose words change alone", () => {
     expect(written(page, markdown, "Front", "a: b\n---\n# c")).toContain("title: |-\n  a: b\n  ---\n  # c\n---\n\n# Head");
     expect(written(page, markdown, "one", "**un** `x`")).toBe(page.replace("one", "**un** `x`"));
+  });
+
+  // Each half reads as plain words alone; together they would be a link, a comment, a tag or an expression.
+  const halves: [string, string, string][] = [
+    ["markdown", "<!--", "-->"],
+    ["markdown", "<", "img src=x onerror=alert(1)>"],
+    ["markdown", "[", "](javascript:alert(1))"],
+    ["markdown", "![", "](https://evil.test/a.png)"],
+    ["markdown", "<https://", "evil.test>"],
+    ["mdx", "{", "alert(1)}"],
+    ["mdx", "{/*", "*/}"],
+    ["mdx", "<Evil", " />"],
+  ];
+
+  it("never turns the halves of a link, tag or expression, in two neighbouring texts, into one", async () => {
+    const found = { blocked: 0, accepted: 0, refused: 0 };
+    for (const [format, open, close] of halves) {
+      const content = plan(request(page, { ...markdown, format })).content;
+      const check = checkMarkup(content);
+      for (const [first, second] of [
+        ["Head", "Text"],
+        ["Text", "one"],
+        ["one", "two"],
+        ["c", "d"],
+      ]) {
+        const segments = [first, second].map((text) => content.texts.find((t) => t.text === text));
+        if (!segments[0] || !segments[1]) throw new Error(`no text ${first} or ${second}`);
+        const translations = [
+          { segment: segments[0], translation: `Un ${open}` },
+          { segment: segments[1], translation: `${close} deux` },
+        ];
+        if ((await check({ translations, sourceLocale: "en", targetLocale: "de-DE" })).length > 0) found.blocked++;
+        else {
+          const out = content.write(new Map(translations.map(({ segment, translation }) => [segment.id, translation])));
+          if (out === undefined) found.refused++;
+          else {
+            found.accepted++;
+            expect(JSON.stringify(markdownAdapter.parse(String(out), `x.${format}`))).not.toMatch(/"type":"(link|image|html|mdx\w*)"/);
+          }
+        }
+      }
+    }
+    // Neither line of defence may be dead weight in this test.
+    expect(found.blocked).toBeGreaterThan(0);
+    expect(found.accepted).toBeGreaterThan(0);
+  });
+
+  it("refuses a document in which a text that is fine alone means something else", async () => {
+    // In a list it becomes a checkbox.
+    const content = plan(request("- Hello\n", { format: "markdown" })).content;
+    const [segment] = content.texts;
+    if (!segment) throw new Error("a text expected");
+    const translation = "[ ] Hallo";
+    const translations = [{ segment, translation }];
+    expect(await checkMarkup(content)({ translations, sourceLocale: "en", targetLocale: "de-DE" })).toEqual([]);
+    expect(content.write(new Map([[segment.id, translation]]))).toBeUndefined();
+  });
+
+  it("finds that a backslash at the end of a cell with no space after it joins it to the next", () => {
+    const table = "|a|b|\n|-|-|\n|x|y|\n";
+    expect(written(table, { format: "markdown" }, "x", "x\\")).toBeUndefined();
+    expect(written(table, { format: "markdown" }, "x", "x\\\\")).toBe(table.replace("x", "x\\\\"));
   });
 
   it("keeps data whole, whatever the translation looks like", () => {

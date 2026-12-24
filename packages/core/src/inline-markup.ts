@@ -20,6 +20,7 @@ export interface MaskedText {
 type RestoredText = { text: string; problems?: undefined } | { text?: undefined; problems: string[] };
 
 const TOKEN_PATTERN = /\{\{ps_(\d+)\}\}/g;
+const MAX_EMPHASIS_DEPTH = 10;
 const TAG_PATTERN = /<\/?[A-Za-z][\w.:-]*(?:\s[^<>]*?)?\/?>/g;
 
 export const INLINE_MARKUP_PROMPT_RULE =
@@ -31,7 +32,9 @@ export function maskInlineMarkup(source: string, markup: InlineMarkup): MaskedTe
   if (/\{\{ps_\d+\}\}/.test(source)) return null;
   const tokens: MarkupToken[] = [];
   const token = (value: string, role: MarkupToken["role"], pair?: number): string => {
-    tokens.push({ value, role, ...(pair === undefined ? {} : { pair }) });
+    // A link's title or label can hold code or an escape that is a placeholder already; the model never sees that one.
+    const whole = value.replace(TOKEN_PATTERN, (inner, digits: string) => tokens[Number(digits) - 1]?.value ?? inner);
+    tokens.push({ value: whole, role, ...(pair === undefined ? {} : { pair }) });
     return `{{ps_${tokens.length}}}`;
   };
   const wrap = (open: string, inner: string, close: string): string => {
@@ -44,27 +47,42 @@ export function maskInlineMarkup(source: string, markup: InlineMarkup): MaskedTe
   let text = source;
   if (markup === "markdown") {
     text = text
-      .replace(/(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, (code) => token(code, "standalone"))
-      .replace(/\\[\\`*_{}[\]()#+\-.!<>~|]/g, (escape) => token(escape, "standalone"))
+      // Together, because an escaped backtick opens no code span and a backslash in one escapes nothing.
+      // A run of backticks that nothing closes is taken whole, so its inside isn't tried as another start.
+      .replace(/\\[\\`*_{}[\]()#+\-.!<>~|]|(`+)(?!`)[\s\S]*?[^`]\1(?!`)|`+/g, (literal) =>
+        /^`/.test(literal) && !/[^`]/.test(literal) ? literal : token(literal, "standalone"),
+      )
       .replace(/<(?:https?:\/\/|mailto:)[^\s<>]+>/g, (autolink) => token(autolink, "standalone"));
   }
-  text = maskTags(text, token, wrap);
+  text = maskTags(text, token, tokens.length);
   if (markup === "markdown") {
     text = text
       .replace(/\[\^[^\]\s]+\]/g, (footnote) => token(footnote, "standalone"))
       .replace(/(!?\[)([^[\]]*)(\]\([^()\s]*(?:\s+"[^"]*")?\)|\]\[[^[\]]*\])/g, (_whole, open: string, inner: string, close: string) =>
         wrap(open, inner, close),
       );
-    for (const pattern of [
-      /(\*\*|__|~~)(?=\S)([\s\S]*?\S)\1/g,
-      /(?<![\w*])(\*)(?=[^\s*])([\s\S]*?[^\s*])\*(?![\w*])/g,
-      /(?<![\w])(_)(?=[^\s_])([\s\S]*?[^\s_])_(?!\w)/g,
+    // Each pattern takes the rest of the text when nothing closes its marker, as nothing then closes a later one either.
+    const strong = (part: string, markers: readonly string[]): string =>
+      part.replace(
+        new RegExp(`(${markers.join("|").replaceAll("*", "\\*")})(?=\\S)(?:([\\s\\S]*?\\S)\\1|([\\s\\S]*))`, "g"),
+        (_whole, marker: string, inner: string | undefined, rest: string) => {
+          if (inner !== undefined) return wrap(marker, inner, marker);
+          const others = markers.filter((other) => other !== marker);
+          return marker + (others.length === 0 ? rest : strong(rest, others));
+        },
+      );
+    const single = (pattern: RegExp) => (part: string) =>
+      part.replace(pattern, (whole, marker: string, inner?: string) => (inner === undefined ? whole : wrap(marker, inner, marker)));
+    for (const pass of [
+      (part: string) => strong(part, ["**", "__", "~~"]),
+      single(/(?<![\w*])(\*)(?=[^\s*])(?:([\s\S]*?[^\s*])\*(?![\w*])|[\s\S]*)/g),
+      single(/(?<![\w])(_)(?=[^\s_])(?:([\s\S]*?[^\s_])_(?!\w)|[\s\S]*)/g),
     ]) {
-      let previous: string;
-      do {
+      // shortcut: emphasis nested deeper than this is sent as it is; pair markers with a stack if real content needs it.
+      for (let depth = 0, previous = ""; depth < MAX_EMPHASIS_DEPTH && text !== previous; depth += 1) {
         previous = text;
-        text = text.replace(pattern, (_whole, marker: string, inner: string) => wrap(marker, inner, marker));
-      } while (text !== previous);
+        text = pass(text);
+      }
     }
   }
   return tokens.length === 0 ? null : renumberInReadingOrder(text, tokens);
@@ -111,48 +129,34 @@ export function restoreInlineMarkup(translation: string, masked: MaskedText): Re
   return { text: translation.replace(TOKEN_PATTERN, (_whole, digits: string) => masked.tokens[Number(digits) - 1]?.value ?? "") };
 }
 
-function maskTags(
-  text: string,
-  token: (value: string, role: MarkupToken["role"], pair?: number) => string,
-  wrap: (open: string, inner: string, close: string) => string,
-): string {
-  const tags = [...text.matchAll(TAG_PATTERN)].map((match) => ({
-    value: match[0],
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
-  const pairs = new Map<number, number>();
-  const openStack: number[] = [];
+function maskTags(text: string, token: (value: string, role: MarkupToken["role"], pair?: number) => string, firstToken: number): string {
+  const tags = text.match(TAG_PATTERN) ?? [];
+  const partners = new Map<number, number>();
+  const openStack: { index: number; name: string | undefined }[] = [];
+  const openCount = new Map<string | undefined, number>();
   for (const [index, tag] of tags.entries()) {
-    if (tag.value.endsWith("/>")) continue;
-    const name = /^<\/?([^\s/>]+)/.exec(tag.value)?.[1];
-    if (!tag.value.startsWith("</")) openStack.push(index);
-    else {
-      const openPosition = openStack.findLastIndex((open) => /^<([^\s/>]+)/.exec(tags[open]?.value ?? "")?.[1] === name);
-      if (openPosition === -1) continue;
-      const [open] = openStack.splice(openPosition);
-      if (open !== undefined) pairs.set(open, index);
+    if (tag.endsWith("/>")) continue;
+    const name = /^<\/?([^\s/>]+)/.exec(tag)?.[1];
+    if (!tag.startsWith("</")) {
+      openStack.push({ index, name });
+      openCount.set(name, (openCount.get(name) ?? 0) + 1);
+    } else if ((openCount.get(name) ?? 0) > 0) {
+      let open = openStack.pop();
+      for (; open !== undefined; open = openStack.pop()) {
+        openCount.set(open.name, (openCount.get(open.name) ?? 0) - 1);
+        if (open.name === name) break;
+      }
+      if (open !== undefined) partners.set(open.index, index).set(index, open.index);
     }
   }
-  const build = (from: number, to: number, cursor: number, limit: number): string => {
-    let out = "";
-    for (let index = from; index < to; index += 1) {
-      const tag = tags[index];
-      if (tag === undefined || tag.start < cursor) continue;
-      out += text.slice(cursor, tag.start);
-      const close = pairs.get(index);
-      const closeTag = close === undefined ? undefined : tags[close];
-      if (close !== undefined && closeTag !== undefined) {
-        out += wrap(tag.value, build(index + 1, close, tag.end, closeTag.start), closeTag.value);
-        cursor = closeTag.end;
-      } else {
-        out += token(tag.value, "standalone");
-        cursor = tag.end;
-      }
-    }
-    return out + text.slice(cursor, limit);
-  };
-  return build(0, tags.length, 0, text.length);
+  // Every tag becomes one token, in order, so a partner's number is known before it is written.
+  let index = -1;
+  return text.replace(TAG_PATTERN, (tag) => {
+    index += 1;
+    const partner = partners.get(index);
+    if (partner === undefined) return token(tag, "standalone");
+    return token(tag, partner > index ? "open" : "close", firstToken + partner);
+  });
 }
 
 function sourceOrder(masked: MaskedText): number[] {
@@ -177,23 +181,24 @@ function nestingProblem(order: readonly number[], tokens: readonly MarkupToken[]
 }
 
 function emptiedPairs(translation: string, masked: MaskedText): string[] {
-  const problems: string[] = [];
-  for (const [index, token] of masked.tokens.entries()) {
-    const pair = token.pair;
-    if (token.role !== "open" || pair === undefined) continue;
-    const between = (text: string): string | undefined => {
-      const start = text.indexOf(`{{ps_${index + 1}}}`);
-      const end = text.indexOf(`{{ps_${pair + 1}}}`);
-      return start === -1 || end === -1
-        ? undefined
-        : text
-            .slice(start, end)
-            .replace(/^\{\{ps_\d+\}\}/, "")
-            .replace(TOKEN_PATTERN, "");
-    };
-    if (between(masked.text)?.trim() && !between(translation)?.trim()) {
-      problems.push(`the text between {{ps_${index + 1}}} and {{ps_${pair + 1}}} is empty`);
-    }
+  const source = charactersBefore(masked.text);
+  const target = charactersBefore(translation);
+  return masked.tokens.flatMap(({ role, pair }, index) => {
+    if (role !== "open" || pair === undefined || source.get(pair) === source.get(index) || target.get(pair) !== target.get(index))
+      return [];
+    return [`the text between {{ps_${index + 1}}} and {{ps_${pair + 1}}} is empty`];
+  });
+}
+
+/** How many characters, without spaces and placeholders, come before each placeholder. */
+function charactersBefore(text: string): Map<number, number> {
+  const before = new Map<number, number>();
+  let count = 0;
+  let from = 0;
+  for (const match of text.matchAll(TOKEN_PATTERN)) {
+    count += text.slice(from, match.index).replace(/\s+/g, "").length;
+    from = match.index + match[0].length;
+    before.set(Number(match[1]) - 1, count);
   }
-  return problems;
+  return before;
 }

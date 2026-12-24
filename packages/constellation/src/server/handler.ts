@@ -77,7 +77,7 @@ import {
 import { type TranslationLimits, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
-import { type TranslatorFactory, translateContent } from "../translation/translate.js";
+import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
 import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -352,6 +352,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       migration = undefined;
       throw error;
     }));
+
+  const makeTranslators = (): void => {
+    const { translator } = options;
+    if (!translator || !catalog) return;
+    const limits = translatorLimits({ catalog, limits: options.models?.limits ?? {} });
+    for (const { id } of catalog.available) makeTranslator(translator, id, limits);
+  };
 
   async function signedIn(request: Request): Promise<Person> {
     const user = await identity(request);
@@ -1019,7 +1026,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!canPublish(me.grants, target, retired))
       throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
     const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
-    // A stored row stays resettable where it applies nowhere, a shared locale no project uses say.
+    // A stored row stays resettable where nobody can save it, a shared locale no project translates into say.
     const missing =
       !settings && current
         ? null
@@ -1340,7 +1347,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     fetch: (request) =>
       answerLogged(request, options.log, async (context) => {
         // Before migrating, so /health answers while storage is down.
-        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated });
+        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
         if (health) return health;
         await migrated();
         return route(request, context);

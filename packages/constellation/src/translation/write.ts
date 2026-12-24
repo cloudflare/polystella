@@ -65,10 +65,14 @@ export function dataWriter(
  */
 export function markdownWriter(
   source: string,
-  { sourcePath, keys, texts }: { sourcePath: string; keys: string[]; texts: SourceText[] },
+  {
+    parsed: sourceTree,
+    sourcePath,
+    keys,
+    texts,
+  }: { parsed: ReturnType<typeof markdownAdapter.parse>; sourcePath: string; keys: string[]; texts: SourceText[] },
 ): WriteTranslations {
-  const read = (text: string) => {
-    const parsed = markdownAdapter.parse(text, sourcePath);
+  const read = (text: string, parsed = markdownAdapter.parse(text, sourcePath)) => {
     return {
       entries: collectMarkdownSegments(parsed, { sourcePath, frontmatter: { "**": keys } }, text),
       /** Where the front matter ends; 0 without any. */
@@ -79,11 +83,13 @@ export function markdownWriter(
   const frontOriginals = originalsOf(texts.filter(({ id }) => id.startsWith("fm:")));
   /** The front matter with the originals put back, in the form Core writes it. */
   const originalFront = (text: string, end: number): string => read(text.slice(0, end)).write(frontOriginals);
-  const original = read(source);
+  const original = read(source, sourceTree);
   const front = originalFront(source, original.frontEnd);
 
   return (translations) => {
     const written = original.write(translations);
+    // Nothing was translated, as when this is tried before the first call, so a second reading would prove nothing.
+    if (written === source && texts.every(({ id, text }) => (translations.get(id) ?? text) === text)) return written;
     const again = read(written);
     if (again.entries.length !== original.entries.length) return undefined;
     let restored = "";

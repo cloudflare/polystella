@@ -25,7 +25,25 @@ function seeded(seed: number): (below: number) => number {
   };
 }
 
-const KEYS = ["a", "b", "c", "<<", "1", "1.0", "true", "null", "~", ".nan", "__proto__", "constructor", '"a"', "a b", "2024-01-01"];
+const KEYS = [
+  "a",
+  "b",
+  "c",
+  "<<",
+  "1",
+  '"1"',
+  "'true'",
+  "1.0",
+  "true",
+  "null",
+  "~",
+  ".nan",
+  "__proto__",
+  "constructor",
+  '"a"',
+  "a b",
+  "2024-01-01",
+];
 const SCALARS = ["x", "1", "0x1F", "1.5", "true", "", "null", "'q'", '"d"', ".nan", "9007199254740993", "!odd y", "2024-01-01", "[]", "{}"];
 const ANCHORS = ["p", "q", "r", "s"];
 
@@ -52,17 +70,25 @@ function randomDocument(pick: (below: number) => number): string {
   return lines.join("\n");
 }
 
+const SAME_NAME = "Two keys of a map have the same name once read";
+
 /** Milliseconds, with room for a slow machine. */
 const SOON = 10_000;
 
 describe("parseYaml", { timeout: 30_000 }, () => {
   it("reads random documents as `yaml` does, with the same errors", () => {
     const pick = seeded(9);
-    const kinds = { value: 0, alias: 0, duplicate: 0, other: 0 };
+    const kinds = { value: 0, alias: 0, duplicate: 0, sameName: 0, other: 0 };
     for (let i = 0; i < 6000; i += 1) {
       const source = randomDocument(pick);
       const expected = outcome(yamlsOwn, source);
-      expect(outcome(parseYaml, source), source).toBe(expected);
+      const actual = outcome(parseYaml, source);
+      if (actual.includes(SAME_NAME)) {
+        expect(() => yamlsOwn(source), source).not.toThrow();
+        kinds.sameName += 1;
+        continue;
+      }
+      expect(actual, source).toBe(expected);
       if (expected.includes("Map keys must be unique")) kinds.duplicate += 1;
       else if (expected.includes("alias")) kinds.alias += 1;
       else if (expected.startsWith('["')) kinds.other += 1;
@@ -98,6 +124,19 @@ describe("parseYaml", { timeout: 30_000 }, () => {
     ["a byte order mark", "\uFEFFa: 1"],
   ])("reads %s as `yaml` does", (_name, source) => {
     expect(outcome(parseYaml, source)).toBe(outcome(yamlsOwn, source));
+  });
+
+  it.each([
+    ["1: a\n'1': b", 2, 1],
+    ["x:\n  '': a\n  ~: b", 3, 3],
+    ["true: a\n'true': b", 2, 1],
+    [".nan: a\n.nan: b", 2, 1],
+    ["&k key: a\n*k : b", 2, 1],
+  ])("refuses %j, where `yaml` drops a value because two keys become one", (source, line, col) => {
+    expect(() => parseYaml(source)).toThrow(expect.objectContaining({ code: "DUPLICATE_KEY", linePos: [{ line, col }] }));
+    expect(() => parseYaml(source)).toThrow(SAME_NAME);
+    // Each in a map of its own is fine.
+    expect(parseYaml("- {1: a}\n- {'1': b}")).toEqual([{ 1: "a" }, { 1: "b" }]);
   });
 
   it("prints nothing, also for an unknown tag or a key that is a list", () => {

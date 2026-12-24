@@ -209,7 +209,7 @@ Behind Cloudflare Access, the generated apps let `/glossaries/*` and `/api/v1/*`
 5. Pass both applications' AUD tags to `access()` as `audience: [people, machines]` (in the generated apps, comma-separated in `ACCESS_AUD`).
 6. In the app, use **Link machine identity** on the service account with the service token's Client ID.
 
-The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. To keep every key request, log requests in front of the app. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
+The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. For every request that reaches the app, keep its [request records](#request-ids-and-logs): they name the service account, not which key. Log requests in front of the app if you need more. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
 
 ## Service accounts
 
@@ -312,7 +312,7 @@ createConstellation({
 });
 ```
 
-`limits` holds the output token limit, the temperature and the timeouts for that call. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
+The [generated apps](#running-it) have this wired up: each app's README says which settings turn it on. `limits` holds the output token limit, the temperature and the timeouts for that call. `/ready` asks `translator` for every model and answers `503` while it throws, without calling a provider. Anyone can ask `/ready`, so keep `translator` cheap and make no call in it. The log gets only the error's class and the model id, never its message, which could hold a key, so print the name of a missing setting yourself. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
 
 ```sh
 curl https://glossary.example.com/api/v1/translate \
@@ -390,8 +390,8 @@ The answer's own `status` sums up all locales the same way.
 
 - **Catalogs** come back with the same groups, holding the messages that were translated and the blank ones; a group left empty is dropped. Placeholders, plural forms and tags are checked in the catalog's own syntax. A message that isn't valid ICU is never sent, and fails with `INVALID_SOURCE_MESSAGE`.
 - **Documents** come back whole. Each one is read again after translation: it must hold the translations, and must be the document you sent once the original texts are put back. Otherwise that locale fails with `STRUCTURE_CHANGED`; its calls still count.
-- **Markdown and MDX** are changed in place, so everything around the texts stays byte for byte. Links, code, expressions and components may move within a sentence but not change; one that does fails its text with `MARKUP_MISMATCH`. The words of a collapsed link such as `[guide][]` are its address, so they can't be translated: write `[guide][guide]`.
-- **YAML, TOML and a front matter block with a translated field are written anew.** The data stays the same, but not how it was written: comments, blank lines, quotes and custom tags go, `1.0` in TOML becomes `1`, and a YAML key such as `404` becomes the text `"404"`. A front matter block without a translated field isn't touched.
+- **Markdown and MDX** are changed in place, so everything around the texts stays byte for byte. Links, code, expressions and components may move within a sentence but not change; one that does fails its text with `MARKUP_MISMATCH`. A short link such as `[guide]` or `[guide][]` comes back as `[le guide][guide]`: its words are translated and it still leads to the same place.
+- **YAML, TOML and a front matter block with a translated field are written anew.** The data stays the same, but not how it was written: comments, blank lines, quotes and custom tags go, `1.0` in TOML becomes `1`, and a YAML key such as `404` becomes the text `"404"`. Two keys that become the same name that way, such as `1` and `"1"`, are refused. A front matter block without a translated field isn't touched.
 - **A YAML value that an alias repeats is one text.** It is translated once, and every place that uses it changes, selected or not.
 - **Large whole numbers.** Above 9007199254740991, YAML and TOML must have them in quotes, or the request is refused. In JSON send them as strings: a JSON number that large is rounded before Constellation can see it, and nothing can tell.
 
@@ -402,7 +402,7 @@ A hint explains one text to the model, such as whether “Open” is a verb. Nam
 **The glossary.** One request uses one release for all its locales: the one the source is pinned to, or its latest. A publish that lands meanwhile changes nothing in it.
 
 - Preferred translations are written for one language. A text in another language than the content source's gets none of them; Do not translate entries and style rules still apply. `en-GB` and `en-US` count as one language.
-- Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again.
+- Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again. A new source without target locales gets its first release this way once the locale it is written in has rules.
 - A locale the release has nothing for, because the source has no release yet or its release is older than the locale (or, for the locales it is written in, older than this feature), is translated without a glossary and gets the warning `NO_GLOSSARY`.
 - A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them.
 
@@ -503,7 +503,7 @@ createConstellation({
 });
 ```
 
-- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep it in `src/models.ts`; leave `models` out to turn model settings off.
+- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep the Workers AI list in `src/models.ts`, and the Node app its Anthropic list in `src/anthropic-models.ts`, with list prices that are yours to check and keep current; leave `models` out to turn model settings off.
 - **`limits`** caps output tokens, temperature and the three timeouts (total, first token, idle) for every setting and request. A limit left out takes PolyStella's ceiling, the same as EmDash's: output tokens from 256 to 131,072, temperature from 0 to 2, timeouts from 1 second to 10 minutes. Claude models before 4.7 take a temperature from 0 to 1 only, which PolyStella's provider enforces.
 
 Each of the six layers can set, on the **Models** screen or with `POST /api/model-settings`:
@@ -573,12 +573,12 @@ A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower ca
 
 ### Health and readiness
 
-| Endpoint      | Says                                                                                                   |
-| :------------ | :----------------------------------------------------------------------------------------------------- |
-| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                              |
-| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database, the snapshot store or `admins` isn't there. |
+| Endpoint      | Says                                                                                                                                       |
+| :------------ | :----------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                                  |
+| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, `admins` is empty, or `translator` throws. |
 
-`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does.
+`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`.
 
 The app asks for no sign-in on either, but **a sign-in proxy in front may still block them**. If a load balancer or monitor can't sign in, let `/health` and `/ready` past the proxy (in Cloudflare Access, as public path overrides). Anyone who reaches them can then make `/ready` read storage, so rate-limit it on the open internet.
 

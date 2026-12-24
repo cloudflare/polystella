@@ -100,6 +100,19 @@ It prints a recovery link. Send it to that admin privately. They open it and cre
 
 Recovery is separate from the first-admin setup and never reopens it. Don't delete passkeys from the database to start over: that reopens setup to anyone who knows an admin email. Keeping at least two admins with synced or backed-up passkeys still saves you the trip to the server.
 
+## Translate text
+
+`POST /api/v1/translate` is off until you name a provider in `.env` (copy `env.example` if you have none yet) and restart. Calls are billed to your key.
+
+| `AI_PROVIDER` | Also needs                                                                         | Models and list prices    |
+| :------------ | :--------------------------------------------------------------------------------- | :------------------------ |
+| `anthropic`   | `ANTHROPIC_API_KEY`                                                                | `src/anthropic-models.ts` |
+| `workers-ai`  | `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` with the Workers AI permission | `src/models.ts`           |
+
+The app stops at startup, naming the setting, when one is missing. Check the prices: they change, and cost estimates use yours. Give a service account the `translate` permission to call it: see [Translating text](https://github.com/cloudflare/polystella/tree/main/packages/constellation#translating-text).
+
+While translation is off, the app offers no model settings. If you switch providers later, reset the chains you saved on the **Models** screen: the other provider can't run their models.
+
 ## Back up
 
 Everything lives in `data/` (or `DATA_DIR`): the database `constellation.sqlite`, and the `snapshots` folder with one bundle file per release. A backup needs both. The database records which snapshot file each release uses, and snapshot files are only ever added, never changed.
@@ -129,7 +142,7 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 
 ## Monitor it
 
-`GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request is refused before it reaches the API: a body over the size cap, or a full URL as the target.
+`GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer. It doesn't notice missing snapshot files, such as after [restoring](#back-up) only the database. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request is refused before it reaches the API: a body over the size cap, or a full URL as the target.
 
 ## Connect a project
 

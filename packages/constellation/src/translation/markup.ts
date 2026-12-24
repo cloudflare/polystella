@@ -11,26 +11,59 @@ interface Node {
   value?: string | undefined;
   url?: string | undefined;
   identifier?: string | undefined;
+  referenceType?: string | undefined;
   position?: { start: { offset?: number | undefined }; end: { offset?: number | undefined } } | undefined;
 }
 
 /** Text and its style, which a translation may change. */
 const FREE = new Set(["root", "text", "emphasis", "strong", "delete", "break"]);
 
-/** The name of a link's or footnote's target, as Markdown compares it. */
-const labelOf = (label: string): string => label.replace(/\s+/g, " ").trim().toLowerCase().toUpperCase().toLowerCase();
+/** The name of a link's or footnote's target, as Markdown compares it: a no-break space, for one, isn't a space to it. */
+const labelOf = (label: string): string =>
+  label
+    .replace(/[\t\n\r ]+/g, " ")
+    .replace(/^ | $/g, "")
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase();
+
+/** Every node, in no particular order. A loop, so deep nesting can't overflow the stack. */
+function* nodesIn(root: unknown): Generator<Node> {
+  const pending = [root as Node];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    yield node;
+    // One at a time: a very long list would overflow the stack as arguments.
+    for (const child of node.children ?? []) pending.push(child);
+  }
+}
 
 /** The labels that a document's links and footnotes can use. */
 export function definitionsIn(root: unknown): ReadonlySet<string> {
   const labels = new Set<string>();
-  const pending = [root as Node];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (node.type === "definition") labels.add(labelOf(node.identifier ?? ""));
-    if (node.type === "footnoteDefinition") labels.add(labelOf(`^${node.identifier ?? ""}`));
-    // One at a time: a very long list would overflow the stack as arguments.
-    for (const child of node.children ?? []) pending.push(child);
+  for (const { type, identifier = "" } of nodesIn(root)) {
+    if (type === "definition") labels.add(labelOf(identifier));
+    if (type === "footnoteDefinition") labels.add(labelOf(`^${identifier}`));
   }
   return labels;
+}
+
+/**
+ * `text` with each `[guide]` and `[guide][]` written as `[guide][guide]`, so the words can be translated and the link
+ * still leads somewhere. The same goes for images.
+ */
+export function withFullReferences(text: string, root: unknown): string {
+  const labels = [...nodesIn(root)].flatMap(({ type, referenceType, identifier, position }) => {
+    const end = position?.end.offset;
+    if ((type !== "linkReference" && type !== "imageReference") || referenceType === "full" || end === undefined) return [];
+    return [{ from: referenceType === "collapsed" ? end - 2 : end, end, label: `[${identifier ?? ""}]` }];
+  });
+  let written = "";
+  let copied = 0;
+  for (const { from, end, label } of labels.sort((a, b) => a.end - b.end)) {
+    written += text.slice(copied, from) + label;
+    copied = end;
+  }
+  return written + text.slice(copied);
 }
 
 /** What a translation must keep: `inline` in any order, and `blocks` as they are. */
@@ -44,7 +77,7 @@ const QUOTE_MARKS = /(\n[ \t]*)(?:>[ \t]?)+/g;
 
 /** Reads one text as the document would. Undefined when it isn't valid on its own. */
 function markupOf(text: string, format: "markdown" | "mdx", definitions: ReadonlySet<string>): Markup | undefined {
-  const used = new Set(Array.from(text.matchAll(/\[([^[\]]+)\]/g), ([, label]) => labelOf(label ?? "")));
+  const used = new Set(Array.from(text.matchAll(/\[((?:\\.|[^[\]\\])+)\]/g), ([, label]) => labelOf(label ?? "")));
   const linked = [...used].filter((label) => definitions.has(label)).map((label) => `\n\n[${label}]: x`);
   const source = text + linked.join("");
   let root: Node;
@@ -80,15 +113,25 @@ const lacking = (expected: string[], actual: string[]): string[] => {
   return [...countsOf(expected)].filter(([item, count]) => count > (counts.get(item) ?? 0)).map(([item]) => item);
 };
 
-const compare = (source: string[], translation: string[]): string[] => [
-  ...lacking(source, translation).map((item) => `missing ${item}`),
-  ...lacking(translation, source).map((item) => `${item} is not in the source, or not as often`),
-];
+/** A model often translates the label of a link too. */
+const LABELLED = /^the (?:link|image) reference (\[[^]*\])$/;
 
-/** What a line break or a bare | can split: a heading, or a cell of a table. */
+const compare = (source: string[], translation: string[]): string[] => {
+  const added = lacking(translation, source);
+  const missing = lacking(source, translation).map((item) => {
+    // The words right after a bare address become part of it, as in languages that write no space there.
+    const isJoined = added.some((other) => other.startsWith(item)) && /^the link to \w/.test(item);
+    return `missing ${item.replace(LABELLED, "$&, written as [translated words]$1")}${isJoined ? "; put a space after a web address" : ""}`;
+  });
+  return [...missing, ...added.map((item) => `${item} is not in the source, or not as often`)];
+};
+
+/** What would end a heading or a cell of a table early, or join the cell to the next, though a paragraph can have it. */
 const SPLITTERS: [RegExp, string][] = [
   [/[\r\n]/, "a line break is not in the source"],
   [/(?<!\\)\|/, "a | is not in the source; write \\| instead"],
+  [/(?:^|[ \t])#+[ \t]*$/, "a # at the end is not in the source; write \\# instead"],
+  [/(?<!\\)(?:\\\\)*\\$/, "a \\ at the end is not in the source"],
 ];
 
 /**
@@ -112,7 +155,8 @@ export function checkMarkup({ format, definitions }: Pick<ReadContent, "format" 
     }
     const before = known.markup;
     const after = read(translation, known.lead);
-    if (after === undefined || before === undefined) return [...markers, "the translation isn't valid MDX"];
+    if (after === undefined || before === undefined)
+      return [...markers, "the translation isn't valid MDX; write a plain < as \\< and a plain { as \\{"];
     const added = SPLITTERS.flatMap(([splitter, problem]) => (splitter.test(translation) && !splitter.test(source) ? [problem] : []));
     const isSplit = before.blocks !== after.blocks;
     return [
