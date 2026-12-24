@@ -470,7 +470,7 @@ createConstellation({
 - **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep the Workers AI list in `src/models.ts`, and the Node app its Anthropic list in `src/anthropic-models.ts`, without prices, which they [read](#model-prices); leave `models` out to turn model settings off.
 - **`limits`** caps output tokens, temperature and the three timeouts (total, first token, idle) for every setting and request. A limit left out takes PolyStella's ceiling, the same as EmDash's: output tokens from 256 to 131,072, temperature from 0 to 2, timeouts from 1 second to 10 minutes. Claude models before 4.7 take a temperature from 0 to 1 only, which PolyStella's provider enforces.
 
-<a id="model-prices"></a>**Model prices.** A `price` in `available` always wins. For models without one, `modelPrices` says where to read list prices:
+<a id="model-prices"></a>**Model prices.** A price set on the **Models** screen wins, then a `price` in `available`. For models without one, `modelPrices` says where to read list prices:
 
 ```ts
 import { waitUntil } from "cloudflare:workers";
@@ -490,6 +490,8 @@ createConstellation({
 - **`waitUntil`** keeps a refresh running after the answer. Without it, a Worker can stop every refresh before it ends. Node needs none.
 
 Prices are kept in the database, shared by every copy of the app, and read again once a day, or an hour after a failure. A refresh starts once the web app's data or a translation has been answered, so no answer waits for it, and the first ones after a new model or source have no estimate. When a source fails or drops a model, the last price stays, and each source that failed prints one line in the log. A price of 0 for both input and output counts as no price, because lists use it for models sold in a subscription.
+
+The **Models** screen shows each price with its source and age. Anyone who may publish on Shared · all locales can set a price there, for any model and with or without `modelPrices`, and it applies to the whole installation at once. Typed in, 0 means free. Removing it shows the next source's price again. **Update prices now** reads the sources at once, at most once a minute, counting the daily refresh; it never changes a price set on the screen, and says so when a source fails.
 
 From models.dev, the app uses the base price for input, cached input and output. It ignores higher prices for long prompts, which start above the longest prompt PolyStella sends, and a separate price for reasoning, which it counts as output. The file is about 7.5 MB, so on Workers `modelsDev` needs a paid plan: reading it takes more processor time than a free one allows per request.
 
@@ -596,6 +598,8 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/people`                                                | Set a person's name and publish grants, each `{ project, source, locale }` (admins).                                                                                                                                                 |
 | `POST /api/reviews/keep`                                          | Keep flagged entries as they are (`{ flags: [{ ref, at }] }`); needs a grant on each entry's layer.                                                                                                                                  |
 | `POST /api/model-settings`                                        | Set (`settings`) or reset (`settings: null`) one layer's model settings, with the `revision` you loaded (0 when unset). People only, with a publish grant on that layer.                                                             |
+| `POST /api/model-prices`                                          | Set one model's price (`{ model, price }`, in US dollars per million tokens), or remove it with `price: null`. People only, with a publish grant on Shared · all locales.                                                            |
+| `POST /api/model-prices/refresh`                                  | Read the price sources now; answers `{ failed }`, the sources that couldn't be read. Same grant; 429 with `retry-after` within a minute of the last read.                                                                            |
 | `GET /api/export`, `POST /api/import`                             | Run a format.                                                                                                                                                                                                                        |
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:

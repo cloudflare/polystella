@@ -111,7 +111,7 @@ Recovery is separate from the first-admin setup and never reopens it. Don't dele
 
 The app stops at startup, naming the setting, when one is missing. Give a service account the `translate` permission to call it: see [Translating text](https://github.com/cloudflare/polystella/tree/main/packages/constellation#translating-text).
 
-Cost estimates use list prices. With `workers-ai` the app reads them from Cloudflare once a day, so the first translation has no estimate. With `anthropic` there are none until you set `MODEL_PRICES=models.dev`, which reads your provider's prices from [models.dev](https://models.dev) once a day, or add a `price` to the models in the file above. A price in the file always wins.
+Cost estimates use list prices. With `workers-ai` the app reads them from Cloudflare once a day, so the first translation has no estimate. With `anthropic` there are none until you set `MODEL_PRICES=models.dev`, which reads your provider's prices from [models.dev](https://models.dev) once a day, or set prices on the **Models** screen, or add a `price` to the models in the file above. A price on the screen wins over one in the file, and both win over one that was read.
 
 While translation is off, the app offers no model settings. If you switch providers later, reset the chains you saved on the **Models** screen: the other provider can't run their models.
 
