@@ -77,6 +77,7 @@ import {
   releaseLabel,
   sourceLabel,
 } from "../releases.js";
+import { type TranslationLimits, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
 import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
@@ -162,6 +163,8 @@ export interface ConstellationOptions {
   modelPrices?: ModelPriceSources | undefined;
   /** Makes the translator for one of `models`. It turns on `POST /api/v1/translate`; unset, only glossaries are served. */
   translator?: TranslatorFactory | undefined;
+  /** What one translation request may hold and how long it may take. Each limit left out keeps its default. */
+  translationLimits?: Partial<TranslationLimits> | undefined;
   /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
   log?: RequestLog | undefined;
 }
@@ -202,7 +205,7 @@ export interface Constellation {
 }
 
 /** The HTTP status for each reason a translation request fails: 4xx when the caller has to change something. */
-const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<TranslationResult["code"]>, number> = {
+export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<TranslationResult["code"]>, number> = {
   INVALID_REQUEST: 400,
   UNKNOWN_OPTION: 400,
   SOURCE_LOCALE_REQUIRED: 400,
@@ -217,6 +220,7 @@ const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<Trans
   SOURCE_NOT_AVAILABLE: 403,
   TARGET_NOT_AVAILABLE: 403,
   MODEL_NOT_AVAILABLE: 403,
+  REQUEST_TOO_LARGE: 413,
   SEGMENT_TOO_LARGE: 413,
   OUTPUT_TOO_LONG: 413,
   CANCELLED: 499,
@@ -225,6 +229,7 @@ const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<Trans
   // Not 502: Cloudflare can replace an origin's 502 or 504 body with its own error page, and the caller needs this one.
   // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504
   TRANSLATION_FAILED: 500,
+  DEADLINE_EXCEEDED: 504,
   TRANSLATION_OFF: 501,
 };
 
@@ -357,6 +362,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
   if (options.translator && !catalog)
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
+  const requestLimits = translationLimits(options.translationLimits);
   if (options.modelPrices && !catalog) throw new Error("[constellation] modelPrices needs models, which lists the models to price");
   const prices = catalog ? modelPrices(db, catalog, options.modelPrices ?? {}) : undefined;
   let migration: Promise<void> | undefined;
@@ -1320,12 +1326,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function translateRoute({ account }: MachineCaller, request: Request, context: RequestContext): Promise<Response> {
+    const startedAt = Date.now();
     try {
       if (!catalog || !options.translator)
         throw new TranslationRequestError("TRANSLATION_OFF", "Translation is off: this installation has no model provider");
-      const body = await readJson(request).catch((error: unknown) => {
-        if (!(error instanceof HttpError) || error.status !== 400) throw error;
-        throw new TranslationRequestError("INVALID_REQUEST", error.message);
+      const body = await readJson(request, requestLimits.bytes).catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
+        if (error instanceof HttpError && error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
+        throw error;
       });
       const result = await translateContent(
         {
@@ -1334,8 +1342,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
           catalog: (await prices?.priced())?.catalog ?? catalog,
           limits: options.models?.limits ?? {},
           translator: options.translator,
+          requestLimits,
         },
-        { account, body, signal: request.signal, log: (record) => (context.translation = record) },
+        { account, body, startedAt, signal: request.signal, log: (record) => (context.translation = record) },
       );
       return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
     } catch (error) {

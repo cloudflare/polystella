@@ -5,8 +5,9 @@ import {
   OutputExhaustedError,
   PermanentProviderError,
   type ProviderResponseInfo,
+  estimatePromptTokens,
 } from "@cloudflare/polystella-core";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Entity, Permission, Project } from "../../src/index.js";
 import type {
@@ -18,6 +19,9 @@ import type {
   TranslatorLimits,
   createConstellation,
 } from "../../src/server/index.js";
+import { TRANSLATION_STATUS } from "../../src/server/handler.js";
+import { MAX_BODY_BYTES } from "../../src/server/http.js";
+import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
 
 export interface TranslateTextHost {
   createConstellation: typeof createConstellation;
@@ -80,6 +84,8 @@ interface Logged {
 const ORIGIN = "https://constellation.test";
 const ADMIN = "inger@example.com";
 const PROVIDER_WORDS = "PROVIDER-WORDS account 1234";
+/** Room for tests with long texts, which are about something else than the sizes. */
+const ROOMY = { documentBytes: 1_000_000, inputTokens: 1_000_000 };
 const PRICE = { inputPerMillion: 1, outputPerMillion: 2 };
 const MODELS = { available: [{ id: "alpha", price: PRICE }, { id: "beta", price: PRICE }, { id: "gamma" }] };
 const JSON_BODY = { "content-type": "application/json" };
@@ -145,6 +151,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         admins: [ADMIN],
         identity: async () => ({ email: ADMIN }),
         models: MODELS,
+        translationLimits: ROOMY,
         log: (record) => logged.push(JSON.parse(JSON.stringify(record)) as Logged),
         translator: (model, limits) => ({
           // Another id than the chain's: usage and prices must follow the chain.
@@ -635,7 +642,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         running -= 1;
         if (call.segments[0]?.[0] === "1" && !failedOnce.has(call.target)) {
           failedOnce.add(call.target);
-          throw http(429);
+          throw http(503);
         }
         return reply(call, (text) => `ok ${text.length}`);
       };
@@ -646,7 +653,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(most).toBe(4);
       expect(calls).toHaveLength(24);
       expect(answer.usage).toMatchObject({ calls: 24, complete: false });
-      expect(record.translation).toMatchObject({ providerErrors: { http_429: 6 } });
+      expect(record.translation).toMatchObject({ providerErrors: { http_503: 6 } });
     });
 
     it("stops when the caller leaves: calls that were sent count, calls still waiting don't", async () => {
@@ -1350,9 +1357,9 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(calls.map((c) => c.segments.length)).toEqual([...Array<number>(10).fill(25), 10]);
       expect(most).toBe(4);
       calls = [];
-      // Eight fit in a call, and eight calls hold sixty.
+      // Four fit in a call, and fifteen calls hold sixty.
       await translate({ ...request, content: messages(60, "long word ".repeat(180)) });
-      expect(calls.map((c) => c.segments.length)).toEqual([...Array<number>(7).fill(8), 4]);
+      expect(calls.map((c) => c.segments.length)).toEqual(Array<number>(15).fill(4));
 
       calls = [];
       const caller = new AbortController();
@@ -1365,6 +1372,425 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(left).toMatchObject({ status: 499, record: { translation: { status: "cancelled", usage: { calls: 4 } } } });
       await wait(100);
       expect(calls).toHaveLength(4);
+    });
+
+    describe("a request's time", () => {
+      const { lastCallAt, stopAt } = callTimes(0, DEFAULT_TRANSLATION_LIMITS);
+      const TIME_RAN_OUT = { code: "DEADLINE_EXCEEDED", message: "Time ran out before this text was translated" };
+      let sentAt: number[];
+      let cutOff: number;
+
+      /** A model that answers after `seconds`, or fails then with `error`. */
+      const after = (seconds: number, call: Call, error?: Error): Promise<string> =>
+        new Promise((done, fail) => {
+          sentAt.push(Date.now());
+          const cut = (): void => {
+            clearTimeout(timer);
+            cutOff += 1;
+            fail(call.signal?.reason as Error);
+          };
+          const timer = setTimeout(() => {
+            call.signal?.removeEventListener("abort", cut);
+            return error ? fail(error) : done(reply(call));
+          }, seconds * 1000);
+          call.signal?.addEventListener("abort", cut);
+        });
+
+      /** `translate` on a clock that jumps ahead while only models and retries are waited for. */
+      async function timed(...request: Parameters<typeof translate>) {
+        [sentAt, cutOff] = [[], 0];
+        const { setTimeout: realTimeout } = globalThis;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+          let answered = false;
+          const began = Date.now();
+          const answer = translate(...request).finally(() => (answered = true));
+          while (!answered) {
+            await new Promise((done) => realTimeout(done, 0));
+            // Without a timer it is storage that is waited for, which takes no time on this clock.
+            if (!answered && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+          }
+          const seconds = (Date.now() - began) / 1000;
+          const [first = 0] = sentAt;
+          return { ...(await answer), seconds, sentAt: sentAt.map((at) => (at - first) / 1000), timers: vi.getTimerCount() };
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+
+      const catalog = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}`, `Message ${i}`]));
+      const paragraphs = (count: number, words = 1500) => Array.from({ length: count }, () => "word ".repeat(words).trim()).join("\n\n");
+
+      it.each([
+        ["catalog", catalog(150)],
+        ["text", paragraphs(6)],
+        ["markdown", paragraphs(36, 250)],
+      ])("keeps whole locales of a %s when it runs out, and sends no call that can't finish", async (format, content) => {
+        provider = (call) => after(10, call);
+        const { status, answer, record, seconds } = await timed({ project: "busy", content, format, targetLocales: NORDIC });
+        // Four at a time, every ten seconds until the last start: the calls after that would be paid and cut off at once.
+        const sent = 4 * Math.ceil(lastCallAt / 10_000);
+        // Six calls a locale, and the first locales in the request get theirs first.
+        expect(calls.map((call) => call.target)).toEqual(Array.from({ length: sent }, (_, i) => NORDIC[Math.floor(i / 6)]));
+        expect(seconds * 1000).toBe(stopAt);
+        expect(status).toBe(200);
+        expect(answer).toMatchObject({ status: "partial", usage: { calls: sent, complete: false } });
+        const finished = 4 * Math.floor(stopAt / 10_000);
+        expect(cutOff).toBe(sent - finished);
+        const whole = Math.floor(finished / 6);
+        expect(NORDIC.map((tag) => locale(answer, tag).status)).toEqual(
+          NORDIC.map((_, i) => (i < whole ? "success" : i === whole && finished % 6 > 0 ? "partial" : "failed")),
+        );
+        const last = locale(answer, "sv-SE");
+        expect(last).toMatchObject({ usage: { calls: 0 }, errors: expect.arrayContaining([expect.objectContaining(TIME_RAN_OUT)]) });
+        expect(last).not.toHaveProperty("content");
+        expect(record.translation).toMatchObject({ status: "partial", locales: { "cs-CZ": [], "sv-SE": ["DEADLINE_EXCEEDED"] } });
+      });
+
+      it("sends a retry before the calls of later locales", async () => {
+        provider = (call) => (call.number === 1 ? after(1, call, http(503)) : after(10, call));
+        const { answer } = await timed({ project: "busy", content: paragraphs(6), targetLocales: NORDIC });
+        expect(calls.slice(0, 8).map((call) => call.target)).toEqual([...Array<string>(7).fill("cs-CZ"), "da-DK"]);
+        expect(locale(answer, "cs-CZ").status).toBe("success");
+      });
+
+      it("says so when nothing was finished in time, also when a retry was running", async () => {
+        const request = { content: "Hello", targetLocales: ["fr-FR"] };
+        const nothing = {
+          status: TRANSLATION_STATUS.DEADLINE_EXCEEDED,
+          answer: {
+            status: "failed",
+            code: "DEADLINE_EXCEEDED",
+            error: "Time ran out before anything was translated. Send fewer texts or locales at a time",
+            results: { "fr-FR": { status: "failed", errors: [{ ...TIME_RAN_OUT, segment: "1" }] } },
+          },
+        };
+        provider = (call) => after(3600, call);
+        const hanging = await timed(request);
+        expect(hanging).toMatchObject({ ...nothing, record: { translation: { status: "failed", usage: { calls: 1, complete: false } } } });
+        expect(cutOff).toBe(1);
+        expect(hanging.seconds * 1000).toBe(stopAt);
+
+        calls = [];
+        provider = (call) => after(0.45 * (stopAt / 1000), call, http(503));
+        const failing = await timed(request);
+        expect(failing).toMatchObject({ ...nothing, record: { translation: { usage: { calls: 3 }, providerErrors: { http_503: 2 } } } });
+        expect(cutOff).toBe(1);
+      });
+
+      it("reaches the second model in time only when the first is given up on early", async () => {
+        await setModels(at("bookshop"), { chain: ["alpha", "beta"] });
+        const request = { content: "Hello", targetLocales: ["fr-FR"] };
+        const timeout = Object.assign(new Error("No token yet"), { name: "ProviderTimeoutError" });
+        const hangsFor = (seconds: number) => (call: Call) => (call.model === "alpha" ? after(seconds, call, timeout) : after(12, call));
+        provider = hangsFor(10);
+        const early = await timed(request);
+        expect(locale(early.answer, "fr-FR")).toMatchObject({ status: "success", modelsUsed: ["beta"], usage: { calls: 3 } });
+        expect(early.sentAt[2]).toBeGreaterThan(20);
+        expect(early.seconds).toBeLessThan(34);
+
+        calls = [];
+        provider = hangsFor(20);
+        const late = await timed(request);
+        expect(late.answer).toMatchObject({ code: "DEADLINE_EXCEEDED", usage: { calls: 3 } });
+        expect(calls.map(({ model }) => model)).toEqual(["alpha", "alpha", "beta"]);
+      });
+
+      it("is the deployment's to set", async () => {
+        provider = (call) => after(3600, call);
+        const on = build({ translationLimits: { timeMs: 10_000 } });
+        const { answer, seconds } = await timed({ content: "Hello", targetLocales: ["fr-FR"] }, { on });
+        expect(answer.code).toBe("DEADLINE_EXCEEDED");
+        expect(seconds * 1000).toBe(callTimes(0, { ...DEFAULT_TRANSLATION_LIMITS, timeMs: 10_000 }).stopAt);
+      });
+
+      it.each([1.7, 3.9])(
+        "with the least time, 10 seconds, starts no call 6 seconds before the end, answers 5 seconds before it with what is finished, when a call takes %d s",
+        async (callSeconds) => {
+          const timeMs = 10_000;
+          const times = callTimes(0, { ...DEFAULT_TRANSLATION_LIMITS, timeMs });
+          expect([times.lastCallAt, times.stopAt]).toEqual([timeMs - 6_000, timeMs - 5_000]);
+          provider = (call) => after(callSeconds, call);
+          const on = build({ translationLimits: { ...ROOMY, timeMs } });
+          const request = { project: "busy", content: paragraphs(6), targetLocales: NORDIC };
+          const { status, answer, seconds, sentAt: starts } = await timed(request, { on });
+          // Four calls at once, one round after another, as long as a round can still start.
+          const sent = 4 * Math.ceil(times.lastCallAt / (callSeconds * 1000));
+          const finished = 4 * Math.floor(times.stopAt / (callSeconds * 1000));
+          expect(starts).toHaveLength(sent);
+          expect(Math.max(...starts) * 1000).toBeLessThan(times.lastCallAt);
+          expect(seconds * 1000).toBe(times.stopAt);
+          expect(cutOff).toBe(sent - finished);
+          expect([status, answer.status, answer.usage.calls]).toEqual([200, "partial", sent]);
+          // Six calls a locale: the first ones are whole, and the one after them has what the finished calls gave it.
+          const whole = Math.floor(finished / 6);
+          expect(NORDIC.map((tag) => locale(answer, tag).status)).toEqual(
+            NORDIC.map((_, i) => (i < whole ? "success" : i === whole && finished % 6 > 0 ? "partial" : "failed")),
+          );
+        },
+      );
+
+      it.each([
+        ["text", "Hello", undefined],
+        ["catalog", { hello: "Hello" }, "catalog"],
+      ])(
+        "answers on time when a model ignores its signal, and counts the calls it was sent, for a %s",
+        async (_format, content, format) => {
+          // Neither the abort nor the timer of this model ends its reply: only the request can stop waiting for it.
+          provider = (call) => new Promise((done) => setTimeout(() => done(reply(call)), 3600 * 1000));
+          const { status, answer, seconds, record } = await timed({ project: "busy", content, format, targetLocales: NORDIC });
+          expect(seconds * 1000).toBe(stopAt);
+          expect(status).toBe(TRANSLATION_STATUS.DEADLINE_EXCEEDED);
+          // Four places at once, and the two locales behind them never got one.
+          expect(calls).toHaveLength(4);
+          expect(answer.usage).toMatchObject({ calls: 4, complete: false });
+          expect(record.translation?.usage.calls).toBe(4);
+          expect(NORDIC.map((tag) => locale(answer, tag).usage.calls)).toEqual([1, 1, 1, 1, 0, 0]);
+        },
+      );
+
+      it("stops waiting at once for a model that ignores its signal when the caller leaves", async () => {
+        const caller = new AbortController();
+        provider = (call) => {
+          if (call.number === 1) setTimeout(() => caller.abort(), 1000);
+          return new Promise((done) => setTimeout(() => done(reply(call)), 3600 * 1000));
+        };
+        const { status, answer, seconds, record } = await timed(
+          { project: "busy", content: "Hello", targetLocales: NORDIC },
+          { signal: caller.signal },
+        );
+        expect([status, answer.code, seconds]).toEqual([499, "CANCELLED", 1]);
+        expect(record.translation).toMatchObject({ status: "cancelled", usage: { calls: 4, complete: false } });
+        expect(calls).toHaveLength(4);
+      });
+
+      it("counts every call that went out, over retries, three models and answers that miss the glossary", async () => {
+        await setModels(at("bookshop"), { chain: ["alpha", "beta", "gamma"] });
+        // "Basket" has to come back as "Panier", and no reply does: each one is asked for again, on the next model.
+        provider = (call) => after(8, call);
+        const { answer, record } = await timed({ content: "Basket", targetLocales: ["fr-FR"] });
+        expect(calls.length).toBeGreaterThan(3);
+        expect(answer.usage.calls).toBe(calls.length);
+        expect(locale(answer, "fr-FR").usage.calls).toBe(calls.length);
+        expect(record.translation?.usage.calls).toBe(calls.length);
+        expect(new Set(calls.map(({ model }) => model))).toEqual(new Set(["alpha", "beta", "gamma"]));
+      });
+
+      it("puts a locale whose model never answers behind the others, instead of using up their time", async () => {
+        await setModels(at("busy", NORDIC[0]), { chain: ["beta"] });
+        const timeout = Object.assign(new Error("No token yet"), { name: "ProviderTimeoutError" });
+        provider = (call) => (call.model === "beta" ? after(20, call, timeout) : after(1, call));
+        const { answer } = await timed({ project: "busy", content: paragraphs(12), targetLocales: NORDIC });
+        await setModels(at("busy", NORDIC[0]), null);
+        expect(NORDIC.map((tag) => locale(answer, tag).status)).toEqual(["failed", ...Array<string>(5).fill("success")]);
+        expect(answer.usage.calls).toBe(calls.length);
+      });
+
+      it("lets a locale whose calls keep failing take no more places than it needs", async () => {
+        provider = (call) => (call.target === NORDIC[0] ? Promise.reject(http(503)) : after(10, call));
+        const { answer, sentAt: starts } = await timed({ project: "busy", content: "Hello", targetLocales: NORDIC });
+        expect(NORDIC.slice(1).map((tag) => locale(answer, tag).status)).toEqual(Array<string>(5).fill("success"));
+        expect(locale(answer, NORDIC[0] ?? "").status).toBe("failed");
+        // A failed call gives its place back at once, so the fifth locale starts with the others, not after ten seconds.
+        expect(calls.slice(0, 5).map((call) => call.target)).toEqual(expect.arrayContaining(NORDIC.slice(1, 5)));
+        expect(starts.slice(0, 4).map((at) => Math.floor(at))).toEqual([0, 0, 0, 0]);
+        expect(answer.usage.calls).toBe(calls.length);
+      });
+
+      describe("after a rate limit", () => {
+        const limited = (call: Call) => after(0.1, call, http(429));
+
+        it("makes the whole request wait, and loses nothing when the limit ends after three seconds", async () => {
+          provider = (call) => (Date.now() < (sentAt[0] ?? Infinity) + 3000 ? limited(call) : after(1, call));
+          const { answer, record, sentAt: starts } = await timed({ project: "busy", content: paragraphs(6), targetLocales: NORDIC });
+          expect(answer.status).toBe("success");
+          // Two rounds of four calls met the limit, and everything else went out once.
+          expect(record.translation).toMatchObject({ usage: { calls: 6 * 6 + 8 }, providerErrors: { http_429: 8 } });
+          expect(starts.slice(0, 4)).toEqual([0, 0, 0, 0]);
+          expect(starts[4]).toBeGreaterThanOrEqual(1);
+          expect(starts[8]).toBeGreaterThanOrEqual(3);
+          // Whoever was refused first is still ahead of later locales.
+          expect(calls.slice(0, 20).map((call) => call.target)).toEqual([...Array<string>(20).fill("cs-CZ")].fill("da-DK", 14));
+        });
+
+        it.each([
+          ["from the start", 0, "failed"],
+          ["after some good replies", 8, "partial"],
+        ])("sends few calls when the limit starts %s and never ends", async (_when, good, expected) => {
+          provider = (call) => (call.number <= good ? after(1, call) : limited(call));
+          const {
+            status,
+            answer,
+            seconds,
+            sentAt: starts,
+          } = await timed({
+            project: "busy",
+            content: paragraphs(6),
+            targetLocales: NORDIC,
+          });
+          expect([status, answer.status]).toEqual([good === 0 ? TRANSLATION_STATUS.DEADLINE_EXCEEDED : 200, expected]);
+          expect(answer.error).toBe(
+            good === 0
+              ? "Time ran out before anything was translated. The model provider limits how much may be sent to it. Try again later"
+              : undefined,
+          );
+          expect(seconds * 1000).toBe(stopAt);
+          expect(Math.max(...starts) * 1000).toBeLessThan(lastCallAt);
+          // Waits of 1, 2 and 4 seconds, then 8 each time.
+          expect(calls.length - good).toBeLessThanOrEqual(4 * (4 + Math.floor((lastCallAt - 7000) / 8000)));
+          expect(calls.length - good).toBeGreaterThanOrEqual(4 * 6);
+        });
+
+        it.each([
+          ["ends after three seconds", 3000, 200, undefined],
+          ["never ends", Infinity, TRANSLATION_STATUS.DEADLINE_EXCEEDED, "DEADLINE_EXCEEDED"],
+        ])("keeps to the one model a request names when the limit %s", async (_when, lasts, status, code) => {
+          provider = (call) => (Date.now() < (sentAt[0] ?? Infinity) + lasts ? limited(call) : after(1, call));
+          const request = { project: "busy", content: paragraphs(12), targetLocales: NORDIC, model: { id: "beta" } };
+          const limitedRun = await timed(request);
+          expect([limitedRun.status, limitedRun.answer.code]).toEqual([status, code]);
+          expect(new Set(calls.map(({ model }) => model))).toEqual(new Set(["beta"]));
+          expect(limitedRun.seconds * 1000).toBeLessThanOrEqual(stopAt);
+          expect(limitedRun.record.translation?.usage.calls).toBe(calls.length);
+        });
+
+        it("ends the wait when the caller leaves, and leaves no timer behind", async () => {
+          const caller = new AbortController();
+          provider = (call) => {
+            if (call.number === 1) setTimeout(() => caller.abort(), 500);
+            return limited(call);
+          };
+          const { status, seconds, timers } = await timed(
+            { project: "busy", content: "Hello", targetLocales: NORDIC },
+            { signal: caller.signal },
+          );
+          expect([status, seconds, timers]).toEqual([499, 0.5, 0]);
+          expect(calls).toHaveLength(4);
+        });
+      });
+    });
+
+    it("refuses a body one byte over the limit, before anything else is looked at", async () => {
+      const body = JSON.stringify({ project: "bookshop", content: "Héllo", targetLocales: ["fr-FR"] });
+      const { length } = new TextEncoder().encode(body);
+      expect((await translate(body, { on: build({ translationLimits: { bytes: length } }) })).status).toBe(200);
+      calls = [];
+      const over = await translate(body, { on: build({ translationLimits: { bytes: length - 1 } }) });
+      expect(over).toMatchObject({ status: 413, record: { translation: { code: "REQUEST_TOO_LARGE" } } });
+      expect(over.answer).toMatchObject({
+        code: "REQUEST_TOO_LARGE",
+        error: `The request has more than ${length - 1} bytes. Send less at a time`,
+      });
+      expect(await translate("x".repeat(DEFAULT_TRANSLATION_LIMITS.bytes + 1))).toMatchObject({ status: 413 });
+      expect(calls).toEqual([]);
+    });
+
+    it("takes a body of exactly the default number of bytes, counted in bytes and not characters, and refuses one more", async () => {
+      const { bytes } = DEFAULT_TRANSLATION_LIMITS;
+      const body = (extraSpaces: number) => {
+        const content = Array.from({ length: 240 }, () => "é".repeat(500)).join("\n\n");
+        const json = JSON.stringify({ project: "bookshop", content, targetLocales: ["fr-FR"] });
+        // A text that is longer in bytes than in characters; trailing spaces are valid JSON.
+        const size = new TextEncoder().encode(json).length;
+        return json + " ".repeat(bytes - size + extraSpaces);
+      };
+      expect(new TextEncoder().encode(body(0)).length).toBe(bytes);
+      expect(body(0).length).toBeLessThan(bytes - 100_000);
+      expect((await translate(body(0))).status).toBe(200);
+      calls = [];
+      const over = await translate(body(1));
+      expect(over).toMatchObject({
+        status: 413,
+        answer: { code: "REQUEST_TOO_LARGE", error: `The request has more than ${bytes} bytes. Send less at a time` },
+      });
+      expect(calls).toEqual([]);
+    });
+
+    it("keeps the default of every limit that a deployment leaves out when it sets one", async () => {
+      const { documentBytes, bytes } = DEFAULT_TRANSLATION_LIMITS;
+      const text = (size: number) => Array.from({ length: 10 }, () => "z".repeat(size / 10)).join("\n\n");
+      const request = { project: "busy", targetLocales: ["cs-CZ"] };
+      const refusedFor = async (content: string, translationLimits: object) => {
+        const { status, answer } = await translate({ ...request, content }, { on: build({ translationLimits }) });
+        return [status, answer.error?.match(/\((\w+)\)\. /)?.[1]];
+      };
+      // Only the time is set, and `documentBytes` still decides.
+      expect(await refusedFor(text(documentBytes), { timeMs: 10_000 })).toEqual([200, undefined]);
+      expect(await refusedFor(`${text(documentBytes)}\n\nz`, { timeMs: 10_000 })).toEqual([413, "documentBytes"]);
+      // Only `bytes` is raised: a body over the old limit is read, and then meets the other defaults.
+      expect(await refusedFor(text(bytes), { bytes: 4 * bytes })).toEqual([413, "documentBytes"]);
+    });
+
+    it("takes what is exactly at a default limit, and refuses more before any call", async () => {
+      const { texts, translations, documentBytes } = DEFAULT_TRANSLATION_LIMITS;
+      const on = build({ translationLimits: undefined });
+      const catalog = (count: number) => ({
+        content: Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}`, "Hi"])),
+        format: "catalog",
+      });
+      const text = (last: string) => ({ content: `${`${"a".repeat(documentBytes / 10)}\n\n`.repeat(10).trim()}${last}` });
+      const two = { targetLocales: NORDIC.slice(0, 2) };
+      for (const [name, most, over] of [
+        ["texts", catalog(texts), catalog(texts + 1)],
+        ["translations", { ...catalog(translations / 2), ...two }, { ...catalog(translations / 2 + 1), ...two }],
+        ["documentBytes", text(""), text("a")],
+      ] as const) {
+        const request = { project: "busy", targetLocales: ["cs-CZ"] };
+        expect((await translate({ ...request, ...most }, { on })).answer.status, name).toBe("success");
+        calls = [];
+        const { status, answer, record } = await translate({ ...request, ...over }, { on });
+        expect([status, answer.code], name).toEqual([413, "REQUEST_TOO_LARGE"]);
+        expect(answer.error).toContain(`(${name})`);
+        expect(record.translation).toEqual({ code: "REQUEST_TOO_LARGE" });
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it("counts the input tokens of the very prompts it would send, for all locales", async () => {
+      const messages = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`m${i}`, `Message {{n}} number ${i}`]));
+      for (const extra of [
+        { content: messages, format: "catalog", context: { hints: { m1: "A label" } } },
+        { content: messages, format: "json", fields: ["**"] },
+        { content: "Open the shop.\n\nChoose a book.\n", format: "text" },
+        { content: "# Open the shop\n\nChoose [a book](/books) today.\n", format: "mdx" },
+        // Every call sends the notes again, and a model that may write less gets more calls.
+        {
+          content: messages,
+          format: "catalog",
+          instructions: "Use an informal tone.",
+          context: { document: "A bookshop." },
+          model: { id: "beta", maxTokens: 512 },
+        },
+      ]) {
+        const request = { ...extra, targetLocales: ["fr-FR", "pt-PT"] };
+        const withTokens = (inputTokens: number) => ({ on: build({ translationLimits: { inputTokens } }) });
+        calls = [];
+        await translate(request);
+        const firstTries = new Map(
+          calls.map(({ system, prompt }) => [system + prompt, estimatePromptTokens({ systemPrompt: system, userPrompt: prompt })]),
+        );
+        const tokens = [...firstTries.values()].reduce((sum, count) => sum + count, 0);
+        expect(calls, extra.format).toHaveLength(firstTries.size);
+        expect((await translate(request, withTokens(tokens))).status, extra.format).toBe(200);
+        calls = [];
+        const { status, answer } = await translate(request, withTokens(tokens - 1));
+        expect([status, answer.code], extra.format).toEqual([413, "REQUEST_TOO_LARGE"]);
+        expect(answer.error).toContain(`has ${tokens} input tokens`);
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it("stops at startup on a limit that can't work", () => {
+      for (const [bad, message] of [
+        [{ bytes: 0 }, `bytes must be a whole number from 1 to ${MAX_BODY_BYTES}`],
+        [{ bytes: 1.5 }, "bytes must be"],
+        [{ bytes: MAX_BODY_BYTES + 1 }, "bytes must be"],
+        [{ timeMs: 9_999 }, "timeMs must be a whole number from 10000"],
+        [{ timeMs: "60000" }, "timeMs must be"],
+        [{ size: 1 }, "size is not a limit"],
+      ] as const)
+        expect(() => build({ translationLimits: bad as object }), JSON.stringify(bad)).toThrow(message);
+      build({ translationLimits: { bytes: undefined } as object });
     });
 
     it("changes only the selected texts of JSON, YAML and TOML, and keeps the original of one that failed", async () => {
@@ -1580,11 +2006,10 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         ["catalog", { ok: "Hi", small: "Hi" }, { context: { hints: { small: long } } }, '"small"'],
         ["json", { ok: "Hi", list: [long] }, { fields: ["**"] }, '"list[0]"'],
         ["markdown", `---\ntitle: ${long}\n---\n\nHi\n`, { fields: ["title"] }, '"title"'],
-        ["markdown", `Hi\n\n${long}\n`, {}, '"body:1"'],
       ];
       for (const [format, content, extra, name] of cases) {
         const { status, answer } = await translate({ content, format, ...extra, targetLocales: ["fr-FR"] });
-        expect([status, answer.code]).toEqual([413, "SEGMENT_TOO_LARGE"]);
+        expect([status, answer.code], name).toEqual([413, "SEGMENT_TOO_LARGE"]);
         expect(answer.error).toContain(name);
       }
       expect(calls).toEqual([]);

@@ -1,6 +1,7 @@
 import {
   type ContentFormat,
   FIELD_FORMATS,
+  MAX_FIELDS,
   type RetiredSource,
   type ServiceAccount,
   type Workspace,
@@ -11,8 +12,9 @@ import {
   sourceLocaleOf,
 } from "../model.js";
 import { MODEL_LIMIT_KEYS, type ModelLimits, type ModelRequest, isTimeout, limitRange, withinLimit } from "../models.js";
-import { fieldProblem } from "../server/parse.js";
+import { TOO_MANY_FIELDS, fieldProblem } from "../server/parse.js";
 import { type ReadContent, oneLine, readContent } from "./content.js";
+import { type TranslationLimits, checkLimit } from "./limits.js";
 import {
   type TranslationRequest,
   TranslationRequestError,
@@ -49,6 +51,8 @@ const refuseSource = (): never =>
 
 /** A longer path may be content sent in the wrong place, and explaining it would repeat parts of it. */
 const MAX_EXPLAINED_FIELD = 60;
+/** Every locale's errors repeat the name of each text, so long names can make the answer fill the memory. */
+const MAX_NAME_CHARACTERS = 500_000;
 
 /**
  * Checks a whole request or throws a `TranslationRequestError`. The order matters: what the caller sent, then what the
@@ -61,15 +65,20 @@ export function planTranslation(
     workspace,
     retired,
     limits,
+    requestLimits,
   }: {
     account: ServiceAccount;
     workspace: Pick<Workspace, "projects">;
     retired: RetiredSource[];
     limits: ModelLimits;
+    requestLimits: TranslationLimits;
   },
 ): TranslationPlan {
   const request = parseTranslationRequest(body);
   const model = modelRequest(request.model, limits);
+  const locales = request.targetLocales.length;
+  checkLimit(requestLimits, "locales", locales, "target locales", "Send fewer target locales");
+  if ((request.fields?.length ?? 0) > MAX_FIELDS) refuse("REQUEST_TOO_LARGE", `fields: ${TOO_MANY_FIELDS}`);
 
   const resolved = resolveSource(account, "translate", request, workspace, retired);
   const project = resolved && workspace.projects[resolved.project];
@@ -103,17 +112,32 @@ export function planTranslation(
   if (request.context?.hints !== undefined && format === "text")
     refuse("OPTION_NOT_ALLOWED", "context.hints can't be used with the text format, whose paragraphs have no names");
 
+  const content = readContent(format, request.content, {
+    fields: selection(format, request.fields, saved?.fields),
+    messageSyntax: request.messageSyntax ?? saved?.messageSyntax ?? "polystella",
+    hints: request.context?.hints ?? {},
+    limits: requestLimits,
+    locales,
+  });
+  const { texts } = content;
+  checkLimit(requestLimits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);
+  if (texts.reduce((sum, { name }) => sum + name.length, 0) * locales > MAX_NAME_CHARACTERS)
+    refuse(
+      "REQUEST_TOO_LARGE",
+      `The request has more than ${MAX_NAME_CHARACTERS} characters in the names of its texts, which count again for each of its ` +
+        `${locales} target locales. Send fewer target locales, or split the content`,
+    );
+  if (format !== "catalog") {
+    const bytes = new TextEncoder().encode(texts.map(({ text }) => text).join("")).length;
+    checkLimit(requestLimits, "documentBytes", bytes * locales, `bytes of text to translate (${bytes} bytes, ${locales} target locales)`);
+  }
   return {
     project: project.id,
     source: source.id,
     sourceLocale,
     targetLocales: request.targetLocales,
     cache: request.cache,
-    content: readContent(format, request.content, {
-      fields: selection(format, request.fields, saved?.fields),
-      messageSyntax: request.messageSyntax ?? saved?.messageSyntax ?? "polystella",
-      hints: request.context?.hints ?? {},
-    }),
+    content,
     model,
     documentContext: oneLine(request.context?.document ?? "") || undefined,
     callerInstructions: request.instructions?.trim() || undefined,
@@ -139,6 +163,12 @@ function selection(format: ContentFormat, requested: string[] | undefined, saved
     return [];
   }
   const fields = requested ?? saved ?? [];
+  // Only a source saved before there was a limit can have more.
+  if (fields.length > MAX_FIELDS)
+    refuse(
+      "INVALID_FIELDS",
+      `This content source is saved with more than ${MAX_FIELDS} fields. Take some out in its settings, or send fields with the request`,
+    );
   for (const [i, field] of fields.entries()) {
     const problem = fieldProblem(field, format);
     const reason = field.length > MAX_EXPLAINED_FIELD ? `"${cut(field)}" isn't a property path this format can use` : problem;

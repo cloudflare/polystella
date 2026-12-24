@@ -275,10 +275,15 @@ no value.
   texts, five with more than two models. A call the provider refused for
   good is not repeated. A request that is cancelled, or crashes in one locale,
   sends no more calls and is logged at once, with the running ones counted and
-  their cost unknown. The host has to report that the caller left (code only:
-  Node doesn't yet).
-- **Not limited yet (code only):** the size of the content, locales per request,
-  requests per account, spending, and the time a request may take. A
+  their cost unknown. The host has to report that the caller left: `nodeHandler`
+  does when the connection closes, and Workers do from compatibility date
+  2026-11-17 or with `enable_request_signal`.
+- **Time:** a request has one time limit (`translationLimits.timeMs`, 50 seconds
+  by default). Running calls are cut off 5 seconds before it, none starts in the
+  second before that, and a caller can't change it. It bounds waiting for
+  models, not the app's own work on the text, its reads from storage, or on Node
+  the upload before it, which ends with Node's own `requestTimeout`.
+- **Not limited yet (code only):** requests per account and spending. A
   `translate` key is a key to the provider's bill.
 - **Style rule patterns** are regular expressions that publishers write and
   that run on the caller's text without a time limit (code only). A slow
@@ -314,11 +319,30 @@ no value.
   locale. The refusal reads the same for a model that isn't allowed and one the
   installation doesn't have, and only the answer names it, never the log.
   `maxTokens`, temperature and timeouts stay within the deployment's limits.
-- **YAML** is refused when it contains itself, holds more than 100,000 values
-  with its aliases expanded, or has a value that can't be written back as it
-  was. A document is read once and then again for each locale, without a time
-  limit (code only): tables, long lists and runs of brackets take the Markdown
-  parser quadratic time.
+- **YAML** is refused when it contains itself, or has a value that can't be
+  written back as it was.
+- **Size:** the body, the texts, the texts and bytes times the locales, the
+  values, the nesting and the estimated input tokens have limits
+  (`translationLimits`), all checked before the first paid call. They hold for
+  one request; an account's total isn't limited.
+- **Slow content** is refused before it is parsed. The Markdown parser takes
+  time that grows with the square of a paragraph's length, and MDX reads code
+  again at every `}`, so
+  [`markdown-size.ts`](../packages/constellation/src/translation/markdown-size.ts)
+  estimates that time in one pass. Whatever it can't tell apart for sure counts
+  as one paragraph or as code. A document is read again for each locale, to
+  check its result, so the limit holds for all of that together. Each text is
+  also read alone, which isn't counted. A model's replies have a limit of the
+  same kind for what they cost beyond three times their sources, and outside
+  code blocks a document has at most 100,000 characters. This is an estimate,
+  not a proof: in a random search over about 120,000 documents, the slowest
+  accepted request (100 KB of MDX with `~~~&#!\\` over and over, into 30
+  locales) held up the app for 6.9 seconds in all, and the slowest invalid MDX
+  for 3.3 seconds before it was refused. Slower ones may exist. Only accounts
+  with `translate` can send them.
+  Keys in data have a limit too, because each is part of the path of every text
+  below it, and so have these paths times the locales, because each locale's
+  errors repeat them. The largest answer measured was 17 MB.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).
