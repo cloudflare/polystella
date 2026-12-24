@@ -12,11 +12,15 @@ import { createGate } from "../src/translation/gate.js";
 import { markdownCost } from "../src/translation/markdown-size.js";
 import { joinParagraphs, splitParagraphs } from "../src/translation/text.js";
 import { GLOBAL, WORLD_LOCALES, at, dnt, inflection, project, rule, term, workspace } from "./fixtures.js";
+import { conforming } from "./scenarios/conforming.js";
 import { defineTranslateTextScenario } from "./scenarios/translate-text.js";
 import { translationApp } from "./translate-app.js";
 
 // tests/workerd/translate-text.test.ts runs the same scenario on the built package with D1 and R2.
-defineTranslateTextScenario({ createConstellation, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) }, "on Node");
+defineTranslateTextScenario(
+  { createConstellation: conforming(createConstellation), storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) },
+  "on Node",
+);
 
 describe("a release's default locales", () => {
   const FRENCH = { id: "guides", name: "Guides", sourceLocale: "fr-FR" };

@@ -35,6 +35,8 @@ export default {
       admins: [],
     });
     const signedOut = await constellation.fetch(new Request("https://example.test/api/state"));
+    // Built on request, by real workerd, which forbids building code from text.
+    const openapi = await constellation.fetch(new Request("https://example.test/api/v1/openapi.json"));
 
     return Response.json({
       prompt: prompt.userPrompt.includes("@@title@@"),
@@ -43,6 +45,7 @@ export default {
       title: (JSON.parse(output) as { entry: { title: string } }).entry.title,
       translation: await translator.translate("system", "user"),
       constellation: signedOut.status,
+      openapi: ((await openapi.json()) as { openapi: string }).openapi,
     });
   },
 };

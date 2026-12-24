@@ -1,0 +1,616 @@
+[
+  {
+    "name": "a text with every option of a request",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "headers": {
+      "idempotency-key": "saved-1"
+    },
+    "body": {
+      "project": "bookshop",
+      "source": "default",
+      "content": "Your basket is empty.",
+      "targetLocales": ["fr-FR"],
+      "sourceLocale": "en-GB",
+      "format": "text",
+      "context": {
+        "document": "A checkout page"
+      },
+      "instructions": "Use an informal tone",
+      "model": {
+        "id": "alpha",
+        "fallback": true,
+        "maxTokens": 4096,
+        "temperature": 0.5,
+        "timeouts": {
+          "timeoutMs": 60000,
+          "firstTokenTimeoutMs": 30000,
+          "idleTimeoutMs": 30000
+        }
+      },
+      "cache": "bypass"
+    },
+    "status": 200,
+    "answer": {
+      "requestId": "<string>",
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": "FR: Your basket is empty.",
+          "modelsUsed": ["alpha"],
+          "warnings": [
+            {
+              "code": "GLOSSARY_MISMATCH",
+              "message": "<string>",
+              "segment": "1"
+            }
+          ],
+          "errors": [],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": true,
+            "estimatedCostUsd": "<number>"
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": true,
+        "estimatedCostUsd": "<number>"
+      }
+    }
+  },
+  {
+    "name": "the same request again, with its key",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "headers": {
+      "idempotency-key": "saved-1"
+    },
+    "body": {
+      "project": "bookshop",
+      "source": "default",
+      "content": "Your basket is empty.",
+      "targetLocales": ["fr-FR"],
+      "sourceLocale": "en-GB",
+      "format": "text",
+      "context": {
+        "document": "A checkout page"
+      },
+      "instructions": "Use an informal tone",
+      "model": {
+        "id": "alpha",
+        "fallback": true,
+        "maxTokens": 4096,
+        "temperature": 0.5,
+        "timeouts": {
+          "timeoutMs": 60000,
+          "firstTokenTimeoutMs": 30000,
+          "idleTimeoutMs": 30000
+        }
+      },
+      "cache": "bypass"
+    },
+    "status": 200,
+    "answer": {
+      "requestId": "<string>",
+      "replayOf": "<string>",
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": "FR: Your basket is empty.",
+          "modelsUsed": ["alpha"],
+          "warnings": [
+            {
+              "code": "GLOSSARY_MISMATCH",
+              "message": "<string>",
+              "segment": "1"
+            }
+          ],
+          "errors": [],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": true,
+            "estimatedCostUsd": "<number>"
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": true,
+        "estimatedCostUsd": "<number>"
+      }
+    }
+  },
+  {
+    "name": "another request with that key",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "headers": {
+      "idempotency-key": "saved-1"
+    },
+    "body": {
+      "content": "Your basket is empty.",
+      "targetLocales": ["fr-FR"]
+    },
+    "status": 409,
+    "answer": {
+      "error": "<string>",
+      "code": "IDEMPOTENCY_KEY_REUSED",
+      "requestId": "<string>"
+    }
+  },
+  {
+    "name": "a catalog with hints",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": {
+        "menu": {
+          "open": "Open"
+        }
+      },
+      "targetLocales": ["fr-FR"],
+      "format": "catalog",
+      "messageSyntax": "icu",
+      "context": {
+        "hints": {
+          "menu.open": "A verb"
+        }
+      }
+    },
+    "status": 200,
+    "answer": {
+      "requestId": "<string>",
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": {
+            "menu": {
+              "open": "FR: Open"
+            }
+          },
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": true,
+            "estimatedCostUsd": "<number>"
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": true,
+        "estimatedCostUsd": "<number>"
+      }
+    }
+  },
+  {
+    "name": "JSON with fields",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": {
+        "title": "Basket",
+        "id": "b1"
+      },
+      "targetLocales": ["fr-FR"],
+      "format": "json",
+      "fields": ["title"]
+    },
+    "status": 200,
+    "answer": {
+      "requestId": "<string>",
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": {
+            "title": "FR: Basket",
+            "id": "b1"
+          },
+          "modelsUsed": ["alpha"],
+          "warnings": [
+            {
+              "code": "GLOSSARY_MISMATCH",
+              "message": "<string>",
+              "segment": "title"
+            }
+          ],
+          "errors": [],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": true,
+            "estimatedCostUsd": "<number>"
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": true,
+        "estimatedCostUsd": "<number>"
+      }
+    }
+  },
+  {
+    "name": "a partial result",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Good morning.\n\nLose {{name}}",
+      "targetLocales": ["fr-FR"]
+    },
+    "status": 200,
+    "answer": {
+      "requestId": "<string>",
+      "status": "partial",
+      "results": {
+        "fr-FR": {
+          "status": "partial",
+          "content": "FR: Good morning.\n\nLose {{name}}",
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PLACEHOLDER_MISMATCH",
+              "message": "<string>",
+              "segment": "2"
+            }
+          ],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": true,
+            "estimatedCostUsd": "<number>"
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": true,
+        "estimatedCostUsd": "<number>"
+      }
+    }
+  },
+  {
+    "name": "a missed glossary entry, for an account that may read it",
+    "as": "reader",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Lose the basket",
+      "targetLocales": ["fr-FR"]
+    },
+    "status": 200,
+    "answer": {
+      "requestId": "<string>",
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": "Perdu",
+          "modelsUsed": ["alpha"],
+          "warnings": [
+            {
+              "code": "GLOSSARY_MISMATCH",
+              "message": "<string>",
+              "segment": "1",
+              "details": ["<string>"]
+            }
+          ],
+          "errors": [],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": true,
+            "estimatedCostUsd": "<number>"
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": true,
+        "estimatedCostUsd": "<number>"
+      }
+    }
+  },
+  {
+    "name": "nothing translated",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Unreachable",
+      "targetLocales": ["fr-FR"]
+    },
+    "status": 500,
+    "answer": {
+      "requestId": "<string>",
+      "error": "<string>",
+      "code": "TRANSLATION_FAILED",
+      "status": "failed",
+      "results": {
+        "fr-FR": {
+          "status": "failed",
+          "modelsUsed": [],
+          "warnings": [],
+          "errors": [
+            {
+              "code": "PROVIDER_ERROR",
+              "message": "<string>",
+              "segment": "1"
+            }
+          ],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": false
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "an unknown option",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Your basket is empty.",
+      "targetLocales": ["fr-FR"],
+      "tone": "warm"
+    },
+    "status": 400,
+    "answer": {
+      "error": "<string>",
+      "code": "UNKNOWN_OPTION",
+      "requestId": "<string>"
+    }
+  },
+  {
+    "name": "the content's own locale",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Your basket is empty.",
+      "targetLocales": ["en-GB"]
+    },
+    "status": 400,
+    "answer": {
+      "error": "<string>",
+      "code": "SAME_LOCALE",
+      "requestId": "<string>"
+    }
+  },
+  {
+    "name": "a locale that isn't available",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Your basket is empty.",
+      "targetLocales": ["ja-JP"]
+    },
+    "status": 403,
+    "answer": {
+      "error": "<string>",
+      "code": "TARGET_NOT_AVAILABLE",
+      "requestId": "<string>"
+    }
+  },
+  {
+    "name": "no key",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Your basket is empty.",
+      "targetLocales": ["fr-FR"]
+    },
+    "status": 401,
+    "answer": {
+      "error": "<string>",
+      "requestId": "<string>"
+    }
+  },
+  {
+    "name": "a bundle",
+    "as": "reader",
+    "method": "GET",
+    "path": "/glossaries/bookshop/default.json",
+    "status": 200,
+    "answer": {
+      "project": "bookshop",
+      "source": "default",
+      "release": 1,
+      "locales": {
+        "fr-FR": {
+          "version": "1",
+          "doNotTranslate": [],
+          "preferredTranslations": {
+            "Basket": {
+              "translation": "Panier",
+              "ignoreCase": true,
+              "warnOnly": true
+            }
+          },
+          "styleRules": [
+            {
+              "category": "tone",
+              "instruction": "Be warm.",
+              "when": {
+                "terms": ["basket"]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "an exact release",
+    "as": "reader",
+    "method": "GET",
+    "path": "/glossaries/bookshop/default@1.json",
+    "status": 200,
+    "answer": {
+      "project": "bookshop",
+      "source": "default",
+      "release": 1,
+      "locales": {
+        "fr-FR": {
+          "version": "1",
+          "doNotTranslate": [],
+          "preferredTranslations": {
+            "Basket": {
+              "translation": "Panier",
+              "ignoreCase": true,
+              "warnOnly": true
+            }
+          },
+          "styleRules": [
+            {
+              "category": "tone",
+              "instruction": "Be warm.",
+              "when": {
+                "terms": ["basket"]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "a bundle that isn't there",
+    "as": "reader",
+    "method": "GET",
+    "path": "/glossaries/bookshop/nothing.json",
+    "status": 404,
+    "answer": {
+      "error": "<string>",
+      "requestId": "<string>"
+    }
+  },
+  {
+    "name": "health",
+    "method": "GET",
+    "path": "/health",
+    "status": 200,
+    "answer": {
+      "status": "ok"
+    }
+  },
+  {
+    "name": "readiness",
+    "method": "GET",
+    "path": "/ready",
+    "status": 200,
+    "answer": {
+      "status": "ready"
+    }
+  }
+]

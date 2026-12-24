@@ -1,0 +1,1324 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PolyStella Constellation API",
+    "version": "1.0.0",
+    "description": "Translate content with a team's published glossaries, and fetch those glossaries for builds. The web app's own routes, and those that ask to publish glossary changes, aren't part of this document.\n\n**Signing in.** Send a service account key as `Authorization: Bearer cst_…`, or use a machine identity that the installation's sign-in verified, and no `Authorization` header. `/health` and `/ready` need neither, unless something in front of the app blocks them.\n\n**Request IDs.** Every answer has an `X-Request-Id` header, and every JSON error has the same value as `requestId`. An unexpected error answers `500` with `error` and `requestId`.\n\n**Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with `UNKNOWN_OPTION`. The keys inside `content` and `context.hints` are yours.\n\n**Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer `200` with some texts in their original words, so check `status` for each locale before you publish its `content`.\n\n**Limits of a translation request.** These are the defaults. An installation can change them, and a request over one is refused.\n\n| Limit | Default | What it counts |\n| :---- | :------ | :------------- |\n| `bytes` | 250000 | Bytes in the body of a request. |\n| `depth` | 32 | Lists and objects inside each other, in JSON, YAML, TOML and catalogs. |\n| `values` | 25000 | Everything in that data: lists, objects, texts, numbers and the rest. |\n| `locales` | 30 | Target locales. |\n| `texts` | 1000 | Texts to translate: paragraphs, messages or selected values. |\n| `translations` | 1000 | Texts × target locales. |\n| `documentBytes` | 50000 | Bytes of the texts to translate × target locales. Catalogs have no such limit. |\n| `inputTokens` | 250000 | Estimated tokens of all prompts for all target locales, before any retry. |\n| `timeMs` | 50000 | Milliseconds from the start of a request to its answer. What is finished by then is the answer. |\n| `replayMs` | 3600000 | Milliseconds an answer is kept to give it again for the same Idempotency-Key. |"
+  },
+  "paths": {
+    "/api/v1/translate": {
+      "post": {
+        "operationId": "translate",
+        "summary": "Translate text, a catalog or a document",
+        "description": "Translates into every target locale in one answer, guided by the content source's published glossary. Needs translate on the content source, for every target locale. Only an account that also has glossary:read on the source sees which glossary entries were missed, in details.",
+        "security": [
+          {
+            "serviceAccountKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Makes a request safe to send again: the same request with the same key gets the first one's answer, with replayOf, and no model is called. Use a new random key, such as a UUID, for each new request. A request that was refused, failed completely or lost its caller keeps no answer, so it runs again.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\x21-\\x7E]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "At least one locale has content. Some texts can still have failed: read each locale's status.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Change the request. error says what.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string",
+                          "description": "New codes may be added, so accept others. Known codes:\n\n- `INVALID_REQUEST`: The request isn't valid. error says what.\n- `UNKNOWN_OPTION`: The request has an option the API doesn't know.\n- `SOURCE_LOCALE_REQUIRED`: Set sourceLocale: the project has no source locale.\n- `SAME_LOCALE`: A target locale is the one the content is written in.\n- `FORMAT_REQUIRED`: Set format: content that isn't a string needs one.\n- `OPTION_NOT_ALLOWED`: An option can't be used with this format or model.\n- `INVALID_FIELDS`: fields, or the content source's saved fields, can't be used.\n- `FIELDS_REQUIRED`: Set fields: this format needs a selection.\n- `INVALID_HINTS`: A hint in context.hints names no text to translate.\n- `INVALID_CONTENT`: content can't be read in this format.\n- `NOTHING_TO_TRANSLATE`: The content has no text to translate.",
+                          "x-extensible-enum": [
+                            "INVALID_REQUEST",
+                            "UNKNOWN_OPTION",
+                            "SOURCE_LOCALE_REQUIRED",
+                            "SAME_LOCALE",
+                            "FORMAT_REQUIRED",
+                            "OPTION_NOT_ALLOWED",
+                            "INVALID_FIELDS",
+                            "FIELDS_REQUIRED",
+                            "INVALID_HINTS",
+                            "INVALID_CONTENT",
+                            "NOTHING_TO_TRANSLATE"
+                          ]
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "description": "The same as the X-Request-Id header."
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "code",
+                        "requestId"
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/TranslationFailed"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid service account key or machine identity.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Use a content source, target locales and a model that the service account may use.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "New codes may be added, so accept others. Known codes:\n\n- `SOURCE_NOT_AVAILABLE`: Name a project and a content source that the service account may translate.\n- `TARGET_NOT_AVAILABLE`: The service account can't translate this content source into one of the target locales.\n- `MODEL_NOT_AVAILABLE`: The model in model.id isn't allowed for every target locale.",
+                      "x-extensible-enum": [
+                        "SOURCE_NOT_AVAILABLE",
+                        "TARGET_NOT_AVAILABLE",
+                        "MODEL_NOT_AVAILABLE"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "The same as the X-Request-Id header."
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "code",
+                    "requestId"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "About the Idempotency-Key.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "New codes may be added, so accept others. Known codes:\n\n- `REQUEST_IN_PROGRESS`: The first request with this Idempotency-Key still runs, or crashed. Send the same request again after Retry-After seconds.\n- `IDEMPOTENCY_KEY_REUSED`: Another request was sent with this Idempotency-Key. Send this one with a new key.\n- `ANSWER_NOT_KEPT`: The first request with this Idempotency-Key finished and was paid for, but its answer was too large to keep, or can't be read back. A new key translates and pays again.",
+                      "x-extensible-enum": [
+                        "REQUEST_IN_PROGRESS",
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "ANSWER_NOT_KEPT"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "The same as the X-Request-Id header."
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "code",
+                    "requestId"
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Send less at a time.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string",
+                          "description": "New codes may be added, so accept others. Known codes:\n\n- `REQUEST_TOO_LARGE`: The request is over a limit, which error names. Send fewer target locales, or split the content.\n- `SEGMENT_TOO_LARGE`: One text is too long for one model call. Split the text that error names, or shorten what is sent beside it.",
+                          "x-extensible-enum": [
+                            "REQUEST_TOO_LARGE",
+                            "SEGMENT_TOO_LARGE"
+                          ]
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "description": "The same as the X-Request-Id header."
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "code",
+                        "requestId"
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/TranslationFailed"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Send the body as application/json.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "499": {
+            "description": "The caller left, so nobody reads this answer.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "New codes may be added, so accept others. Known codes:\n\n- `CANCELLED`: The caller left before there was a result.",
+                      "x-extensible-enum": [
+                        "CANCELLED"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "The same as the X-Request-Id header."
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "code",
+                    "requestId"
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The app couldn't translate. Don't retry blindly: a failed translation may have been paid for.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string",
+                          "description": "New codes may be added, so accept others. Known codes:\n\n- `MODEL_SETTINGS_INVALID`: The saved model settings don't work. Someone who runs the app has to fix them. Nothing was sent to a model.\n- `GLOSSARY_UNAVAILABLE`: The published glossary can't be read. Nothing was sent to a model.",
+                          "x-extensible-enum": [
+                            "MODEL_SETTINGS_INVALID",
+                            "GLOSSARY_UNAVAILABLE"
+                          ]
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "description": "The same as the X-Request-Id header."
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "code",
+                        "requestId"
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/TranslationFailed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Translation is off.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "New codes may be added, so accept others. Known codes:\n\n- `TRANSLATION_OFF`: This installation has no model provider.",
+                      "x-extensible-enum": [
+                        "TRANSLATION_OFF"
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "The same as the X-Request-Id header."
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "code",
+                    "requestId"
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Time ran out. The same request would run out of time again.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationFailed"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/glossaries/{project}/{source}.json": {
+      "get": {
+        "operationId": "getGlossaryBundle",
+        "summary": "The release the content source is pinned to, or its latest",
+        "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
+        "security": [
+          {
+            "serviceAccountKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "description": "The project's id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "description": "The content source's id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The glossaries of every locale of the content source.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryBundle"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid service account key or machine identity.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such glossary for this account, or no such release.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The content source was deleted. Only accounts that could read it get this.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/glossaries/{project}/{source}@{release}.json": {
+      "get": {
+        "operationId": "getGlossaryBundleRelease",
+        "summary": "An exact release of the content source",
+        "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
+        "security": [
+          {
+            "serviceAccountKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "description": "The project's id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "description": "The content source's id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
+            }
+          },
+          {
+            "name": "release",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The glossaries of every locale of the content source.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryBundle"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid service account key or machine identity.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such glossary for this account, or no such release.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The content source was deleted. Only accounts that could read it get this.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Whether the process runs",
+        "description": "Touches no storage. HEAD works too.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The process runs.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "ok"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "operationId": "getReadiness",
+        "summary": "Whether the installation can serve requests",
+        "description": "Checks storage and settings, and calls no model. The log says what failed. HEAD works too.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Ready.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "ready"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "serviceAccountKey": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "headers": {
+      "X-Request-Id": {
+        "required": true,
+        "description": "The app's ID for the request.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Retry-After": {
+        "description": "Seconds to wait before sending the same request again. Only with REQUEST_IN_PROGRESS.",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "schemas": {
+      "TranslationRequest": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "description": "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. In markdown and mdx, code, HTML blocks and component attributes stay as they are. yaml and toml, and a front matter block with a translated field, are written anew: the values stay, comments and layout don't. In json, send a whole number above 9007199254740991 as a string, because a JSON number that large can change."
+          },
+          "targetLocales": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The different locales to translate into, such as pt-PT. If one isn't available, the whole request is refused."
+          },
+          "project": {
+            "description": "The id of the project the content belongs to. Needed when the service account may translate in several projects.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The id of the content source in that project. Unset uses the only one the service account may translate, or else default.",
+            "type": "string"
+          },
+          "sourceLocale": {
+            "description": "The locale the content is written in. Unset uses the content source's own, or else the project's. It is never detected.",
+            "type": "string"
+          },
+          "format": {
+            "description": "What the content is. Unset uses the content source's format, or else text when the content is a string.",
+            "type": "string",
+            "enum": [
+              "text",
+              "catalog",
+              "json",
+              "yaml",
+              "toml",
+              "markdown",
+              "mdx"
+            ]
+          },
+          "fields": {
+            "description": "The property paths to translate, such as products.*.name, or ** for every text; at most 50. They replace the content source's own for this request. json, yaml and toml need them from one of the two; in markdown and mdx they pick top-level front matter fields. A path the content doesn't have is skipped, and so is a number, true, false or null. In json, yaml and toml a path that ends in a name or a position and finds a list or an object is refused: add .** for every text in it. A front matter field takes a text or a list of texts.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "context": {
+            "description": "What helps the model to choose the right words.",
+            "type": "object",
+            "properties": {
+              "document": {
+                "description": "A note about the whole content, such as what it is and who reads it. Never translated or returned.",
+                "type": "string",
+                "maxLength": 4000
+              },
+              "hints": {
+                "description": "Notes that explain what single texts mean, never translated or returned. Each is named by a catalog key, or by the path of one selected text such as products[0].name or a front matter field; paths can't have wildcards. A hint for a text that isn't there is refused.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "instructions": {
+            "description": "How to translate this one request, such as: Use an informal tone. They win over the project's style rules, and never over placeholders, preferred translations or terms that must not be translated.",
+            "type": "string",
+            "maxLength": 2000
+          },
+          "model": {
+            "description": "Replaces the saved model settings for this request. A number outside the installation's limits is refused with the accepted range.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "A model that the model settings allow for every target locale, or the request is refused. It runs alone unless fallback is true.",
+                "type": "string"
+              },
+              "fallback": {
+                "description": "With id, true lets the saved chain take over when that model fails. Without id, false uses only the chain's first model.",
+                "type": "boolean"
+              },
+              "maxTokens": {
+                "description": "The most output tokens for one call.",
+                "type": "number"
+              },
+              "temperature": {
+                "description": "The sampling temperature. null sends none, so the model uses its own.",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "timeouts": {
+                "description": "How long one call may take, in milliseconds.",
+                "type": "object",
+                "properties": {
+                  "timeoutMs": {
+                    "description": "For the whole reply.",
+                    "type": "number"
+                  },
+                  "firstTokenTimeoutMs": {
+                    "description": "Until the first token.",
+                    "type": "number"
+                  },
+                  "idleTimeoutMs": {
+                    "description": "Between two tokens.",
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "messageSyntax": {
+            "description": "How a catalog's messages write placeholders. Only for the catalog format.",
+            "type": "string",
+            "enum": [
+              "polystella",
+              "icu"
+            ]
+          },
+          "cache": {
+            "default": "default",
+            "description": "bypass asks for a fresh translation and leaves the stored one as it is.",
+            "type": "string",
+            "enum": [
+              "default",
+              "bypass"
+            ]
+          }
+        },
+        "required": [
+          "content",
+          "targetLocales"
+        ],
+        "additionalProperties": false
+      },
+      "TranslationAnswer": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "description": "The same as the X-Request-Id header."
+          },
+          "replayOf": {
+            "description": "The requestId of the first request with this Idempotency-Key, when this answer is its answer again. usage is what it cost.",
+            "type": "string"
+          },
+          "error": {
+            "description": "Why the request failed, in words. Set only when no locale has a usable translation.",
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `TRANSLATION_FAILED`: No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.\n- `DEADLINE_EXCEEDED`: Time ran out before any locale had usable text. Send fewer texts or locales at a time.\n- `OUTPUT_TOO_LONG`: Every translation is longer than the model may write in one reply. Send shorter texts.\n- `INVALID_CONTENT`: No message of the catalog is valid ICU.",
+            "x-extensible-enum": [
+              "TRANSLATION_FAILED",
+              "DEADLINE_EXCEEDED",
+              "OUTPUT_TOO_LONG",
+              "INVALID_CONTENT"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "partial",
+              "failed"
+            ],
+            "description": "partial: some texts couldn't be translated. failed: none could, or the content can't be used."
+          },
+          "results": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LocaleTranslation"
+            },
+            "description": "By target locale."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TranslationUsage"
+          }
+        },
+        "required": [
+          "requestId",
+          "status",
+          "results",
+          "usage"
+        ],
+        "description": "The answer of a translation that ran."
+      },
+      "LocaleTranslation": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "partial",
+              "failed"
+            ],
+            "description": "partial: some texts couldn't be translated. failed: none could, or the content can't be used."
+          },
+          "content": {
+            "description": "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed."
+          },
+          "modelsUsed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The models whose text is in content."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TranslationProblem"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TranslationProblem"
+            }
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TranslationUsage"
+          },
+          "cache": {
+            "type": "object",
+            "properties": {
+              "hits": {
+                "type": "number"
+              },
+              "misses": {
+                "type": "number"
+              },
+              "bypassed": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "hits",
+              "misses",
+              "bypassed"
+            ],
+            "description": "Texts by where they came from. Nothing is cached yet, so hits is always 0."
+          }
+        },
+        "required": [
+          "status",
+          "modelsUsed",
+          "warnings",
+          "errors",
+          "usage",
+          "cache"
+        ],
+        "description": "The translation into one locale."
+      },
+      "TranslationProblem": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `PLACEHOLDER_MISMATCH`: The translation lost, added or changed a placeholder.\n- `MARKUP_MISMATCH`: The translation changed a link, code, a component or another part that isn't wording.\n- `INVALID_MESSAGE`: The translation isn't a valid message, or its plural forms are wrong for the locale.\n- `INVALID_SOURCE_MESSAGE`: The message isn't valid ICU, so it wasn't sent.\n- `GLOSSARY_MISMATCH`: A preferred translation or a term to keep was missed: an error or a warning, by the entry's own setting.\n- `BLOCKED_BY_VALIDATOR`: A check refused the translation.\n- `INCOMPLETE_REPLY`: The model's reply was incomplete or malformed.\n- `OUTPUT_TOO_LONG`: The translation is longer than the model may write in one reply.\n- `SEGMENT_TOO_LARGE`: The text and what is sent beside it are too long for one model call.\n- `DEADLINE_EXCEEDED`: Time ran out before this text was translated.\n- `PROVIDER_ERROR`: The model provider couldn't answer.\n- `STRUCTURE_CHANGED`: The translated document no longer has the structure it was sent with, so the locale has no content.\n- `NO_GLOSSARY`: A warning: the release has no glossary for this locale, so none was used.",
+            "x-extensible-enum": [
+              "PLACEHOLDER_MISMATCH",
+              "MARKUP_MISMATCH",
+              "INVALID_MESSAGE",
+              "INVALID_SOURCE_MESSAGE",
+              "GLOSSARY_MISMATCH",
+              "BLOCKED_BY_VALIDATOR",
+              "INCOMPLETE_REPLY",
+              "OUTPUT_TOO_LONG",
+              "SEGMENT_TOO_LARGE",
+              "DEADLINE_EXCEEDED",
+              "PROVIDER_ERROR",
+              "STRUCTURE_CHANGED",
+              "NO_GLOSSARY"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong, in words. The wording can change."
+          },
+          "segment": {
+            "description": "The text it is about: a paragraph counted from 1, a catalog key, a path such as products[0].name, or body:3 for the fourth text of a Markdown document. Absent when it is about the whole locale.",
+            "type": "string"
+          },
+          "details": {
+            "description": "The glossary entries that were missed. Only for accounts that also have glossary:read on the content source.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "description": "A problem with one locale's translation."
+      },
+      "TranslationUsage": {
+        "type": "object",
+        "properties": {
+          "calls": {
+            "type": "number",
+            "description": "Provider calls sent, retries and failed ones included."
+          },
+          "inputTokens": {
+            "type": "number"
+          },
+          "cachedInputTokens": {
+            "type": "number"
+          },
+          "outputTokens": {
+            "type": "number"
+          },
+          "reasoningTokens": {
+            "type": "number"
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "False when a call reported no token counts, so the totals are too low."
+          },
+          "estimatedCostUsd": {
+            "description": "Tokens × list price, in US dollars. Absent when a model has no price or the token counts aren't complete.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "calls",
+          "inputTokens",
+          "cachedInputTokens",
+          "outputTokens",
+          "reasoningTokens",
+          "complete"
+        ],
+        "description": "What the calls to the model used."
+      },
+      "TranslationFailed": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TranslationAnswer"
+          },
+          {
+            "required": [
+              "error",
+              "code"
+            ]
+          }
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "What went wrong, in words."
+          },
+          "requestId": {
+            "type": "string",
+            "description": "The same as the X-Request-Id header."
+          }
+        },
+        "required": [
+          "error",
+          "requestId"
+        ]
+      },
+      "GlossaryBundle": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "The content source."
+          },
+          "release": {
+            "type": "integer",
+            "description": "Counts the releases of this content source."
+          },
+          "locales": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LocaleGlossary"
+            },
+            "description": "Every locale of the content source, by locale tag."
+          },
+          "inflectionRules": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "suffixes": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "description": "Pairs of a word ending and its replacement."
+                },
+                "words": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "Groups of forms of one word."
+                }
+              }
+            },
+            "description": "By language. Left out when there are none. A list that a language doesn't set keeps PolyStella's built-in one."
+          }
+        },
+        "required": [
+          "project",
+          "source",
+          "release",
+          "locales"
+        ]
+      },
+      "LocaleGlossary": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Changes when this locale's glossary does."
+          },
+          "doNotTranslate": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "term": {
+                      "type": "string"
+                    },
+                    "ignoreCase": {
+                      "type": "boolean",
+                      "description": "Match the term in any capitalisation. Default false."
+                    },
+                    "inflections": {
+                      "type": "boolean",
+                      "description": "Match the term's other forms too. Default false."
+                    },
+                    "warnOnly": {
+                      "type": "boolean",
+                      "description": "A missed entry only warns. Default: the value of inflections."
+                    }
+                  },
+                  "required": [
+                    "term"
+                  ]
+                }
+              ]
+            },
+            "description": "Terms to keep as they are. A plain string has the default settings."
+          },
+          "preferredTranslations": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "translation": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "minItems": 1
+                        }
+                      ]
+                    },
+                    "ignoreCase": {
+                      "type": "boolean",
+                      "description": "Match the term in any capitalisation. Default false."
+                    },
+                    "inflections": {
+                      "type": "boolean",
+                      "description": "Match the term's other forms too. Default false."
+                    },
+                    "warnOnly": {
+                      "type": "boolean",
+                      "description": "A missed entry only warns. Default: the value of inflections."
+                    }
+                  },
+                  "required": [
+                    "translation"
+                  ]
+                }
+              ]
+            },
+            "description": "By source term. A list holds several equally approved translations."
+          },
+          "styleRules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string"
+                },
+                "instruction": {
+                  "type": "string"
+                },
+                "when": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "terms": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "terms"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "pattern": {
+                          "type": "string",
+                          "description": "A JavaScript regular expression."
+                        }
+                      },
+                      "required": [
+                        "pattern"
+                      ]
+                    }
+                  ],
+                  "description": "Absent when the rule is always sent. Otherwise it is sent only with texts that contain one of terms, or match pattern."
+                }
+              },
+              "required": [
+                "category",
+                "instruction"
+              ]
+            }
+          }
+        },
+        "required": [
+          "version",
+          "doNotTranslate",
+          "preferredTranslations",
+          "styleRules"
+        ]
+      }
+    }
+  }
+}

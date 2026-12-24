@@ -1,44 +1,89 @@
-import type { TranslationFailureCode, TranslationOutcome } from "@cloudflare/polystella-core";
-import type { TranslationUsage } from "./calls.js";
+import { TRANSLATION_FAILURE_CODES, type TranslationFailureCode, type TranslationOutcome } from "@cloudflare/polystella-core";
+import * as z from "zod";
+import { usageSchema } from "./calls.js";
 import type { ReadContent } from "./content.js";
 
-/** A problem with one locale's translation. */
-export interface TranslationProblem {
-  code: string;
-  message: string;
-  /**
-   * The text it is about: a paragraph counted from 1, a catalog key, a path such as `products[0].name`, or `body:3` for the
-   * fourth text of a Markdown document. Absent when it is about the whole locale.
-   */
-  segment?: string | undefined;
-  /** The glossary entries that were missed. `withoutGlossary` leaves them out for callers that may not read the glossary. */
-  details?: string[] | undefined;
-}
+/** Why a text or a locale has an error or a warning. */
+export const PROBLEM_CODES = [...TRANSLATION_FAILURE_CODES, "STRUCTURE_CHANGED", "NO_GLOSSARY"] as const;
+export type TranslationProblemCode = (typeof PROBLEM_CODES)[number];
 
-/** `partial`: some texts couldn't be translated. `failed`: none could, or the content can't be used. */
-export type TranslationStatus = "success" | "partial" | "failed";
+/** Why a request failed although it ran. */
+export const RESULT_CODES = ["TRANSLATION_FAILED", "DEADLINE_EXCEEDED", "OUTPUT_TOO_LONG", "INVALID_CONTENT"] as const;
+export type TranslationResultCode = (typeof RESULT_CODES)[number];
 
-export interface LocaleTranslation {
-  status: TranslationStatus;
-  /** In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed. */
-  content?: unknown;
-  /** The models whose text is in `content`. */
-  modelsUsed: string[];
-  warnings: TranslationProblem[];
-  errors: TranslationProblem[];
-  usage: TranslationUsage;
-  /** Texts by where they came from. Nothing is cached yet, so `hits` is always 0. */
-  cache: { hits: number; misses: number; bypassed: number };
-}
+// These schemas describe the answers in the API's OpenAPI document and give them their types. Nothing is parsed with them.
+export const problemSchema = z
+  .object({
+    code: z.enum(PROBLEM_CODES),
+    message: z.string().describe("What went wrong, in words. The wording can change."),
+    segment: z
+      .string()
+      .optional()
+      .describe(
+        "The text it is about: a paragraph counted from 1, a catalog key, a path such as products[0].name, or body:3 for the " +
+          "fourth text of a Markdown document. Absent when it is about the whole locale.",
+      ),
+    details: z
+      .array(z.string())
+      .optional()
+      .describe("The glossary entries that were missed. Only for accounts that also have glossary:read on the content source."),
+  })
+  .describe("A problem with one locale's translation.");
 
-export interface TranslationResult {
-  /** Why the request failed, set only when no locale has a usable translation. */
-  error?: string | undefined;
-  code?: "TRANSLATION_FAILED" | "DEADLINE_EXCEEDED" | "OUTPUT_TOO_LONG" | "INVALID_CONTENT" | undefined;
-  status: TranslationStatus;
-  results: Record<string, LocaleTranslation>;
-  usage: TranslationUsage;
-}
+export type TranslationProblem = z.infer<typeof problemSchema>;
+
+const statusSchema = z
+  .enum(["success", "partial", "failed"])
+  .describe("partial: some texts couldn't be translated. failed: none could, or the content can't be used.");
+
+export type TranslationStatus = z.infer<typeof statusSchema>;
+
+export const localeSchema = z
+  .object({
+    status: statusSchema,
+    content: z
+      .unknown()
+      .optional()
+      .describe(
+        "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed.",
+      ),
+    modelsUsed: z.array(z.string()).describe("The models whose text is in content."),
+    warnings: z.array(problemSchema),
+    errors: z.array(problemSchema),
+    usage: usageSchema,
+    cache: z
+      .object({ hits: z.number(), misses: z.number(), bypassed: z.number() })
+      .describe("Texts by where they came from. Nothing is cached yet, so hits is always 0."),
+  })
+  .describe("The translation into one locale.");
+
+export type LocaleTranslation = z.infer<typeof localeSchema>;
+
+const resultSchema = z.object({
+  error: z.string().optional().describe("Why the request failed, in words. Set only when no locale has a usable translation."),
+  code: z.enum(RESULT_CODES).optional(),
+  status: statusSchema,
+  results: z.record(z.string(), localeSchema).describe("By target locale."),
+  usage: usageSchema,
+});
+
+export type TranslationResult = z.infer<typeof resultSchema>;
+
+export const answerSchema = z
+  .object({
+    requestId: z.string().describe("The same as the X-Request-Id header."),
+    replayOf: z
+      .string()
+      .optional()
+      .describe(
+        "The requestId of the first request with this Idempotency-Key, when this answer is its answer again. usage is what it cost.",
+      ),
+    ...resultSchema.shape,
+  })
+  .describe("The answer of a translation that ran.");
+
+/** `replayOf` is the id of the request that made the result, when that was an earlier one with the same `Idempotency-Key`. */
+export type TranslationAnswer = Omit<z.infer<typeof answerSchema>, "requestId">;
 
 const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
   PLACEHOLDER_MISMATCH: "The translation lost, added or changed a placeholder",
@@ -52,18 +97,20 @@ const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
   DEADLINE_EXCEEDED: "Time ran out before this text was translated",
 };
 
-const problem = (code: string, segment: string, details: string[] | undefined): TranslationProblem => ({
+const problem = (code: TranslationProblemCode, segment: string, details: string[] | undefined): TranslationProblem => ({
   code,
   message: PROBLEMS[code as TranslationFailureCode] ?? "The model provider couldn't answer",
   segment,
   ...(details === undefined ? {} : { details }),
 });
 
-/** Why a text failed. A finding of our own check carries its code as `rule`. */
-const codesOf = (outcome: Extract<TranslationOutcome, { status: "failed" }>): string[] => [
+/** Why a text failed. A finding of our own check, the only validator, carries its code as `rule`. */
+const codesOf = (outcome: Extract<TranslationOutcome, { status: "failed" }>): TranslationProblemCode[] => [
   ...new Set(
-    outcome.codes.flatMap((code): string[] =>
-      code === "BLOCKED_BY_VALIDATOR" && outcome.findings?.length ? outcome.findings.map(({ rule }) => rule ?? code) : [code],
+    outcome.codes.flatMap((code): TranslationProblemCode[] =>
+      code === "BLOCKED_BY_VALIDATOR" && outcome.findings?.length
+        ? outcome.findings.map(({ rule }) => (rule as TranslationProblemCode | undefined) ?? code)
+        : [code],
     ),
   ),
 ];
@@ -85,7 +132,7 @@ export function localeResult(
       if (outcome.warnings) warnings.push(problem("GLOSSARY_MISMATCH", name, outcome.warnings));
       continue;
     }
-    const codes = outcome === undefined ? ["PROVIDER_ERROR"] : codesOf(outcome);
+    const codes = outcome === undefined ? (["PROVIDER_ERROR"] as const) : codesOf(outcome);
     // Core's reasons for several codes come in one list, where a provider's words can stand beside the glossary's.
     const details = codes.length === 1 && codes[0] === "GLOSSARY_MISMATCH" ? outcome?.reasons : undefined;
     errors.push(...codes.map((code) => problem(code, name, details)));

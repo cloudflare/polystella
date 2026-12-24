@@ -180,13 +180,15 @@ const issuePath = (path: PropertyKey[]): string =>
 
 const localeTag = (value: string, at: string): string => canonicalLocale(value) ?? invalid(`${at} must be a locale tag like pt-PT`);
 
+export const IDEMPOTENCY_KEY = /^[\x21-\x7E]{1,255}$/;
+
 /**
  * The request's `Idempotency-Key`, or undefined when it has none. An empty one is refused, because its sender counts on it, and
  * so is a space, which stands between two keys sent at once.
  */
 export function idempotencyKey(header: string | null): string | undefined {
   if (header === null) return undefined;
-  return /^[\x21-\x7E]{1,255}$/.test(header)
+  return IDEMPOTENCY_KEY.test(header)
     ? header
     : invalid("Idempotency-Key must be 1 to 255 ASCII letters, digits or punctuation marks, without spaces");
 }
