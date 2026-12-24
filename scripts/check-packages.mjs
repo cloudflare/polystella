@@ -149,6 +149,7 @@ const packages = [
       "dist/cloudflare.js",
       "dist/node/index.js",
       "dist/ui/index.html",
+      "dist/ui/_headers",
       "dist/ui/reference/index.html",
       "src/index.ts",
     ],
