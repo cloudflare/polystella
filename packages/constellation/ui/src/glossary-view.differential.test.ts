@@ -75,7 +75,9 @@ function reference(row: EntryRow, view: Scope, ws: Workspace): EndsUpRow[] {
         const detail =
           found.offBy === "useShared"
             ? "This project doesn't use the shared list"
-            : `Turned off in ${scopeLabel(found.offBy.scope, ws.projects)}`;
+            : found.offBy === "sourceLocale"
+              ? "Written for the project's source locale"
+              : `Turned off in ${scopeLabel(found.offBy.scope, ws.projects)}`;
         return [{ ...base, kind: "off", detail }];
       }
       if (found.beatenBy) return [{ ...base, kind: "instead", detail: `“${translationsOf(found.beatenBy).join(" · ")}” wins` }];
@@ -289,7 +291,7 @@ describe("states with markers and switches", () => {
       markers: [marker("m-on", BLOG, "rules", "voice", "on"), marker("m-shared-off", SHARED_DE, "rules", "loud", "off")],
     });
     const rows = rulesIn(ws, BLOG_DE);
-    expect(entryState(find(rows, "calm"), BLOG_DE)).toEqual({ kind: "off-setting" });
+    expect(entryState(find(rows, "calm"), BLOG_DE)).toEqual({ kind: "off-setting", setting: "useShared" });
     expect(find(rows, "voice").offBy).toBeUndefined();
     expect(entryState(find(rows, "voice"), BLOG_DE)).toEqual({ kind: "from", from: GLOBAL });
     expect(entryState(find(rulesIn(ws, BLOG), "voice"), BLOG)).toEqual({ kind: "on", follows: GLOBAL });

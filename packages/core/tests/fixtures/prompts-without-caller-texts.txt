@@ -1,0 +1,805 @@
+##### segments, first call, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+TERMS THAT MUST NOT BE TRANSLATED (keep each exactly as written in the source text, including capitalisation):
+- Crumb [only: "news"]
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "basket"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "basket"]
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+@@basket@@
+Your basket is empty.
+
+@@news@@
+Crumb is our newsletter.
+
+##### segments, batches packed by size, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+##### segments, batches packed by size, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case)
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@basket@@
+Your basket is empty.
+
+##### segments, batches packed by size, prompt 3
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+TERMS THAT MUST NOT BE TRANSLATED (keep each exactly as written in the source text, including capitalisation):
+- Crumb
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@news@@
+Crumb is our newsletter.
+
+##### segments, batch split by the prompt ceiling, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "basket"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "basket"]
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+@@basket@@
+Your basket is empty.
+
+##### segments, batch split by the prompt ceiling, prompt 2
+(same as segments, batches packed by size, prompt 3)
+
+##### segments, smaller requests after output exhaustion, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, smaller requests after output exhaustion, prompt 2
+(same as segments, batch split by the prompt ceiling, prompt 1)
+
+##### segments, smaller requests after output exhaustion, prompt 3
+(same as segments, batches packed by size, prompt 3)
+
+##### segments, retry, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, retry, prompt 2
+(same as segments, first call, prompt 1)
+
+##### segments, corrective resend, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, corrective resend, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+CORRECTIONS (your previous answer for these segments was invalid; return a corrected translation for each):
+- Segment basket
+  Previous answer: Errado Crumb
+  Problem: "basket" must be translated as "cesto"
+- Segment bread
+  Previous answer: Errado Crumb
+  Problem: missing {{ps_1}}; missing {{ps_2}}
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "basket"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "basket"]
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+@@basket@@
+Your basket is empty.
+
+##### segments, fallback model, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, fallback model, prompt 2
+(same as segments, first call, prompt 1)
+
+##### segments, fallback model, prompt 3
+(same as segments, first call, prompt 1)
+
+##### catalog, first call, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+{
+  "catalog:0": "Button that saves a recipe"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "catalog:3"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "catalog:3"]
+- [placeholders] Preserve every `{{token}}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{{year}}. -> Copyright ©{{year}}.
+- [apostrophes] An apostrophe written directly before `{{`, before `}` or before `#` inside a plural branch must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {{company}} team -> l''équipe {{company}}
+- [icu-messages] Some strings are ICU messages such as `{{count, plural, one {...} other {...}}}`. Keep the double outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the single braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {{count, plural, =0 {No roles} one {# role} other {# roles}}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:0@@
+Save
+
+@@catalog:1@@
+Hi {{name}}
+
+@@catalog:2@@
+{{count, plural, one {# file} other {# files}}}
+
+@@catalog:3@@
+Your basket
+
+##### catalog, batches packed by size, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+{
+  "catalog:0": "Button that saves a recipe"
+}
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:0@@
+Save
+
+##### catalog, batches packed by size, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [placeholders] Preserve every `{{token}}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{{year}}. -> Copyright ©{{year}}.
+- [apostrophes] An apostrophe written directly before `{{`, before `}` or before `#` inside a plural branch must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {{company}} team -> l''équipe {{company}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:1@@
+Hi {{name}}
+
+##### catalog, batches packed by size, prompt 3
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [placeholders] Preserve every `{{token}}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{{year}}. -> Copyright ©{{year}}.
+- [apostrophes] An apostrophe written directly before `{{`, before `}` or before `#` inside a plural branch must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {{company}} team -> l''équipe {{company}}
+- [icu-messages] Some strings are ICU messages such as `{{count, plural, one {...} other {...}}}`. Keep the double outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the single braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {{count, plural, =0 {No roles} one {# role} other {# roles}}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:2@@
+{{count, plural, one {# file} other {# files}}}
+
+##### catalog, batches packed by size, prompt 4
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case)
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:3@@
+Your basket
+
+##### catalog, batch split by the prompt ceiling, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+{
+  "catalog:0": "Button that saves a recipe"
+}
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [placeholders] Preserve every `{{token}}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{{year}}. -> Copyright ©{{year}}.
+- [apostrophes] An apostrophe written directly before `{{`, before `}` or before `#` inside a plural branch must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {{company}} team -> l''équipe {{company}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:0@@
+Save
+
+@@catalog:1@@
+Hi {{name}}
+
+##### catalog, batch split by the prompt ceiling, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "catalog:3"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "catalog:3"]
+- [placeholders] Preserve every `{{token}}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{{year}}. -> Copyright ©{{year}}.
+- [apostrophes] An apostrophe written directly before `{{`, before `}` or before `#` inside a plural branch must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {{company}} team -> l''équipe {{company}}
+- [icu-messages] Some strings are ICU messages such as `{{count, plural, one {...} other {...}}}`. Keep the double outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the single braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {{count, plural, =0 {No roles} one {# role} other {# roles}}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:2@@
+{{count, plural, one {# file} other {# files}}}
+
+@@catalog:3@@
+Your basket
+
+##### catalog, smaller requests after output exhaustion, prompt 1
+(same as catalog, first call, prompt 1)
+
+##### catalog, smaller requests after output exhaustion, prompt 2
+(same as catalog, batch split by the prompt ceiling, prompt 1)
+
+##### catalog, smaller requests after output exhaustion, prompt 3
+(same as catalog, batch split by the prompt ceiling, prompt 2)
+
+##### catalog, retry, prompt 1
+(same as catalog, first call, prompt 1)
+
+##### catalog, retry, prompt 2
+(same as catalog, first call, prompt 1)
+
+##### catalog, corrective resend, prompt 1
+(same as catalog, first call, prompt 1)
+
+##### catalog, corrective resend, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+CORRECTIONS (your previous answer for these segments was invalid; return a corrected translation for each):
+- Segment catalog:1
+  Previous answer: Errado Crumb
+  Problem: missing {{name}}
+- Segment catalog:2
+  Previous answer: Errado Crumb
+  Problem: missing {{count}}
+- Segment catalog:3
+  Previous answer: Errado Crumb
+  Problem: "basket" must be translated as "cesto"
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "catalog:3"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "catalog:3"]
+- [placeholders] Preserve every `{{token}}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{{year}}. -> Copyright ©{{year}}.
+- [apostrophes] An apostrophe written directly before `{{`, before `}` or before `#` inside a plural branch must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {{company}} team -> l''équipe {{company}}
+- [icu-messages] Some strings are ICU messages such as `{{count, plural, one {...} other {...}}}`. Keep the double outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the single braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {{count, plural, =0 {No roles} one {# role} other {# roles}}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:1@@
+Hi {{name}}
+
+@@catalog:2@@
+{{count, plural, one {# file} other {# files}}}
+
+@@catalog:3@@
+Your basket
+
+##### catalog, fallback model, prompt 1
+(same as catalog, first call, prompt 1)
+
+##### catalog, fallback model, prompt 2
+(same as catalog, first call, prompt 1)
+
+##### catalog, fallback model, prompt 3
+(same as catalog, first call, prompt 1)
+
+##### icu catalog, first call, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+{
+  "catalog:0": "Button that saves a recipe"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "catalog:3"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "catalog:3"]
+- [placeholders] Preserve every `{token}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{year}. -> Copyright ©{year}.
+- [apostrophes] An apostrophe written directly before `{`, before `}` or before `#` inside a plural branch starts a quote, so it must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {company} team -> l''équipe {company}
+- [icu-messages] Some strings are ICU messages such as `{count, plural, one {...} other {...}}`. Keep the outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {count, plural, =0 {No roles} one {# role} other {# roles}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:0@@
+Save
+
+@@catalog:1@@
+Hi {name}
+
+@@catalog:2@@
+{count, plural, one {# file} other {# files}}
+
+@@catalog:3@@
+Your basket
+
+##### icu catalog, batches packed by size, prompt 1
+(same as catalog, batches packed by size, prompt 1)
+
+##### icu catalog, batches packed by size, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [placeholders] Preserve every `{token}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{year}. -> Copyright ©{year}.
+- [apostrophes] An apostrophe written directly before `{`, before `}` or before `#` inside a plural branch starts a quote, so it must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {company} team -> l''équipe {company}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:1@@
+Hi {name}
+
+##### icu catalog, batches packed by size, prompt 3
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [placeholders] Preserve every `{token}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{year}. -> Copyright ©{year}.
+- [apostrophes] An apostrophe written directly before `{`, before `}` or before `#` inside a plural branch starts a quote, so it must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {company} team -> l''équipe {company}
+- [icu-messages] Some strings are ICU messages such as `{count, plural, one {...} other {...}}`. Keep the outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {count, plural, =0 {No roles} one {# role} other {# roles}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:2@@
+{count, plural, one {# file} other {# files}}
+
+##### icu catalog, batches packed by size, prompt 4
+(same as catalog, batches packed by size, prompt 4)
+
+##### icu catalog, batch split by the prompt ceiling, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+{
+  "catalog:0": "Button that saves a recipe"
+}
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [placeholders] Preserve every `{token}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{year}. -> Copyright ©{year}.
+- [apostrophes] An apostrophe written directly before `{`, before `}` or before `#` inside a plural branch starts a quote, so it must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {company} team -> l''équipe {company}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:0@@
+Save
+
+@@catalog:1@@
+Hi {name}
+
+##### icu catalog, batch split by the prompt ceiling, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "catalog:3"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "catalog:3"]
+- [placeholders] Preserve every `{token}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{year}. -> Copyright ©{year}.
+- [apostrophes] An apostrophe written directly before `{`, before `}` or before `#` inside a plural branch starts a quote, so it must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {company} team -> l''équipe {company}
+- [icu-messages] Some strings are ICU messages such as `{count, plural, one {...} other {...}}`. Keep the outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {count, plural, =0 {No roles} one {# role} other {# roles}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:2@@
+{count, plural, one {# file} other {# files}}
+
+@@catalog:3@@
+Your basket
+
+##### icu catalog, smaller requests after output exhaustion, prompt 1
+(same as icu catalog, first call, prompt 1)
+
+##### icu catalog, smaller requests after output exhaustion, prompt 2
+(same as icu catalog, batch split by the prompt ceiling, prompt 1)
+
+##### icu catalog, smaller requests after output exhaustion, prompt 3
+(same as icu catalog, batch split by the prompt ceiling, prompt 2)
+
+##### icu catalog, retry, prompt 1
+(same as icu catalog, first call, prompt 1)
+
+##### icu catalog, retry, prompt 2
+(same as icu catalog, first call, prompt 1)
+
+##### icu catalog, corrective resend, prompt 1
+(same as icu catalog, first call, prompt 1)
+
+##### icu catalog, corrective resend, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+CORRECTIONS (your previous answer for these segments was invalid; return a corrected translation for each):
+- Segment catalog:1
+  Previous answer: Errado Crumb
+  Problem: missing {name}
+- Segment catalog:2
+  Previous answer: Errado Crumb
+  Problem: missing {count}
+- Segment catalog:3
+  Previous answer: Errado Crumb
+  Problem: "basket" must be translated as "cesto"
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "catalog:3"]
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "catalog:3"]
+- [placeholders] Preserve every `{token}` placeholder verbatim - same name, same braces, same position relative to the surrounding text. Do not translate, rename, or remove them.
+  Example: Copyright ©{year}. -> Copyright ©{year}.
+- [apostrophes] An apostrophe written directly before `{`, before `}` or before `#` inside a plural branch starts a quote, so it must be doubled (`''`). Everywhere else write a single apostrophe.
+  Example: the {company} team -> l''équipe {company}
+- [icu-messages] Some strings are ICU messages such as `{count, plural, one {...} other {...}}`. Keep the outer braces, the placeholder name, the keyword (plural, select, selectordinal) and the braces around each branch; translate only the text inside the branches. `#` inside a plural branch stands for the number. Keep select keys and exact `=N` branches as written. For plural, write these branches for pt-PT: one, other; do not write any other category. You may also add: many.
+  Example: {count, plural, =0 {No roles} one {# role} other {# roles}}
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@catalog:1@@
+Hi {name}
+
+@@catalog:2@@
+{count, plural, one {# file} other {# files}}
+
+@@catalog:3@@
+Your basket
+
+##### icu catalog, fallback model, prompt 1
+(same as icu catalog, first call, prompt 1)
+
+##### icu catalog, fallback model, prompt 2
+(same as icu catalog, first call, prompt 1)
+
+##### icu catalog, fallback model, prompt 3
+(same as icu catalog, first call, prompt 1)

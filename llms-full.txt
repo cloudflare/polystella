@@ -32,7 +32,7 @@ numbers.
 ## Package ownership
 
 The workspace root is private. Dependencies point inward: `astro -> core`,
-`emdash -> core`, and `constellation -> core` (Core's root and `/providers` only). Each package's
+`emdash -> core`, and `constellation -> core` (Core's root, `/adapters`, `/catalog/translate` and `/providers` only). Each package's
 `package.json` `exports` field and the source/tests behind it are authoritative.
 
 - **Core** ([`packages/core/`](./packages/core/), [guide](./packages/core/AGENTS.md), [details](./PACKAGE_ARCHITECTURE.md#core)) — translation contracts, prompts, batching, catalogs, portable adapters, AI transports, and shared catalog CLI commands. Start at [`index.ts`](./packages/core/src/index.ts), [`translator.ts`](./packages/core/src/translator.ts), [`adapters/adapter.ts`](./packages/core/src/adapters/adapter.ts), and [`cli/run-command.ts`](./packages/core/src/cli/run-command.ts). Standard Web APIs only (workerd without `nodejs_compat`); Node imports allowed only under `src/cli/`.
@@ -297,16 +297,19 @@ types-only and comes from [`packages/astro/client.d.ts`](./packages/astro/client
 
 [`@cloudflare/polystella-constellation`](./packages/constellation/) is a
 standalone app that produces the glossaries PolyStella projects consume. It
-depends only on Core's root and `/providers` entrypoints, which are
-Web-API-only, so its matching flags, bundle shape, live examples, prices and
-temperature support follow Core's own. It never imports Core's other subpaths
-(`/cli` is Node code) and does not
-depend on Astro or EmDash. Its root holds the model and pure logic
+depends only on Core's root, `/adapters`, `/catalog/translate` and `/providers`
+entrypoints, which are Web-API-only, so its matching flags, bundle shape, live
+examples, key path checks, message syntaxes, prices and temperature support
+follow Core's own. It never imports Core's other subpaths (`/cli` is Node code)
+and does not depend on Astro or EmDash. Its root holds the model and pure logic
 ([`model.ts`](./packages/constellation/src/model.ts),
 [`merge.ts`](./packages/constellation/src/merge.ts),
 [`changes.ts`](./packages/constellation/src/changes.ts),
 [`releases.ts`](./packages/constellation/src/releases.ts),
-[`formats.ts`](./packages/constellation/src/formats.ts)). `/server` is the HTTP
+[`formats.ts`](./packages/constellation/src/formats.ts)). The internal
+[`translation/`](./packages/constellation/src/translation/) folder checks
+translation requests before any AI call, with `zod` for the request's shape and
+Core's adapters for its content. `/server` is the HTTP
 API behind ports for SQL, snapshot storage and identity
 ([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
 built-in passkey sign-in in
@@ -373,14 +376,14 @@ instead.
 
 The boundaries are executable, not only documented:
 
-| Contract                                                                                                                             | Enforcement                                                                                                                 |
-| :----------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
-| Package dependency graph, exports, tarball contents, and shared CLI host parity                                                      | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
-| Core's and Constellation's portable entrypoints avoid Node and host imports; Constellation imports only Core's root and `/providers` | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
-| Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat`                                        | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
-| End-to-end extraction behavior remains stable                                                                                        | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
-| Public export documentation matches manifests                                                                                        | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
-| Public packages version independently (Constellation is private)                                                                     | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
+| Contract                                                                                                                                                                | Enforcement                                                                                                                 |
+| :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------- |
+| Package dependency graph, exports, tarball contents, and shared CLI host parity                                                                                         | [`scripts/check-packages.mjs`](./scripts/check-packages.mjs)                                                                |
+| Core's and Constellation's portable entrypoints avoid Node and host imports; Constellation imports only Core's root, `/adapters`, `/catalog/translate` and `/providers` | [`tests/boundaries/reusable-packages.test.ts`](./tests/boundaries/reusable-packages.test.ts)                                |
+| Core's and Constellation's portable entrypoints execute under Workerd without `nodejs_compat`                                                                           | [`tests/workerd/`](./tests/workerd/) and [`scripts/check-workerd-portability.mjs`](./scripts/check-workerd-portability.mjs) |
+| End-to-end extraction behavior remains stable                                                                                                                           | [`scripts/check-monorepo-baseline.mjs`](./scripts/check-monorepo-baseline.mjs)                                              |
+| Public export documentation matches manifests                                                                                                                           | [`docs/scripts/check-exports.ts`](./docs/scripts/check-exports.ts)                                                          |
+| Public packages version independently (Constellation is private)                                                                                                        | [`.changeset/config.json`](./.changeset/config.json)                                                                        |
 
 The root [`package.json`](./package.json) builds in dependency order: core,
 EmDash, Astro, then Constellation.
@@ -434,7 +437,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 
 ## Common changes
 
-- **Prompt or response format:** edit [`prompt.ts`](./src/prompt.ts); test in [`prompt.test.ts`](./tests/prompt.test.ts). The prompt is not in the cache key, so cached pages keep their old output until [a cache-key input changes](../../ARCHITECTURE.md#cache-key).
+- **Prompt or response format:** edit [`prompt.ts`](./src/prompt.ts); test in [`prompt.test.ts`](./tests/prompt.test.ts). [`caller-instructions.test.ts`](./tests/caller-instructions.test.ts) compares every kind of prompt with recorded bytes; update its snapshots only for an intended prompt change. The prompt is not in the cache key, so cached pages keep their old output until [a cache-key input changes](../../ARCHITECTURE.md#cache-key).
 - **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`, splits on `OutputExhaustedError` within one `maxRetries + 1` call budget), grouping, prompt-ceiling splits and corrective resends (on the same budget) in `translateSegments`. The opt-in fallback chain (`fallbackTranslators`) lives on that budget in [`output-exhaustion.ts`](./src/output-exhaustion.ts): `takeCall` picks each call's model and `switchModelAfter` moves past one confirmed unavailable ([`model-unavailable.ts`](./src/model-unavailable.ts)); test in [`fallback-models.test.ts`](./tests/fallback-models.test.ts). Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts), [`output-exhaustion.test.ts`](./tests/output-exhaustion.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
 - **Portable adapter:** follow the [`FileAdapter`](./src/adapters/adapter.ts) contract; [`json.ts`](./src/adapters/json.ts) is the simplest structured reference, tested in [`structured-adapters.test.ts`](./tests/adapters/structured-adapters.test.ts). Markdown and MDX live in [`adapters/markdown/`](./src/adapters/markdown/) with [`markdown.test.ts`](./tests/adapters/markdown.test.ts) and [`mdx.test.ts`](./tests/adapters/mdx.test.ts). `groupSegments` must flatten back to the same segment objects, and markers go inside `applyTranslations` ([root invariants](../../AGENTS.md#invariants) 2 and 3). A new extension also needs an Astro wrapper registered in [`registry.ts`](../astro/src/parsing/registry.ts), so run `pnpm verify astro` too. Recipe: [#add-adapter](../../skills/polystella-contributor/SKILL.md#add-adapter).
 - **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports and picks each model family's request format by model id (replies are read by shape; test in [`workers-ai-formats.test.ts`](./tests/providers/workers-ai-formats.test.ts)), and both providers collect streams under deadlines in [`stream.ts`](./src/providers/stream.ts) (test in [`workers-ai-stream.test.ts`](./tests/providers/workers-ai-stream.test.ts)); temperature, deadline defaults and the models that refuse a temperature live in [`model-settings.ts`](./src/providers/model-settings.ts) (test in [`model-settings.test.ts`](./tests/providers/model-settings.test.ts)); [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses; a reply stopped at the output token limit throws `OutputExhaustedError` from the provider's stop field, never from error text. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
@@ -572,9 +575,10 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 
 ## Ownership
 
-- Private (`@cloudflare/polystella-constellation`), standalone apart from Core: it depends on Core's root and `/providers` entrypoints at runtime (matching flags, bundle types, the matcher behind live examples, prices, which models take a temperature) and never on Astro or EmDash. Import only those two, never `/cli` or another subpath: the boundary test enforces it and both are workerd-safe. Graph: [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md#constellation).
+- Private (`@cloudflare/polystella-constellation`), standalone apart from Core: it depends on Core's root, `/adapters`, `/catalog/translate` and `/providers` entrypoints (matching flags, bundle types, the matcher behind live examples, the key path parser, message syntaxes, prices, which models take a temperature, the format readers) and never on Astro or EmDash. Import only those four, never `/cli` or another subpath: the boundary test enforces it and all are workerd-safe. The web app bundles what [`parse.ts`](./src/server/parse.ts) imports, so check its size when importing more than `parsePath` from `/adapters` there. Graph: [`PACKAGE_ARCHITECTURE.md`](../../PACKAGE_ARCHITECTURE.md#constellation).
 - **Portable model** (root export): layers, merge, drafts, releases, bundles, formats, model settings in [`src/`](./src/) — [`model.ts`](./src/model.ts), [`merge.ts`](./src/merge.ts), [`changes.ts`](./src/changes.ts), [`releases.ts`](./src/releases.ts), [`formats.ts`](./src/formats.ts), [`models.ts`](./src/models.ts).
 - **Portable server** (`/server`, `/cloudflare`): the `fetch` handler, ports, SQL migrations and built-in passkey sign-in in [`src/server/`](./src/server/), plus [`cloudflare.ts`](./src/cloudflare.ts) (D1, R2, Access sign-in).
+- **Translation requests** (internal, no export yet): [`src/translation/`](./src/translation/) checks a request and hands on a plan before any AI call. [`request.ts`](./src/translation/request.ts) has the schema and error codes, [`plan.ts`](./src/translation/plan.ts) the order of the checks and [`content.ts`](./src/translation/content.ts) the readers. It knows nothing about HTTP.
 - **Node** (`/node`, bin): SQLite, file snapshots, `node:http` bridge, `init` and `recover` in [`src/node/`](./src/node/).
 - **UI**: React app in [`ui/`](./ui/), built to `dist/ui`. It reuses `src/` logic so screens match the server.
 - **Templates**: apps written by `init`, in [`template/`](./template/) (`common/`, `workers/`, `node/`).
@@ -599,8 +603,10 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - Layers are `{project, source, locale}`, six per source view (`layersFor`); each source's bundle is its view. Deleting a project or source, or removing a locale, is a `RemovedScope` ([`deletions.ts`](./src/deletions.ts)); `publish` deletes its entries, flags, drafts and model settings and closes the requests inside it with scope-wide statements ([`removal.ts`](./src/server/removal.ts)), so a write's statement count doesn't grow with the entries, and `previewDigest` covers that impact. A deleted source's id goes in `retired_sources`, which only the server writes; deleting a project records all its sources, so its id can't come back and `isDeletedProject` (a retired `default`) is the one check `canPublish`, the re-add refusal and the UI share; the draft and publish routes refuse entries in a missing source and retired ids. Every publish inserts the next `publishes` number in its write, so of two publishes read from the same state only one writes, even when neither cuts a release.
 - Entry states: an on or off `marker` stores only its link (the text and `ignoreCase` for preferred translations and Do not translate) and its state, never a copy; effective functions hide off rows unless asked for `includeOff`. Review flags (`reviews` table) are raised inside `publish`, from [`raisedReviews`](./src/reviews.ts), and cleared there when the entry is edited or reset; `POST /api/reviews/keep` is the only other way to clear one: it needs a grant on the entry's layer and deletes only the flag the client saw.
 - Entries store PolyStella's own flags (`ignoreCase`, `inflections`, `warnOnly`; [`GlossaryEntryFlags`](../core/src/glossary.ts)) and take its defaults from Core's `entryFlag`: both off, `warnOnly` following `inflections`. The bundle sends a flag only when it differs from that default and an array only for several different translations (`otherTranslations` after `translation`), so entries without any stay plain strings; keep drafts, merge and bundle in agreement. Live examples in the editor come from Core's `selectGlossaryForText` ([`matching.ts`](./src/matching.ts)), never a copy of its rules; [`matching.test.ts`](./tests/matching.test.ts) checks them against a parsed bundle.
-- Inflection rules are `inflection` entities, one per language (`inflection:<language>`), always in `INFLECTION_SCOPE` (Shared · all locales) so the usual grant checks cover them; [`parse.ts`](./src/server/parse.ts) enforces the size limits that keep matching fast. A project's `sourceLocale` is required when saving, but stored projects may lack it: they still release, their bundles carry their locales' languages only, any of which the host may write in (so `matchingRuleLines` counts them all), and nothing may crash on them; the UI disables other project edits until one is set. A locale's matching rules (`matchingRuleLines` in [`releases.ts`](./src/releases.ts): its project's source language and its own, when either compared workspace stores rules for it, with PolyStella's built-in list for any list left unset, sorted, and only when an effective entry has inflections on) feed `changedSources` and `previewChanges` alike, so a release, the publish preview and an approval's digest always agree; `buildBundle` ships the rules of every language a source uses.
+- Inflection rules are `inflection` entities, one per language (`inflection:<language>`), always in `INFLECTION_SCOPE` (Shared · all locales) so the usual grant checks cover them; [`parse.ts`](./src/server/parse.ts) enforces the size limits that keep matching fast. A project's `sourceLocale` is required when saving, but stored projects may lack it: they still release, their bundles carry their locales' languages only, any of which the host may write in (so `matchingRuleLines` counts them all), and nothing may crash on them; the UI disables other project edits until one is set. A locale's matching rules (`matchingRuleLines` in [`releases.ts`](./src/releases.ts): its content source's source language and its own, when either compared workspace stores rules for it, with PolyStella's built-in list for any list left unset, sorted, and only when an effective entry has inflections on) feed `changedSources` and `previewChanges` alike, so a release, the publish preview and an approval's digest always agree; `buildBundle` ships the rules of every language a source uses.
+- A content source's settings (`sourceLocale`, `format`, `fields`, `messageSyntax`) live on `ContentSource` inside the project entity. Read the language content is written in with `sourceLocaleOf`, never `project.sourceLocale`; `sourceLocales` lists target locales. Only `sourceLocale` may reach a bundle. Which formats take fields is `FIELD_FORMATS` in [`model.ts`](./src/model.ts). Markdown and MDX fields are stored as key paths of one named segment, so read the front matter key with `parsePath`, never from the raw text (`["a.b"]` is the key `a.b`). When a source's language differs from its project's, `bulkOff` in [`merge.ts`](./src/merge.ts) turns off the preferred translations it inherits, the way a switched-off shared list does. Tests: [`source-locale.test.ts`](./tests/source-locale.test.ts).
 - Service accounts reach only `/glossaries/*` and `/api/v1/*`, which check the credential (`machineCaller`: a `cst_` key, or a linked machine identity when no `Authorization` header is sent) before anything else and never answer with `state()`; workspace routes never read a Bearer token and refuse machine identities. Keys are stored only as hashes, and credentials are revoked, never deleted. A `glossary:draft` request never writes `drafts` (it reads them only for a removal's preview digest), and checks grants before any other check so refusals reveal nothing.
+- [`planTranslation`](./src/translation/plan.ts) checks what the caller sent, then the project and source, then the targets, and only then anything that depends on stored settings, so keep new checks in that order: a refusal must not reveal what exists. Error text never quotes the content or a parser's message. Only `src/translation/` imports `zod`, as `import * as z` (`import { z }` ships all of it), and nothing the web app bundles may import that folder (boundary test). Tests: [`translation.test.ts`](./tests/translation.test.ts), which also runs in workerd.
 - A change keeps its first `before` ([`recordChange`](./src/changes.ts), [`changes.test.ts`](./tests/changes.test.ts)); the draft route refuses to move an entry between layers.
 - `init` fills `{{name}}`, `{{version}}` and `{{date}}` in template files and renames the dotless `gitignore`: keep both.
 - Changeset: the package is private, so Constellation-only changes get an empty changeset (`pnpm changeset add --empty`) with a one-line description; a change that also touches a public package needs that package's release entry.
@@ -650,7 +656,7 @@ Read down a column to follow one example from project to European Portuguese (`p
 - **Content item** (short form: **item**) — something a project identifies and tracks across changes. Use a specific name like _article_, _product entry_ or _message_ when the type is known.
 - **Revision** — one version of an item. Editing a returns policy creates a new revision, not a new article.
 - <a id="segment"></a>**Segment** — a piece of source text translated independently. One item has one or more segments when it contains translatable text. A segment ID identifies a piece within a translation input. It is not automatically a permanent identity across revisions.
-- **Source locale** and **target locale** — the language and regional conventions we translate from and into. For example, translate from `en-GB` into `pt-PT`. Use _content source_ for a collection and _source locale_ for a language.
+- **Source locale** and **target locale** — the language and regional conventions we translate from and into. For example, translate from `en-GB` into `pt-PT`. Use _content source_ for a collection and _source locale_ for a language. A project has a source locale, and a content source can set its own: the bookshop writes in English, but its guides for France start in French.
 
 ### Is a file an item?
 
@@ -670,18 +676,19 @@ A **translation catalog** maps message keys to text. A **JSON document** can als
 ## What guides a translation?
 
 - **Context** — information that explains meaning. “Print a receipt” and “print edition” use _print_ differently. Context helps the translator and does not belong in the displayed label.
-- **Context scope** — how much text an explanation applies to. **Document context** describes the whole guide, **group context** describes a section such as “Returns”, and **segment context** explains one piece of text, such as a button label.
+- **Context scope** — how much text an explanation applies to. **Document context** describes the whole guide, or what all the messages in one catalog call are about, **group context** describes a section such as “Returns”, and **segment context** explains one piece of text, such as a button label.
 - **Property path** — the sequence of keys leading to a value in structured data. For example, `basket.checkout.label` means the `label` inside `checkout` inside `basket`. A **heading path** lists the headings containing a segment, from broadest to most specific: `["Help center", "Orders", "Returns"]`.
 - **Glossary** — the preferred translation list, do-not-translate list and style rules that guide translation.
-- **Preferred translation** — one or more approved ways to translate a source expression, such as “Enabled” → “ativo” or “ativado”. A **preferred translation list** collects these mappings.
+- **Preferred translation** — one or more approved ways to translate a source expression, such as “Enabled” → “ativo” or “ativado”. A **preferred translation list** collects these mappings. They are written for one source language, so “Basket” → “Warenkorb” in an English project doesn't reach a content source written in French.
 - **Ignore case** — allow differences in capitalization. Off by default. When enabled, “User settings” can become “Definições do utilizador” without forcing a capital letter in the middle of the sentence.
 - **Inflection** — a different grammatical form of the same word. For example, “ativa” and “ativos” are forms of “ativo”, and “vá” is a form of “ir” even though they share no letters. “Ativado” and “ligado” are different word choices, even when they describe the same setting. “Atividade” shares a stem with “ativo” but is a different word.
 - **Recognized form** — a form that matches a configured `words` group or `suffixes` rule for an approved word. A rule match is an approximation, not proof of correct grammar. If no rule matches, PolyStella cannot tell from that alone whether the wording is an unfamiliar inflection or a different word.
 - **Warn only** — what happens when output can't be verified: keep it and show a warning instead of rejecting and retrying. Default: on when inflections are on, off otherwise; setting it explicitly wins. Example: with “Enabled” → “ativo” and inflections on, “ligado” is kept with a warning; with inflections off, it is rejected.
 - **Unverified preferred translation** — no approved wording or recognized form was found. Recognition and enforcement are separate: strict enforcement rejects a mismatch, while advisory enforcement keeps the result with a warning. Neither makes an alternative word an inflection.
-- **Inflection rule** — helps identify a variation in the source text, and the target language's rules give the recognized forms of an approved wording in a translation. A **suffix rule** replaces a word ending. A **whole-word rule** such as “child → children” matches the named word only. With inflections enabled and that English rule, “Children” activates the preferred translation for “Child” and can become “Crianças”. Rules are set per language (`en`, not `en-GB`); a project's source locale picks the rules that find terms in its text.
+- **Inflection rule** — helps identify a variation in the source text, and the target language's rules give the recognized forms of an approved wording in a translation. A **suffix rule** replaces a word ending. A **whole-word rule** such as “child → children” matches the named word only. With inflections enabled and that English rule, “Children” activates the preferred translation for “Child” and can become “Crianças”. Rules are set per language (`en`, not `en-GB`); the source locale picks the rules that find terms in the text.
 - **Do-not-translate term (DNT)** — a name or expression to preserve, such as the bookshop’s brand name.
 - **Style rule** — an instruction about how to write, such as “Address readers informally.”
+- <a id="caller-instructions"></a>**Caller instructions** — how the caller wants one translation request written, such as “Address the reader informally” for one newsletter. They win over the project’s context, style rules and notes for that request only. They never win over preferred translations, do-not-translate terms or the rules that keep placeholders, plurals and formatting intact, and the checks on the result stay the same. Context explains meaning; caller instructions direct tone and wording.
 - **Effective glossary** — the rules that apply after shared, project, content-source and locale-specific choices have been combined.
 - <a id="entry-state"></a>**Entry state** — whether an inherited glossary entry is on or off in a layer. Turning it off or back on stores only the link and the state, never a copy, so an entry turned on keeps following edits below it. The bookshop can turn off a shared rule for the whole project, and its mobile app can turn that one rule back on.
 - <a id="review-flag"></a>**Review flag** — a mark the server puts on an edited entry, or on one turned off, when what it builds on changes. Someone who can publish that layer either keeps their version or takes the parent's.
@@ -1568,7 +1575,11 @@ into every batch's system prompt under a `DOCUMENT CONTEXT (for
 terminology only; do not translate this block):` preamble. The "do
 not translate this block" clause is load-bearing — small instruct
 models occasionally echo context segments back as translation markers
-without it.
+without it. Catalog callers pass the same `documentContext` option for
+what a call's messages are about together; there too it decides which
+glossary entries and conditional style rules apply.
+It is sent as plain text, not escaped: like the text to translate, it can
+imitate a prompt section, so Core relies on its checks of the reply.
 
 **Segment context.** A `Segment` can carry `context`, a short hint on
 what its text means (two "Save" buttons: one saves a draft, one stores
@@ -1611,8 +1622,28 @@ have placeholders (`%{name}` and numbered tags included), the apostrophe
 rule only for brace placeholders, the ICU rule only when they branch.
 Catalog retries and splits recompute the rules from the
 messages each request sends. The caller's `context` and `promptInstruction`,
-style rules without `when`, notes and the marker-protocol `OUTPUT
-FORMAT` are always sent.
+style rules without `when`, notes, the document context, the caller
+instructions and the marker-protocol `OUTPUT FORMAT` are always sent.
+
+**Caller instructions.** `callerInstructions` (segments, catalogs and
+`buildPrompt`) is free text on how the caller wants one call translated,
+such as "address the reader informally". Every request of the call
+carries it, retries, splits, resends and fallback models included, in a
+`CALLER INSTRUCTIONS` block between the notes and `OUTPUT FORMAT`. It is
+one JSON string on one line, with the Unicode line breaks JSON leaves
+alone escaped too, so its text can't pose as a segment, a marker line or
+another section. The sentence after it gives the order: it wins over the
+project `context`, style rules and notes, never over the output format,
+the markup, placeholder and plural rules, corrections, preferred
+translations or do-not-translate terms. Because it wins over style
+rules, a catalog call that sets it sends Core's own message rules
+(`withMessageRules`) at the top, in the prompt instruction, instead of
+among the style rules. That order is only a request to the model: the checks on
+its reply never read the instructions, and neither does glossary
+selection. Blank text is the same as none, and without it the prompt
+keeps its exact bytes. It is in no cache key, so Astro, EmDash and the CLIs, whose
+caches would return a result written for other instructions, don't
+expose it. Core sets no length limit of its own.
 
 **Per-batch retry isolation.** Each batch has its own budget of
 `maxRetries + 1` provider calls, made once after packing and the
@@ -1729,11 +1760,12 @@ their order with repeats removed.
 
 **Prompt ceiling.** `maxPromptTokens` (default `8000`) bounds a whole
 prompt: instructions, matched terms, style rules, notes, document
-context, section headings and segments, estimated at 4 characters per token. After
+context, caller instructions, section headings and segments, estimated at 4 characters per token. After
 packing by `batchInputTokenBudget`, a batch over the ceiling is split
 in half until it fits, each part measured from the exact prompt it
 sends, with its own instructions and context; a single segment over it throws
 `PromptTooLargeError` instead of sending a prompt the model may not fit.
+Its message names the document context and caller instructions only when set.
 With `partialResults` that segment fails alone with `SEGMENT_TOO_LARGE`,
 unsent. The rest of its group is still translated, in the smaller
 requests the split leaves, with the glossary chosen for the whole group.

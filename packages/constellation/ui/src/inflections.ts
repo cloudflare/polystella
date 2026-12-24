@@ -1,17 +1,24 @@
 import { DEFAULT_GLOSSARY_INFLECTION_RULES, glossaryInflectionRulesProblem } from "@cloudflare/polystella-core";
-import { INFLECTION_SCOPE, type InflectionRules, type Workspace, languageOf } from "../../src/index.js";
+import { INFLECTION_SCOPE, type InflectionRules, type Workspace, languageOf, sourceLabel, sourceLocaleOf } from "../../src/index.js";
 import { parseEntity } from "../../src/server/parse.js";
 
-/** Languages people may want rules for: every project's locales and source locale, plus any that already has rules. */
+/** Languages people may want rules for: every locale and source locale projects and their sources use, plus any that already has rules. */
 export const inflectionLanguages = (ws: Workspace): string[] =>
   [
     ...new Set([
-      ...Object.values(ws.projects).flatMap((p) => [...p.locales, p.sourceLocale].map(languageOf)),
+      ...Object.values(ws.projects).flatMap((p) => [...p.locales, p.sourceLocale, ...p.sources.map((s) => s.sourceLocale)].map(languageOf)),
       ...ws.inflections.map((r) => r.language),
     ]),
   ]
     .filter(Boolean)
     .sort();
+
+/** What is written in a language: a project's name when all its content sources are, else each source that is. */
+export const writtenIn = (ws: Workspace, language: string): string[] =>
+  Object.values(ws.projects).flatMap((p) => {
+    const sources = p.sources.filter((s) => languageOf(sourceLocaleOf(p, s.id)) === language);
+    return sources.length === p.sources.length ? [p.name] : sources.map((s) => sourceLabel(p, s.id));
+  });
 
 /** PolyStella's own lists for a language, which a list left unset keeps. */
 export function builtInRules(language: string): { suffixes?: [string, string][]; words?: string[][] } {

@@ -67,6 +67,30 @@ describe("core in workerd", () => {
     expect(result.translations.get("greeting")).toBe("Ola");
   });
 
+  it("sends the document context and caller instructions on both paths, escaping a lone surrogate", async () => {
+    const sent: string[] = [];
+    const translator: Translator = {
+      modelId: "test/texts",
+      translate: async (system, user) => {
+        sent.push(system);
+        return user.includes("@@catalog:0@@") ? "@@catalog:0@@\nOla {{name}}" : "@@body:0@@\nOla";
+      },
+    };
+    const texts = { documentContext: "About the bakery", callerInstructions: "Be warm \ud800" };
+    const options = { ...texts, translator, glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "pt-PT" };
+
+    await translateSegments({ ...options, segments: [segment] });
+    await translateCatalogEntries({ ...options, entries: [{ key: "greeting", source: "Hello {{name}}" }] });
+
+    expect(sent).toHaveLength(2);
+    for (const system of sent) {
+      expect(system).toContain("About the bakery");
+      expect(system).toContain('"Be warm \\ud800"');
+    }
+    expect(sent[1]).toContain("PLACEHOLDER AND PLURAL RULES (always apply):");
+    expect(sent[0]).not.toContain("PLACEHOLDER AND PLURAL RULES");
+  });
+
   it("checks glossary terms in translations exactly as on Node", async () => {
     for (const check of OUTPUT_CHECK_CASES) {
       expect(await outputCheckOutcome(check, translateSegments, EMPTY_GLOSSARY), check.name).toBe(check.expected);
@@ -553,7 +577,7 @@ describe("constellation in workerd", () => {
             locales: ["de-DE"],
             sourceLocale: "en-US",
             useShared: { rules: true, dnt: true, terms: true },
-            sources: [{ id: "default", name: "Default" }],
+            sources: [{ id: "default", name: "Default", format: "json", fields: ["products.*.name"] }],
           },
         },
       },

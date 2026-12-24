@@ -1,0 +1,299 @@
+##### segments, first call, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+DOCUMENT CONTEXT (for terminology only; do not translate this block):
+Title: Care for your oven
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+TERMS THAT MUST NOT BE TRANSLATED (keep each exactly as written in the source text, including capitalisation):
+- Crumb [only: "news"]
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "basket"]
+- oven -> forno
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "basket"]
+- [kitchen] Name kitchen tools in full.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+@@basket@@
+Your basket is empty.
+
+@@news@@
+Crumb is our newsletter.
+
+##### segments, batches packed by size, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+DOCUMENT CONTEXT (for terminology only; do not translate this block):
+Title: Care for your oven
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+- oven -> forno
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [kitchen] Name kitchen tools in full.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+##### segments, batches packed by size, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+DOCUMENT CONTEXT (for terminology only; do not translate this block):
+Title: Care for your oven
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case)
+- oven -> forno
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short.
+- [kitchen] Name kitchen tools in full.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@basket@@
+Your basket is empty.
+
+##### segments, batches packed by size, prompt 3
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+DOCUMENT CONTEXT (for terminology only; do not translate this block):
+Title: Care for your oven
+
+TERMS THAT MUST NOT BE TRANSLATED (keep each exactly as written in the source text, including capitalisation):
+- Crumb
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+- oven -> forno
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [kitchen] Name kitchen tools in full.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@news@@
+Crumb is our newsletter.
+
+##### segments, batch split by the prompt ceiling, prompt 1
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+DOCUMENT CONTEXT (for terminology only; do not translate this block):
+Title: Care for your oven
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "basket"]
+- oven -> forno
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "basket"]
+- [kitchen] Name kitchen tools in full.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+@@basket@@
+Your basket is empty.
+
+##### segments, batch split by the prompt ceiling, prompt 2
+(same as segments, batches packed by size, prompt 3)
+
+##### segments, smaller requests after output exhaustion, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, smaller requests after output exhaustion, prompt 2
+(same as segments, batch split by the prompt ceiling, prompt 1)
+
+##### segments, smaller requests after output exhaustion, prompt 3
+(same as segments, batches packed by size, prompt 3)
+
+##### segments, retry, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, retry, prompt 2
+(same as segments, first call, prompt 1)
+
+##### segments, corrective resend, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, corrective resend, prompt 2
+You are a professional translator.
+A neighbourhood bakery.
+Translate from English (en) to European Portuguese (pt-PT).
+
+Keep Markdown markers.
+
+Some segments contain placeholders like {{ps_1}} that stand for formatting or links. Copy every placeholder exactly once and never translate it. A pair like {{ps_1}}text{{ps_2}} wraps text: keep the translation of that text between the same two placeholders, in the same order. You may move placeholders to fit the target language's word order.
+
+CORRECTIONS (your previous answer for these segments was invalid; return a corrected translation for each):
+- Segment basket
+  Previous answer: Errado Crumb
+  Problem: "basket" must be translated as "cesto"
+- Segment bread
+  Previous answer: Errado Crumb
+  Problem: missing {{ps_1}}; missing {{ps_2}}
+
+DOCUMENT CONTEXT (for terminology only; do not translate this block):
+Title: Care for your oven
+
+SECTION HEADINGS (JSON list; each entry gives the headings of the section its segments belong to, broadest first; use them only to choose the right meaning, never translate them or include them in your output):
+[
+  {"headings":["Shop","Bakery"],"segments":["bread"]}
+]
+
+SEGMENT CONTEXT (JSON object from segment id to a note on what that segment means; use the notes only to choose the right meaning, never translate them or include them in your output):
+Where a note and the section headings suggest different meanings, follow the note.
+{
+  "bread": "Sign in the shop window"
+}
+
+A glossary entry or style rule marked [only: …] applies only to the segments with those ids, and one marked [except: …] to every segment but those.
+
+PREFERRED TRANSLATIONS (when the source term appears, use its rendering exactly as written):
+A rendering marked "ignore case" may change its capitalisation to fit the sentence.
+- basket -> cesto (ignore case) [only: "basket"]
+- oven -> forno
+
+STYLE RULES (apply these throughout):
+- [tone] Address the reader formally.
+  Example: you -> o senhor
+- [shop] Keep basket labels short. [only: "basket"]
+- [kitchen] Name kitchen tools in full.
+
+ADDITIONAL NOTES:
+Readers live in Portugal.
+
+OUTPUT FORMAT:
+For each segment in the user message, output a marker line of the form @@<segment-id>@@ on its own line, followed by the translated text on subsequent lines. Repeat for every segment id; do not skip any. The set of segment ids in your response MUST equal the set in the user message — do not add, omit, or rename any. Do NOT wrap your output in JSON, code fences, or any other surrounding syntax. Output the markers and translations only.
+##### user
+Translate the following segments to European Portuguese. Each segment is preceded by a marker line @@<segment-id>@@. Output translations in the SAME format with the SAME segment ids — one marker line per segment, then the translation, then a blank line before the next marker.
+
+@@bread@@
+Fresh {{ps_1}}bread{{ps_2}} daily.
+
+@@basket@@
+Your basket is empty.
+
+##### segments, fallback model, prompt 1
+(same as segments, first call, prompt 1)
+
+##### segments, fallback model, prompt 2
+(same as segments, first call, prompt 1)
+
+##### segments, fallback model, prompt 3
+(same as segments, first call, prompt 1)

@@ -2,7 +2,7 @@ import { EMPTY_GLOSSARY, parseGlossaryBundle, selectGlossaryForText } from "@clo
 import { describe, expect, it } from "vitest";
 
 import { type ExampleRules, buildBundle, entryMatches, exampleRules, glossaryInflectionRules, matchExamples } from "../src/index.js";
-import { GLOBAL, SHARED_DE, dnt, inflection, project, term as termEntry, workspace } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, at, dnt, inflection, project, term as termEntry, workspace } from "./fixtures.js";
 
 // Core is the reference: build the bundle a project would fetch, read it as PolyStella does, and see what its matcher picks.
 const coreAgrees = (term: string, flags: object, text: string): boolean => {
@@ -123,11 +123,24 @@ describe("examples with a workspace's inflection rules", () => {
   });
 
   it("takes the view's project's source language, or in shared layers the one every project shares, else English", () => {
-    expect(exampleRules(ws, { project: "blog" })).toEqual(inLanguage("pt"));
-    expect(exampleRules(ws, { project: "old" }).sourceLocale).toBe("en");
-    expect(exampleRules(ws, { project: "shared" }).sourceLocale).toBe("en");
+    expect(exampleRules(ws, at("blog", "de-DE"))).toEqual(inLanguage("pt"));
+    expect(exampleRules(ws, at("old", "de-DE")).sourceLocale).toBe("en");
+    expect(exampleRules(ws, at("shared", "de-DE")).sourceLocale).toBe("en");
     const allPortuguese = { ...ws, projects: { blog: ws.projects.blog!, www: ws.projects.www! } };
-    expect(exampleRules(allPortuguese, { project: "shared" }).sourceLocale).toBe("pt");
+    expect(exampleRules(allPortuguese, at("shared", "de-DE")).sourceLocale).toBe("pt");
+  });
+
+  it("takes a content source's own source language in that source's layers only", () => {
+    const sources = [
+      { id: "default", name: "Default" },
+      { id: "guides", name: "Guides", sourceLocale: "en-GB" },
+    ];
+    const mixed = { ...ws, projects: { blog: project("blog", ["de-DE"], { sourceLocale: "pt-BR", sources }) } };
+    expect(["guides", "default", "all"].map((source) => exampleRules(mixed, at("blog", "de-DE", source)).sourceLocale)).toEqual([
+      "en",
+      "pt",
+      "pt",
+    ]);
   });
 
   it("shows a form from the source language's rules, keyed by language so pt-BR uses pt", () => {

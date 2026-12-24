@@ -11,7 +11,7 @@ const NODE_ONLY_ROOTS = { core: "src/cli", constellation: "src/node" } as const;
 /** Packages a portable entrypoint may import only through their root, which is Web-API-only; their subpaths include Node code. */
 const ROOT_ONLY_DEPENDENCIES: Record<string, string[]> = { constellation: ["@cloudflare/polystella-core"] };
 /** The exact subpaths of those packages that are Web-API-only too, and so allowed besides the root. */
-const ALLOWED_SUBPATHS = ["@cloudflare/polystella-core/providers"];
+const ALLOWED_SUBPATHS = ["adapters", "catalog/translate", "providers"].map((subpath) => `@cloudflare/polystella-core/${subpath}`);
 /** Other directories that ship or bundle the package, where the root-only rule applies too. */
 const ROOT_ONLY_EXTRA_DIRECTORIES: Record<string, string[]> = { constellation: ["ui", "template"] };
 const PACKAGE_NAMES = Object.keys(NODE_ONLY_ROOTS) as (keyof typeof NODE_ONLY_ROOTS)[];
@@ -67,6 +67,32 @@ describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
   });
 });
 
+describe("packages/constellation web app", () => {
+  it("never bundles zod or the translation code", async () => {
+    const root = join(ROOT, "packages/constellation");
+    const uiFiles = (await listTypeScriptFiles(join(root, "ui/src"))).filter((file) => !file.includes(".test."));
+    // The root export and parse.ts are what the app shares with the server.
+    const pending = [...uiFiles, join(root, "src/index.ts"), join(root, "src/server/parse.ts")];
+    const reached = new Set<string>();
+    const violations: string[] = [];
+    for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+      if (reached.has(file)) continue;
+      reached.add(file);
+      for (const { specifier, runtime } of collectModuleReferences(await readFile(file, "utf8"), file)) {
+        if (!runtime) continue;
+        const target = resolve(dirname(file), specifier);
+        if (packageNameFromSpecifier(specifier) === "zod" || target.startsWith(join(root, "src/translation/")))
+          violations.push(`${relative(ROOT, file)}: ${specifier}`);
+        if (!specifier.startsWith(".")) continue;
+        const source = [target.replace(/\.js$/, ".ts"), target.replace(/\.js$/, ".tsx")].find((candidate) => ts.sys.fileExists(candidate));
+        if (source !== undefined) pending.push(source);
+      }
+    }
+    expect(reached).toContain(join(root, "src/model.ts"));
+    expect(violations).toEqual([]);
+  });
+});
+
 describe("boundary analyzer regressions", () => {
   it.each([
     ["bare Node builtins", 'import "fs"', "forbidden import fs"],
@@ -98,17 +124,17 @@ describe("boundary analyzer regressions", () => {
     expect(rootOnlyViolations('import { x } from "@cloudflare/polystella-core/cli/glossary"', "fixture.ts", core)).toContainEqual(
       expect.stringContaining("only the root"),
     );
-    expect(rootOnlyViolations('export * from "@cloudflare/polystella-core/adapters"', "fixture.ts", core)).toHaveLength(1);
+    expect(rootOnlyViolations('export * from "@cloudflare/polystella-core/catalog"', "fixture.ts", core)).toHaveLength(1);
     expect(rootOnlyViolations('import type { X } from "@cloudflare/polystella-core"', "fixture.ts", core)).toEqual([]);
     expect(rootOnlyViolations('import { x } from "other/cli"', "fixture.ts", core)).toEqual([]);
   });
 
-  it("allows exactly Core's providers entrypoint besides its root", () => {
+  it("allows exactly Core's adapters, catalog/translate and providers entrypoints besides its root", () => {
     const core = ["@cloudflare/polystella-core"];
-    expect(
-      rootOnlyViolations('import { modelAcceptsTemperature } from "@cloudflare/polystella-core/providers"', "fixture.ts", core),
-    ).toEqual([]);
-    for (const subpath of ["cli", "adapters", "providers/anthropic", "providers/workers-ai", "providers/index.js"]) {
+    for (const subpath of ["adapters", "catalog/translate", "providers"]) {
+      expect(rootOnlyViolations(`import { x } from "@cloudflare/polystella-core/${subpath}"`, "fixture.ts", core)).toEqual([]);
+    }
+    for (const subpath of ["cli", "catalog", "adapters/index.js", "providers/anthropic", "providers/workers-ai", "providers/index.js"]) {
       expect(rootOnlyViolations(`import { x } from "@cloudflare/polystella-core/${subpath}"`, "fixture.ts", core)).toHaveLength(1);
     }
   });

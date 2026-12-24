@@ -1,0 +1,134 @@
+// `import { z }` would keep all of zod in the Worker, three times the size of what this schema uses.
+import * as z from "zod";
+import { CONTENT_FORMATS, MESSAGE_SYNTAXES } from "../model.js";
+import { canonicalLocale } from "../server/parse.js";
+
+export type TranslationRequestErrorCode =
+  | "INVALID_REQUEST"
+  | "UNKNOWN_OPTION"
+  | "SOURCE_NOT_AVAILABLE"
+  | "TARGET_NOT_AVAILABLE"
+  | "SOURCE_LOCALE_REQUIRED"
+  | "SAME_LOCALE"
+  | "FORMAT_REQUIRED"
+  | "OPTION_NOT_ALLOWED"
+  | "INVALID_FIELDS"
+  | "FIELDS_REQUIRED"
+  | "INVALID_CONTENT"
+  | "NOTHING_TO_TRANSLATE";
+
+/** Why a translation request was refused. The message may reach a caller's logs, so it never quotes the content. */
+export class TranslationRequestError extends Error {
+  constructor(
+    readonly code: TranslationRequestErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "TranslationRequestError";
+  }
+}
+
+const MAX_LISTED = 10;
+
+/** A caller's text cut short for an error message: it may be content sent in the wrong place. */
+export const cut = (text: string, max = 60): string =>
+  text.length > max ? `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "")}…` : text;
+
+export const listed = (names: string[]): string =>
+  names
+    .slice(0, MAX_LISTED)
+    .map((name) => cut(name))
+    .join(", ") + (names.length > MAX_LISTED ? ` and ${names.length - MAX_LISTED} more` : "");
+
+/** What a caller may send. The descriptions are written for the readers of the API's OpenAPI document. */
+export const translationRequestSchema = z.strictObject({
+  content: z
+    .unknown()
+    .describe(
+      "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. " +
+        "catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. " +
+        "Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. " +
+        "In markdown and mdx, code, HTML blocks and component attributes stay as they are.",
+    ),
+  targetLocales: z
+    .array(z.string())
+    .min(1)
+    .describe("The different locales to translate into, such as pt-PT. If one isn't available, the whole request is refused."),
+  project: z
+    .string()
+    .optional()
+    .describe("The id of the project the content belongs to. Needed when the service account may translate in several projects."),
+  source: z
+    .string()
+    .optional()
+    .describe("The id of the content source in that project. Unset uses the only one the service account may translate, or else default."),
+  sourceLocale: z
+    .string()
+    .optional()
+    .describe("The locale the content is written in. Unset uses the content source's own, or else the project's. It is never detected."),
+  format: z
+    .enum(CONTENT_FORMATS)
+    .optional()
+    .describe("What the content is. Unset uses the content source's format, or else text when the content is a string."),
+  fields: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "The property paths to translate, such as products.*.name, or ** for every text. They replace the content source's own for this request. " +
+        "json, yaml and toml need them from one of the two; in markdown and mdx they pick top-level front matter fields. " +
+        "A path the content doesn't have is skipped, and so is a number, true, false or null. " +
+        "In json, yaml and toml a path that ends in a name or a position and finds a list or an object is refused: add .** for every text in it. " +
+        "A front matter field takes a text or a list of texts.",
+    ),
+  messageSyntax: z.enum(MESSAGE_SYNTAXES).optional().describe("How a catalog's messages write placeholders. Only for the catalog format."),
+  cache: z
+    .enum(["default", "bypass"])
+    .default("default")
+    .describe("bypass asks for a fresh translation and leaves the stored one as it is."),
+});
+
+export type TranslationRequest = z.infer<typeof translationRequestSchema>;
+
+const invalid = (message: string): never => {
+  throw new TranslationRequestError("INVALID_REQUEST", message);
+};
+
+const issuePath = (path: PropertyKey[]): string =>
+  path.map((part, i) => (typeof part === "number" ? `[${part}]` : `${i === 0 ? "" : "."}${String(part)}`)).join("") || "request";
+
+const localeTag = (value: string, at: string): string => canonicalLocale(value) ?? invalid(`${at} must be a locale tag like pt-PT`);
+
+function checkShape(body: unknown) {
+  try {
+    // Workers forbid building code at run time, which zod otherwise does for speed.
+    return translationRequestSchema.safeParse(body, { jitless: true });
+  } catch (error) {
+    // zod collects every problem before it answers, and overflows the stack on a list with too many.
+    if (error instanceof RangeError) return invalid("The request has too many problems to name one");
+    throw error;
+  }
+}
+
+/** Reads a request on its own, so nothing here can reveal what exists. Locales come back in canonical form. */
+export function parseTranslationRequest(body: unknown): TranslationRequest {
+  const parsed = checkShape(body);
+  if (!parsed.success) {
+    const { issues } = parsed.error;
+    const unknown = issues.find((issue) => issue.code === "unrecognized_keys");
+    if (unknown) throw new TranslationRequestError("UNKNOWN_OPTION", `Unknown options: ${listed(unknown.keys)}`);
+    const [first] = issues;
+    return invalid(first ? `${issuePath(first.path)}: ${first.message}` : "The request is not valid");
+  }
+  const request = parsed.data;
+  const targetLocales = request.targetLocales.map((tag, i) => localeTag(tag, `targetLocales[${i}]`));
+  const seen = new Set<string>();
+  for (const tag of targetLocales) {
+    if (seen.has(tag)) invalid(`targetLocales lists ${tag} twice`);
+    seen.add(tag);
+  }
+  return {
+    ...request,
+    targetLocales,
+    sourceLocale: request.sourceLocale === undefined ? undefined : localeTag(request.sourceLocale, "sourceLocale"),
+  };
+}

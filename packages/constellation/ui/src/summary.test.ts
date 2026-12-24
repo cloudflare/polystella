@@ -128,6 +128,46 @@ describe("outcome", () => {
     ]);
   });
 
+  it("says a change to a source's settings alone makes no release, and leaves its siblings unchanged", () => {
+    const [help, mobile] = SOURCES;
+    if (!help || !mobile) throw new Error("no sources");
+    const sources = [help, { ...mobile, format: "json" as const, fields: ["**"] }];
+    const edited = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources });
+    const summary = summarizeSources(published, [add({ kind: "project", value: edited })], releases);
+    expect(summary.rows.map((r) => [r.source, r.release, outcome(r)])).toEqual([
+      ["default", null, "Unchanged"],
+      ["mobile", null, "Settings only, no new release"],
+    ]);
+    // With a new source locale the inherited translation leaves, which does release it.
+    const french = project("blog", ["de-DE", "ja-JP"], { name: "Bookshop", sources: [help, { ...mobile, sourceLocale: "fr-FR" }] });
+    expect(summarizeSources(published, [add({ kind: "project", value: french })], releases).rows.map(outcome)).toEqual([
+      "Unchanged",
+      "Gets release 3: de-DE change",
+    ]);
+  });
+
+  it("lists a new project source locale under each source that sets its own, and leaves the ones that follow it", () => {
+    const sources = [
+      { id: "default", name: "Help center" },
+      { id: "guides", name: "Guides", sourceLocale: "fr-FR" },
+      { id: "legal", name: "Legal", sourceLocale: "en-US" },
+    ];
+    const english = (sourceLocale: string) => project("blog", ["de-DE"], { name: "Bookshop", sourceLocale, sources });
+    const ws = workspace({ projects: { blog: english("en-GB") }, terms: [term("p-cart", BLOG_DE, "cart", "Warenkorb")] });
+    const move = (sourceLocale: string) => summarizeSources(ws, [add({ kind: "project", value: english(sourceLocale) })], releases);
+
+    const french = move("fr-CA");
+    expect(french.rows.map((r) => [r.source, outcome(r), r.settings])).toEqual([
+      ["default", "Unchanged", false],
+      ["guides", "Gets release 1: de-DE change", false],
+      ["legal", "Gets release 1: de-DE change", false],
+    ]);
+    expect(french.rows.map((r) => r.diffs.map((d) => [d.removed.length, d.added.length]))).toEqual([[], [[0, 1]], [[1, 0]]]);
+    // Another region of the same language moves nothing.
+    expect(move("en-AU").rows).toEqual([]);
+    expect(move("en-AU").unchanged).toEqual(["Bookshop"]);
+  });
+
   it("gives each source its own dropped locales", () => {
     const mobile = { id: "mobile", name: "Mobile app", locales: ["de-DE"] };
     const wide = workspace({
