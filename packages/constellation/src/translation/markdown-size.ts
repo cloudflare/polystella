@@ -39,20 +39,20 @@ const DELIMITER_ROW = /^\|(?:[ \t]*:?-+:?[ \t]*\|)+$/;
 
 const FRONT_MATTER_END = /^---[ \t]*$/;
 
-/** The start of a code block that is in no list or quote. */
+/** The start of a code block, after its indentation. */
 const FENCE_START = /^(?:`{3,}[^`]*|~{3,}.*)$/;
 /** What may start or end one. Only in Markdown do four spaces make a line something else. */
 const FENCE = { markdown: /^ {0,3}(`{3,}|~{3,})/, mdx: /^[ \t]*(`{3,}|~{3,})/ };
 
 // HTML, which Markdown doesn't look into: a comment on one line, and a block that ends at the next blank line.
-const COMMENT_LINE = /^<!--.*-->/;
+const isCommentLine = (line: string): boolean => line.startsWith("<!--") && line.includes("-->", 4);
 const HTML_BLOCK =
   /^<\/?(?:article|aside|blockquote|center|dd|details|div|dl|dt|figure|footer|form|h[1-6]|header|li|main|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)(?=[\s/>]|$)/i;
 /** What can end code or front matter that an HTML block turns out to be in. */
 const ENDS_OUTER_BLOCK = /^ {0,3}(?:```|~~~|---)/;
 /** HTML that goes on over blank lines, by how it starts and ends. */
 const LONG_HTML = [
-  [/<!--/, /-->/],
+  ["<!--", "-->"],
   [/<\?/, /\?>/],
   [/<!\[CDATA\[/, /\]\]>/],
   [/<![a-z]/i, />/],
@@ -77,7 +77,7 @@ const MAX_CLOSED_LINE = 2_000;
 
 /** Whether code or a tag may go on after this line of MDX. Only a JavaScript parser could tell for sure. */
 const leavesCodeOpen = (line: string): boolean =>
-  /[{<]/.test(line) && (line.length > MAX_CLOSED_LINE || /[{<]/.test(line.replace(CLOSED_CODE, "").replace(CLOSED_TAG, "")));
+  /[{<]/.test(line) && (line.length > MAX_CLOSED_LINE || /[{<]/.test(line.replace(CLOSED_CODE, " ").replace(CLOSED_TAG, " ")));
 
 const count = (text: string, mark: RegExp): number => text.match(mark)?.length ?? 0;
 
@@ -118,7 +118,7 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
   const endsFrontMatter = !text.startsWith("---") || frontMatterEnd > 0;
   // The last line has no line break.
   let [cost, length, markers, innerFootnotes] = [lines.length * LINE, -1, 0, 0];
-  const longHtml = new Set<RegExp>();
+  const longHtml = new Set<string | RegExp>();
   // MDX reads code again from its start at every `}`, and an export at every blank line, until it is complete. Code in a
   // sentence ends with its paragraph. Code that starts a line can go on below, and is then taken to be open for good.
   const code = { isOpen: false, isExport: false, size: 0, read: 0 };
@@ -131,15 +131,21 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
   };
   /** The marks that started the code block this line is in. */
   let fence: string | undefined;
+  /** What is before them. An indented block may be in a list, where it also ends with the first line that is indented less. */
+  let indent = "";
   let fenceIsSure = endsFrontMatter;
+  /** One that isn't followed here, such as a block beside a list's marker. An indented line of marks may be its end. */
+  let hasOtherFence = false;
   let mayBeHtml = false;
   let block: "start" | "module" | "definitions" | "table" | "html" | "text" = "start";
   for (const [i, line] of lines.entries()) {
     if (i <= frontMatterEnd) continue;
-    const [marked, marks] = FENCE[format].exec(line) ?? [];
+    const [marked = "", marks] = FENCE[fence !== undefined && indent ? "mdx" : format].exec(line) ?? [];
     if (fence !== undefined) {
-      if (marks?.startsWith(fence) && BLANK.test(line.slice(marked?.length))) fence = undefined;
-      continue;
+      const isEnd = marks?.startsWith(fence) && BLANK.test(line.slice(marked.length));
+      fenceIsSure = !indent || BLANK.test(line) || (line.startsWith(indent) && (!isEnd || marked === indent + marks));
+      if (isEnd || !fenceIsSure) fence = undefined;
+      if (fenceIsSure) continue;
     }
     length += line.length + 1;
     if (length > MAX_LENGTH) return Infinity;
@@ -157,7 +163,9 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
     // Even a complete export can go on: a line that starts with a sign or a fence is more of its code.
     const isBelowModule = !isMarkdown && MODULE_LINE.test(lines[i - 1] ?? "");
     if (marks !== undefined) {
-      fenceIsSure &&= isSure && !code.isOpen && !isBelowModule && !mayBeHtml && FENCE_START.test(line);
+      indent = marked.slice(0, -marks.length);
+      fenceIsSure &&=
+        isSure && !code.isOpen && !isBelowModule && !mayBeHtml && !(indent && hasOtherFence) && FENCE_START.test(line.trimStart());
       if (fenceIsSure) {
         endParagraph();
         block = "start";
@@ -165,6 +173,7 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
         continue;
       }
     }
+    hasOtherFence ||= /```|~~~/.test(line);
     cost += FILLED_LINE;
     const [before = ""] = MARKERS.exec(line) ?? [];
     const onLine = count(before, ONE_MARKER);
@@ -178,7 +187,7 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
     if (isMarkdown) {
       for (const [start, end] of LONG_HTML) {
         const afterStart = line.split(start).slice(1).at(-1);
-        if (end.test(afterStart ?? line)) longHtml.delete(start);
+        if ((afterStart ?? line).split(end).length > 1) longHtml.delete(start);
         else if (afterStart !== undefined) longHtml.add(start);
       }
     } else {
@@ -196,7 +205,7 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
     const next = lines[i + 1] ?? "";
     if (!isSure || longHtml.size > 0) block = "text";
     else if (HEADING.test(line)) block = "start";
-    else if (block === "start" && isMarkdown && COMMENT_LINE.test(line)) continue;
+    else if (block === "start" && isMarkdown && isCommentLine(line)) continue;
     else if (block === "start" && isMarkdown && HTML_BLOCK.test(line)) block = "html";
     else if (block === "html" && !ENDS_OUTER_BLOCK.test(line)) continue;
     else if ((block === "start" || block === "module") && !isMarkdown && MODULE_LINE.test(line)) block = "module";
