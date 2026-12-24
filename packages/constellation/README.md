@@ -468,7 +468,7 @@ createConstellation({
 | `documentBytes` | 50,000  | Bytes of the texts to translate × target locales, so a page with 25 KB of text into two locales. Code and markup around them don't count, and catalogs have no such limit.                                   |
 | `timeMs`        | 50,000  | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. At least 10,000.                                                                        |
 | `locales`       | 30      | Target locales.                                                                                                                                                                                              |
-| `inputTokens`   | 200,000 | Estimated tokens of all prompts for all locales, before any retry. The glossary, `instructions` and `context.document` count again in every call. A safety net, mainly for catalogs with very long messages. |
+| `inputTokens`   | 250,000 | Estimated tokens of all prompts for all locales, before any retry. The glossary, `instructions` and `context.document` count again in every call. A safety net, mainly for catalogs with very long messages. |
 | `bytes`         | 250,000 | The body of the request. At most 16 MB.                                                                                                                                                                      |
 | `values`        | 25,000  | Everything in JSON, YAML, TOML or a catalog: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                                                   |
 | `depth`         | 32      | Lists and objects inside each other. Deeper content is refused with `INVALID_CONTENT`.                                                                                                                       |
@@ -479,15 +479,13 @@ These are limits of one request. How many requests an account sends, and what th
 
 **A few fixed limits protect the app itself.** Some content is slow to read, whatever its size, so it is refused before it is read:
 
-| Content                                    | Most allowed                                                                                                                           |
-| :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
-| One paragraph in Markdown or MDX           | 12,000 characters. Several long ones count together, and every `]` counts as 15 characters more.                                       |
-| Lines in Markdown or MDX that aren't blank | 6,000                                                                                                                                  |
-| Markers of lists, quotes and footnotes     | 6,000, and 32 at the start of one line                                                                                                 |
-| JavaScript in MDX                          | 4,000,000 words and signs. MDX reads code again from its start at each `}`, and an `export` at each blank line, and every time counts. |
-| Keys in JSON, YAML, TOML or a catalog      | 2,000,000 characters. A key counts again for every text below it.                                                                      |
+| Content                                | Most allowed                                                                                                                             |
+| :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| Markdown and MDX                       | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together. |
+| Markers of lists, quotes and footnotes | 32 at the start of one line                                                                                                              |
+| Keys in JSON, YAML, TOML or a catalog  | 2,000,000 characters. A key counts again for every text below it.                                                                        |
 
-Code blocks don't count. In MDX, a code block or a list below an `export` or a component over several lines does: only a JavaScript parser could tell where such code ends.
+Long to read are very long paragraphs, tables or HTML without an empty line, lists with thousands of items, and data or code in MDX, which is read again from its start at each `}`. Code blocks hardly count, except in MDX below an `export` or a component over several lines: only a JavaScript parser could tell where such code ends. Of 1,566 real README files, changelogs and docs pages with up to 50 KB of text, two were refused, both generated API references of 76 and 128 KB. Splitting such a page helps, or an empty line between its blocks.
 
 **When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. A locale whose model only times out goes behind the others.
 
@@ -512,7 +510,7 @@ Raise `timeMs` only after raising those.
 
 A slower model finishes less than the default sizes. At most four calls run at once, so at a steady speed 16 calls finish in the time limit when each takes 10 s, and 4 when it takes 30 s. Those were counted with **fake models that only wait** (`pnpm --filter @cloudflare/polystella-constellation bench`). Measure yours: `durationMs` and `usage.calls` in the [log](#request-ids-and-logs) show what fitted.
 
-**Your provider can have a lower limit of its own.** Workers AI allows [20 calls a minute](https://developers.cloudflare.com/workers-ai/platform/limits/#paid-models) for a model that needs the paid plan, such as DeepSeek, which is about 500 short texts. When a provider answers with a rate limit (`429`), no new call of the request starts for about 1 second, whatever its locale or model, then for 2, 4 and at most 8 seconds while the limit lasts. A refused call still counts as one of the text's calls, so a small request fails after a few seconds and a large one keeps what is finished.
+**Your provider can have a lower limit of its own.** Workers AI allows [20 calls a minute](https://developers.cloudflare.com/workers-ai/platform/limits/#paid-models) for a model that needs the paid plan, such as DeepSeek, which is about 500 short texts, or 50 with prepaid AI Gateway credits. When a provider answers with a rate limit (`429`), no new call of the request starts for about 1 second, whatever its locale or model, then for 2, 4 and at most 8 seconds while the limit lasts. A refused call still counts as one of the text's calls, so a small request fails after a few seconds and a large one keeps what is finished.
 
 **Sending the same request again starts over and pays for the finished texts again,** because nothing is stored yet. Send only the locales and texts that are missing.
 

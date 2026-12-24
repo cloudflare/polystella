@@ -34,7 +34,7 @@ export const DEFAULT_TRANSLATION_LIMITS: Readonly<TranslationLimits> = {
   texts: 1_000,
   translations: 1_000,
   documentBytes: 50_000,
-  inputTokens: 200_000,
+  inputTokens: 250_000,
   // A proxy such as NGINX gives up after 60 s without an answer.
   timeMs: 50_000,
 };
