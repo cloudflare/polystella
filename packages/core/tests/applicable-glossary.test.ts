@@ -14,6 +14,7 @@ import {
   type Glossary,
   type Segment,
 } from "../src/index.js";
+import { buildScopedPrompt } from "../src/prompt.js";
 import { markerReply, prefixReply, promptSegments, scriptedTranslator } from "./fixtures/engine/fakes.js";
 
 const locales = { sourceLocale: "en", targetLocale: "pt-PT" };
@@ -207,6 +208,78 @@ describe("selectApplicableGlossary", () => {
     }
   });
 
+  it("finds what the document context uses for every unit, in the same order, alone or for a whole document at once", () => {
+    const rich: Glossary = {
+      ...EMPTY_GLOSSARY,
+      doNotTranslate: [{ term: "Zebra", ignoreCase: true }, "Ledger", { term: "Ledger", inflections: true }, "Atlas", "Atlas"],
+      preferredTranslations: { draft: "rascunho", basket: { translation: "cesto", inflections: true }, account: "conta" },
+      styleRules: [
+        { category: "tone", instruction: "Use the informal you." },
+        { category: "terms", instruction: "Name the shop.", when: { terms: ["shop"] } },
+        { category: "start", instruction: "Start with a verb.", when: { pattern: "^Save" } },
+        { category: "end", instruction: "End with a stop.", when: { pattern: "today$" } },
+      ],
+      notes: "Keep it short.",
+    };
+    const units: Segment[][] = [
+      [save],
+      [discard, { id: "cancel", text: "Cancel" }],
+      [close],
+      [{ id: "both", text: "Two baskets and an Atlas" }],
+    ];
+    const notes = [
+      "The shop where zebra baskets and Ledgers are paid from an account",
+      "Save the draft",
+      // Neither anchored pattern meets this one, though both meet it joined to a unit's text or cut in lines.
+      "Now Save it, today or later",
+      "An Atlas and a Ledger, today",
+      " \n",
+      undefined,
+    ];
+    for (const documentContext of notes) {
+      const bySegment = applicableBySegment(rich, units, { ...locales, documentContext });
+      for (const unit of units) {
+        const beside = documentContext === undefined ? unit : [...unit, { text: documentContext }];
+        const expected = JSON.stringify(selectApplicableGlossary(rich, beside, locales));
+        expect(JSON.stringify(selectApplicableGlossary(rich, unit, { ...locales, documentContext }))).toBe(expected);
+        for (const { id } of unit) expect(JSON.stringify(bySegment.get(id)), `${id}: ${documentContext}`).toBe(expected);
+      }
+    }
+    const [first] = notes;
+    expect(applicableBySegment(rich, units, { ...locales, documentContext: first }).get("close")).toEqual({
+      doNotTranslate: [
+        { term: "Ledger", inflections: true },
+        { term: "Zebra", ignoreCase: true },
+      ],
+      preferredTranslations: { account: "conta", basket: { translation: "cesto", inflections: true } },
+      styleRules: rich.styleRules.slice(0, 2),
+      notes: "Keep it short.",
+    });
+  });
+
+  it("treats source terms named like object properties or numbers as ordinary ones, with and without a note", () => {
+    const odd: Glossary = {
+      ...EMPTY_GLOSSARY,
+      preferredTranslations: Object.fromEntries(
+        ["constructor", "__proto__", "toString", "10", "2"].map((source) => [source, `t-${source}`]),
+      ),
+    };
+    const units: Segment[][] = [
+      [{ id: "a", text: "The constructor and 10 items" }],
+      [{ id: "b", text: "A __proto__ then toString" }],
+      [{ id: "c", text: "Nothing here" }],
+    ];
+    for (const documentContext of [undefined, " ", "Pick 2 or the constructor"]) {
+      const bySegment = applicableBySegment(odd, units, { ...locales, documentContext });
+      for (const unit of units) {
+        const beside = documentContext?.trim() ? [...unit, { text: documentContext }] : unit;
+        const expected = JSON.stringify(selectApplicableGlossary(odd, beside, locales));
+        for (const { id } of unit) expect(JSON.stringify(bySegment.get(id)), `${id}: ${documentContext}`).toBe(expected);
+      }
+    }
+    expect(Object.keys(applicableBySegment(odd, units, locales).get("b")?.preferredTranslations ?? {})).toEqual(["__proto__", "toString"]);
+  });
+
   it("matches a term within one segment, never across two", () => {
     const split = [{ text: "Open the" }, { text: "Ledger app" }];
     const phrase = { ...EMPTY_GLOSSARY, doNotTranslate: ["the Ledger"] };
@@ -268,6 +341,35 @@ describe("glossary guidance per message in a batch", () => {
     const { systemPrompt } = buildBatchPrompt({ ...locales, glossary: flagged, segments: [drafts, close], matchInflections: true });
     expect(glossaryLines(systemPrompt)).toEqual(new Map<string, Scope>([["draft -> rascunho (ignore case, inflect)", ["plural"]]]));
     expect(glossaryLines(buildBatchPrompt({ ...locales, glossary: flagged, segments: [close] }).systemPrompt).size).toBe(0);
+  });
+
+  it("lists ids in the order the request sends them when groups that share a selection are mixed", () => {
+    const text = (id: string, words: string): Segment => ({ id, text: words });
+    const segments = [
+      text("a1", "Draft"),
+      text("b1", "Ledger draft"),
+      text("a2", "draft"),
+      text("none", "x"),
+      text("b2", "y"),
+      text("c", "z"),
+    ];
+    const [a1, b1, a2, none, b2, c] = segments as [Segment, Segment, Segment, Segment, Segment, Segment];
+    const applicable = applicableBySegment(glossary, [[b1, b2], [a1, a2], [none], [c]], locales);
+    applicable.delete("c");
+    const shown = (sent: Segment[]) => {
+      const { systemPrompt } = buildScopedPrompt({ ...locales, segments: sent, glossary }, applicable);
+      return systemPrompt.split("\n").filter((line) => line.startsWith("- "));
+    };
+    expect(shown(segments)).toEqual([
+      '- Ledger [only: "b1", "b2"]',
+      '- draft -> rascunho [except: "none", "c"]',
+      '- [tone] Use the informal you. [except: "c"]',
+    ]);
+    expect(shown([b2, a1, none, b1, c, text("d", "z"), text("e", "z"), text("f", "z")])).toEqual([
+      '- Ledger [only: "b2", "b1"]',
+      '- draft -> rascunho [only: "b2", "a1", "b1"]',
+      '- [tone] Use the informal you. [only: "b2", "a1", "none", "b1"]',
+    ]);
   });
 
   it("emits a segment id with quotes and brackets as one JSON string in the scope", () => {

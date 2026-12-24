@@ -475,8 +475,9 @@ describe("edge cases", () => {
     const rows = [row(GLOBAL, { chain: ["deepseek", "gpt", "llama"] })];
     expect(resolve(rows, {}, { model: "llama", fallback: true }).chain).toEqual(["llama", "deepseek", "gpt"]);
     expect(resolve(rows, {}, { model: "deepseek", fallback: true }).chain).toEqual(["deepseek", "gpt", "llama"]);
-    // fallback without a model changes nothing
+    // Without a model, true changes nothing and false leaves only the first.
     expect(resolve(rows, {}, { fallback: true }).chain).toEqual(["deepseek", "gpt", "llama"]);
+    expect(resolve(rows, {}, { fallback: false }).chain).toEqual(["deepseek"]);
   });
 
   it("checks fallbacks even when the explicit model is fine, and never lets the explicit model hide an unavailable chain model", () => {

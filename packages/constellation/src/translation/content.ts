@@ -65,8 +65,8 @@ const at = (path: string): string => (path === "" ? "the top level" : `"${cut(pa
 const requireText = (content: unknown, format: ContentFormat): string =>
   typeof content === "string" ? content : invalid(`content must be a string when the format is ${format}`);
 
-/** On one line, so nothing in a hint can look like a line of the prompt's own. */
-const oneLine = (hint: string): string => hint.replace(/[\s\u0085]+/g, " ").trim();
+/** On one line, so nothing in a caller's note can look like a line of the prompt's own. */
+export const oneLine = (note: string): string => note.replace(/[\s\u0085]+/g, " ").trim();
 
 export interface ReadSettings {
   /** Checked key paths. */
