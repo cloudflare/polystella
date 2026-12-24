@@ -1,21 +1,16 @@
 import {
-  type ApplicableGlossary,
   DEFAULT_INPUT_TOKEN_BUDGET,
-  DEFAULT_MAX_PROMPT_TOKENS,
   EMPTY_GLOSSARY,
-  type Segment,
-  type TranslationFailureCode,
+  type StyleRule,
+  type TranslateSegmentsOptions,
   type TranslationOutcome,
-  type TranslationValidator,
   type Translator,
-  buildPrompt,
-  estimatePromptTokens,
-  selectApplicableGlossary,
+  estimateInputTokens,
   translateSegments,
 } from "@cloudflare/polystella-core";
 import {
-  describeTokenValidationIssue,
-  validateTokenPreservation,
+  DEFAULT_UI_STRING_BATCH_SIZE,
+  translateCatalogEntries,
   withTokenPreservationRule,
 } from "@cloudflare/polystella-core/catalog/translate";
 import { ALL_LOCALES, type Project, type ServiceAccount, accountCan, languageOf, sourceLocaleOf } from "../model.js";
@@ -30,11 +25,21 @@ import type { SnapshotStore } from "../server/ports.js";
 import type { SqlDatabase } from "../server/sql.js";
 import { loadModelSettings, loadProjects, loadRetiredSources } from "../server/store.js";
 import { type ProviderCall, type TranslationUsage, meteredTranslator, providerErrorsOf, usageOf } from "./calls.js";
+import type { ReadContent, SourceText } from "./content.js";
 import { createGate } from "./gate.js";
 import { type PublishedGlossary, type PublishedRelease, loadPublishedRelease } from "./glossary.js";
+import { checkMarkup } from "./markup.js";
+import {
+  type LocaleTranslation,
+  type TranslationProblem,
+  type TranslationResult,
+  type TranslationStatus,
+  failure,
+  localeResult,
+  overallStatus,
+} from "./outcomes.js";
 import { type TranslationPlan, planTranslation } from "./plan.js";
-import { TranslationRequestError } from "./request.js";
-import { type Paragraphs, joinParagraphs, splitParagraphs } from "./text.js";
+import { TranslationRequestError, cut } from "./request.js";
 
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
 export type TranslatorLimits = Omit<ResolvedModelSettings, "chain" | "maxTokens"> & { maxTokens: number };
@@ -52,41 +57,6 @@ export interface TranslationServices {
   /** Only the limits the deployment set itself; `catalog` fills the others with PolyStella's ceilings. */
   limits: Partial<ModelLimits>;
   translator: TranslatorFactory;
-}
-
-/** A problem with one locale's translation. */
-export interface TranslationProblem {
-  code: string;
-  message: string;
-  /** The paragraph it is about, counted from 1; absent when it is about the whole locale. */
-  segment?: string | undefined;
-  /** The glossary entries that were missed, only for callers that may read the glossary. */
-  details?: string[] | undefined;
-}
-
-/** `partial`: some paragraphs couldn't be translated and keep their original text. `failed`: none could. */
-export type TranslationStatus = "success" | "partial" | "failed";
-
-export interface LocaleTranslation {
-  status: TranslationStatus;
-  /** Absent when the locale failed. */
-  content?: string | undefined;
-  /** The models whose text is in `content`. */
-  modelsUsed: string[];
-  warnings: TranslationProblem[];
-  errors: TranslationProblem[];
-  usage: TranslationUsage;
-  /** Paragraphs by where they came from. Nothing is cached yet, so `hits` is always 0. */
-  cache: { hits: number; misses: number; bypassed: number };
-}
-
-export interface TranslationResult {
-  /** Why the request failed, set only when no locale has a usable translation. */
-  error?: string | undefined;
-  code?: "TRANSLATION_FAILED" | "OUTPUT_TOO_LONG" | undefined;
-  status: TranslationStatus;
-  results: Record<string, LocaleTranslation>;
-  usage: TranslationUsage;
 }
 
 /** One translation in the log. It holds no content, glossary text or provider message, only counts and fixed names. */
@@ -125,30 +95,19 @@ const MAX_CALLS_AT_ONCE = 4;
 const DEFAULT_MAX_TOKENS = 8192;
 const RETRY_BACKOFF_MS = 250;
 
-const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
-  PLACEHOLDER_MISMATCH: "The translation lost or added a {{placeholder}}",
-  GLOSSARY_MISMATCH: "The translation doesn't follow the glossary",
-  INCOMPLETE_REPLY: "The model's reply was incomplete or malformed",
-  OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply",
-  SEGMENT_TOO_LARGE: "The text and its instructions are too long for one model call",
+/** Core's instruction to keep placeholders, sent only with texts that have one. */
+const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.map((rule) => ({
+  ...rule,
+  // Core's own {{ps_1}}, which stands for markup, has its own instruction.
+  when: { pattern: "\\{\\{(?!ps_\\d+\\}\\})" },
+}));
+
+const LABEL_RULE: StyleRule = {
+  category: "link labels",
+  instruction: "In [words][label] and ![words][label], translate the words and keep the label exactly as written.",
+  example: "[the guide][the guide] -> [le guide][the guide]",
+  when: { pattern: "\\]\\[" },
 };
-
-const problem = (code: TranslationFailureCode, segment: string, details: string[] | undefined): TranslationProblem => ({
-  code,
-  message: PROBLEMS[code] ?? "The model provider couldn't answer",
-  segment,
-  ...(details === undefined ? {} : { details }),
-});
-
-/** Only `{{name}}` placeholders; the finding goes to the model, so it names what is missing or extra. */
-const keepPlaceholders: TranslationValidator = ({ translations }) =>
-  translations.flatMap(({ segment, translation }) => {
-    const issue = validateTokenPreservation(segment.id, segment.text, translation);
-    return issue ? [{ id: segment.id, severity: "blocking" as const, message: describeTokenValidationIssue(issue).join("; ") }] : [];
-  });
-
-/** Core's instruction to keep placeholders, sent only with paragraphs that have one. */
-const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.map((rule) => ({ ...rule, when: { pattern: "\\{\\{" } }));
 
 interface ChainModel {
   id: string;
@@ -196,7 +155,7 @@ function localeModels(
 function guidance(
   { number, byLocale, contentLocale }: PublishedRelease,
   locale: string,
-  sourceLocale: string,
+  { sourceLocale, content }: TranslationPlan,
 ): PublishedGlossary & { warnings: TranslationProblem[] } {
   const published = byLocale.get(locale);
   const { glossary, inflectionRules } = published ?? { glossary: EMPTY_GLOSSARY, inflectionRules: undefined };
@@ -207,8 +166,10 @@ function guidance(
     number === null
       ? "This content source has no release yet, so no glossary was used"
       : `Release ${number}, which this content source serves, has no glossary for ${locale}, so none was used. A newer release may have one`;
+  // Core adds a catalog's own rules, which depend on its messages, and hides the labels of Markdown links from the model.
+  const rules = content.format === "catalog" ? [] : content.format === "mdx" ? [...PLACEHOLDER_RULES, LABEL_RULE] : PLACEHOLDER_RULES;
   return {
-    glossary: { ...glossary, preferredTranslations, styleRules: [...glossary.styleRules, ...PLACEHOLDER_RULES] },
+    glossary: { ...glossary, preferredTranslations, styleRules: [...glossary.styleRules, ...rules] },
     inflectionRules,
     warnings: published ? [] : [{ code: "NO_GLOSSARY", message }],
   };
@@ -224,20 +185,17 @@ export async function translateContent(
 ): Promise<TranslationResult> {
   const { db, catalog } = services;
   const [projects, retired, settings] = await Promise.all([loadProjects(db), loadRetiredSources(db), loadModelSettings(db)]);
-  const plan = planTranslation(body, { account, workspace: { projects }, retired, formats: ["text"] });
+  const plan = planTranslation(body, { account, workspace: { projects }, retired });
   const { content, sourceLocale, targetLocales } = plan;
-  if (content.format !== "text") throw new Error(`The plan let ${content.format} through`);
-  const text = splitParagraphs(content.text);
-  const segments = text.paragraphs.map((paragraph, i): Segment => ({ id: String(i + 1), text: paragraph }));
   const models = targetLocales.map((locale) => ({ locale, ...localeModels(services, settings, projects, plan, locale) }));
   const project = projects[plan.project];
   const release = await loadPublishedRelease(services, plan, project && sourceLocaleOf(project, plan.source));
   const targets = models.map((target) => ({
     ...target,
-    ...guidance(release, target.locale, sourceLocale),
+    ...guidance(release, target.locale, plan),
     calls: [] as ProviderCall[],
   }));
-  for (const target of targets) refuseOversized(segments, content.text, target, { sourceLocale, targetLocale: target.locale });
+  for (const target of targets) await refuseOversized(content, target, sourceLocale);
 
   const mayReadGlossary = accountCan(
     account,
@@ -258,8 +216,8 @@ export async function translateContent(
       release: release.number,
       format: content.format,
       sourceLanguage: languageOf(sourceLocale),
-      segments: segments.length,
-      characters: content.text.length,
+      segments: content.texts.length,
+      characters: content.texts.reduce((total, { text }) => total + text.length, 0),
       status,
       locales,
       models: [...new Set(calls.map((call) => call.modelId))],
@@ -279,10 +237,9 @@ export async function translateContent(
     translated = await Promise.all(
       targets.map(async ({ locale, first, fallbacks, maxTokens, calls, glossary, inflectionRules, warnings }) => {
         const scope = { enter, calls, refused: new Map<string, Error>() };
-        const { outcomes } = await translateSegments({
+        const outcomes = await translateTexts(content, {
           translator: meteredTranslator(first.translator, first.id, scope),
           fallbackTranslators: fallbacks.map(({ id, translator }) => meteredTranslator(translator, id, scope)),
-          segments,
           glossary,
           inflectionRules,
           sourceLocale,
@@ -291,20 +248,18 @@ export async function translateContent(
           // call only when an earlier one is unavailable.
           maxRetries: fallbacks.length > 1 ? 4 : 2,
           retryMinTimeoutMs: RETRY_BACKOFF_MS,
-          concurrency: MAX_CALLS_AT_ONCE,
           // A translation can be longer than its source, so a batch fills at most half of what the model may write.
           inputTokenBudget: Math.min(DEFAULT_INPUT_TOKEN_BUDGET, maxTokens / 2),
-          partialResults: true,
-          validator: keepPlaceholders,
+          validator: checkMarkup(content),
           signal: running,
         });
-        const misses = plan.cache === "bypass" ? 0 : segments.length;
+        const misses = plan.cache === "bypass" ? 0 : content.texts.length;
         return [
           locale,
           {
-            ...localeResult(text, segments, outcomes ?? new Map(), warnings, mayReadGlossary),
+            ...localeResult(content, outcomes, warnings, mayReadGlossary),
             usage: usageOf(calls, catalog),
-            cache: { hits: 0, misses, bypassed: segments.length - misses },
+            cache: { hits: 0, misses, bypassed: content.texts.length - misses },
           },
         ] as const;
       }),
@@ -337,75 +292,96 @@ export async function translateContent(
   };
 }
 
-/** Refuses a paragraph whose prompt Core wouldn't send, before anything is paid for the others. */
-function refuseOversized(
-  segments: Segment[],
-  text: string,
-  { glossary, inflectionRules }: PublishedGlossary,
-  locales: { sourceLocale: string; targetLocale: string },
-): void {
-  const match = { sourceLocale: locales.sourceLocale, inflectionRules };
-  const used = selectApplicableGlossary(glossary, [{ text }], match);
-  // A pattern can match only where a paragraph starts or ends, which the whole text doesn't show, so all of them count here.
-  const styleRules = glossary.styleRules.filter((rule) => used.styleRules.includes(rule) || (rule.when && "pattern" in rule.when));
-  const all = { ...used, styleRules, version: "" };
-  const fits = (segment: Segment, applicable: ApplicableGlossary): boolean =>
-    estimatePromptTokens(buildPrompt({ ...locales, segments: [segment], glossary: { ...applicable, version: "" } })) <=
-    DEFAULT_MAX_PROMPT_TOKENS;
-  // When the longest paragraph fits with everything the text uses, each fits with its own share of it.
-  const longest = segments.reduce((a, b) => (b.id.length + b.text.length > a.id.length + a.text.length ? b : a));
-  if (fits(longest, all)) return;
-  const oversized = segments.find((segment) => !fits(segment, selectApplicableGlossary(all, [segment], match)));
+type CoreOptions = Pick<
+  TranslateSegmentsOptions,
+  | "translator"
+  | "fallbackTranslators"
+  | "glossary"
+  | "inflectionRules"
+  | "sourceLocale"
+  | "targetLocale"
+  | "maxRetries"
+  | "retryMinTimeoutMs"
+  | "inputTokenBudget"
+  | "validator"
+  | "signal"
+>;
+
+/** Translates every text into one locale with Core, which has one way for catalogs and one for everything else. */
+async function translateTexts(content: ReadContent, options: CoreOptions): Promise<ReadonlyMap<string, TranslationOutcome>> {
+  if (content.format !== "catalog") {
+    const { outcomes } = await translateSegments({
+      ...options,
+      segments: content.texts,
+      ...(content.groups === undefined ? {} : { groups: content.groups }),
+      promptInstruction: content.promptInstruction,
+      partialResults: true,
+      concurrency: MAX_CALLS_AT_ONCE,
+    });
+    return outcomes ?? new Map();
+  }
+  // Core sends the batches of one catalog one after another, so each batch is its own catalog here.
+  const translated = await Promise.all(
+    catalogBatches(content.texts, options.inputTokenBudget).map((batch) =>
+      translateCatalogEntries({
+        ...options,
+        entries: batch.map(({ name, text }) => ({ key: name, source: text })),
+        messageContext: Object.fromEntries(batch.flatMap(({ name, context }) => (context === undefined ? [] : [[name, context]]))),
+        messageSyntax: content.messageSyntax,
+        partialResults: true,
+      }),
+    ),
+  );
+  return new Map(translated.flatMap(({ outcomes }) => [...(outcomes ?? [])]));
+}
+
+/** Core's two limits for one call, on tokens and on messages, applied together: never more calls than Core would send. */
+function catalogBatches(texts: SourceText[], inputTokenBudget = DEFAULT_INPUT_TOKEN_BUDGET): SourceText[][] {
+  const batches: SourceText[][] = [];
+  let batch: SourceText[] = [];
+  let tokens = 0;
+  for (const text of texts) {
+    const sizeAs = (index: number): number => estimateInputTokens([{ ...text, id: `catalog:${index}` }]);
+    if (batches.length === 0 || batch.length === DEFAULT_UI_STRING_BATCH_SIZE || tokens + sizeAs(batch.length) > inputTokenBudget) {
+      batch = [];
+      batches.push(batch);
+      tokens = 0;
+    }
+    tokens += sizeAs(batch.length);
+    batch.push(text);
+  }
+  return batches;
+}
+
+/** Only for `refuseOversized`: Core builds its prompts, and nothing is sent. */
+const SENDS_NOTHING: Translator = {
+  modelId: "none",
+  translate: () => Promise.reject(new Error("Nothing is sent while the sizes are checked")),
+};
+
+/** Refuses a text whose prompt Core wouldn't send, before anything is paid for the others. */
+async function refuseOversized(
+  content: ReadContent,
+  { locale, glossary, inflectionRules }: PublishedGlossary & { locale: string },
+  sourceLocale: string,
+): Promise<void> {
+  const outcomes = await translateTexts(content, {
+    translator: SENDS_NOTHING,
+    glossary,
+    inflectionRules,
+    sourceLocale,
+    targetLocale: locale,
+    maxRetries: 0,
+  });
+  const oversized = content.texts.find(({ id }) => {
+    const outcome = outcomes.get(id);
+    return outcome?.status === "failed" && outcome.codes.includes("SEGMENT_TOO_LARGE");
+  });
   if (oversized)
     throw new TranslationRequestError(
       "SEGMENT_TOO_LARGE",
-      `Paragraph ${oversized.id}, with the instructions sent beside it, is too long for one model call. Split it with a blank line`,
+      content.format === "text"
+        ? `Paragraph ${oversized.name}, with the instructions sent beside it, is too long for one model call. Split it with a blank line`
+        : `The text "${cut(oversized.name)}", with the instructions sent beside it, is too long for one model call. Split it, or shorten its hint`,
     );
 }
-
-function localeResult(
-  { paragraphs, gaps }: Paragraphs,
-  segments: Segment[],
-  outcomes: ReadonlyMap<string, TranslationOutcome>,
-  localeWarnings: TranslationProblem[],
-  mayReadGlossary: boolean,
-): Omit<LocaleTranslation, "usage" | "cache"> {
-  const errors: TranslationProblem[] = [];
-  const warnings = [...localeWarnings];
-  const modelsUsed = new Set<string>();
-  let failed = 0;
-  const translated = segments.map(({ id }, i) => {
-    const outcome = outcomes.get(id);
-    if (outcome?.status === "translated") {
-      modelsUsed.add(outcome.modelId);
-      if (outcome.warnings) warnings.push(problem("GLOSSARY_MISMATCH", id, mayReadGlossary ? outcome.warnings : undefined));
-      return outcome.translation;
-    }
-    failed += 1;
-    // The only check of ours that Core runs is the one for placeholders.
-    const codes = (outcome?.codes ?? ["PROVIDER_ERROR"]).map((code) => (code === "BLOCKED_BY_VALIDATOR" ? "PLACEHOLDER_MISMATCH" : code));
-    // Core's reasons for several codes come in one list, where a provider's words can stand beside the glossary's.
-    const details = mayReadGlossary && codes.length === 1 && codes[0] === "GLOSSARY_MISMATCH" ? outcome?.reasons : undefined;
-    errors.push(...codes.map((code) => problem(code, id, details)));
-    return paragraphs[i] ?? "";
-  });
-  const status = failed === 0 ? "success" : failed === segments.length ? "failed" : "partial";
-  return {
-    status,
-    ...(status === "failed" ? {} : { content: joinParagraphs({ paragraphs: translated, gaps }) }),
-    modelsUsed: [...modelsUsed],
-    warnings,
-    errors,
-  };
-}
-
-function overallStatus(locales: LocaleTranslation[]): TranslationStatus {
-  const [first] = locales;
-  return first && locales.every(({ status }) => status === first.status) ? first.status : "partial";
-}
-
-/** Only when length is all that went wrong can the caller fix it, by sending less. */
-const failure = (locales: LocaleTranslation[]): Pick<TranslationResult, "error" | "code"> =>
-  locales.every(({ errors }) => errors.every(({ code }) => code === "OUTPUT_TOO_LONG"))
-    ? { error: "Every translation is longer than the model may write in one reply. Send shorter paragraphs", code: "OUTPUT_TOO_LONG" }
-    : { error: "Nothing could be translated. Each locale's errors say why", code: "TRANSLATION_FAILED" };

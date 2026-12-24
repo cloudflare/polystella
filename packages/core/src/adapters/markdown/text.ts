@@ -4,7 +4,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 import type { Segment } from "../../segment.js";
-import { byteOrderMark, inlineSpan, visitTranslatableBlocks } from "./traverse.js";
+import { byteOrderMark, inlineSpan, visitTranslatableBlocks, remarkNoteSpans } from "./traverse.js";
 
 /** A Markdown string cut into translatable segments, and how to put translations back in place. */
 export interface SplitMarkdownText {
@@ -20,7 +20,7 @@ export interface SplitMarkdownText {
 export function splitMarkdownText(value: string): SplitMarkdownText {
   const mark = byteOrderMark(value);
   const source = value.slice(mark.length);
-  const ast = unified().use(remarkParse).use(remarkGfm).parse(source) as Root;
+  const ast = unified().use(remarkParse).use(remarkNoteSpans).use(remarkGfm).parse(source) as Root;
   const spans: Array<{ id: string; start: number; end: number; headingPath: string[] }> = [];
   visitTranslatableBlocks(ast, ({ block, id, headingPath }) => {
     const span = inlineSpan(block);

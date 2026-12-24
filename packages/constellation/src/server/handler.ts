@@ -74,14 +74,9 @@ import {
   releaseLabel,
   sourceLabel,
 } from "../releases.js";
+import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
-import {
-  type TranslationResult,
-  type TranslatorFactory,
-  makeTranslator,
-  translateContent,
-  translatorLimits,
-} from "../translation/translate.js";
+import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
 import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -205,10 +200,10 @@ const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<Trans
   SOURCE_LOCALE_REQUIRED: 400,
   SAME_LOCALE: 400,
   FORMAT_REQUIRED: 400,
-  FORMAT_NOT_SUPPORTED: 400,
   OPTION_NOT_ALLOWED: 400,
   INVALID_FIELDS: 400,
   FIELDS_REQUIRED: 400,
+  INVALID_HINTS: 400,
   INVALID_CONTENT: 400,
   NOTHING_TO_TRANSLATE: 400,
   SOURCE_NOT_AVAILABLE: 403,

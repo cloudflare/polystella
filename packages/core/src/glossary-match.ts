@@ -18,14 +18,21 @@ export function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, " ");
 }
 
+const languageCache = new Map<string, string>();
+
 /** The language subtag of a BCP 47 tag, or "" for a malformed one. */
 export function languageOf(locale: string | undefined): string {
   if (locale === undefined) return "";
+  const cached = languageCache.get(locale);
+  if (cached !== undefined) return cached;
+  let language = "";
   try {
-    return new Intl.Locale(locale).language;
+    language = new Intl.Locale(locale).language;
   } catch {
-    return "";
+    // Malformed, so it has none.
   }
+  languageCache.set(locale, language);
+  return language;
 }
 
 /** The rules for `locale`'s language: each array `configured` sets replaces the built-in one. */

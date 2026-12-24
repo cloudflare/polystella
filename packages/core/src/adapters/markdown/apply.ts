@@ -70,9 +70,16 @@ export function applyTranslations(
   assertNonOverlappingEdits(edits, options.sourcePath);
   edits.sort((a, b) => b.start - a.start);
   const mark = byteOrderMark(source);
-  let output = source.slice(mark.length);
-  for (const edit of edits) output = output.slice(0, edit.start) + edit.replacement + output.slice(edit.end);
-  return mark + output;
+  const text = source.slice(mark.length);
+  // From the last edit to the first.
+  const pieces: string[] = [];
+  let end = text.length;
+  for (const edit of edits) {
+    pieces.push(text.slice(edit.end, end), edit.replacement);
+    end = edit.start;
+  }
+  pieces.push(text.slice(0, end), mark);
+  return pieces.reverse().join("");
 }
 
 function assertNonOverlappingEdits(edits: readonly TextEdit[], sourcePath: string | undefined): void {

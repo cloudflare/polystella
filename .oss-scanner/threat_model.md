@@ -242,8 +242,7 @@ no value.
   source, then the target locales, and only then anything that depends on
   stored settings, so a refusal doesn't reveal what exists. Every target needs
   `translate` for exactly that project, source and locale, or the whole
-  request is refused. All refusals come before the first provider call, and a
-  format other than plain text is refused before its content is parsed.
+  request is refused. All refusals come before the first provider call.
 - **One state per request:** settings, grants and the release are each read
   once. A publish, a new pin or a revoked grant that lands later doesn't
   change a request already running.
@@ -258,27 +257,43 @@ no value.
   `GET /ready`, only the class name and the model id are logged, never the
   message. The generated Workers app prints which setting is missing itself,
   from setting names only.
-  A failed paragraph gives the caller's own text back.
+  A failed text gives the caller's own words back, or is left out of a catalog.
 - **The log record** holds ids, counts, codes, model ids and the language of
-  the text, never the text, a translation, a glossary entry or a full locale
-  tag a caller made up.
+  the text, never the text, a translation, a hint, a key or path, a glossary
+  entry or a full locale tag a caller made up.
 - **Calls:** at most four at once per request, and at most three per batch of
-  paragraphs, five with more than two models. A call the provider refused for
+  texts, five with more than two models. A call the provider refused for
   good is not repeated. A request that is cancelled, or crashes in one locale,
   sends no more calls and is logged at once, with the running ones counted and
   their cost unknown. The host has to report that the caller left (code only:
   Node doesn't yet).
-- **Not limited yet (code only):** text length in total, locales per request,
+- **Not limited yet (code only):** the size of the content, locales per request,
   requests per account, spending, and the time a request may take. A
   `translate` key is a key to the provider's bill.
 - **Style rule patterns** are regular expressions that publishers write and
   that run on the caller's text without a time limit (code only). A slow
   pattern together with a long text can hold up the app. Publishers are
   trusted with that for now.
-- **Reserved lines:** a text with a line of the form `@@…@@`, which separates
-  segments in the prompt, is refused, and a reply with one the prompt didn't
-  have is discarded, so neither can move text between paragraphs. So is a reply
-  that would lose a code fence of the text.
+- **Reserved lines:** a line of the form `@@…@@` separates segments in the
+  prompt. A text with one of its own request's markers is refused. A reply with
+  such a line that the prompt didn't have, or had less often, is discarded, and
+  a translation must keep its own text's, so none can move or drop text. So is
+  a reply that would lose a code fence of the text.
+- **What a model may change in a document** is the wording of the selected
+  texts. In Markdown and MDX each translation must have the same links, code,
+  HTML, expressions and components as its source, in any order, so a model
+  can't add a script or a link; the words around them aren't checked. The whole
+  document is then read again and compared with what was sent, and is left out
+  when anything else differs. In JSON, YAML, TOML and catalogs a translation is
+  only ever a text value: whether HTML in it is safe to show is up to the site.
+- **Hints** are the caller's own text. They are cut to one line and sent as
+  quoted JSON notes, so they can't pose as a marker or a heading of the prompt.
+  They can still influence the translation, like the content itself.
+- **YAML** is refused when it contains itself, holds more than 100,000 values
+  with its aliases expanded, or has a value that can't be written back as it
+  was. A document is read once and then again for each locale, without a time
+  limit (code only): tables, long lists and runs of brackets take the Markdown
+  parser quadratic time.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).
