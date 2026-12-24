@@ -36,6 +36,10 @@ A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/co
 
 The schema creates itself on the first request, and updates itself after you upgrade the package.
 
+## Monitor it
+
+`GET /health` says the Worker runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer, or `ADMINS` is empty. The app asks for no sign-in on either, but Cloudflare Access still blocks them: to let a monitor in, add `/health` and `/ready` to the public path overrides. Every answer from the Worker has an `X-Request-Id` header that matches one line in its logs; the web app's own files are served without it.
+
 ## Connect a project
 
 In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:

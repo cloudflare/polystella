@@ -34,18 +34,18 @@ Assets: AI, R2 and site credentials; published translations, the production
 cache and Constellation releases; unpublished drafts and source text; host
 policy; and AI spend.
 
-| Actor                                       | Intended scope                                                                                                                                                                                                                                                                                                    |
-| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                                                                                       |
-| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                                                                                   |
-| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                                                                                   |
-| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                                                                                       |
-| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                                                |
-| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                                                       |
-| Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                                                  |
-| Constellation operator                      | Trusted. Picks the identity, `admins` and `models`, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                              |
-| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve, read the workspace or change model settings.                              |
-| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account key or a linked machine identity. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
+| Actor                                       | Intended scope                                                                                                                                                                                                                                                                                                                                                               |
+| :------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                                                                                                                                                  |
+| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                                                                                                                                              |
+| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                                                                                                                                              |
+| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                                                                                                                                                  |
+| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                                                                                                           |
+| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                                                                                                                  |
+| Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                                                                                                             |
+| Constellation operator                      | Trusted. Picks the identity, `admins` and `models`, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                                                                                         |
+| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve, read the workspace or change model settings.                                                                                         |
+| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account key or a linked machine identity, and its `/health` and `/ready` checks, which need nothing. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
 ## Tested guarantees
 
@@ -229,6 +229,17 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   signs for a service token, is a machine identity; other names never are.
   Raw service-token headers without a verified JWT count for nothing.
 - `POST` bodies must be JSON.
+- **Open checks:** `GET /health` answers without touching storage. `GET
+  /ready` reads the database and the snapshot store on every call, makes no
+  model call and answers only ready or not; which check failed goes to the log.
+  Neither is rate-limited (code only), and a sign-in proxy may still block
+  both.
+- **Request IDs and logs:** the server makes every request ID and ignores a
+  caller's. Each request logs one record with the route's shape, never its
+  path, and no body, query string, header, key or email address. An unexpected
+  error adds its name, message, stack and cause, with addresses and long key-like
+  strings masked in the message; that masking is a safety net, not a proof that a storage or
+  host error's message holds no content (code only).
 - **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
   credential: an API key sent as `Authorization: Bearer`, or a machine
   identity the deployment's `identity` verified and an admin linked to the
@@ -308,6 +319,7 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 Tests: [server](../packages/constellation/tests/server.test.ts),
 [Access](../packages/constellation/tests/cloudflare.test.ts),
 [passkeys](../packages/constellation/tests/passkeys.test.ts),
+[request log](../packages/constellation/tests/request-log.test.ts),
 [Node handler](../packages/constellation/tests/node-http.test.ts),
 [grants](../packages/constellation/tests/merge.test.ts),
 [approval previews](../packages/constellation/tests/preview.test.ts).
@@ -354,12 +366,13 @@ Observed behaviour, not retention guarantees:
    - **Workers** ([template](../packages/constellation/template/workers/)):
      Cloudflare Access policy, the `/glossaries/*` and `/api/v1/*` bypasses
      (they cover the two-segment bundle paths) and the `DEV_EMAIL` localhost
-     rule. Only those two paths bypass Access, and the service account key is
-     their only guard; every other `/api/*` path stays behind Access. Access
-     doesn't log bypassed requests, and the app's activity (a bundle fetch only
-     when it brings a newer release) and each key's last use (at most once a
-     minute) aren't a log of every key request; a deployment that needs one
-     logs requests in front of the app.
+     rule. Only those two paths bypass Access for machines, and the service
+     account key is their only guard; every other `/api/*` path stays behind
+     Access. Access doesn't log bypassed requests, and the app's activity (a
+     bundle fetch only when it brings a newer release) and each key's last use
+     (at most once a minute) aren't a log of every key request. The app's
+     request record is one for each request that reaches it, naming the service
+     account but not the key; keeping those records is up to the deployment.
      To accept Access service tokens on those paths too, a second Access
      application covers them with a Service Auth policy listed above a Bypass
      policy, since Access checks those in order; `ACCESS_AUD` then lists both

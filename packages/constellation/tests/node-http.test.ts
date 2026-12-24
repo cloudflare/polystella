@@ -170,6 +170,20 @@ describe("nodeHandler", () => {
     expect(JSON.parse(boom.body)).toEqual({ error: expect.any(String) });
   });
 
+  it("passes /health and /ready to the app, with a request id on every answer", async () => {
+    for (const [path, status] of [
+      ["/health", "ok"],
+      ["/ready", "ready"],
+    ]) {
+      const res = await call(path ?? "");
+      expect(JSON.parse(res.body)).toEqual({ status });
+      expect(res.headers["x-request-id"]).toEqual(expect.any(String));
+      const head = await call(path ?? "", { method: "HEAD" });
+      expect(head).toMatchObject({ status: 200, body: "" });
+      expect(head.headers["x-request-id"]).not.toBe(res.headers["x-request-id"]);
+    }
+  });
+
   it("answers HEAD on API paths without a body", async () => {
     const res = await call("/api/state", { method: "HEAD" });
     expect(res.body).toBe("");
