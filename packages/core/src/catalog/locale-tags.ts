@@ -10,6 +10,7 @@ export interface LocaleTagIssue {
 const CLDR_CATEGORY_ORDER = ["zero", "one", "two", "few", "many", "other"];
 const supportedTagCache = new Map<string, string | undefined>();
 const requiredCategoryCache = new Map<string, string[]>();
+const categoryCache = new Map<string, string[]>();
 
 /** The BCP 47 tag for a site locale code: its `localeTags` entry, or the code itself. */
 export function resolveLocaleTag(locale: string, localeTags?: LocaleTags | undefined): string {
@@ -96,6 +97,11 @@ export function requiredPluralCategories(tag: string, type: Intl.PluralRuleType 
 
 /** Plural categories `tag` uses, in CLDR order (zero, one, two, few, many, other). */
 export function pluralCategories(tag: string, type: Intl.PluralRuleType = "cardinal"): string[] {
-  const categories: readonly string[] = new Intl.PluralRules(supportedLocaleTag(tag), { type }).resolvedOptions().pluralCategories;
-  return CLDR_CATEGORY_ORDER.filter((category) => categories.includes(category));
+  const key = `${type}\u0000${tag}`;
+  const cached = categoryCache.get(key);
+  if (cached !== undefined) return cached;
+  const used: readonly string[] = new Intl.PluralRules(supportedLocaleTag(tag), { type }).resolvedOptions().pluralCategories;
+  const categories = CLDR_CATEGORY_ORDER.filter((category) => used.includes(category));
+  categoryCache.set(key, categories);
+  return categories;
 }
