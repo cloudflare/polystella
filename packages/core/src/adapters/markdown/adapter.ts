@@ -7,7 +7,7 @@ import { extractSegments } from "./extract.js";
 import type { NormalizedMdxRules } from "./mdx-rules.js";
 import type { MarkdownParser } from "./parser.js";
 import { remarkMarkdownParser } from "./parser.js";
-import { visitTranslatableBlocks } from "./traverse.js";
+import { byteOrderMark, visitTranslatableBlocks } from "./traverse.js";
 
 const MARKDOWN_PROMPT_INSTRUCTION =
   "Preserve markdown formatting markers exactly: **bold**, *italic*, _italic_, `code`, [link text](url). Translate the visible text but never the URL or any code identifier.";
@@ -30,7 +30,8 @@ export function createMarkdownAdapter(
     promptInstruction: MARKDOWN_PROMPT_INSTRUCTION,
 
     parse(source, sourcePath) {
-      return sourcePath?.toLowerCase().endsWith(".mdx") === true ? parser.parseMdx(source) : parser.parseMarkdown(source);
+      const text = source.slice(byteOrderMark(source).length);
+      return sourcePath?.toLowerCase().endsWith(".mdx") === true ? parser.parseMdx(text) : parser.parseMarkdown(text);
     },
 
     extractSegments(parsed, source, options) {

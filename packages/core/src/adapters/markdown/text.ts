@@ -4,7 +4,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 import type { Segment } from "../../segment.js";
-import { inlineSpan, visitTranslatableBlocks } from "./traverse.js";
+import { byteOrderMark, inlineSpan, visitTranslatableBlocks } from "./traverse.js";
 
 /** A Markdown string cut into translatable segments, and how to put translations back in place. */
 export interface SplitMarkdownText {
@@ -17,7 +17,9 @@ export interface SplitMarkdownText {
  * Splits one Markdown string into paragraph, heading, list-item and table-cell segments, like the Markdown
  * adapter's body, without frontmatter or MDX support, so it stays small enough for a Worker.
  */
-export function splitMarkdownText(source: string): SplitMarkdownText {
+export function splitMarkdownText(value: string): SplitMarkdownText {
+  const mark = byteOrderMark(value);
+  const source = value.slice(mark.length);
   const ast = unified().use(remarkParse).use(remarkGfm).parse(source) as Root;
   const spans: Array<{ id: string; start: number; end: number; headingPath: string[] }> = [];
   visitTranslatableBlocks(ast, ({ block, id, headingPath }) => {
@@ -38,7 +40,7 @@ export function splitMarkdownText(source: string): SplitMarkdownText {
         if (translation === undefined) throw new Error(`[polystella] missing translation for Markdown segment "${id}"`);
         text = text.slice(0, start) + translation + text.slice(end);
       }
-      return text;
+      return mark + text;
     },
   };
 }
