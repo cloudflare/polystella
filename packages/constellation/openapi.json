@@ -34,6 +34,13 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/TranslationRequest"
+              },
+              "example": {
+                "content": "Save your changes before you leave.",
+                "sourceLocale": "en",
+                "targetLocales": [
+                  "pt-PT"
+                ]
               }
             }
           }
@@ -400,7 +407,7 @@
     "/glossaries/{project}/{source}.json": {
       "get": {
         "operationId": "getGlossaryBundle",
-        "summary": "The release the content source is pinned to, or its latest",
+        "summary": "Get the pinned or latest release of a glossary",
         "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
         "security": [
           {
@@ -511,7 +518,7 @@
     "/glossaries/{project}/{source}@{release}.json": {
       "get": {
         "operationId": "getGlossaryBundleRelease",
-        "summary": "An exact release of the content source",
+        "summary": "Get an exact release of a glossary",
         "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
         "security": [
           {
@@ -631,7 +638,7 @@
     "/health": {
       "get": {
         "operationId": "getHealth",
-        "summary": "Whether the process runs",
+        "summary": "Check that the app is running",
         "description": "Touches no storage. HEAD works too.",
         "security": [],
         "responses": {
@@ -648,6 +655,7 @@
                   "type": "object",
                   "properties": {
                     "status": {
+                      "type": "string",
                       "const": "ok"
                     }
                   },
@@ -664,7 +672,7 @@
     "/ready": {
       "get": {
         "operationId": "getReadiness",
-        "summary": "Whether the installation can serve requests",
+        "summary": "Check that the app can serve requests",
         "description": "Checks storage and settings, and calls no model. The log says what failed. HEAD works too.",
         "security": [],
         "responses": {
@@ -681,6 +689,7 @@
                   "type": "object",
                   "properties": {
                     "status": {
+                      "type": "string",
                       "const": "ready"
                     }
                   },

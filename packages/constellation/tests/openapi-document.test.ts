@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
 import { sqlite } from "../src/node/index.js";
+import { parseTranslationRequest } from "../src/translation/request.js";
+import openapi from "../openapi.json" with { type: "json" };
 
 async function served(): Promise<Record<string, unknown>> {
   const app = createConstellation({ db: sqlite(), snapshots: memorySnapshots(), admins: [], identity: async () => null, log: () => {} });
@@ -40,6 +42,11 @@ describe("the OpenAPI document", () => {
     expect(await validator.validate(await served())).toEqual({ valid: true });
     expect(validator.version).toBe("3.1");
     expect(() => validator.resolveRefs()).not.toThrow();
+  });
+
+  it("has an example request that the translate route takes", () => {
+    const { example } = openapi.paths["/api/v1/translate"].post.requestBody.content["application/json"];
+    expect(parseTranslationRequest(example)).toMatchObject(example);
   });
 
   it("closes no list of codes, which would break clients on a new one", async () => {

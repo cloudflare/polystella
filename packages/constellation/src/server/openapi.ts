@@ -100,6 +100,9 @@ ${Object.entries(LIMITS)
   .map(([name, what]) => `| \`${name}\` | ${DEFAULT_TRANSLATION_LIMITS[name as keyof TranslationLimits]} | ${what} |`)
   .join("\n")}`;
 
+/** No project, content source or model: no two installations share those. */
+const EXAMPLE_REQUEST = { content: "Save your changes before you leave.", sourceLocale: "en", targetLocales: ["pt-PT"] };
+
 const text = (description?: string): Schema => ({ type: "string", ...(description === undefined ? {} : { description }) });
 const list = (items: Schema, description?: string): Schema => ({
   type: "array",
@@ -280,7 +283,7 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
               schema: { type: "string", pattern: IDEMPOTENCY_KEY.source },
             },
           ],
-          requestBody: { required: true, content: { "application/json": { schema: ref("TranslationRequest") } } },
+          requestBody: { required: true, content: { "application/json": { schema: ref("TranslationRequest"), example: EXAMPLE_REQUEST } } },
           responses: {
             200: answer(
               "At least one locale has content. Some texts can still have failed: read each locale's status.",
@@ -292,33 +295,27 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
           },
         },
       },
-      "/glossaries/{project}/{source}.json": bundleOperation(
-        "getGlossaryBundle",
-        "The release the content source is pinned to, or its latest",
-        [],
-      ),
-      "/glossaries/{project}/{source}@{release}.json": bundleOperation(
-        "getGlossaryBundleRelease",
-        "An exact release of the content source",
-        [{ name: "release", in: "path", required: true, schema: { type: "integer", minimum: 1 } }],
-      ),
+      "/glossaries/{project}/{source}.json": bundleOperation("getGlossaryBundle", "Get the pinned or latest release of a glossary", []),
+      "/glossaries/{project}/{source}@{release}.json": bundleOperation("getGlossaryBundleRelease", "Get an exact release of a glossary", [
+        { name: "release", in: "path", required: true, schema: { type: "integer", minimum: 1 } },
+      ]),
       "/health": {
         get: {
           operationId: "getHealth",
-          summary: "Whether the process runs",
+          summary: "Check that the app is running",
           description: "Touches no storage. HEAD works too.",
           security: [],
-          responses: { 200: answer("The process runs.", object({ status: { const: "ok" } }, ["status"])) },
+          responses: { 200: answer("The process runs.", object({ status: { type: "string", const: "ok" } }, ["status"])) },
         },
       },
       "/ready": {
         get: {
           operationId: "getReadiness",
-          summary: "Whether the installation can serve requests",
+          summary: "Check that the app can serve requests",
           description: "Checks storage and settings, and calls no model. The log says what failed. HEAD works too.",
           security: [],
           responses: {
-            200: answer("Ready.", object({ status: { const: "ready" } }, ["status"])),
+            200: answer("Ready.", object({ status: { type: "string", const: "ready" } }, ["status"])),
             503: answer("Not ready.", ref("Error")),
           },
         },
