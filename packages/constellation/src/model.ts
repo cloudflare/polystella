@@ -193,6 +193,13 @@ export function sourceLocales(project: Project, source: string): string[] {
 export const sourceLocaleOf = (project: Project, source: string): string | undefined =>
   project.sources.find((s) => s.id === source)?.sourceLocale ?? project.sourceLocale;
 
+/** Every locale a request can translate a source into: the ones it uses, and those its project and the source itself are written in. */
+export const requestLocales = (project: Project, source: string): string[] => [
+  ...new Set(
+    [...sourceLocales(project, source), project.sourceLocale, sourceLocaleOf(project, source)].filter((locale) => locale !== undefined),
+  ),
+];
+
 /** Whether a source is written in another language than its project, so preferred translations from below it don't fit its text. */
 export function hasOtherLanguage(project: Project, source: string): boolean {
   const own = languageOf(sourceLocaleOf(project, source));
@@ -335,7 +342,7 @@ export function resolveSource(
   account: ServiceAccount,
   permission: Permission,
   named: { project?: string | undefined; source?: string | undefined },
-  workspace: Workspace,
+  workspace: Pick<Workspace, "projects">,
   retired: RetiredSource[],
 ): { project: string; source: string } | null {
   const eligible = (p: Project): string[] => p.sources.map((s) => s.id).filter((s) => reachesSource(account, permission, p.id, s, retired));

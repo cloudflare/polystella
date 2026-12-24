@@ -11,6 +11,7 @@ import {
 } from "@cloudflare/polystella-core/adapters";
 import { type ContentFormat, type MessageSyntax, hasFrontMatter } from "../model.js";
 import { TranslationRequestError, cut } from "./request.js";
+import { hasMarkerLine, splitParagraphs } from "./text.js";
 
 type DocumentFormat = Exclude<ContentFormat, "text" | "catalog">;
 
@@ -82,6 +83,11 @@ export function readContent(
   if (format === "text") {
     const text = requireText(content, format);
     requireSomething(isBlank(text) ? [] : [text]);
+    // As sent: cutting the spaces around a paragraph can put a marker at the start of its line.
+    if (splitParagraphs(text).paragraphs.some(hasMarkerLine))
+      invalid(
+        "content has a line that starts and ends with @@, such as the diff header @@ -1,3 +1,3 @@. That form is reserved, so change or remove the line",
+      );
     return { format, text };
   }
   if (format === "catalog") {

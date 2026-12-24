@@ -6,9 +6,9 @@ import {
   type Workspace,
   accountCan,
   hasFrontMatter,
+  requestLocales,
   resolveSource,
   sourceLocaleOf,
-  sourceLocales,
 } from "../model.js";
 import { fieldProblem } from "../server/parse.js";
 import { type ReadContent, readContent } from "./content.js";
@@ -49,7 +49,18 @@ const MAX_EXPLAINED_FIELD = 60;
  */
 export function planTranslation(
   body: unknown,
-  { account, workspace, retired }: { account: ServiceAccount; workspace: Workspace; retired: RetiredSource[] },
+  {
+    account,
+    workspace,
+    retired,
+    formats,
+  }: {
+    account: ServiceAccount;
+    workspace: Pick<Workspace, "projects">;
+    retired: RetiredSource[];
+    /** The formats that can be translated; content in another one is refused before it is parsed. Unset allows all. */
+    formats?: readonly ContentFormat[] | undefined;
+  },
 ): TranslationPlan {
   const request = parseTranslationRequest(body);
 
@@ -59,8 +70,8 @@ export function planTranslation(
   if (!project || !source) return refuseSource();
 
   const defaultSourceLocale = sourceLocaleOf(project, source.id);
-  const usable = [...sourceLocales(project, source.id), project.sourceLocale, defaultSourceLocale].filter(
-    (locale) => locale !== undefined && accountCan(account, "translate", { project: project.id, source: source.id, locale }, retired),
+  const usable = requestLocales(project, source.id).filter((locale) =>
+    accountCan(account, "translate", { project: project.id, source: source.id, locale }, retired),
   );
   // A grant can reach a source without covering a locale it uses; another answer would reveal that the source exists.
   if (usable.length === 0) return refuseSource();
@@ -77,6 +88,8 @@ export function planTranslation(
     request.format ??
     source.format ??
     (typeof request.content === "string" ? "text" : refuse("FORMAT_REQUIRED", "Set format: content that isn't a string needs one"));
+  if (formats && !formats.includes(format))
+    refuse("FORMAT_NOT_SUPPORTED", `The ${format} format can't be translated yet. Use ${listed([...formats])}`);
   // Saved fields and message syntax describe the saved format only.
   const saved = source.format === format ? source : undefined;
   if (request.messageSyntax !== undefined && format !== "catalog")

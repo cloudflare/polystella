@@ -110,7 +110,7 @@ To wire it up yourself, `createConstellation` needs four things:
 - `identity`: who sent a request: an external sign-in, or `passkeys()` (see [Sign-in](#sign-in)). Constellation stores people and their publish grants itself.
 - `admins`: emails that can publish everywhere and manage people and service accounts.
 
-Optionally, `models` lists the models people may choose for translation and their limits; see [Model settings](#model-settings).
+Optionally, `models` lists the models people may choose for translation and their limits (see [Model settings](#model-settings)), and `translator` turns on [translating text](#translating-text) with them.
 
 ### On Cloudflare Workers
 
@@ -215,12 +215,12 @@ The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Au
 
 Builds, CI and other machines call Constellation as **service accounts**, which admins manage in **Projects** → **Service accounts**. An account isn't tied to a project: each grant names a project, a source and a locale (each can be `*`, with the same rules as people's grants) and lists what the account may do there:
 
-| Permission       | Lets the account                                                                           |
-| :--------------- | :----------------------------------------------------------------------------------------- |
-| `glossary:read`  | Download bundles. Needs locale `*`, because a bundle holds every locale.                   |
-| `glossary:draft` | Ask to publish changes: they become an approval request, never drafts in the shared draft. |
-| `translate`      | Reserved for the translation API. It never lets an account download or draft glossaries.   |
-| `usage:read`     | Reserved for usage reports. Needs locale `*`.                                              |
+| Permission       | Lets the account                                                                            |
+| :--------------- | :------------------------------------------------------------------------------------------ |
+| `glossary:read`  | Download bundles. Needs locale `*`, because a bundle holds every locale.                    |
+| `glossary:draft` | Ask to publish changes: they become an approval request, never drafts in the shared draft.  |
+| `translate`      | [Translate text](#translating-text). It never lets an account download or draft glossaries. |
+| `usage:read`     | Reserved for usage reports. Needs locale `*`.                                               |
 
 So one account can download Bookshop's glossary and ask for changes to Museum's German entries, and several accounts can share one project. **Create read token** on a source in a project's **How it connects** card makes an account that can only download that source's bundle, with its first key.
 
@@ -238,10 +238,11 @@ An account proves itself with a **credential**: an API key or a linked machine i
 
 Machine endpoints answer small JSON bodies, never the workspace state:
 
-| Endpoint                              | Needs                                                    | Answers                           |
-| :------------------------------------ | :------------------------------------------------------- | :-------------------------------- |
-| `POST /api/v1/requests`               | `glossary:draft` covering every layer each change writes | `{ "id", "status": "pending" }`   |
-| `POST /api/v1/requests/{id}/withdraw` | Its own pending request                                  | `{ "id", "status": "withdrawn" }` |
+| Endpoint                              | Needs                                                    | Answers                                   |
+| :------------------------------------ | :------------------------------------------------------- | :---------------------------------------- |
+| `POST /api/v1/requests`               | `glossary:draft` covering every layer each change writes | `{ "id", "status": "pending" }`           |
+| `POST /api/v1/requests/{id}/withdraw` | Its own pending request                                  | `{ "id", "status": "withdrawn" }`         |
+| `POST /api/v1/translate`              | `translate` on the source, for every target locale       | See [Translating text](#translating-text) |
 
 `POST /api/v1/requests` takes `{ "items": [...], "note": "…" }`, where each item is an entity to save (`{ "after": entity }`) or a ref to delete (`{ "ref": "…", "after": null }`), with the same checks as the draft endpoint: at most 5000 items, 400 when nothing would change, 413 when the request is too big. An item outside the account's grants, including an id already used in another layer, and a ref to delete that doesn't exist get the same 403, so the answer doesn't say what exists outside the grants. An account can have at most 20 requests that are pending or less than an hour old; the next gets 429. Activity and request cards mark what service accounts did with a **Service account** badge, set by who acted rather than by name. Another caller's request and a missing one get the same 404. Withdrawing needs no body.
 
@@ -295,9 +296,117 @@ Entries carry PolyStella's flags only where they differ from its defaults (exact
 
 `inflectionRules` carries the rules set on the **Inflection rules** tab for the content source's source language and the languages of its locales, and is left out when there are none; a list a language doesn't set keeps PolyStella's built-in one. The `inflectionRules` option of the Astro or EmDash app that reads the bundle replaces them list by list. PolyStella leaves rules out of the cache key, so a rules change moves the version of each locale whose matching it can change: one with an entry that has inflections on, when the change is to the content source's source language or the locale's own. A source with no such locale gets no release, so its latest bundle keeps the old rules until its next one; terms an EmDash administrator adds on top of that bundle get the new rules only then. A pinned release keeps the rules it was released with.
 
+## Translating text
+
+A service account with `translate` on a content source sends one text and gets it back in every locale it asks for, in the same answer. The published glossary guides each translation, and the [model settings](#model-settings) pick the models.
+
+**Turning it on.** Give `createConstellation` a `translator` next to `models`. It makes a PolyStella translator for one of your models; your provider's key stays in your code:
+
+```ts
+import { createAnthropicTranslator } from "@cloudflare/polystella-core/providers";
+
+createConstellation({
+  // …
+  models: { available: [{ id: "claude-sonnet-4-6", price: { inputPerMillion: 3, outputPerMillion: 15 } }] },
+  translator: (modelId, limits) => createAnthropicTranslator({ apiKey: env.ANTHROPIC_API_KEY, modelId, ...limits }),
+});
+```
+
+`limits` holds the output token limit, the temperature and the timeouts for that call. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
+
+```sh
+curl https://glossary.example.com/api/v1/translate \
+  -H "authorization: Bearer $KEY" -H "content-type: application/json" \
+  -d '{ "project": "bookshop", "content": "Your basket is empty.", "targetLocales": ["fr-FR", "pt-PT"] }'
+```
+
+| Field           | Means                                                                                                                                                      |
+| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `content`       | The text. Only plain text works for now, so `format` is `text` or left out (a source set to another format needs `"format": "text"`).                      |
+| `targetLocales` | The locales to translate into: the source's own, or the one the project or the source is written in. If one isn't available, the whole request is refused. |
+| `project`       | Needed when the account may translate in several projects.                                                                                                 |
+| `source`        | Unset uses the only content source the account may translate, or else `default`.                                                                           |
+| `sourceLocale`  | The locale the text is written in. Unset uses the content source's, or else the project's. It is never detected.                                           |
+| `cache`         | `default` or `bypass`. Nothing is cached yet, so both translate afresh.                                                                                    |
+
+```json
+{
+  "requestId": "0b6f3c1e-6a2d-4c0e-9a4b-2d1f0c9e8a77",
+  "status": "partial",
+  "results": {
+    "fr-FR": {
+      "status": "success",
+      "content": "Votre panier est vide.",
+      "modelsUsed": ["claude-sonnet-4-6"],
+      "warnings": [],
+      "errors": [],
+      "usage": {
+        "calls": 1,
+        "inputTokens": 212,
+        "cachedInputTokens": 0,
+        "outputTokens": 9,
+        "reasoningTokens": 0,
+        "complete": true,
+        "estimatedCostUsd": 0.000771
+      },
+      "cache": { "hits": 0, "misses": 1, "bypassed": 0 }
+    },
+    "pt-PT": {
+      "status": "failed",
+      "modelsUsed": [],
+      "warnings": [],
+      "errors": [{ "code": "PROVIDER_ERROR", "message": "The model provider couldn't answer", "segment": "1" }],
+      "usage": { "calls": 3, "inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0, "reasoningTokens": 0, "complete": false },
+      "cache": { "hits": 0, "misses": 1, "bypassed": 0 }
+    }
+  },
+  "usage": { "calls": 4, "inputTokens": 212, "cachedInputTokens": 0, "outputTokens": 9, "reasoningTokens": 0, "complete": false }
+}
+```
+
+**Check `status` before you publish `content`.** The text is split at blank lines, and each paragraph succeeds or fails alone; the whitespace around paragraphs comes back unchanged.
+
+| A locale's `status` | Means                                                                                                                           |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------ |
+| `success`           | Every paragraph is translated. There can still be `warnings`.                                                                   |
+| `partial`           | Some paragraphs failed and **keep their original text** inside `content`. `errors` names each one in `segment`, counted from 1. |
+| `failed`            | No paragraph could be translated, so there is no `content`.                                                                     |
+
+The answer's own `status` sums up all locales the same way.
+
+**The glossary.** One request uses one release for all its locales: the one the source is pinned to, or its latest. A publish that lands meanwhile changes nothing in it.
+
+- Preferred translations are written for one language. A text in another language than the content source's gets none of them; Do not translate entries and style rules still apply. `en-GB` and `en-US` count as one language.
+- Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again. A new source without target locales gets its first release this way once the locale it is written in has rules.
+- A locale the release has nothing for, because the source has no release yet or its release is older than the locale (or, for the locales it is written in, older than this feature), is translated without a glossary and gets the warning `NO_GLOSSARY`.
+- A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them.
+
+**Placeholders.** `{{name}}` has to come back as it was, or the paragraph fails with `PLACEHOLDER_MISMATCH`. Other placeholder styles aren't checked.
+
+**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A paragraph gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request.
+
+| Status | `code`                                                                                                                                                                                                                        | What to do                                                                |
+| :----- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------ |
+| `200`  |                                                                                                                                                                                                                               | At least one locale has `content`. Read each locale's `status`.           |
+| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `FORMAT_NOT_SUPPORTED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                    |
+| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`                                                                                                                                                                                | Use a source and locales the account may translate.                       |
+| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                        | Split long paragraphs with a blank line.                                  |
+| `499`  | `CANCELLED`                                                                                                                                                                                                                   | The caller left.                                                          |
+| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                          | No locale has usable text. The body still has `results` with every error. |
+| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                              | Someone who runs the app has to fix it. Nothing was sent to a model.      |
+| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                             | The app has no `translator`.                                              |
+
+**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause.
+
+A text can't hold a line that starts and ends with `@@`, such as the diff header `@@ -1,3 +1,3 @@`: PolyStella uses that form itself, so it is refused with `INVALID_CONTENT`.
+
+**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`. A Worker hears about it from compatibility date `2026-11-17`, or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; `nodeHandler` doesn't pass it on yet, so there the calls run to their end.
+
+**Not limited yet:** the length of a text beyond one model call per paragraph, the number of requests or locales, spending, and the time for a whole request. Until then, give `translate` only to callers you trust with your provider's bill.
+
 ## Model settings
 
-The deployment decides which models exist; each layer decides which of them its translations use. Constellation stores and checks these settings now; the translation API that will use them is still to come.
+The deployment decides which models exist; each layer decides which of them its translations use. [Translation requests](#translating-text) use what applies to their content source and target locale.
 
 ```ts
 createConstellation({
@@ -326,11 +435,11 @@ Each of the six layers can set, on the **Models** screen or with `POST /api/mode
 
 The screen leads with the chain each language ends up with, such as “Português (Portugal): DeepSeek, then GPT”, with list prices; **Show details** adds which layer each value comes from.
 
-Changes apply at once, with no draft or approval, but need a person with a publish grant on that layer (service accounts can't change them), and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. Views already failing the same way, or left with no allowed model before and after, don't block a save, so a broken chain can be fixed one step at a time. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source, or removing a language from a project or source, deletes the settings stored for it; its preview lists them, and if they change before it's published it asks for confirmation again. Shared settings for a language no project uses any more stay stored, apply nowhere, and can only be reset. The Models screen lists stored settings its pickers can't select, with a Reset button.
+Changes apply at once, with no draft or approval, but need a person with a publish grant on that layer (service accounts can't change them), and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language (the ones content is written in included, since a request can translate into them) unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. Views already failing the same way, or left with no allowed model before and after, don't block a save, so a broken chain can be fixed one step at a time. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source, or removing a language from a project or source, deletes the settings stored for it; its preview lists them, and if they change before it's published it asks for confirmation again. Shared settings for a language no project uses any more stay stored, apply nowhere, and can only be reset. The Models screen lists stored settings its pickers can't select, with a Reset button.
 
-If the deployment later drops a model a chain names, requests for that chain fail clearly, naming the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
+If the deployment later drops a model a chain names, requests for that chain fail with `MODEL_SETTINGS_INVALID`, and the log names the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
 
-For the coming translation API, `resolveModelSettings` (root export) already works out each request's settings: a request may name a model, which then runs alone unless it opts into falling back to the rest of the chain, and may override the limits within the deployment's. A model outside the effective list is an error naming the model and the source, never swapped for another; every fallback is checked the same way. Settings changes won't touch cached translations once the translation API caches them: the model is part of the cache key, so a different model simply misses the cache, while token limits, timeouts and temperature aren't, so earlier results stay valid. Cache bypass skips both reading and writing the cache: it gives a fresh answer for that one call, and the next normal call still gets the earlier cached one.
+`resolveModelSettings` (root export) works out each request's settings. It also supports what `POST /api/v1/translate` doesn't take yet: a request may name a model, which then runs alone unless it opts into falling back to the rest of the chain, and may override the limits within the deployment's. A model outside the effective list is an error naming the model and the source, never swapped for another; every fallback is checked the same way. Settings changes won't touch cached translations once translations are cached: the model is part of the cache key, so a different model simply misses the cache, while token limits, timeouts and temperature aren't, so earlier results stay valid. Cache bypass skips both reading and writing the cache: it gives a fresh answer for that one call, and the next normal call still gets the earlier cached one.
 
 ## Formats
 
@@ -372,7 +481,11 @@ The app prints one JSON line per request, so the ID a caller got leads to one re
 }
 ```
 
-`route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error and a failed readiness check add `error`: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read. The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
+`route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error and a failed readiness check add `error`: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
+
+A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, and a cancelled one what it had spent. A provider's own error text is never kept.
+
+The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
 
 On Node, errors the host answers before the app sees the request (a body over the size cap, or a full URL as the target) have no ID and no record.
 

@@ -1,3 +1,4 @@
+import type { TranslationRecord } from "../translation/translate.js";
 import { json } from "./http.js";
 import { HttpError } from "./parse.js";
 
@@ -10,12 +11,14 @@ export interface RequestRecord {
   status: number;
   durationMs: number;
   serviceAccountId?: string | undefined;
+  /** What a translation request did and cost, or why it was refused. */
+  translation?: TranslationRecord | undefined;
   /** Why an unexpected error, or a failed readiness check, happened. */
   error?: string | undefined;
 }
 
 /** What routes know about the request being answered, and may add to its record. */
-export type RequestContext = Pick<RequestRecord, "requestId" | "serviceAccountId" | "error">;
+export type RequestContext = Pick<RequestRecord, "requestId" | "serviceAccountId" | "translation" | "error">;
 
 export type RequestLog = (record: RequestRecord) => void;
 
@@ -28,6 +31,7 @@ const ROUTES = [
   "/health",
   "/ready",
   "/glossaries/{project}/{source}.json",
+  "/api/v1/translate",
   "/api/v1/requests",
   "/api/v1/requests/{id}/withdraw",
   "/api/auth/status",

@@ -6,9 +6,13 @@ import {
   type ModelSettings,
   type Scope,
   deletionImpact,
+  describeBreak,
+  modelCatalog,
+  modelSettingsBreaks,
   modelSettingsKey,
   previewDigest,
   resolveModelSettings,
+  scopeKey,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import {
@@ -97,6 +101,102 @@ async function seed() {
   await draft({ kind: "rule", value: rule("g", "voice", GLOBAL, "Be friendly.") });
   expect((await publishAll()).status).toBe(200);
 }
+
+describe("a locale that content is only written in", () => {
+  const VIEW = at("blog", "en", "mobile");
+  const SHARED_EN = at("shared", "en");
+  const SHARED_CHAIN = { chain: ["llama"] };
+
+  it.each<[string, ModelSettings, ModelSettings | null, string | null, ModelSettings, string]>([
+    ["unavailable", SHARED_CHAIN, null, "llama", { chain: ["gpt"] }, "Set another chain on blog · Mobile app."],
+    [
+      "not-allowed",
+      SHARED_CHAIN,
+      { allowed: ["gpt"] },
+      null,
+      { allowed: ["gpt"], chain: ["gpt"] },
+      "Change the chain on blog · Mobile app to allowed models",
+    ],
+    [
+      "temperature",
+      { temperature: 0.5 },
+      { chain: ["claude-opus-4-7"] },
+      null,
+      { chain: ["claude-opus-4-7"], temperature: null },
+      "Choose to send no temperature on blog · Mobile app,",
+    ],
+  ])("names a layer that can be saved when its settings fail (%s), and a fix there clears it", async (...row) => {
+    const [problem, shared, mobile, dropped, fix, advice] = row;
+    const blog = (sourceLocale: string) => project("blog", ["de-DE"], { sourceLocale, sources: SOURCES });
+    await draft({ kind: "project", value: blog("fr-FR") });
+    await draft({ kind: "project", value: project("www", ["en"]) });
+    expect((await publishAll()).status).toBe(200);
+    expect((await setModels(SHARED_EN, shared)).status).toBe(200);
+    if (mobile) expect((await setModels(MOBILE, mobile)).status).toBe(200);
+    // Nothing is translated into English any more, but the bookshop's texts are now written in it.
+    await draft({ kind: "project", value: blog("en") });
+    await draft({ kind: "project", value: project("www", ["de-DE"]) });
+    expect((await publishAll()).status).toBe(200);
+    const models = { ...MODELS, available: MODELS.available.filter(({ id }) => id !== dropped) };
+    start(db, models);
+
+    const messages = async () => {
+      const { workspace, modelSettings } = await stateOf();
+      const catalog = modelCatalog(models);
+      const breaks = modelSettingsBreaks(catalog, workspace, modelSettings).filter((b) => scopeKey(b.view) === scopeKey(VIEW));
+      return breaks.map((b) => [b.problem, describeBreak(catalog, workspace, b)]);
+    };
+    expect(await messages()).toEqual([[problem, expect.stringContaining(advice)]]);
+    expect((await setModels(VIEW, fix)).status).toBe(400);
+    expect((await setModels(SHARED_EN, { chain: ["gpt"] })).status).toBe(400);
+    expect((await setModels(MOBILE, fix)).status).toBe(200);
+    expect(await messages()).toEqual([]);
+  });
+});
+
+describe("a view with no model left", () => {
+  it.each(["en", "de-DE"])(
+    "names the layers whose allowed lists exclude every model, and changing those clears it (%s)",
+    async (locale) => {
+      await seed();
+      const llama = { allowed: ["llama"] };
+      for (const scope of [GLOBAL, BLOG]) expect((await setModels(scope, llama)).status).toBe(200);
+      const models = { ...MODELS, available: MODELS.available.filter(({ id }) => id !== "llama") };
+      start(db, models);
+
+      const view = at("blog", locale, "mobile");
+      const broken = async () => {
+        const { workspace, modelSettings } = await stateOf();
+        const catalog = modelCatalog(models);
+        const found = modelSettingsBreaks(catalog, workspace, modelSettings).filter((b) => scopeKey(b.view) === scopeKey(view));
+        return found.map((b) => ({ layers: b.excludedBy, text: describeBreak(catalog, workspace, b) }));
+      };
+      const text = (lists: string) =>
+        `blog · Mobile app · ${locale} has no model left to use: every model is excluded by the allowed ${lists}`;
+      expect(await broken()).toEqual([
+        {
+          layers: [GLOBAL, BLOG],
+          text: text("lists on Global and blog. Change or reset those lists, broadest first, until a model is left."),
+        },
+      ]);
+      // Lists only narrow, so nothing saved on the source can bring a model back.
+      expect((await setModels(MOBILE, { allowed: ["gpt"] })).status).toBe(400);
+      expect((await setModels(GLOBAL, null)).status).toBe(200);
+      expect(await broken()).toEqual([{ layers: [BLOG], text: text("list on blog. Change or reset that list until a model is left.") }]);
+      expect((await setModels(BLOG, { allowed: ["gpt"] })).status).toBe(200);
+      expect(await broken()).toEqual([]);
+    },
+  );
+
+  it("names them in the answer that refuses an edit", async () => {
+    await seed();
+    expect((await setModels(MOBILE, { allowed: ["llama"] })).status).toBe(200);
+    const refused = await setModels(BLOG, { allowed: ["gpt"] });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain("excluded by the allowed lists on blog and blog · Mobile app.");
+    expect(refused.body.breaks).toMatchObject([{ excludedBy: [BLOG, MOBILE] }, {}, {}]);
+  });
+});
 
 describe("model settings routes", () => {
   it("keeps inflection rules and model settings apart: publishing one never changes the other", async () => {
@@ -235,6 +335,7 @@ describe("model settings routes", () => {
     expect(refused.body.breaks).toEqual([
       { view: MOBILE_DE, problem: "not-allowed", models: ["llama"], from: MOBILE },
       { view: at("blog", "ja-JP", "mobile"), problem: "not-allowed", models: ["llama"], from: MOBILE },
+      { view: at("blog", "en", "mobile"), problem: "not-allowed", models: ["llama"], from: MOBILE },
     ]);
     expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([MOBILE]);
   });
@@ -582,7 +683,7 @@ describe("model settings routes", () => {
     await setModels(BLOG, { allowed: ["gpt"], chain: ["gpt"] });
     const refused = await setModels(BLOG, { allowed: ["gpt"] });
     expect(refused.status).toBe(409);
-    expect(refused.body.breaks).toHaveLength(4);
+    expect(refused.body.breaks).toHaveLength(6);
     const blog = (await stateOf()).modelSettings.find((r) => JSON.stringify(r.scope) === JSON.stringify(BLOG));
     expect(blog?.settings).toEqual({ allowed: ["gpt"], chain: ["gpt"] });
   });

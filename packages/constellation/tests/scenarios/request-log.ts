@@ -43,6 +43,7 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
   ["/ready", "/ready"],
   ["/glossaries/{project}/{source}.json", "/glossaries/bookshop/default.json"],
   ["/glossaries/{project}/{source}.json", "/glossaries/bookshop/default@1.json"],
+  ["/api/v1/translate", "/api/v1/translate"],
   ["/api/v1/requests", "/api/v1/requests"],
   ["/api/v1/requests/{id}/withdraw", "/api/v1/requests/abc/withdraw"],
   ...["status", "register/options", "register/verify", "sign-in/options", "sign-in/verify", "sign-out", "links", "revoke"].map(

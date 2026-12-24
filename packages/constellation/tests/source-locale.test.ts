@@ -195,10 +195,10 @@ describe("changing a source locale", () => {
     expect([diff?.source, listed(diff?.added ?? []), listed(diff?.removed ?? [])]).toEqual(["guides", ["Chat"], []]);
   });
 
-  it("releases nothing for another region of the same language, or for making the project's explicit", () => {
+  it("moves no locale for another region of the same language, and releases nothing for making the project's explicit", () => {
     for (const sourceLocale of ["fr-CA", "fr"]) {
       const change = saveProject(base, blog({ sources: [HELP, { ...FRENCH, sourceLocale }] }));
-      expect([plan(base, change), previewChanges(base, change)]).toEqual([[], []]);
+      expect([plan(base, change), previewChanges(base, change)]).toEqual([[["guides", []]], []]);
     }
     const explicit = saveProject(base, blog({ sources: [{ ...HELP, sourceLocale: "en-GB" }, FRENCH] }));
     expect(plan(base, explicit)).toEqual([]);
@@ -214,6 +214,7 @@ describe("changing a source locale", () => {
       ["legal", ["Basket", "Chat"], []],
     ]);
     expect(plan(ws, toFrench)).toEqual([
+      ["default", []],
       ["guides", ["de-DE"]],
       ["legal", ["de-DE"]],
     ]);

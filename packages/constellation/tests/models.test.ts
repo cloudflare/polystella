@@ -20,6 +20,7 @@ import {
   modelSettingsBreaks,
   modelSettingsSummary,
   resolveModelSettings,
+  scopeKey,
   shownBreaks,
 } from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, project, workspace } from "./fixtures.js";
@@ -252,6 +253,8 @@ describe("checkModelSettingsEdit", () => {
     expect(edit.breaks).toEqual([
       { view: MOBILE_DE, problem: "not-allowed", models: ["llama"], from: MOBILE },
       { view: at("blog", "ja-JP", "mobile"), problem: "not-allowed", models: ["llama"], from: MOBILE },
+      // A request can also translate into the locale the content is written in.
+      { view: at("blog", "en", "mobile"), problem: "not-allowed", models: ["llama"], from: MOBILE },
     ]);
     // The chain comes from a narrower layer than the edit, so the fix is there.
     expect(describeBreak(catalog, ws, edit.breaks[0]!, BLOG)).toBe(
@@ -286,6 +289,7 @@ describe("checkModelSettingsEdit", () => {
     expect(modelSettingsBreaks(dropped, ws, rows)).toEqual([
       { view: MOBILE_DE, problem: "unavailable", models: ["gpt"], from: MOBILE },
       { view: at("blog", "ja-JP", "mobile"), problem: "unavailable", models: ["gpt"], from: MOBILE },
+      { view: at("blog", "en", "mobile"), problem: "unavailable", models: ["gpt"], from: MOBILE },
     ]);
     expect(checkModelSettingsEdit(dropped, ws, rows, BLOG, { maxTokens: 1024 })).toMatchObject({ problems: [], breaks: [] });
     expect(checkModelSettingsEdit(dropped, ws, rows, MOBILE, { chain: ["llama"] }).breaks).toEqual([]);
@@ -333,7 +337,7 @@ describe("checkModelSettingsEdit", () => {
   it("doesn't count a view that already had no allowed model as newly broken by a broader chain", () => {
     const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }] });
     const rows = [row(MOBILE, { allowed: ["llama"] })];
-    expect(modelSettingsBreaks(dropped, ws, rows).map((b) => b.problem)).toEqual(["no-models", "no-models"]);
+    expect(modelSettingsBreaks(dropped, ws, rows).map((b) => b.problem)).toEqual(["no-models", "no-models", "no-models"]);
     expect(checkModelSettingsEdit(dropped, ws, rows, GLOBAL, { chain: ["gpt"] }).breaks).toEqual([]);
     const withChain = [...rows, row(GLOBAL, { chain: ["gpt"] })];
     expect(checkModelSettingsEdit(dropped, ws, withChain, GLOBAL, { chain: ["deepseek"] }).breaks).toEqual([]);
@@ -353,6 +357,7 @@ describe("checkModelSettingsEdit", () => {
     expect(modelSettingsBreaks(dropped, ws, listOnly.rows).map((b) => [b.problem, b.models])).toEqual([
       ["not-allowed", ["gpt"]],
       ["not-allowed", ["gpt"]],
+      ["not-allowed", ["gpt"]],
     ]);
     const both = checkModelSettingsEdit(dropped, ws, rows, MOBILE, { allowed: ["deepseek"], chain: ["deepseek"] });
     expect(modelSettingsBreaks(dropped, ws, both.rows)).toEqual([]);
@@ -361,7 +366,7 @@ describe("checkModelSettingsEdit", () => {
   it("reports a view left with no models", () => {
     const rows = [row(MOBILE, { allowed: ["gpt"] })];
     const dropped = modelCatalog({ available: [{ id: "deepseek" }] });
-    expect(modelSettingsBreaks(dropped, ws, rows).map((b) => b.problem)).toEqual(["no-models", "no-models"]);
+    expect(modelSettingsBreaks(dropped, ws, rows).map((b) => b.problem)).toEqual(["no-models", "no-models", "no-models"]);
   });
 
   it("finds a view a publish broke: a new locale brings an inherited chain and a narrower list together", () => {
@@ -541,9 +546,9 @@ describe("checkModelSettingsEdit edge cases", () => {
       modelSettingsBreaks(dropped, ws, rows)
         .filter((b) => b.view.source === "mobile")
         .map((b) => b.problem),
-    ).toEqual(["unavailable", "unavailable"]);
+    ).toEqual(["unavailable", "unavailable", "unavailable"]);
     const breaks = checkModelSettingsEdit(dropped, ws, rows, BLOG, { chain: ["gpt"], allowed: ["llama"] }).breaks;
-    expect(breaks.filter((b) => b.problem === "no-models").map((b) => b.view)).toEqual([MOBILE_DE, at("blog", "ja-JP", "mobile")]);
+    expect(breaks.filter((b) => b.problem === "no-models").map((b) => b.view.locale)).toEqual(["de-DE", "ja-JP", "en"]);
   });
 
   it("still refuses a temperature reaching a view that has no allowed model", () => {
@@ -553,14 +558,27 @@ describe("checkModelSettingsEdit edge cases", () => {
     expect(breaks.map((b) => [b.view.source, b.problem])).toEqual([
       ["mobile", "temperature"],
       ["mobile", "temperature"],
+      ["mobile", "temperature"],
     ]);
+  });
+
+  it("blames only the allowed lists that leave a view no model", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }, { id: "claude-opus-4-7" }] });
+    const blamed = (rows: LayerModelSettings[]) =>
+      modelSettingsBreaks(dropped, ws, rows).find((b) => scopeKey(b.view) === scopeKey(MOBILE_DE))?.excludedBy;
+    // Global leaves Claude out and Shared · de-DE nothing, but only the project's list allows no model that is offered.
+    const others = [row(GLOBAL, { allowed: ["deepseek", "gpt"] }), row(SHARED_DE, { allowed: ["deepseek", "gpt", "claude-opus-4-7"] })];
+    expect(blamed([...others, row(BLOG, { allowed: ["llama"] })])).toEqual([BLOG]);
+    expect(blamed([row(BLOG, { allowed: ["llama"] }), row(GLOBAL, { allowed: ["llama"] })])).toEqual([GLOBAL, BLOG]);
+    // Each allows a model, but not the same one.
+    expect(blamed([row(MOBILE, { allowed: ["gpt"] }), row(BLOG_DE, { allowed: ["deepseek"] })])).toEqual([BLOG_DE, MOBILE]);
   });
 
   it("tells about a view with no allowed model once, not also about its chain", () => {
     const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }] });
     const all = modelSettingsBreaks(dropped, ws, [row(MOBILE, { allowed: ["llama"], chain: ["gpt"] })]);
-    expect(all.map((b) => b.problem)).toEqual(["no-models", "not-allowed", "no-models", "not-allowed"]);
-    expect(shownBreaks(all).map((b) => b.problem)).toEqual(["no-models", "no-models"]);
+    expect(all.map((b) => b.problem)).toEqual(["no-models", "not-allowed", "no-models", "not-allowed", "no-models", "not-allowed"]);
+    expect(shownBreaks(all).map((b) => b.problem)).toEqual(["no-models", "no-models", "no-models"]);
   });
 
   it("lets an unrelated edit save once a lower layer stops excluding a stored chain model the layer had already narrowed away", () => {
@@ -595,8 +613,8 @@ describe("checkModelSettingsEdit edge cases", () => {
   it("an allowed list the chain below is outside of breaks the views that inherit that chain", () => {
     const rows = [row(GLOBAL, { chain: ["llama"] })];
     const edit = checkModelSettingsEdit(catalog, ws, rows, BLOG, { allowed: ["gpt"] });
-    expect(edit.breaks.map((b) => [b.problem, b.models, b.from])).toHaveLength(4);
-    expect(edit.breaks.map((b) => [b.problem, b.from])).toEqual(Array(4).fill(["not-allowed", GLOBAL]));
+    expect(edit.breaks.map((b) => [b.problem, b.models, b.from])).toHaveLength(6);
+    expect(edit.breaks.map((b) => [b.problem, b.from])).toEqual(Array(6).fill(["not-allowed", GLOBAL]));
     expect(edit.problems).toEqual([]);
   });
 });
@@ -614,9 +632,15 @@ describe("describeBreak wording", () => {
   });
 
   it("words no-models, unavailable and a chain from the deployment", () => {
-    expect(describeBreak(catalog, ws, { view: BLOG, problem: "no-models", models: [], from: null })).toBe(
-      "blog has no model left to use: every model is excluded by an allowed list. Allow at least one model there.",
+    const none = { view: MOBILE_DE, problem: "no-models", models: [], from: null } satisfies ModelSettingsBreak;
+    expect(describeBreak(catalog, ws, { ...none, excludedBy: [GLOBAL, BLOG, MOBILE] })).toBe(
+      "blog · Mobile · de-DE has no model left to use: every model is excluded by the allowed lists on Global, blog and blog · Mobile. Change or reset those lists, broadest first, until a model is left.",
     );
+    // No project uses this shared locale, so its list can only be reset.
+    expect(describeBreak(catalog, ws, { ...none, excludedBy: [at("shared", "en")] })).toContain(
+      "by the allowed list on Shared · en. Reset that list until a model is left.",
+    );
+    expect(describeBreak(catalog, ws, none)).toBe("blog · Mobile · de-DE has no model to use: this installation offers none.");
     expect(describeBreak(catalog, ws, { view: MOBILE_DE, problem: "unavailable", models: ["gpt", "llama"], from: null })).toBe(
       "blog · Mobile · de-DE uses the chain set on the deployment, but this installation no longer offers GPT, llama. Change that chain.",
     );
@@ -628,5 +652,13 @@ describe("describeBreak wording", () => {
     expect(describeBreak(catalog, ws, b, BLOG)).toContain("send no temperature on blog · Mobile · de-DE,");
     expect(describeBreak(catalog, ws, b, GLOBAL)).toContain("send no temperature on blog · Mobile · de-DE,");
     expect(describeBreak(catalog, ws, b)).toContain("send no temperature on blog · Mobile · de-DE,");
+  });
+
+  it("never sends a fix to a shared locale no project uses, whose settings can only be reset", () => {
+    const [view, unused] = [at("blog", "en", "mobile"), at("shared", "en")];
+    const temperature = { view, problem: "temperature", models: ["claude-opus-4-7"], from: GLOBAL } satisfies ModelSettingsBreak;
+    const chain = { view, problem: "not-allowed", models: ["llama"], from: GLOBAL } satisfies ModelSettingsBreak;
+    expect(describeBreak(catalog, ws, temperature, unused)).toContain("send no temperature on blog · Mobile,");
+    expect(describeBreak(catalog, ws, chain, unused)).toContain("Change the chain on Global to allowed models");
   });
 });

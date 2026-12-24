@@ -40,6 +40,12 @@ export async function loadProject(db: SqlDatabase, id: string): Promise<Project 
   return entity?.kind === "project" ? entity.value : null;
 }
 
+/** Every published project by id, without loading the glossaries. */
+export async function loadProjects(db: SqlDatabase): Promise<Record<string, Project>> {
+  const rows = await db.all("SELECT entity FROM entities WHERE ref GLOB 'project:*' ORDER BY position");
+  return toWorkspace(rows.map((r) => json<Entity>(r.entity))).projects;
+}
+
 const toChange = (r: SqlRow): Change => ({
   id: text(r.id),
   ref: text(r.ref),
@@ -89,6 +95,19 @@ export async function loadReleases(db: SqlDatabase, source?: { project: string; 
     at: text(r.at),
     snapshot: text(r.snapshot),
   }));
+}
+
+/** The release a content source serves: `asked`, else its pin, else its latest. `number` is null for the latest. */
+export async function loadServedRelease(
+  db: SqlDatabase,
+  source: { project: string; source: string },
+  asked?: number,
+): Promise<{ number: number | null; release: StoredRelease | undefined }> {
+  // The pin first: a publish can move it to a release that a list read earlier doesn't have.
+  const [delivery] = await loadSourceDelivery(db, source);
+  const number = asked ?? delivery?.pin ?? null;
+  const releases = await loadReleases(db, source);
+  return { number, release: number === null ? releases.at(-1) : releases.find((r) => r.number === number) };
 }
 
 export const insertRelease = (r: StoredRelease): SqlStatement => ({

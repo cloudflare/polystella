@@ -1,0 +1,134 @@
+import {
+  type ProviderResponseInfo,
+  type TokenUsage,
+  type Translator,
+  addTokenUsage,
+  emptyTokenUsage,
+  estimateCostUsd,
+  isModelUnavailableError,
+  isOutputExhaustedError,
+  isPermanentProviderError,
+  mergeTokenUsage,
+  usageFor,
+} from "@cloudflare/polystella-core";
+import type { ModelCatalog } from "../models.js";
+import type { createGate } from "./gate.js";
+import { hasStrayMarker, losesFence } from "./text.js";
+
+/** One call sent to a provider. It counts from the moment it is sent, so a call nobody waited for still has its unknown cost. */
+export interface ProviderCall {
+  modelId: string;
+  /** What the provider reported; absent while it hasn't. */
+  info?: ProviderResponseInfo | undefined;
+  /** A fixed name for what went wrong, never the provider's words. */
+  error?: string | undefined;
+}
+
+export interface TranslationUsage {
+  /** Provider calls sent, retries and failed ones included. */
+  calls: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  /** False when a call reported no token counts, so the totals are too low. */
+  complete: boolean;
+  /** Tokens × list price. Absent when a model has no price or the token counts aren't complete. */
+  estimatedCostUsd?: number | undefined;
+}
+
+export function usageOf(calls: readonly ProviderCall[], catalog: ModelCatalog): TranslationUsage {
+  const byModel = new Map<string, TokenUsage>();
+  for (const { modelId, info } of calls) addTokenUsage(usageFor(byModel, modelId), info);
+  const total = emptyTokenUsage();
+  let cost: number | undefined = 0;
+  for (const [id, usage] of byModel) {
+    mergeTokenUsage(total, usage);
+    const price = catalog.available.find((m) => m.id === id)?.price;
+    cost = price === undefined || cost === undefined ? undefined : cost + estimateCostUsd(usage, price);
+  }
+  const { unreportedCalls, ...counts } = total;
+  const complete = unreportedCalls === 0;
+  return { ...counts, complete, ...(complete && cost !== undefined ? { estimatedCostUsd: cost } : {}) };
+}
+
+/** How often each kind of provider error happened, such as `{ "http_503": 2 }`. */
+export function providerErrorsOf(calls: readonly ProviderCall[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const { error } of calls) if (error !== undefined) counts[error] = (counts[error] ?? 0) + 1;
+  return counts;
+}
+
+function errorKind(error: unknown): string {
+  if (isOutputExhaustedError(error)) return "output_limit";
+  if (!(error instanceof Error)) return "other";
+  if (error.name === "ProviderTimeoutError") return "timeout";
+  if ("_tag" in error && error._tag === "IncompleteReplyError") return "incomplete_reply";
+  // Core's transports put the HTTP status only in the message, ahead of the provider's own text.
+  const status = /^\[polystella\] [\w ]{1,40} request failed: (\d{3})\b/.exec(error.message)?.[1];
+  return status === undefined ? "other" : `http_${status}`;
+}
+
+/** What the calls for one target locale share. */
+export interface CallScope {
+  enter: ReturnType<typeof createGate>;
+  calls: ProviderCall[];
+  /** What a provider refused for good, by prompt, or by model when it doesn't have the model. */
+  refused: Map<string, Error>;
+}
+
+/** `reply`, but rejects as soon as `signal` aborts: a provider can ignore the signal and go on for minutes. */
+async function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  let stop = (): void => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal?.reason as Error);
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([reply, aborted]);
+  } finally {
+    // The signal lasts as long as the request, which can make many calls.
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/**
+ * `inner` behind the request's gate, with every call counted under `modelId`, the id settings and prices use.
+ * Core's own counts won't do: they include calls that never left the gate and miss those of a permanent error.
+ */
+export const meteredTranslator = (inner: Translator, modelId: string, { enter, calls, refused }: CallScope): Translator => ({
+  modelId,
+  async translate(systemPrompt, userPrompt, signal, onResponse) {
+    const leave = await enter(signal);
+    try {
+      signal?.throwIfAborted();
+      const known = refused.get(modelId) ?? refused.get(userPrompt);
+      if (known) throw known;
+      const call: ProviderCall = { modelId };
+      calls.push(call);
+      try {
+        const sent = inner.translate(systemPrompt, userPrompt, signal, (info) => {
+          call.info = info;
+          onResponse?.(info);
+        });
+        const reply = await untilAborted(sent, signal);
+        // The tag is how Core recognizes a reply it should discard and ask for again.
+        if (hasStrayMarker(reply, userPrompt) || losesFence(reply, userPrompt))
+          throw Object.assign(new Error("Core would misread the reply"), { _tag: "IncompleteReplyError" });
+        return reply;
+      } catch (error) {
+        if (!signal?.aborted) call.error = errorKind(error);
+        if (!isPermanentProviderError(error)) throw error;
+        // Core ends the whole locale on a permanent error, throwing away paragraphs already paid for. As an ordinary error
+        // it fails only these paragraphs, and asking again gets the same answer without another call.
+        const unavailable = isModelUnavailableError(error.cause);
+        const refusal = new Error("The provider refused the request", { cause: unavailable ? error.cause : undefined });
+        refused.set(unavailable ? modelId : userPrompt, refusal);
+        throw refusal;
+      }
+    } finally {
+      leave();
+    }
+  },
+});

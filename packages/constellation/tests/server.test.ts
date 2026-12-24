@@ -845,7 +845,7 @@ describe("server", () => {
       db,
       identity: async () => user,
       admins: [ADMIN.email],
-      snapshots: { ...snapshots, put: async (key, body) => (await snapshots.put(key, body), db.batch([competing])) },
+      snapshots: { ...snapshots, put: async (key) => (key.endsWith(".default.json") ? undefined : db.batch([competing])) },
     });
     const raced = await publishAll();
     expect(raced.status).toBe(409);
@@ -1157,6 +1157,7 @@ describe("content sources", () => {
 
       const after = await stateOf();
       expect(after.releases.filter((r) => r.number > 1).map((r) => [r.source, r.locales])).toEqual([
+        ["default", []],
         ["guides", ["de-DE"]],
         ["legal", ["de-DE"]],
       ]);
@@ -1165,12 +1166,15 @@ describe("content sources", () => {
         guides: { basket: "Warenkorb", cart: "Wagen", panier: "Korb" },
         legal: {},
       });
-      expect(JSON.stringify((await fetchBundle("/glossaries/blog/default.json", key)).body)).toBe(defaultBytes);
+      const defaultNow = (await fetchBundle("/glossaries/blog/default.json", key)).body;
+      expect(JSON.stringify({ ...defaultNow, release: 1 })).toBe(defaultBytes);
 
-      // Clearing Guides' own locale makes it follow the project again, which changes nothing now that they agree.
+      // Clearing Guides' own locale makes it follow the project again, which moves no locale: only the region of its source locale changes.
       await draft(shop([DEFAULT, { id: "guides", name: "Guides" }, LEGAL], { sourceLocale: "fr-CA" }));
       await publishAll();
-      expect((await stateOf()).releases).toHaveLength(after.releases.length);
+      const known = new Set(after.releases.map((r) => `${r.source} ${r.number}`));
+      const added = (await stateOf()).releases.filter((r) => !known.has(`${r.source} ${r.number}`));
+      expect(added.map((r) => [r.source, r.locales])).toEqual([["guides", []]]);
     });
 
     it("asks the approver to confirm again when the project's locale changed after the request was made", async () => {
@@ -3497,12 +3501,9 @@ describe("one bundle per content source", () => {
     const snapshots = memorySnapshots();
     app = createConstellation({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     await setup("blog", "www");
-    expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}\.json$/, "")).sort()).toEqual([
-      "bundles/blog/default/1",
-      "bundles/blog/mobile/1",
-      "bundles/www/default/1",
-      "bundles/www/mobile/1",
-    ]);
+    expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}/, "")).sort()).toEqual(
+      ["blog/default", "blog/mobile", "www/default", "www/mobile"].flatMap((s) => [`bundles/${s}/1.default.json`, `bundles/${s}/1.json`]),
+    );
   });
 
   it("gives sources whose ids differ only in case snapshot keys that differ even in lower case", async () => {
@@ -3512,8 +3513,9 @@ describe("one bundle per content source", () => {
     await draft({ kind: "project", value: project("blog", ["de-DE"], { sources }) });
     expect((await publishAll()).status).toBe(200);
     const keys = [...snapshots.entries.keys()];
-    expect(keys).toHaveLength(3);
-    expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(3);
+    // Each release has its bundle and its default locales.
+    expect(keys).toHaveLength(6);
+    expect(new Set(keys.map((k) => k.toLowerCase())).size).toBe(6);
     const { key: token } = await createAccount("blog builds", readsProject("blog"));
     expect((await fetchBundle("/glossaries/blog/Mobile.json", token)).body).toMatchObject({ source: "Mobile" });
     expect((await fetchBundle("/glossaries/blog/mobile.json", token)).body).toMatchObject({ source: "mobile" });

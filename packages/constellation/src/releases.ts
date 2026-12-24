@@ -18,6 +18,7 @@ import {
   SHARED,
   glossaryInflectionRules,
   languageOf,
+  requestLocales,
   sourceLocaleOf,
   sourceLocales,
   type Term,
@@ -119,7 +120,7 @@ export interface Release {
   source: string;
   /** Counts up per source within its project. */
   number: number;
-  /** Locales whose glossary changed. Empty when only READMEs changed. */
+  /** Locales of its bundle whose glossary changed. Empty when only READMEs or its `DefaultLocales` changed. */
   locales: string[];
   /** Locales the source stopped serving in this release. Empty for releases published before this was recorded. */
   dropped: string[];
@@ -159,13 +160,12 @@ export function localeGlossary(ws: Workspace, project: string, locale: string, s
   };
 }
 
-/**
- * The single-request bundle one content source fetches, as of `release`.
- * `ws` must be the state published in that release.
- */
-export function buildBundle(ws: Workspace, releases: Release[], project: string, source: string, release: number): GlossaryBundle {
-  const config = ws.projects[project];
-  const locales = config ? sourceLocales(config, source) : [];
+function bundleOf(
+  ws: Workspace,
+  { project, source, release }: Pick<GlossaryBundle, "project" | "source" | "release">,
+  locales: string[],
+  versionOf: (locale: string) => string,
+): GlossaryBundle {
   const languages = new Set(locales.flatMap((locale) => matchingLanguages(ws, project, locale, source)));
   const rules = ws.inflections.filter((r) => languages.has(r.language)).sort((a, b) => (a.language < b.language ? -1 : 1));
   return {
@@ -174,13 +174,44 @@ export function buildBundle(ws: Workspace, releases: Release[], project: string,
     release,
     ...(rules.length === 0 ? {} : { inflectionRules: glossaryInflectionRules(rules) }),
     locales: Object.fromEntries(
-      locales.map((locale) => [
-        locale,
-        { version: String(localeVersion(releases, project, source, locale, release)), ...localeGlossary(ws, project, locale, source) },
-      ]),
+      locales.map((locale) => [locale, { version: versionOf(locale), ...localeGlossary(ws, project, locale, source) }]),
     ),
   };
 }
+
+/**
+ * The single-request bundle one content source fetches, as of `release`.
+ * `ws` must be the state published in that release.
+ */
+export function buildBundle(ws: Workspace, releases: Release[], project: string, source: string, release: number): GlossaryBundle {
+  const config = ws.projects[project];
+  return bundleOf(ws, { project, source, release }, config ? sourceLocales(config, source) : [], (locale) =>
+    String(localeVersion(releases, project, source, locale, release)),
+  );
+}
+
+/** What a release stores beside its bundle for translation requests, in the bundle's shape. */
+export interface DefaultLocales extends GlossaryBundle {
+  /** The locale the content source was written in when it was published, which decides whether its preferred translations fit a text. */
+  sourceLocale?: string | undefined;
+}
+
+/**
+ * The glossaries of the locales a source's content and its project's are written in, when its bundle doesn't have them. They
+ * hold no preferred translations: those are written from these languages, not into them.
+ */
+export function buildDefaultLocales(ws: Workspace, project: string, source: string, release: number): DefaultLocales {
+  const config = ws.projects[project];
+  const used = config ? sourceLocales(config, source) : [];
+  const locales = config ? requestLocales(config, source).filter((locale) => !used.includes(locale)) : [];
+  return {
+    ...bundleOf({ ...ws, terms: [] }, { project, source, release }, locales, () => String(release)),
+    sourceLocale: config && sourceLocaleOf(config, source),
+  };
+}
+
+/** Where a release's `DefaultLocales` are stored, from its bundle's key. */
+export const defaultLocalesKey = (snapshot: string): string => snapshot.replace(/\.json$/, ".default.json");
 
 export interface SourceChange {
   project: string;
@@ -245,10 +276,12 @@ const usedLocales = (ws: Workspace, project: string, source: string): string[] =
 
 /**
  * Which content sources get a release when `changes` turn `before` into `after`. A locale counts only when
- * the source's glossary really changes, so an edit hidden by an override moves nothing.
+ * the source's glossary really changes, so an edit hidden by an override moves nothing. A change to its `DefaultLocales`
+ * alone gets a release that moves no locale.
  */
 export function planReleases(before: Workspace, after: Workspace, changes: Change[]): ReleasePlan[] {
   const changed = changedSources(before, after);
+  const ruled = new Set([...before.inflections, ...after.inflections].map((r) => r.language));
   return Object.values(after.projects).flatMap((project) =>
     project.sources.flatMap(({ id: source }): ReleasePlan[] => {
       const current = usedLocales(after, project.id, source);
@@ -265,7 +298,22 @@ export function planReleases(before: Workspace, after: Workspace, changes: Chang
           (c.scope.locale === ALL_LOCALES || current.includes(c.scope.locale)),
       );
       const dropped = previous.filter((l) => !current.includes(l));
-      return locales.length > 0 || readmeChanged || dropped.length > 0 ? [{ project: project.id, source, locales, dropped }] : [];
+      const existed = before.projects[project.id]?.sources.some((s) => s.id === source) === true;
+      // A new source without locales or rules has nothing to serve yet, so its bundle stays a 404.
+      const serves =
+        existed ||
+        Object.values(buildDefaultLocales(after, project.id, source, 0).locales).some(
+          (g) => g.styleRules.length > 0 || g.doNotTranslate.length > 0,
+        );
+      const defaults = (ws: Workspace): string => {
+        const { sourceLocale, locales } = buildDefaultLocales(ws, project.id, source, 0);
+        // As for the bundle's locales, inflection rules count only where an entry uses them.
+        const rules = Object.entries(locales).map(([locale, g]) => matchingRuleLines(ws, project.id, locale, source, g, ruled));
+        return JSON.stringify([sourceLocale, locales, rules]);
+      };
+      return locales.length > 0 || dropped.length > 0 || readmeChanged || (serves && defaults(before) !== defaults(after))
+        ? [{ project: project.id, source, locales, dropped }]
+        : [];
     }),
   );
 }
