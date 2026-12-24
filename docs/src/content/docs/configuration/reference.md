@@ -4,11 +4,9 @@ description: Full polystella.config.mjs option reference, generated from the zod
 aiGenerated: true
 ---
 
-:::note[Auto-generated]
-This page is regenerated from `packages/astro/src/config/options.ts` on every
-`pnpm --filter polystella-docs build`. Don't hand-edit; the
-generator overwrites it.
-:::
+> **Auto-generated.** This page is regenerated from `packages/astro/src/config/options.ts` on every
+> `pnpm --filter polystella-docs build`. Don't hand-edit; the
+> generator overwrites it.
 
 The table below lists every option accepted by
 `polystella(options)` and `polystella.config.mjs`. Defaults shown
