@@ -86,6 +86,7 @@
     "@cloudflare/polystella-core": "workspace:^",
     "@oslojs/crypto": "^1.0.1",
     "@oslojs/encoding": "^1.1.0",
-    "@oslojs/webauthn": "^1.0.0"
+    "@oslojs/webauthn": "^1.0.0",
+    "zod": "^4.6.7"
   }
 }

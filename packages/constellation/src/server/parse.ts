@@ -1,17 +1,23 @@
 import { GLOSSARY_ENTRY_FLAGS, type GlossaryEntryFlags, glossaryInflectionRulesProblem } from "@cloudflare/polystella-core";
+import { parsePath } from "@cloudflare/polystella-core/adapters";
 import type { Entity } from "../changes.js";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
   type AccountGrant,
+  CONTENT_FORMATS,
+  type ContentFormat,
   type ContentSource,
   DEFAULT_SOURCE,
+  FIELD_FORMATS,
   INFLECTION_SCOPE,
   type InflectionRules,
   type ListKind,
+  MESSAGE_SYNTAXES,
   PERMISSIONS,
   type PublishGrant,
   accountGrantProblem,
+  hasFrontMatter,
   SHARED,
   type Scope,
   type SendMode,
@@ -140,6 +146,45 @@ export function scope(value: unknown, at: string): Scope {
   return { project, source, locale: loc };
 }
 
+/** Why a format can't take a key path, or null when it can. */
+export function fieldProblem(path: string, format: ContentFormat | undefined): string | null {
+  try {
+    const { segments, hasWildcard } = parsePath(path);
+    if (!hasFrontMatter(format)) return null;
+    const [key] = segments;
+    if (segments.length !== 1 || typeof key !== "string" || hasWildcard)
+      return `"${path}" isn't a top-level front matter field, such as title. Nested fields and wildcards don't work in front matter`;
+    // Core names a list item "tags[0]", so it would write the translation of a key with that name into the list.
+    return key.includes("[") ? `${path}: a front matter field with "[" in its name can't be translated` : null;
+  } catch (e) {
+    return (e instanceof Error ? e.message : String(e)).replace(/^\[polystella\] /, "");
+  }
+}
+
+const oneOf = <T extends string>(value: unknown, at: string, choices: readonly T[]): T | undefined =>
+  value === undefined ? undefined : (choices.find((c) => c === value) ?? fail(`${at} must be one of ${choices.join(", ")}`));
+
+/** What a source's content looks like, in the order `ContentSource` lists it. Settings its format can't use are refused. */
+function contentSettings(s: Fields, at: string): Pick<ContentSource, "sourceLocale" | "format" | "fields" | "messageSyntax"> {
+  const format = oneOf(s.format, `${at}.format`, CONTENT_FORMATS);
+  const fields = s.fields === undefined ? [] : [...new Set(strings(s.fields, `${at}.fields`))];
+  if (fields.length > 0 && !(format && FIELD_FORMATS.includes(format)))
+    fail(`${at}.fields needs ${at}.format to be one of ${FIELD_FORMATS.join(", ")}`);
+  const problem = fields.map((path) => fieldProblem(path, format)).find((p) => p !== null);
+  if (problem) fail(`${at}.fields: ${problem}`);
+  const messageSyntax = oneOf(s.messageSyntax, `${at}.messageSyntax`, MESSAGE_SYNTAXES);
+  if (messageSyntax && format !== "catalog") fail(`${at}.messageSyntax needs ${at}.format to be catalog`);
+  return {
+    sourceLocale: s.sourceLocale === undefined ? undefined : locale(s.sourceLocale, `${at}.sourceLocale`),
+    format,
+    fields: fields.length > 0 ? fields : undefined,
+    messageSyntax,
+  };
+}
+
+// A project is one stored value, twice in a draft (before and after), so this keeps it far below a database value limit.
+const MAX_FIELD_CHARACTERS = 100_000;
+
 /** Sources of one project: valid permanent ids, always the default one, and only the project's locales. */
 function sources(value: unknown, projectLocales: string[]): ContentSource[] {
   const list: unknown[] =
@@ -156,8 +201,10 @@ function sources(value: unknown, projectLocales: string[]): ContentSource[] {
     const extra = locales?.find((l) => !projectLocales.includes(l));
     if (extra) fail(`Source ${sourceId} can't use ${extra}: add it to the project first`);
     if (locales?.length === 0) fail(`Source ${sourceId} needs at least one locale`);
-    return { id: sourceId, name: nonEmpty(s.name, `${at}.name`, 200), locales };
+    return { id: sourceId, name: nonEmpty(s.name, `${at}.name`, 200), locales, ...contentSettings(s, at) };
   });
+  if (JSON.stringify(parsed.map((s) => s.fields)).length > MAX_FIELD_CHARACTERS)
+    fail(`The fields of all of a project's sources together can't exceed ${MAX_FIELD_CHARACTERS} characters`);
   const ids = parsed.map((s) => s.id);
   const repeated = ids.find((sourceId, i) => ids.indexOf(sourceId) !== i);
   if (repeated) fail(`Two sources use the id ${repeated}`);

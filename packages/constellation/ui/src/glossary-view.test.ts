@@ -112,8 +112,28 @@ describe("entryState", () => {
       rules: [rule("r", "voice", GLOBAL, "x")],
     });
     const row = find(rulesIn(switchedOff, BLOG_DE), "voice");
-    expect(entryState(row, BLOG_DE)).toEqual({ kind: "off-setting" });
+    expect(entryState(row, BLOG_DE)).toEqual({ kind: "off-setting", setting: "useShared" });
     expect(stateText(entryState(row, BLOG_DE), switchedOff.projects)).toBe("Off by project setting");
+  });
+
+  it("says a source in another language gets no inherited preferred translations, there and where the entry ends up", () => {
+    const sources = [
+      { id: "default", name: "Help center" },
+      { id: "app", name: "Mobile app", sourceLocale: "fr-FR" },
+    ];
+    const french = workspace({
+      projects: { blog: project("blog", ["de-DE"], { name: "Bookshop", sources }) },
+      terms: [term("t", BLOG_DE, "Basket", "Warenkorb")],
+    });
+    const row = find(termsIn(french, APP_DE), "Basket");
+    expect(stateText(entryState(row, APP_DE), french.projects)).toBe("Off: written for the project's source locale");
+    expect(stackSummary(row, APP_DE, french.projects)).toBe(
+      "Off because it's written for the project's source locale, from Bookshop · de-DE",
+    );
+    expect(endsUp(find(termsIn(french, BLOG_DE), "Basket"), BLOG_DE, french).map((r) => [r.label, r.kind, r.detail])).toEqual([
+      ["Bookshop · Help center", "uses", ""],
+      ["Bookshop · Mobile app", "off", "Written for the project's source locale"],
+    ]);
   });
 });
 

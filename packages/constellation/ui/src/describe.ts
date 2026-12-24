@@ -2,13 +2,16 @@ import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core"
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type BulkOff,
   type Change,
+  type ContentFormat,
   type ContentSource,
   type Entity,
   type GlossaryLine,
   type InflectionRules,
   type ListKind,
   type Marker,
+  type MessageSyntax,
   type OffReason,
   type PublishGrant,
   type Rule,
@@ -20,6 +23,7 @@ import {
   type Version,
   type Workspace,
   entryKey,
+  hasFrontMatter,
   ignoresCase,
   layersFor,
   sameScope,
@@ -181,6 +185,30 @@ const onOff = (on: boolean): string => (on ? "on" : "off");
 export const sourceLocalesText = (source: ContentSource): string =>
   source.locales === undefined ? "all project locales" : source.locales.join(", ") || "no locales";
 
+export const FORMAT_LABEL: Record<ContentFormat, string> = {
+  text: "Plain text",
+  catalog: "Translation catalog",
+  json: "JSON document",
+  yaml: "YAML",
+  toml: "TOML",
+  markdown: "Markdown",
+  mdx: "MDX",
+};
+
+export const SYNTAX_LABEL: Record<MessageSyntax, string> = { polystella: "PolyStella, like {{name}}", icu: "ICU, like {name}" };
+
+/** The content settings a source sets itself, on its row: "fr-FR, JSON document". */
+export const contentSummary = (s: ContentSource): string =>
+  [s.sourceLocale, s.format && FORMAT_LABEL[s.format]].filter(Boolean).join(", ") || "Content settings";
+
+/** The content settings a source sets itself, one per line, with a line per field so a diff shows only what changed. */
+const contentSettingsText = (s: ContentSource): string[] => [
+  ...(s.sourceLocale ? [`source locale: ${s.sourceLocale}`] : []),
+  ...(s.format ? [`format: ${FORMAT_LABEL[s.format]}`] : []),
+  ...(s.fields ?? []).map((field) => `${hasFrontMatter(s.format) ? "front matter field" : "field"}: ${field}`),
+  ...(s.messageSyntax ? [`message syntax: ${SYNTAX_LABEL[s.messageSyntax]}`] : []),
+];
+
 /** One line per rule matching uses, built-in ones for unset lists, so a diff shows what changes like the publish preview. */
 export function inflectionLines(r: InflectionRules): string[] {
   const builtIn = builtInRules(r.language);
@@ -207,7 +235,10 @@ function linesOf(e: Entity): string[] {
     `Shared rules: ${onOff(s.useShared.rules)}`,
     `Shared Do not translate: ${onOff(s.useShared.dnt)}`,
     `Shared preferred translations: ${onOff(s.useShared.terms)}`,
-    ...s.sources.map((source) => `Source ${source.id}: ${source.name} · ${sourceLocalesText(source)}`),
+    ...s.sources.flatMap((source) => [
+      `Source ${source.id}: ${source.name} · ${sourceLocalesText(source)}`,
+      ...contentSettingsText(source).map((line) => `Source ${source.id}, ${line}`),
+    ]),
   ];
 }
 
@@ -268,8 +299,14 @@ export const markerFor = (id: string, list: ListKind, entry: Version, view: Scop
   state,
 });
 
+/** Why a setting turns an entry off. */
+export const SETTING_OFF: Record<keyof BulkOff, string> = {
+  useShared: "this project doesn't use the shared list",
+  sourceLocale: "written for the project's source locale",
+};
+
 export const offText = (offBy: OffReason, projects: Projects): string =>
-  offBy === "useShared" ? "Off: this project doesn't use the shared list" : `Turned off in ${scopeLabel(offBy.scope, projects)}`;
+  typeof offBy === "string" ? `Off: ${SETTING_OFF[offBy]}` : `Turned off in ${scopeLabel(offBy.scope, projects)}`;
 
 /** True when a lower layer has the same rule or term, so the new entity overrides it. */
 function overridesLowerLayer(e: Entity, ws: Workspace): boolean {

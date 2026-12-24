@@ -18,6 +18,7 @@ import {
   SHARED,
   glossaryInflectionRules,
   languageOf,
+  sourceLocaleOf,
   sourceLocales,
   type Term,
   translationsOf,
@@ -61,18 +62,19 @@ export interface GlossaryBundle {
   source: string;
   release: number;
   locales: Record<string, { version: string } & LocaleGlossary>;
-  /** Rules for the project's source language and the source's locales' languages; left out when there are none. */
+  /** Rules for the content source's source language and its locales' languages; left out when there are none. */
   inflectionRules?: GlossaryInflectionRules;
 }
 
 /** One inflection rule a locale's matching uses: a set list's, or PolyStella's built-in one for a list left unset. */
 export type InflectionLine = { language: string } & ({ suffix: [string, string] } | { words: string[] });
 
-/** The languages whose rules a source's locale matches with: the project's source language and the locale's own. */
+/** The languages whose rules a source's locale matches with: the content source's source language and the locale's own. */
 function matchingLanguages(ws: Workspace, project: string, locale: string, source: string): string[] {
   const config = ws.projects[project];
   // Without a source locale the host may write in any language the source's bundle ships rules for.
-  const sourceLanguages = config?.sourceLocale ? [config.sourceLocale] : config ? sourceLocales(config, source) : [];
+  const sourceLocale = config && sourceLocaleOf(config, source);
+  const sourceLanguages = sourceLocale ? [sourceLocale] : config ? sourceLocales(config, source) : [];
   return [...new Set([...sourceLanguages, locale].map(languageOf))].filter((l) => l !== "");
 }
 

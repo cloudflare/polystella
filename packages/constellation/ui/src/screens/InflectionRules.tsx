@@ -2,7 +2,16 @@ import { Badge, Button, InputArea, Select, Switch } from "@cloudflare/kumo";
 import { useState } from "react";
 import { type InflectionRules, entityRef, languageOf } from "../../../src/index.js";
 import { languageName } from "../describe";
-import { builtInRules, inflectionEntity, inflectionLanguages, parseSuffixes, parseWords, suffixText, wordsText } from "../inflections";
+import {
+  builtInRules,
+  inflectionEntity,
+  inflectionLanguages,
+  parseSuffixes,
+  parseWords,
+  suffixText,
+  wordsText,
+  writtenIn,
+} from "../inflections";
 import { useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
 
@@ -55,7 +64,7 @@ function UsedBy({ language }: { language: string }) {
   const { draft } = useStore();
   const projects = Object.values(draft.projects);
   const targets = [...new Set(projects.flatMap((p) => p.locales).filter((l) => languageOf(l) === language))].sort();
-  const sources = projects.filter((p) => languageOf(p.sourceLocale) === language).map((p) => p.name);
+  const sources = writtenIn(draft, language);
   const parts = [
     targets.length > 0 ? `Checks translations into ${targets.join(", ")}.` : "",
     sources.length > 0 ? `Finds entries in the source text of ${sources.join(", ")}.` : "",
