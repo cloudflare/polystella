@@ -80,6 +80,7 @@ const state = (extra: Partial<ConstellationState> = {}): ConstellationState => (
   events: [],
   formats: [],
   models: null,
+  modelPrices: { from: [], refetchable: false },
   modelSettings: [],
   ...extra,
 });

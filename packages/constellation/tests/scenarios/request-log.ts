@@ -49,9 +49,20 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
   ...["status", "register/options", "register/verify", "sign-in/options", "sign-in/verify", "sign-out", "links", "revoke"].map(
     (route): [string, string] => [`/api/auth/${route}`, `/api/auth/${route}`],
   ),
-  ...["state", "export", "import", "drafts", "drafts/discard", "publish", "requests", "people", "reviews/keep", "model-settings"].map(
-    (route): [string, string] => [`/api/${route}`, `/api/${route}`],
-  ),
+  ...[
+    "state",
+    "export",
+    "import",
+    "drafts",
+    "drafts/discard",
+    "publish",
+    "requests",
+    "people",
+    "reviews/keep",
+    "model-settings",
+    "model-prices",
+    "model-prices/refresh",
+  ].map((route): [string, string] => [`/api/${route}`, `/api/${route}`]),
   ["/api/requests/{id}/approve", "/api/requests/abc/approve"],
   ["/api/requests/{id}/return", "/api/requests/abc/return"],
   ["/api/requests/{id}/withdraw", "/api/requests/abc/withdraw"],

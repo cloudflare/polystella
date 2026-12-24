@@ -121,6 +121,24 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       return Math.round((Date.parse(String(row?.next_at)) - Date.parse(String(row?.started_at))) / HOUR);
     }
     const lines = (): string => printed.mock.calls.flat().join("\n");
+    const send = (app: Constellation, path: string, body: unknown, headers = {}): Promise<Response> =>
+      app.fetch(
+        new Request(`https://constellation.test${path}`, {
+          ...POST,
+          headers: { ...POST.headers, ...headers },
+          body: JSON.stringify(body),
+        }),
+      );
+    const setPrice = (app: Constellation, model: string, price: unknown) => send(app, "/api/model-prices", { model, price });
+    const refetch = (app: Constellation) => send(app, "/api/model-prices/refresh", {});
+    async function stateOf(app: Constellation): Promise<ConstellationState> {
+      return (await (await app.fetch(new Request("https://constellation.test/api/state"))).json()) as ConstellationState;
+    }
+    /** Where each price comes from, in the models' order. */
+    const originsOf = async (app: Constellation) => (await stateOf(app)).modelPrices.from.map((p) => `${p.model}: ${p.source}`);
+    /** Makes the last refresh start `seconds` ago. */
+    const startedAgo = (seconds: number) =>
+      db.batch([{ sql: "UPDATE model_price_refreshes SET started_at = ?", params: [new Date(Date.now() - seconds * 1000).toISOString()] }]);
 
     it("reads each price once a day, after the answer, and every app on the database gets it", async () => {
       const app = build({ modelPrices: { workersAI: { binding }, waitUntil } });
@@ -294,8 +312,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         }),
       });
       async function post<T>(path: string, body: unknown, headers = {}): Promise<T> {
-        const init = { ...POST, headers: { ...POST.headers, ...headers }, body: JSON.stringify(body) };
-        const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
+        const response = await send(app, path, body, headers);
         const answer = await response.json();
         expect(response.status, JSON.stringify(answer)).toBe(200);
         return answer as T;
@@ -328,6 +345,166 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       expect(await cost({ id: "beta", fallback: true })).toBeCloseTo(0.00034, 10);
       expect(await cost()).toBeCloseTo(0.00012, 10);
       expect(searches.sort()).toEqual(["alpha", "beta"]);
+
+      await post("/api/model-prices", { model: "beta", price: usd(10, 20) });
+      expect(await cost({ id: "beta" })).toBeCloseTo(0.0012, 10);
+      // Typed in, 0 means free. In a price list it means no price.
+      await post("/api/model-prices", { model: "beta", price: usd(0, 0) });
+      expect(await cost({ id: "beta" })).toBe(0);
+      await post("/api/model-prices", { model: "beta", price: null });
+      expect(await cost({ id: "beta" })).toBeCloseTo(0.00034, 10);
+    });
+
+    it("puts the price set on the screen first, and shows the next one once it is removed", async () => {
+      const models = { available: [{ id: "coded", price: usd(7, 7) }, { id: "alpha", label: "Alpha" }, { id: "nobody" }] };
+      const app = build({ models, modelPrices: { workersAI: { binding }, waitUntil } });
+      await refreshed(app);
+      const before = { coded: usd(7, 7), alpha: usd(1, 2), nobody: undefined };
+      expect(await originsOf(app)).toEqual(["coded: code", "alpha: workers-ai"]);
+
+      for (const model of ["coded", "alpha", "nobody"]) expect((await setPrice(app, model, usd(5, 6, 0.5))).status).toBe(200);
+      expect(await pricesOf(app)).toEqual({ coded: usd(5, 6, 0.5), alpha: usd(5, 6, 0.5), nobody: usd(5, 6, 0.5) });
+      const { modelPrices, events } = await stateOf(app);
+      expect(modelPrices.from.map((p) => p.source)).toEqual(["screen", "screen", "screen"]);
+      expect(Object.keys(modelPrices.from[0] ?? {}).sort()).toEqual(["model", "source", "updatedAt"]);
+      expect(events.filter((e) => e.title.endsWith("set the price of Alpha"))[0]).toMatchObject({
+        type: "models",
+        detail: "$5 in, $0.5 cached in, $6 out per million tokens · was: $1 in, $2 out per million tokens",
+      });
+
+      // A refetch keeps what is under a set price fresh, and leaves the set price alone.
+      catalog = async () => [entry("alpha", 8, 9)];
+      await startedAgo(61);
+      expect((await refetch(app)).status).toBe(200);
+      expect(await pricesOf(app)).toMatchObject({ alpha: usd(5, 6, 0.5) });
+      for (const model of ["coded", "alpha", "nobody"]) expect((await setPrice(app, model, null)).status).toBe(200);
+      expect(await pricesOf(app)).toEqual({ ...before, alpha: usd(8, 9) });
+      const count = (await stateOf(app)).events.length;
+      expect((await setPrice(app, "alpha", null)).status).toBe(200);
+      expect((await stateOf(app)).events).toHaveLength(count);
+    });
+
+    it("takes a price without any source to read, and then has nothing to refetch", async () => {
+      const app = build({});
+      expect((await stateOf(app)).modelPrices).toEqual({ from: [], refetchable: false });
+      expect((await setPrice(app, "alpha", usd(5, 6))).status).toBe(200);
+      expect(await pricesOf(app)).toEqual({ alpha: usd(5, 6), beta: undefined });
+      expect((await refetch(app)).status).toBe(400);
+      expect((await setPrice(build({ models: undefined }), "alpha", usd(5, 6))).status).toBe(400);
+      expect([refreshes, searches, downloads]).toEqual([[], [], []]);
+    });
+
+    it("refetches at once, one at a time, and then pauses for a minute", async () => {
+      const app = build({ modelPrices: { workersAI: { binding }, waitUntil } });
+      expect((await stateOf(app)).modelPrices.refetchable).toBe(true);
+      await settle();
+      // The automatic refresh counts too.
+      const early = await refetch(app);
+      expect(early.status).toBe(429);
+      expect(Number(early.headers.get("retry-after"))).toBeGreaterThan(50);
+      expect(((await early.json()) as { error: string }).error).toMatch(/^Prices were just updated\. Try again in \d+ seconds\.$/);
+
+      catalog = async () => [entry("alpha", 5, 6)];
+      await startedAgo(61);
+      searches = [];
+      const answers = await Promise.all([refetch(app), refetch(build({ modelPrices: { workersAI: { binding }, waitUntil } }))]);
+      expect(answers.map((r) => r.status).sort()).toEqual([200, 429]);
+      expect(searches.sort()).toEqual(["alpha", "beta"]);
+      const [done] = answers.filter((r) => r.status === 200);
+      expect(await done?.json()).toEqual({ failed: [] });
+      expect(await pricesOf(app)).toEqual({ alpha: usd(5, 6), beta: usd(3, 4) });
+      expect(await nextAfter()).toBe(24);
+
+      await startedAgo(50);
+      const later = await refetch(app);
+      expect(Number(later.headers.get("retry-after"))).toBeLessThanOrEqual(10);
+      expect(searches).toHaveLength(2);
+    });
+
+    it("keeps the last prices when a refetch fails, and names the sources without a word of theirs", async () => {
+      const app = build({ modelPrices: { workersAI: { binding }, modelsDev: ["shop"], waitUntil } });
+      await refreshed(app);
+      modelsDev = () => new Response(SECRET, { status: 503, statusText: SECRET });
+      catalog = async () => [entry("alpha", 8, 9)];
+      for (const [failed, price] of [
+        [["models.dev"], usd(8, 9)],
+        [["workers-ai", "models.dev"], usd(8, 9)],
+      ] as const) {
+        await startedAgo(61);
+        const answer = await refetch(app);
+        expect(answer.status).toBe(200);
+        expect(((await answer.json()) as { failed: string[] }).failed.sort()).toEqual([...failed].sort());
+        expect(await pricesOf(app)).toEqual({ alpha: price, beta: usd(3, 4) });
+        expect(await nextAfter()).toBe(1);
+        const [event] = (await stateOf(app)).events;
+        expect(event?.title).toMatch(/ updated the model prices$/);
+        for (const name of failed) expect(event?.detail).toContain(name);
+        const again = (await (await refetch(app)).json()) as { error: string };
+        expect(again.error).toMatch(/^Prices are being read, or a source just failed\./);
+        expect(JSON.stringify([event, again]) + lines()).not.toContain(SECRET);
+        catalog = () => Promise.reject(new Error(SECRET));
+      }
+    });
+
+    it("hands a refetch to waitUntil, so it ends when its caller leaves, and reports a failed save once", async () => {
+      const app = build({ modelPrices: { workersAI: { binding }, waitUntil } });
+      await refetch(app);
+      expect(refreshes).toHaveLength(1);
+      const broken: SqlDatabase = {
+        all: (sql, params) => db.all(sql, params),
+        batch: (statements) =>
+          statements.some((s) => s.sql.includes("INTO model_prices")) ? Promise.reject(new Error("disk full")) : db.batch(statements),
+      };
+      await startedAgo(61);
+      expect((await refetch(build({ db: broken, modelPrices: { workersAI: { binding }, waitUntil } }))).status).toBe(500);
+      // It would throw here if the copy given to waitUntil still rejected.
+      await settle();
+    });
+
+    it("lets only publishers of Shared · all locales change prices, and only from the app itself", async () => {
+      const app = build({ modelPrices: { workersAI: { binding }, waitUntil } });
+      const grant = (email: string, locale: string) =>
+        send(app, "/api/people", { email, name: email, grants: [{ project: "shared", source: "*", locale }] });
+      expect((await grant("german@example.com", "de-DE")).status).toBe(200);
+      expect((await grant("shared@example.com", "*")).status).toBe(200);
+      const paths = ["/api/model-prices", "/api/model-prices/refresh"];
+      const body = { model: "alpha", price: usd(5, 6) };
+      for (const [email, status] of [
+        [null, 401],
+        ["german@example.com", 403],
+      ] as const) {
+        user = email === null ? null : { email };
+        for (const path of paths) expect((await send(app, path, body)).status, `${email} ${path}`).toBe(status);
+      }
+      user = { email: ADMIN };
+      // A form on another site can send these without asking the browser first.
+      for (const type of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data"])
+        for (const path of paths) expect((await send(app, path, body, { "content-type": type })).status).toBe(415);
+      expect([refreshes, searches]).toEqual([[], []]);
+      expect(await pricesOf(app)).toEqual({ alpha: undefined, beta: undefined });
+      await settle();
+      await startedAgo(61);
+      user = { email: "shared@example.com" };
+      for (const path of paths) expect((await send(app, path, body)).status).toBe(200);
+      expect(await pricesOf(app)).toMatchObject({ alpha: usd(5, 6) });
+    });
+
+    it("refuses a model it doesn't offer and a price that can't be one", async () => {
+      const app = build({});
+      for (const [model, price] of [
+        ["gamma", usd(1, 2)],
+        [undefined, usd(1, 2)],
+        ["alpha", undefined],
+        ["alpha", "1"],
+        ["alpha", { inputPerMillion: 1 }],
+        ["alpha", usd(-1, 2)],
+        ["alpha", usd(1, 10_001)],
+        ["alpha", usd(1, 2, 10_001)],
+        ["alpha", { inputPerMillion: "1", outputPerMillion: 2 }],
+        ["alpha", { ...usd(1, 2), note: SECRET }],
+      ])
+        expect((await send(app, "/api/model-prices", { model, price })).status, JSON.stringify([model, price])).toBe(400);
+      expect(await pricesOf(app)).toEqual({ alpha: undefined, beta: undefined });
     });
 
     it("answers while a source hangs, and starts nothing for a caller it doesn't know", async () => {
