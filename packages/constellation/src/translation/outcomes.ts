@@ -1,5 +1,5 @@
 import type { TranslationFailureCode, TranslationOutcome } from "@cloudflare/polystella-core";
-import type { TranslationUsage } from "./calls.js";
+import type { ProviderCall, TranslationUsage } from "./calls.js";
 import type { ReadContent } from "./content.js";
 
 /** A problem with one locale's translation. */
@@ -135,12 +135,17 @@ export function overallStatus(locales: LocaleTranslation[]): TranslationStatus {
 }
 
 /** Only when one thing is all that went wrong, and it is in what the caller sent, can the caller fix it. Time can be one of several. */
-export function failure(locales: LocaleTranslation[]): Pick<TranslationResult, "error" | "code"> {
+export function failure(locales: LocaleTranslation[], calls: readonly ProviderCall[]): Pick<TranslationResult, "error" | "code"> {
   const only = (code: string): boolean => locales.every(({ errors }) => errors.every((e) => e.code === code));
   if (only("OUTPUT_TOO_LONG"))
     return { error: "Every translation is longer than the model may write in one reply. Send shorter texts", code: "OUTPUT_TOO_LONG" };
   if (only("INVALID_SOURCE_MESSAGE")) return { error: "No message is valid ICU. Each locale's errors name them", code: "INVALID_CONTENT" };
-  if (locales.some(({ errors }) => errors.some((e) => e.code === "DEADLINE_EXCEEDED")))
-    return { error: "Time ran out before anything was translated. Send fewer texts or locales at a time", code: "DEADLINE_EXCEEDED" };
+  if (locales.some(({ errors }) => errors.some((e) => e.code === "DEADLINE_EXCEEDED"))) {
+    const isLimited = calls.length > 0 && calls.every(({ error }) => error === "http_429");
+    const advice = isLimited
+      ? "The model provider limits how much may be sent to it. Try again later"
+      : "Send fewer texts or locales at a time";
+    return { error: `Time ran out before anything was translated. ${advice}`, code: "DEADLINE_EXCEEDED" };
+  }
   return { error: "Nothing could be translated. Each locale's errors say why", code: "TRANSLATION_FAILED" };
 }

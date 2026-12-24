@@ -527,14 +527,15 @@ These are limits of one request. How many requests an account sends, and what th
 
 **A few fixed limits protect the app itself.** Some content is slow to read, whatever its size, so it is refused before it is read:
 
-| Content                                                  | Most allowed                                                                                                                             |
-| :------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
-| Markdown and MDX                                         | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together. |
-| Markers of lists, quotes and footnotes                   | 32 at the start of one line                                                                                                              |
-| Keys in JSON, YAML, TOML or a catalog                    | 2,000,000 characters. A key counts again for every text below it.                                                                        |
-| Names of the texts, such as a key with all keys above it | 500,000 characters × target locales, because each locale's errors repeat them. Only the texts to translate count.                        |
+| Content                                                   | Most allowed                                                                                                                                 |
+| :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| Markdown and MDX                                          | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together.     |
+| Markers of lists, quotes and footnotes                    | 32 at the start of one line                                                                                                                  |
+| Keys in JSON, YAML, TOML or a catalog                     | 2,000,000 characters. A key counts again for every text below it.                                                                            |
+| Names of the texts, such as a key with all keys above it  | 500,000 characters in all, counted once for each target locale, because each locale's errors repeat them. Only the texts to translate count. |
+| Fields saved for a content source, or sent with a request | 50                                                                                                                                           |
 
-Long to read are very long paragraphs, tables or HTML without an empty line, lists with thousands of items, and data or code in MDX, which is read again from its start at each `}`. Code blocks hardly count, except in MDX below an `export` or a component over several lines: only a JavaScript parser could tell where such code ends. Of 1,566 real README files, changelogs and docs pages with up to 50 KB of text, two were refused, both generated API references of 76 and 128 KB. Splitting such a page helps, or an empty line between its blocks.
+Long to read are very long paragraphs, tables or HTML without an empty line, lists with thousands of items, and data or code in MDX, which is read again from its start at each `}`. Code blocks hardly count. Two kinds do: in Markdown, a block on the line of a list's marker or indented by four or more spaces, and in MDX, code below an `export` or a component over several lines, because only a JavaScript parser could tell where it ends. Of 1,568 real README files, changelogs and docs pages with up to 50 KB of text, two were refused, both generated API references of 76 and 128 KB. Splitting such a page helps, or an empty line between its blocks.
 
 **When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. A locale whose model only times out goes behind the others.
 

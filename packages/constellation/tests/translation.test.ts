@@ -666,6 +666,23 @@ describe("Markdown that would keep the parser busy", () => {
     expect(refusal(request(page(101_000), { format: "markdown" }), wide).message).toMatch(/^The request has more than 100000 characters/);
   });
 
+  const code120KB = `\`\`\`js\n${fill("const a = 1;\n", 120_000)}\`\`\`\n`;
+
+  it.each(["markdown", "mdx"])("takes any length of code below a code block in a list, in %s", (format) => {
+    const page = `1. Open it.\n\n   \`\`\`sh\n   npm start\n\n     # Wait\n   \`\`\`\n\n2. Read on.\n\n${code120KB}`;
+    expect(texts(page, { format }, wide)).toEqual(["Open it.", "Read on."]);
+  });
+
+  it.each([
+    ["ends with its list", "- a\n\n  ```\n  b\nc\n\n"],
+    ["may have its end at other spaces", "- a\n\n  ```\n  b\n    ```\n\n"],
+    ["may be the end of one beside a list's marker", "- ```\n  a\n  ```\n\n"],
+  ])("counts all code below an indented block that %s", (_name, start) => {
+    expect(refusal(request(start + code120KB, { format: "markdown" }), wide).message).toMatch(
+      /^The request has more than 100000 characters/,
+    );
+  });
+
   it.each(["markdown", "mdx"].flatMap((format) => ["", "\n"].map((end) => [format, end] as const)))(
     "takes exactly 100,000 characters outside code blocks, and refuses one more: %s, ending in %j",
     (format, end) => {
