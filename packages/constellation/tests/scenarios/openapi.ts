@@ -116,6 +116,17 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
       translator = await account("CI", "translate");
     });
 
+    // Runs first: the app builds the document once and keeps it, so this installation must be the one that builds it.
+    it("holds nothing about an installation", async () => {
+      const other = build({
+        identity: host.passkeys({ origin: ORIGIN }),
+        models: { available: [{ id: "a-model-of-this-installation" }] },
+        translator: () => ({ modelId: "a-model-of-this-installation", translate: down }),
+        translationLimits: { texts: 7, timeMs: 123_456 },
+      });
+      expect(await (await get(DOCUMENT_PATH, undefined, other)).json()).toEqual(openapi);
+    });
+
     it("is served to anyone, the same as openapi.json", async () => {
       routes = [];
       const response = await get(DOCUMENT_PATH);
@@ -126,16 +137,6 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
       expect((await get(DOCUMENT_PATH, "cst_wrong")).status).toBe(200);
       expect(routes).toEqual([DOCUMENT_PATH, DOCUMENT_PATH, DOCUMENT_PATH]);
       expect((await get(DOCUMENT_PATH, undefined, app, "POST")).status).toBe(401);
-    });
-
-    it("holds nothing about an installation", async () => {
-      const other = build({
-        identity: host.passkeys({ origin: ORIGIN }),
-        models: { available: [{ id: "a-model-of-this-installation" }] },
-        translator: () => ({ modelId: "a-model-of-this-installation", translate: down }),
-        translationLimits: { texts: 7, timeMs: 123_456 },
-      });
-      expect(await (await get(DOCUMENT_PATH, undefined, other)).json()).toEqual(openapi);
     });
 
     it("is served while storage is down", async () => {
