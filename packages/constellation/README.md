@@ -461,17 +461,17 @@ createConstellation({
 });
 ```
 
-| Limit           | Default | What it counts                                                                                                                                                             |
-| :-------------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `texts`         | 1,000   | Texts to translate: paragraphs, messages or selected values.                                                                                                               |
-| `translations`  | 1,000   | Texts × target locales.                                                                                                                                                    |
-| `documentBytes` | 50,000  | Bytes of the texts to translate × target locales, so a page with 25 KB of text into two locales. Code and markup around them don't count, and catalogs have no such limit. |
-| `timeMs`        | 50,000  | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. At least 10,000.                                      |
-| `locales`       | 30      | Target locales.                                                                                                                                                            |
-| `inputTokens`   | 150,000 | Estimated tokens of all prompts for all locales, with the glossary and instructions, before any retry. A safety net, mainly for catalogs with very long messages.          |
-| `bytes`         | 250,000 | The body of the request. At most 16 MB.                                                                                                                                    |
-| `values`        | 25,000  | Everything in JSON, YAML, TOML or a catalog: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                 |
-| `depth`         | 32      | Lists and objects inside each other. Deeper content is refused with `INVALID_CONTENT`.                                                                                     |
+| Limit           | Default | What it counts                                                                                                                                                                                               |
+| :-------------- | :------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `texts`         | 1,000   | Texts to translate: paragraphs, messages or selected values.                                                                                                                                                 |
+| `translations`  | 1,000   | Texts × target locales.                                                                                                                                                                                      |
+| `documentBytes` | 50,000  | Bytes of the texts to translate × target locales, so a page with 25 KB of text into two locales. Code and markup around them don't count, and catalogs have no such limit.                                   |
+| `timeMs`        | 50,000  | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. At least 10,000.                                                                        |
+| `locales`       | 30      | Target locales.                                                                                                                                                                                              |
+| `inputTokens`   | 200,000 | Estimated tokens of all prompts for all locales, before any retry. The glossary, `instructions` and `context.document` count again in every call. A safety net, mainly for catalogs with very long messages. |
+| `bytes`         | 250,000 | The body of the request. At most 16 MB.                                                                                                                                                                      |
+| `values`        | 25,000  | Everything in JSON, YAML, TOML or a catalog: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                                                   |
+| `depth`         | 32      | Lists and objects inside each other. Deeper content is refused with `INVALID_CONTENT`.                                                                                                                       |
 
 A request over a limit is refused with `REQUEST_TOO_LARGE` before any call. `error` names the limit, what was sent and what is allowed. Send fewer locales, or split the content.
 
