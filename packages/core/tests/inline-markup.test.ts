@@ -21,6 +21,10 @@ describe("inline markup placeholders", () => {
       "Run `npm i`, keep snake_case_name and 5 * 3, see ![Logo](/a.png) and **_both_**",
       "Run {{ps_1}}, keep snake_case_name and 5 * 3, see {{ps_2}}Logo{{ps_3}} and {{ps_4}}{{ps_5}}both{{ps_6}}{{ps_7}}",
     ],
+    ["markdown", "See [the `a` option][the `a` option]", "See {{ps_1}}the {{ps_2}} option{{ps_3}}"],
+    ["markdown", '[x](https://x.y "Like `path.parse`") and ![y](a\\_b.png)', "{{ps_1}}x{{ps_2}} and {{ps_3}}y{{ps_4}}"],
+    ["markdown", "[a <b>b</b>][a <b>b</b>]", "{{ps_1}}a {{ps_2}}b{{ps_3}}{{ps_4}}"],
+    ["markdown", "Escaped \\`a\\` and \\\\`b\\`", "Escaped {{ps_1}}a{{ps_2}} and {{ps_3}}{{ps_4}}"],
   ] as const)("masks %s markup in reading order and restores it: %s", (markup, source, expected) => {
     const masked = maskInlineMarkup(source, markup);
     expect(masked?.text).toBe(expected);

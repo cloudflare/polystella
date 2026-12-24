@@ -31,7 +31,9 @@ export function maskInlineMarkup(source: string, markup: InlineMarkup): MaskedTe
   if (/\{\{ps_\d+\}\}/.test(source)) return null;
   const tokens: MarkupToken[] = [];
   const token = (value: string, role: MarkupToken["role"], pair?: number): string => {
-    tokens.push({ value, role, ...(pair === undefined ? {} : { pair }) });
+    // A link's title or label can hold code or an escape that is a placeholder already; the model never sees that one.
+    const whole = value.replace(TOKEN_PATTERN, (inner, digits: string) => tokens[Number(digits) - 1]?.value ?? inner);
+    tokens.push({ value: whole, role, ...(pair === undefined ? {} : { pair }) });
     return `{{ps_${tokens.length}}}`;
   };
   const wrap = (open: string, inner: string, close: string): string => {
@@ -44,8 +46,8 @@ export function maskInlineMarkup(source: string, markup: InlineMarkup): MaskedTe
   let text = source;
   if (markup === "markdown") {
     text = text
-      .replace(/(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, (code) => token(code, "standalone"))
-      .replace(/\\[\\`*_{}[\]()#+\-.!<>~|]/g, (escape) => token(escape, "standalone"))
+      // Together, because an escaped backtick opens no code span and a backslash in one escapes nothing.
+      .replace(/\\[\\`*_{}[\]()#+\-.!<>~|]|(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, (literal) => token(literal, "standalone"))
       .replace(/<(?:https?:\/\/|mailto:)[^\s<>]+>/g, (autolink) => token(autolink, "standalone"));
   }
   text = maskTags(text, token, wrap);
