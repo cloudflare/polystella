@@ -429,7 +429,7 @@ A number outside the deployment's [`limits`](#model-settings) is refused with th
 
 **Placeholders.** `{{name}}` has to come back as it was, or the text fails with `PLACEHOLDER_MISMATCH`. Outside catalogs, other placeholder styles aren't checked.
 
-**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request. **A low `model.maxTokens` means more calls,** because each holds fewer texts, and every call pays for `instructions` and `context.document` again: with 256, a large catalog can cost many times more.
+**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × the [list price](#model-prices), and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request. **A low `model.maxTokens` means more calls,** because each holds fewer texts, and every call pays for `instructions` and `context.document` again: with 256, a large catalog can cost many times more.
 
 | Status | `code`                                                                                                                                                                                                                 | What to do                                                                                         |
 | :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
@@ -467,8 +467,31 @@ createConstellation({
 });
 ```
 
-- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep the Workers AI list in `src/models.ts`, and the Node app its Anthropic list in `src/anthropic-models.ts`, with list prices that are yours to check and keep current; leave `models` out to turn model settings off.
+- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep the Workers AI list in `src/models.ts`, and the Node app its Anthropic list in `src/anthropic-models.ts`, without prices, which they [read](#model-prices); leave `models` out to turn model settings off.
 - **`limits`** caps output tokens, temperature and the three timeouts (total, first token, idle) for every setting and request. A limit left out takes PolyStella's ceiling, the same as EmDash's: output tokens from 256 to 131,072, temperature from 0 to 2, timeouts from 1 second to 10 minutes. Claude models before 4.7 take a temperature from 0 to 1 only, which PolyStella's provider enforces.
+
+<a id="model-prices"></a>**Model prices.** A `price` in `available` always wins. For models without one, `modelPrices` says where to read list prices:
+
+```ts
+import { waitUntil } from "cloudflare:workers";
+
+createConstellation({
+  // …
+  modelPrices: {
+    workersAI: { binding: env.AI }, // or { accountId, apiToken }
+    modelsDev: ["anthropic"],
+    waitUntil, // Workers only
+  },
+});
+```
+
+- **`workersAI`** reads the Workers AI model catalog, and comes first.
+- **`modelsDev`** reads [models.dev](https://models.dev), a public list of model prices, for the provider ids you name. Sellers price the same model differently, so name the ones you pay; the first that has the model counts. It is off unless you set it. No key, text or setting is sent, but on Workers the request names your zone in its `CF-Worker` header, as every request from a Worker does.
+- **`waitUntil`** keeps a refresh running after the answer. Without it, a Worker can stop every refresh before it ends. Node needs none.
+
+Prices are kept in the database, shared by every copy of the app, and read again once a day, or an hour after a failure. A refresh starts once the web app's data or a translation has been answered, so no answer waits for it, and the first ones after a new model or source have no estimate. When a source fails or drops a model, the last price stays, and each source that failed prints one line in the log. A price of 0 for both input and output counts as no price, because lists use it for models sold in a subscription.
+
+From models.dev, the app uses the base price for input, cached input and output. It ignores higher prices for long prompts, which start above the longest prompt PolyStella sends, and a separate price for reasoning, which it counts as output. The file is about 7.5 MB, so on Workers `modelsDev` needs a paid plan: reading it takes more processor time than a free one allows per request.
 
 Each of the six layers can set, on the **Models** screen or with `POST /api/model-settings`:
 

@@ -1,7 +1,7 @@
 // Generates both apps with `init` and runs them as written, the Node one as a process and the Workers one in workerd under
 // `wrangler dev`, with fake providers and no connection beyond this machine. Needs the built packages.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import type { Entity } from "../src/index.js";
 import { fileSnapshots, sqlite } from "../src/node/index.js";
 import { init } from "../src/node/init.js";
 import { createConstellation, devIdentity } from "../src/server/index.js";
+import { migrate } from "../src/server/sql.js";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = fileURLToPath(new URL("../../../node_modules/wrangler/bin/wrangler.js", import.meta.url));
@@ -45,8 +46,8 @@ net.Socket.prototype.connect = function (...args) {
 const NODE_OPTIONS = `--import=${pathToFileURL(OFFLINE).href}`;
 
 /** A generated app that resolves the two packages the way an install would. */
-function generate(target: "node" | "workers"): string {
-  const root = join(scratch, target);
+function generate(target: "node" | "workers", name: string = target): string {
+  const root = join(scratch, name);
   const scope = join(root, "node_modules/@cloudflare");
   mkdirSync(scope, { recursive: true });
   symlinkSync(PACKAGE, join(scope, "polystella-constellation"));
@@ -149,13 +150,38 @@ it("would notice a connection beyond this machine", () => {
   expect(result.stderr).toContain("REMOTE CALL example.invalid");
 });
 
+// The workspace's type checks skip template/, so this is what proves the apps `init` writes compile against the built package.
+it.each(["node", "workers"] as const)("writes a %s app that type-checks as generated", { timeout: 120_000 }, (target) => {
+  const app = generate(target, `${target}-types`);
+  const modules = join(app, "../node_modules");
+  const pnpm = fileURLToPath(new URL("../../../node_modules/.pnpm", import.meta.url));
+  const workersTypes = readdirSync(pnpm).find((name) => name.startsWith("@cloudflare+workers-types@"));
+  symlinkSync(join(pnpm, `${workersTypes}/node_modules/@cloudflare/workers-types`), join(modules, "@cloudflare/workers-types"));
+  mkdirSync(join(modules, "@types"));
+  symlinkSync(join(PACKAGE, "node_modules/@types/node"), join(modules, "@types/node"));
+  const tsc = fileURLToPath(new URL("../../../node_modules/typescript/bin/tsc", import.meta.url));
+  const result = spawnSync(process.execPath, [tsc, "--noEmit", "-p", app], { encoding: "utf8", timeout: 100_000 });
+  expect(result.stdout + result.stderr).toBe("");
+  expect(result.status).toBe(0);
+});
+
 /** Stands in for both HTTP providers, and echoes the caller's key everywhere it can when the text asks it to fail. */
 const FAKE_FETCH = `
 const PROVIDERS = {
   "https://api.anthropic.com/v1/messages": "anthropic",
-  "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/openai/gpt-oss-120b": "workers-ai",
+  "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast": "workers-ai",
 };
+const CATALOG = "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/models/search?search=";
 globalThis.fetch = async (input, init) => {
+  if (input === "https://models.dev/api.json") {
+    process.stderr.write("READ models.dev\\n");
+    return Response.json({ anthropic: { models: { "claude-sonnet-5-6": { cost: { input: 2, output: 10 } } } }, "cloudflare-workers-ai": { models: {} } });
+  }
+  if (String(input).startsWith(CATALOG)) {
+    if (new Headers(init.headers).get("authorization") !== "Bearer ${CLOUDFLARE_TOKEN}") return new Response("", { status: 401 });
+    const value = [{ unit: "per M input tokens", price: 0.35, currency: "USD" }, { unit: "per M output tokens", price: 0.75, currency: "USD" }];
+    return Response.json({ result: [{ name: new URL(input).searchParams.get("search"), properties: [{ property_id: "price", value }] }] });
+  }
   const provider = PROVIDERS[String(input)];
   if (!provider) throw new Error("Unexpected request to " + input);
   const headers = new Headers(init.headers);
@@ -215,22 +241,43 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ["Anthropic, with no Cloudflare setting", { AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: ANTHROPIC_KEY }, "claude-sonnet-5-6", 0.0003],
+    [
+      "Anthropic, with no Cloudflare setting",
+      { AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: ANTHROPIC_KEY },
+      "claude-sonnet-5-6",
+      undefined,
+    ],
+    [
+      "Anthropic with models.dev prices",
+      { AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: ANTHROPIC_KEY, MODEL_PRICES: "models.dev" },
+      "claude-sonnet-5-6",
+      0.0003,
+    ],
     [
       "Workers AI over HTTP",
       { AI_PROVIDER: "workers-ai", CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID, CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN },
-      "@cf/openai/gpt-oss-120b",
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       0.0000425,
     ],
   ])("translates through %s, and keeps the key out of every answer and log line", async (_name, env, model, cost) => {
     const { url, output } = await run(env);
     expect((await fetch(`${url}/ready`)).status).toBe(200);
-    const answer = await translate(url, key, "Your basket is empty.");
-    expect(answer.status, answer.text).toBe(200);
-    expect(answer.answer).toMatchObject({
-      results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: [model] } },
-      usage: { calls: 1, estimatedCostUsd: expect.closeTo(cost, 10) },
-    });
+    let translations = 0;
+    const estimate = async (): Promise<number | undefined> => {
+      translations += 1;
+      const { status, text, answer } = await translate(url, key, "Your basket is empty.");
+      expect(status, text).toBe(200);
+      expect(answer).toMatchObject({
+        results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: [model] } },
+        usage: { calls: 1 },
+      });
+      return (answer as { usage: { estimatedCostUsd?: number } }).usage.estimatedCostUsd;
+    };
+    // Prices are read after the first answer.
+    expect(await estimate()).toBeUndefined();
+    if (cost === undefined) expect(await estimate()).toBeUndefined();
+    else await expect.poll(estimate).toBeCloseTo(cost, 10);
+    expect(output().includes("READ models.dev")).toBe("MODEL_PRICES" in env);
 
     const secret = env.AI_PROVIDER === "anthropic" ? ANTHROPIC_KEY : CLOUDFLARE_TOKEN;
     const failures = ["fail 400", "fail 401", "fail 500", "fail network", "fail body", "fail shape"];
@@ -239,7 +286,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
       expect(failed, content).toMatchObject({ status: 500, answer: { code: "TRANSLATION_FAILED" } });
       expect(failed.text + failed.headers, content).not.toContain(secret);
     }
-    await expect.poll(() => output().match(/"route":"\/api\/v1\/translate"/g)).toHaveLength(failures.length + 1);
+    await expect.poll(() => output().match(/"route":"\/api\/v1\/translate"/g)).toHaveLength(failures.length + translations);
     expect(output()).not.toContain(secret);
     expect(output()).not.toContain("REMOTE CALL");
   });
@@ -257,6 +304,84 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
     expect(failed).toMatchObject({ status: 500, answer: { code: "TRANSLATION_FAILED" } });
     await expect.poll(output).toContain('"route":"/api/v1/translate"');
     for (const part of secret.split(odd)) expect(failed.text + failed.headers + output()).not.toContain(part);
+  });
+
+  // The models.dev read hangs like a socket that never answers: it keeps the process alive until the refresh's time limit,
+  // which is cut to 1.5 s here. SIGUSR2 closes the server the way a host's own shutdown would.
+  it.each([
+    ["SIGTERM", "SIGTERM"],
+    ["a normal close of the server", "SIGUSR2"],
+  ] as const)("stops on %s during a price read that hangs, and reads again when due after a restart", async (_name, signal) => {
+    writeFileSync(
+      join(app, "hang-fetch.mjs"),
+      `
+import "./fake-fetch.mjs";
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+const real = globalThis.fetch;
+const timeout = AbortSignal.timeout;
+AbortSignal.timeout = (ms) => timeout.call(AbortSignal, ms === 20000 ? 1500 : ms);
+globalThis.fetch = (input, init) => {
+  if (input !== "https://models.dev/api.json" || !process.env.HANG) return real(input, init);
+  process.stderr.write("HANGING models.dev\\n");
+  return new Promise((_, reject) => {
+    const open = setInterval(() => {}, 1000);
+    init.signal.addEventListener("abort", () => (clearInterval(open), reject(init.signal.reason)));
+  });
+};
+const create = http.createServer;
+http.createServer = (...args) => {
+  const server = create(...args);
+  process.on("SIGUSR2", () => server.close());
+  return server;
+};
+syncBuiltinESMExports();
+`,
+    );
+    const db = sqlite(join(app, "data/constellation.sqlite"));
+    await migrate(db);
+    // Earlier tests may have priced this installation already.
+    await db.batch([{ sql: "DELETE FROM model_prices" }, { sql: "DELETE FROM model_price_refreshes" }]);
+    const env = { AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: ANTHROPIC_KEY, MODEL_PRICES: "models.dev" };
+    const runWith = async (extra: Record<string, string>): Promise<Running> => {
+      const listening = /listening on 127\.0\.0\.1:(\d+)\./;
+      const hang = pathToFileURL(join(app, "hang-fetch.mjs")).href;
+      const running = await start(["--import", hang, "src/server.ts"], app, { ...settings(), ...env, ...extra }, listening);
+      return { ...running, url: `http://127.0.0.1:${running.url}` };
+    };
+    const priced = async (url: string): Promise<number | undefined> => {
+      const { status, answer } = await translate(url, key, "Your basket is empty.");
+      expect(status).toBe(200);
+      return (answer as { usage: { estimatedCostUsd?: number } }).usage.estimatedCostUsd;
+    };
+
+    const hanging = await runWith({ HANG: "1" });
+    const child = processes.at(-1) as ChildProcess;
+    expect(await priced(hanging.url)).toBeUndefined();
+    await expect.poll(hanging.output).toContain("HANGING models.dev");
+    const exited = new Promise<[number | null, NodeJS.Signals | null]>((done) => child.once("exit", (code, by) => done([code, by])));
+    const stoppedAt = Date.now();
+    child.kill(signal);
+    expect(await exited).toEqual(signal === "SIGTERM" ? [null, "SIGTERM"] : [0, null]);
+    // Closing waits for the read, which the time limit ends; nothing waits longer than that.
+    expect(Date.now() - stoppedAt).toBeLessThan(10_000);
+    expect(hanging.output()).not.toMatch(/Unhandled|TypeError|Error:|at .*\.ts:\d+/);
+    if (signal === "SIGUSR2") expect(hanging.output()).toContain("from models.dev: timeout");
+
+    // The claim stays: due again in an hour, with nothing saved.
+    const [row] = await db.all("SELECT started_at, next_at FROM model_price_refreshes");
+    expect(Math.round((Date.parse(String(row?.next_at)) - Date.parse(String(row?.started_at))) / 3_600_000)).toBe(1);
+    expect(await db.all("SELECT * FROM model_prices")).toEqual([]);
+
+    const restarted = await runWith({});
+    expect((await fetch(`${restarted.url}/ready`)).status).toBe(200);
+    expect(await priced(restarted.url)).toBeUndefined();
+    expect(await priced(restarted.url)).toBeUndefined();
+    expect(restarted.output()).not.toContain("READ models.dev");
+    await db.batch([{ sql: "UPDATE model_price_refreshes SET next_at = '2020-01-01T00:00:00.000Z'" }]);
+    await expect.poll(() => priced(restarted.url), { timeout: 10_000 }).toBeCloseTo(0.0003, 10);
+    expect(restarted.output()).toContain("READ models.dev");
+    expect(restarted.output()).not.toContain("REMOTE CALL");
   });
 
   it("exits on a port it can't listen on without printing a credential", async () => {
@@ -291,6 +416,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
     [{ AI_PROVIDER: "workers-ai", CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID }, "AI_PROVIDER=workers-ai needs CLOUDFLARE_API_TOKEN."],
     [{ AI_PROVIDER: "workers-ai", CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN }, "AI_PROVIDER=workers-ai needs CLOUDFLARE_ACCOUNT_ID."],
     [{ AI_PROVIDER: "abc123" }, 'AI_PROVIDER must be "anthropic" or "workers-ai".'],
+    [{ MODEL_PRICES: "abc123" }, 'MODEL_PRICES must be "models.dev" or unset.'],
   ])("stops at startup on %o, naming the setting and never its value", (env: Record<string, string>, message) => {
     const result = spawnSync(process.execPath, ["src/server.ts"], {
       cwd: app,
@@ -313,6 +439,12 @@ export class FakeAI extends WorkerEntrypoint {
     const prompt = input.messages.at(-1).content;
     const response = [...prompt.matchAll(/^@@(\\d+)@@$/gm)].map(([, id]) => "@@" + id + "@@\\nVotre panier est vide.\\n").join("");
     return { response, usage: { prompt_tokens: 100, completion_tokens: 10 } };
+  }
+  /** Slower than any answer, so prices are stored only if the refresh outlives the answer it starts after. */
+  async models({ search }) {
+    await new Promise((done) => setTimeout(done, 1500));
+    const value = [{ unit: "per M input tokens", price: 1, currency: "USD" }, { unit: "per M output tokens", price: 2, currency: "USD" }];
+    return [{ name: search, properties: [{ property_id: "price", value }] }];
   }
 }
 export default { fetch: () => new Response() };
@@ -383,9 +515,16 @@ describe("the generated Workers app, in workerd", () => {
 
     const on = await run({ provider: true, binding: true });
     expect((await fetch(`${on.url}/ready`)).status).toBe(200);
-    expect(await translate(on.url, key, "Your basket is empty.")).toMatchObject({
+    const first = await translate(on.url, key, "Your basket is empty.");
+    expect(first).toMatchObject({
       status: 200,
-      answer: { results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: ["@cf/openai/gpt-oss-120b"] } } },
+      answer: { results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"] } } },
+    });
+    expect(first.text).not.toContain("estimatedCostUsd");
+    // No request comes in meanwhile, so only `waitUntil` keeps the refresh alive.
+    await new Promise((done) => setTimeout(done, 3000));
+    expect(await translate(on.url, key, "Your basket is empty.")).toMatchObject({
+      answer: { usage: { estimatedCostUsd: expect.closeTo(0.00012, 10) } },
     });
     expect(on.output()).not.toContain("REMOTE CALL");
   });

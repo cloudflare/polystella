@@ -38,7 +38,7 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, source, number FROM releases")).toEqual([{ project: "blog", source: "default", number: 1 }]);
     expect(await db.all("SELECT project, source, pin FROM source_delivery")).toEqual([{ project: "blog", source: "default", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
   });
 
   it("gives existing releases, pins and fetches to the default source and drops project tokens", async () => {
@@ -108,7 +108,7 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
     expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(withDropped(before));
     expect(await loadRequests(db)).toEqual([request]);
     await expect(db.all("SELECT * FROM delivery")).rejects.toThrow(/no such table/);
@@ -161,7 +161,7 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
     expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(withDropped(before));
     await expect(db.all("SELECT token_hash FROM service_accounts")).rejects.toThrow(/token_hash/);
     expect(await db.all("SELECT * FROM credentials")).toEqual([]);
@@ -259,7 +259,7 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
   });
 
   it("keeps releases as they are when another isolate already moved them to sources", async () => {
@@ -296,7 +296,7 @@ describe("migrate", () => {
       { project: "blog", source: "default", number: 1 },
       { project: "blog", source: "mobile", number: 1 },
     ]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
   });
 
   it("keeps the winner's service accounts when another isolate already dropped project tokens", async () => {
@@ -325,7 +325,7 @@ describe("migrate", () => {
 
     expect(raced).toBe(true);
     expect(await db.all("SELECT id, name FROM service_accounts")).toEqual([{ id: "a", name: "CI" }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 13 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {

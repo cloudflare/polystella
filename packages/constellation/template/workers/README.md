@@ -42,7 +42,7 @@ The schema creates itself on the first request, and updates itself after you upg
 
 With the binding, `npm run dev` needs `npx wrangler login` too, and translating locally runs on your account.
 
-`src/models.ts` lists the models and their list prices. Check the [prices](https://developers.cloudflare.com/workers-ai/platform/pricing/): they change, and cost estimates use yours. Give a service account the `translate` permission to call it: see [Translating text](https://github.com/cloudflare/polystella/tree/main/packages/constellation#translating-text).
+`src/models.ts` lists the models. Their list prices, which cost estimates use, come from Workers AI once a day, so the first translation has no estimate. To set one yourself, add a `price` to the model there. Give a service account the `translate` permission to call it: see [Translating text](https://github.com/cloudflare/polystella/tree/main/packages/constellation#translating-text).
 
 ## Monitor it
 
