@@ -347,7 +347,8 @@ describe("the generated Workers app, in workerd", () => {
       expect(config).toContain(from);
       config = config.replace(from, to);
     };
-    if (provider) edit('"AI_PROVIDER": ""', '"AI_PROVIDER": "workers-ai"');
+    // With a stray space, which is ignored as on Node.
+    if (provider) edit('"AI_PROVIDER": ""', '"AI_PROVIDER": "workers-ai "');
     // The real binding needs a login, so a local Worker takes its place under the same name.
     if (binding) edit('// "ai": { "binding": "AI" },', '"services": [{ "binding": "AI", "service": "fake-ai", "entrypoint": "FakeAI" }],');
     writeFileSync(join(app, "wrangler.jsonc"), config);

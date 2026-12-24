@@ -155,6 +155,21 @@ interface ChainModel {
   translator: Translator;
 }
 
+/** What a translator is built with. `own` is what model settings set for the locale; `/ready` asks with none. */
+export function translatorLimits(
+  { catalog, limits }: Pick<TranslationServices, "catalog" | "limits">,
+  own: Omit<ResolvedModelSettings, "chain"> = {},
+): TranslatorLimits {
+  const { firstTokenTimeoutMs = limits.firstTokenTimeoutMs, idleTimeoutMs = limits.idleTimeoutMs } = own;
+  return {
+    ...own,
+    maxTokens: own.maxTokens ?? Math.min(DEFAULT_MAX_TOKENS, catalog.limits.maxTokens),
+    timeoutMs: own.timeoutMs ?? catalog.limits.timeoutMs,
+    ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
+    ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+  };
+}
+
 /** The locale's model chain, ready to call, or an error for the whole request: a caller can't fix a stored setting. */
 function localeModels(
   { catalog, limits, translator }: TranslationServices,
@@ -165,14 +180,7 @@ function localeModels(
 ): { first: ChainModel; fallbacks: ChainModel[]; maxTokens: number } {
   try {
     const { chain, ...own } = resolveModelSettings({ catalog, settings, workspace: { projects }, project, source, locale });
-    const { firstTokenTimeoutMs = limits.firstTokenTimeoutMs, idleTimeoutMs = limits.idleTimeoutMs } = own;
-    const callLimits: TranslatorLimits = {
-      ...own,
-      maxTokens: own.maxTokens ?? Math.min(DEFAULT_MAX_TOKENS, catalog.limits.maxTokens),
-      timeoutMs: own.timeoutMs ?? catalog.limits.timeoutMs,
-      ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
-      ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
-    };
+    const callLimits = translatorLimits({ catalog, limits }, own);
     const make = (id: string): ChainModel => ({ id, translator: makeTranslator(translator, id, callLimits) });
     const [first, ...fallbacks] = chain.map(make);
     if (!first) throw new Error("The model chain is empty");

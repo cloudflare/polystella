@@ -75,7 +75,13 @@ import {
   sourceLabel,
 } from "../releases.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
-import { type TranslationResult, type TranslatorFactory, makeTranslator, translateContent } from "../translation/translate.js";
+import {
+  type TranslationResult,
+  type TranslatorFactory,
+  makeTranslator,
+  translateContent,
+  translatorLimits,
+} from "../translation/translate.js";
 import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -349,8 +355,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const makeTranslators = (): void => {
     const { translator } = options;
     if (!translator || !catalog) return;
-    const { maxTokens, timeoutMs } = catalog.limits;
-    for (const { id } of catalog.available) makeTranslator(translator, id, { maxTokens, timeoutMs });
+    const limits = translatorLimits({ catalog, limits: options.models?.limits ?? {} });
+    for (const { id } of catalog.available) makeTranslator(translator, id, limits);
   };
 
   async function signedIn(request: Request): Promise<Person> {

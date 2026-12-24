@@ -8,7 +8,7 @@ interface Installation {
   snapshots: SnapshotStore;
   admins: string[];
   migrated: () => Promise<void>;
-  /** Makes a translator for every model offered, as a translation request would; nothing when translation is off. */
+  /** Makes a translator for every model offered, as a request with no stored model settings would; nothing when translation is off. */
   makeTranslators: () => void;
 }
 

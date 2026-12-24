@@ -28,14 +28,15 @@ interface Env {
 
 /** Off with neither `AI_PROVIDER` nor the `AI` binding. One without the other, `/ready` answers 503 and logs why. */
 function translator({ AI, AI_PROVIDER }: Env): TranslatorFactory | undefined {
-  if (!AI_PROVIDER && !AI) return undefined;
+  const provider = AI_PROVIDER?.trim();
+  if (!provider && !AI) return undefined;
   // Constellation never logs a factory's message, so it is printed here: setting names only, never a value.
   const missing = (message: string): never => {
     console.error(message);
     throw new Error(message);
   };
   return (modelId, limits) => {
-    if (AI_PROVIDER !== "workers-ai")
+    if (provider !== "workers-ai")
       return missing(`Set AI_PROVIDER to "workers-ai" in wrangler.jsonc${AI ? ", or remove the AI binding" : ""}`);
     if (!AI) return missing('AI_PROVIDER is set, so add the "ai" binding named AI to wrangler.jsonc');
     return createWorkersAIBindingTranslator({ modelId, ...limits, run: (model, input) => AI.run(model, input) });
