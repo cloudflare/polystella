@@ -403,6 +403,12 @@ describe("markdownAdapter — files with a byte order mark", () => {
     expect(once).toBe("\uFEFF---\nheroImage: /pt-BR/a.png\n---\n\nBody.\n");
     expect(rewrite(once ?? "", parser)).toBe(once);
   });
+
+  it.each(["satteri", "remark"] as const)("keeps CRLF line endings outside the front matter (%s)", (parser) => {
+    const plain = rewrite("---\r\nheroImage: /a.png\r\n---\r\n\r\nBody.\r\n", parser);
+    expect(plain).toContain("/pt-BR/a.png");
+    expect(rewrite("\uFEFF---\r\nheroImage: /a.png\r\n---\r\n\r\nBody.\r\n", parser)).toBe(`\uFEFF${plain}`);
+  });
 });
 
 describe("markdownAdapter — YAML warnings", () => {

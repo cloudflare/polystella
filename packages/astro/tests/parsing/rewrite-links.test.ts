@@ -282,7 +282,9 @@ describe("rewriteInternalLinks — files with a byte order mark", () => {
   ].join("\n");
 
   it.each(["satteri", "remark"] as const)("rewrites the same links as without the mark (%s)", (markdownParser) => {
-    for (const source of [document, "[first](/first)", "---\ntitle: t\n---\n[a](/a)\n"]) {
+    const linkInFrontmatter = '---\ndescription: "[x](/x)"\n---\n[a](/a)\n';
+    expect(rewriteInternalLinks(`\uFEFF${linkInFrontmatter}`, { ...opts, markdownParser })).toContain('description: "[x](/x)"');
+    for (const source of [document, "[first](/first)", linkInFrontmatter]) {
       const plain = rewriteInternalLinks(source, { ...opts, markdownParser });
       const marked = rewriteInternalLinks(`\uFEFF${source}`, { ...opts, markdownParser });
       expect(plain).not.toBe(source);

@@ -4,5 +4,5 @@
 
 Two fixes for how the Astro package reads source files.
 
-- A file that starts with a byte order mark keeps it, and only the value being rewritten changes. Before, rewriting a front matter URL turned the closing `---` into `----`, rewriting a relative import in `.mdx` broke the statement, and `audit-mdx` could miss findings.
-- A YAML warning about front matter is no longer printed, because it quoted the file's own line in the log. Broken YAML is reported as before.
+- Rewriting a file that starts with a byte order mark now keeps the mark and changes only the value being rewritten. Before, rewriting a front matter URL turned the closing `---` into `----`, rewriting a relative import in `.mdx` broke the statement, and `audit-mdx` could miss findings.
+- Rewriting front matter URLs and reading front matter values in the Astro package no longer print a YAML warning, which quoted the file's own line in the log. Broken YAML is reported as before.

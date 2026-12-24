@@ -97,7 +97,7 @@ function readFrontmatter(parsed: Root): Record<string, unknown> {
   }
 }
 
-// The `yaml` package's warnings quote the file's own lines in the log. Errors still throw; `"silent"` would hide them.
+// The `yaml` package's warnings quote the file's own lines in the log. Errors still throw.
 function parseYaml(source: string): unknown {
   return parse(source, { logLevel: "error" });
 }
