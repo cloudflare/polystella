@@ -338,7 +338,7 @@ curl https://glossary.example.com/api/v1/translate \
 | `context.document` | A note about the whole content, up to 4,000 characters: `"A checkout page for returning customers"`.                                                       |
 | `instructions`     | How to translate this one request, up to 2,000 characters: `"Use an informal tone"`. See [instructions](#instructions-and-model).                          |
 | `model`            | The model and its limits for this one request: `{ "id": "claude-sonnet-4-6", "maxTokens": 4096 }`. See [model](#instructions-and-model).                   |
-| `cache`            | `default` or `bypass`. Nothing is cached yet, so both translate afresh.                                                                                    |
+| `cache`            | `default` or `bypass`. Nothing is cached yet, so both translate afresh, except for a [repeated request](#repeating-a-request).                             |
 
 To be able to send the same request twice without paying twice, add an [`Idempotency-Key`](#repeating-a-request) header.
 
