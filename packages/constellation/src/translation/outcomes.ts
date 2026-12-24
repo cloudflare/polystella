@@ -34,7 +34,7 @@ export interface LocaleTranslation {
 export interface TranslationResult {
   /** Why the request failed, set only when no locale has a usable translation. */
   error?: string | undefined;
-  code?: "TRANSLATION_FAILED" | "OUTPUT_TOO_LONG" | "INVALID_CONTENT" | undefined;
+  code?: "TRANSLATION_FAILED" | "DEADLINE_EXCEEDED" | "OUTPUT_TOO_LONG" | "INVALID_CONTENT" | undefined;
   status: TranslationStatus;
   results: Record<string, LocaleTranslation>;
   usage: TranslationUsage;
@@ -49,6 +49,7 @@ const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
   INCOMPLETE_REPLY: "The model's reply was incomplete or malformed",
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply",
   SEGMENT_TOO_LARGE: "The text and its instructions are too long for one model call",
+  DEADLINE_EXCEEDED: "Time ran out before this text was translated",
 };
 
 const problem = (code: string, segment: string, details: string[] | undefined): TranslationProblem => ({
@@ -112,11 +113,13 @@ export function overallStatus(locales: LocaleTranslation[]): TranslationStatus {
   return first && locales.every(({ status }) => status === first.status) ? first.status : "partial";
 }
 
-/** Only when one thing is all that went wrong, and it is in what the caller sent, can the caller fix it. */
+/** Only when one thing is all that went wrong, and it is in what the caller sent, can the caller fix it. Time can be one of several. */
 export function failure(locales: LocaleTranslation[]): Pick<TranslationResult, "error" | "code"> {
   const only = (code: string): boolean => locales.every(({ errors }) => errors.every((e) => e.code === code));
   if (only("OUTPUT_TOO_LONG"))
     return { error: "Every translation is longer than the model may write in one reply. Send shorter texts", code: "OUTPUT_TOO_LONG" };
   if (only("INVALID_SOURCE_MESSAGE")) return { error: "No message is valid ICU. Each locale's errors name them", code: "INVALID_CONTENT" };
+  if (locales.some(({ errors }) => errors.some((e) => e.code === "DEADLINE_EXCEEDED")))
+    return { error: "Time ran out before anything was translated. Send fewer texts or locales at a time", code: "DEADLINE_EXCEEDED" };
   return { error: "Nothing could be translated. Each locale's errors say why", code: "TRANSLATION_FAILED" };
 }

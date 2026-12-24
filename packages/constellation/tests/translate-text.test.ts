@@ -85,6 +85,20 @@ describe("the gate", () => {
     await expect(enter(gaveUp.signal)).rejects.toThrow("left");
   });
 
+  it("lets the lowest rank in first, and equal ranks in the order they came", async () => {
+    const enter = createGate(1);
+    const leave = await enter(undefined, 9);
+    const order: string[] = [];
+    const all = (["c2", "a0", "b1", "d2", "e0"] as const).map(async (name) => {
+      const done = await enter(undefined, Number(name[1]));
+      order.push(name);
+      done();
+    });
+    leave();
+    await Promise.all(all);
+    expect(order).toEqual(["a0", "e0", "b1", "c2", "d2"]);
+  });
+
   it("keeps every place when someone aborts just as one frees up, in either order", async () => {
     const state = (promise: Promise<unknown>) =>
       Promise.race([promise.then(() => "in"), new Promise((done) => setTimeout(done, 5, "waiting"))]);

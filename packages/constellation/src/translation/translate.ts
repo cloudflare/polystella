@@ -1,5 +1,4 @@
 import {
-  DEFAULT_INPUT_TOKEN_BUDGET,
   EMPTY_GLOSSARY,
   type TranslateSegmentsOptions,
   type TranslationOutcome,
@@ -27,6 +26,7 @@ import { type ProviderCall, type TranslationUsage, meteredTranslator, providerEr
 import type { ReadContent, SourceText } from "./content.js";
 import { createGate } from "./gate.js";
 import { type PublishedGlossary, type PublishedRelease, loadPublishedRelease } from "./glossary.js";
+import { type TranslationLimits, callTimes } from "./limits.js";
 import { checkMarkup } from "./markup.js";
 import {
   type LocaleTranslation,
@@ -53,6 +53,7 @@ export interface TranslationServices {
   /** Only the limits the deployment set itself; `catalog` fills the others with PolyStella's ceilings. */
   limits: Partial<ModelLimits>;
   translator: TranslatorFactory;
+  requestLimits: TranslationLimits;
 }
 
 /** One translation in the log. It holds no content, glossary text or provider message, only counts and fixed names. */
@@ -80,6 +81,8 @@ export type TranslationRecord =
 const MAX_CALLS_AT_ONCE = 4;
 const DEFAULT_MAX_TOKENS = 8192;
 const RETRY_BACKOFF_MS = 250;
+/** Estimated tokens of text in one call. Half of Core's default, so that slower models finish some calls before time runs out. */
+const BATCH_INPUT_TOKENS = 2_000;
 
 /** Core's instruction to keep placeholders, sent only with texts that have one. */
 const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.map((rule) => ({
@@ -159,9 +162,16 @@ function guidance(
  */
 export async function translateContent(
   services: TranslationServices,
-  { account, body, signal, log }: { account: ServiceAccount; body: unknown; signal: AbortSignal; log: (record: TranslationRecord) => void },
+  {
+    account,
+    body,
+    startedAt,
+    signal,
+    log,
+  }: { account: ServiceAccount; body: unknown; startedAt: number; signal: AbortSignal; log: (record: TranslationRecord) => void },
 ): Promise<TranslationResult> {
   const { db, catalog } = services;
+  const { lastCallAt, stopAt } = callTimes(startedAt, services.requestLimits);
   const [projects, retired, settings] = await Promise.all([loadProjects(db), loadRetiredSources(db), loadModelSettings(db)]);
   const plan = planTranslation(body, { account, workspace: { projects }, retired });
   const { content, sourceLocale, targetLocales } = plan;
@@ -204,8 +214,8 @@ export async function translateContent(
     };
   };
 
-  // Ends every call of this request: when the caller leaves, or when one locale crashes. A time limit for the whole
-  // request belongs here too.
+  // Ends every call of this request: when the caller leaves, or when one locale crashes. Not when time runs out, which
+  // keeps what is finished: Core's `deadline` does that.
   const stop = new AbortController();
   const running = AbortSignal.any([signal, stop.signal]);
   let translated: (readonly [string, LocaleTranslation])[];
@@ -213,8 +223,10 @@ export async function translateContent(
     // The first paid call comes after this line.
     running.throwIfAborted();
     translated = await Promise.all(
-      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, glossary, inflectionRules, warnings }) => {
-        const scope = { enter, calls, refused: new Map<string, Error>() };
+      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, glossary, inflectionRules, warnings }, rank) => {
+        // One locale after another, so that short time leaves whole locales. Places the first can't use go to the next.
+        const place = (waiting: AbortSignal | undefined) => enter(waiting, rank);
+        const scope = { enter: place, lastCallAt, calls, refused: new Map<string, Error>() };
         const outcomes = await translateTexts(content, {
           translator: meteredTranslator(first.translator, first.id, scope),
           fallbackTranslators: fallbacks.map(({ id, translator }) => meteredTranslator(translator, id, scope)),
@@ -227,9 +239,10 @@ export async function translateContent(
           maxRetries: fallbacks.length > 1 ? 4 : 2,
           retryMinTimeoutMs: RETRY_BACKOFF_MS,
           // A translation can be longer than its source, so a batch fills at most half of what the model may write.
-          inputTokenBudget: Math.min(DEFAULT_INPUT_TOKEN_BUDGET, maxTokens / 2),
+          inputTokenBudget: Math.min(BATCH_INPUT_TOKENS, maxTokens / 2),
           validator: checkMarkup(content),
           signal: running,
+          deadline: stopAt,
         });
         const misses = plan.cache === "bypass" ? 0 : content.texts.length;
         return [
@@ -283,6 +296,7 @@ type CoreOptions = Pick<
   | "inputTokenBudget"
   | "validator"
   | "signal"
+  | "deadline"
 >;
 
 /** Translates every text into one locale with Core, which has one way for catalogs and one for everything else. */
@@ -294,7 +308,8 @@ async function translateTexts(content: ReadContent, options: CoreOptions): Promi
       ...(content.groups === undefined ? {} : { groups: content.groups }),
       promptInstruction: content.promptInstruction,
       partialResults: true,
-      concurrency: MAX_CALLS_AT_ONCE,
+      // Every batch waits at the gate from the start, or places would go to other locales between two of them.
+      concurrency: content.texts.length,
     });
     return outcomes ?? new Map();
   }
@@ -314,7 +329,7 @@ async function translateTexts(content: ReadContent, options: CoreOptions): Promi
 }
 
 /** Core's two limits for one call, on tokens and on messages, applied together: never more calls than Core would send. */
-function catalogBatches(texts: SourceText[], inputTokenBudget = DEFAULT_INPUT_TOKEN_BUDGET): SourceText[][] {
+function catalogBatches(texts: SourceText[], inputTokenBudget = BATCH_INPUT_TOKENS): SourceText[][] {
   const batches: SourceText[][] = [];
   let batch: SourceText[] = [];
   let tokens = 0;

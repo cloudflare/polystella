@@ -12,7 +12,6 @@ import {
   usageFor,
 } from "@cloudflare/polystella-core";
 import type { ModelCatalog } from "../models.js";
-import type { createGate } from "./gate.js";
 import { hasStrayMarker, losesFence } from "./text.js";
 
 /** One call sent to a provider. It counts from the moment it is sent, so a call nobody waited for still has its unknown cost. */
@@ -71,7 +70,10 @@ function errorKind(error: unknown): string {
 
 /** What the calls for one target locale share. */
 export interface CallScope {
-  enter: ReturnType<typeof createGate>;
+  /** Waits for one of the request's places and resolves to the function that gives it back. */
+  enter: (signal: AbortSignal | undefined) => Promise<() => void>;
+  /** No call starts from this time on, in epoch milliseconds. */
+  lastCallAt: number;
   calls: ProviderCall[];
   /** What a provider refused for good, by prompt, or by model when it doesn't have the model. */
   refused: Map<string, Error>;
@@ -91,7 +93,7 @@ function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefined): Pr
  * `inner` behind the request's gate, with every call counted under `modelId`, the id settings and prices use.
  * Core's own counts won't do: they include calls that never left the gate and miss those of a permanent error.
  */
-export const meteredTranslator = (inner: Translator, modelId: string, { enter, calls, refused }: CallScope): Translator => ({
+export const meteredTranslator = (inner: Translator, modelId: string, { enter, lastCallAt, calls, refused }: CallScope): Translator => ({
   modelId,
   async translate(systemPrompt, userPrompt, signal, onResponse) {
     const leave = await enter(signal);
@@ -99,6 +101,9 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, c
       signal?.throwIfAborted();
       const known = refused.get(modelId) ?? refused.get(userPrompt);
       if (known) throw known;
+      // Every batch stops by its own timer. The first to stop would pass its place to one that doesn't know yet that time
+      // is up, whose call is cut off at once and still paid, and so on down the line. So late ones only wait for their timer.
+      if (Date.now() >= lastCallAt) await untilAborted(new Promise<never>(() => undefined), signal);
       const call: ProviderCall = { modelId };
       calls.push(call);
       try {
