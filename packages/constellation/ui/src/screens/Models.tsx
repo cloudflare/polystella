@@ -33,6 +33,7 @@ import { languageName } from "../describe";
 import { type ModelSettingsForm, formOf, ignoredWarnings, move, priceText, settingsOf, unpickableRows } from "../models";
 import { useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
+import { ListPrices } from "./ListPrices";
 
 export function Models() {
   const { server, draft, view, act } = useStore();
@@ -161,6 +162,7 @@ export function Models() {
         catalog={catalog}
         details={details}
       />
+      <ListPrices catalog={catalog} />
     </div>
   );
 }
