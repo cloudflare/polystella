@@ -252,7 +252,8 @@ the deployment sets `translator`.
 - **Time:** a request has one time limit (`translationLimits.timeMs`, 50 seconds
   by default). Running calls are cut off 5 seconds before it, none starts in the
   second before that, and a caller can't change it. It bounds waiting for
-  models, not the app's own work on the text.
+  models, not the app's own work on the text, its reads from storage, or on Node
+  the upload before it, which ends with Node's own `requestTimeout`.
 - **Not limited yet (code only):** requests per account and spending. A
   `translate` key is a key to the provider's bill.
 - **Style rule patterns** are regular expressions that publishers write and

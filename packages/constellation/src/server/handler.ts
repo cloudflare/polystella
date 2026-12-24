@@ -214,10 +214,10 @@ export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullabl
   CANCELLED: 499,
   MODEL_SETTINGS_INVALID: 500,
   GLOSSARY_UNAVAILABLE: 500,
-  // Not 502 or 504: Cloudflare can replace the body of an origin's with its own error page, and the caller needs this one.
+  // Not 502: Cloudflare can replace an origin's 502 or 504 body with its own error page, and the caller needs this one.
   // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504
   TRANSLATION_FAILED: 500,
-  DEADLINE_EXCEEDED: 503,
+  DEADLINE_EXCEEDED: 504,
   TRANSLATION_OFF: 501,
 };
 

@@ -421,9 +421,11 @@ A hint explains one text to the model, such as whether “Open” is a verb. Nam
 | `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                                |
 | `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                                     |
 | `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                                                             |
-| `503`  | `DEADLINE_EXCEEDED`                                                                                                                                                                                                    | [Time ran out](#limits-of-a-translation-request) before any locale had usable text. Send less at a time. |
+| `504`  | `DEADLINE_EXCEEDED`                                                                                                                                                                                                    | [Time ran out](#limits-of-a-translation-request) before any locale had usable text. Send less at a time. |
 
 **Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again.
+
+**Behind Cloudflare, an app on Node can lose the body of a `504`.** Cloudflare may put [its own error page](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504/) in its place, so the caller sees the status but not why. The app's log still has the record with `DEADLINE_EXCEEDED`. A partial result is a normal `200` and isn't affected.
 
 PolyStella marks each text in its prompt with a line such as `@@1@@`. A text with a line that is one of the request's own markers is refused with `INVALID_CONTENT`. Other lines of that form, such as the diff header `@@ -1,3 +1,3 @@`, must come back as they were.
 
@@ -438,14 +440,26 @@ createConstellation({
 });
 ```
 
-| Limit    | Default | What it counts                                                |
-| :------- | :------ | :------------------------------------------------------------ |
-| `bytes`  | 250,000 | The body of the request.                                      |
-| `timeMs` | 50,000  | Milliseconds from the request to its answer. At least 10,000. |
+| Limit    | Default | What it counts                                                                                                                        |
+| :------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------ |
+| `bytes`  | 250,000 | The body of the request. At most 16 MB.                                                                                               |
+| `timeMs` | 50,000  | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. At least 10,000. |
 
 These are limits of one request. How many requests an account sends, and what they cost together, isn't limited yet, so give `translate` only to callers you trust with your provider's bill.
 
-**When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. With four calls at once, that decides how much fits:
+**When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. A locale whose model only times out goes behind the others.
+
+**Why 50 seconds:** the answer comes in one piece at the end, so everything between the caller and the app has to wait longer than `timeMs`. The default stays below the shortest of these:
+
+| Between the caller and the app         | Gives up after                                                                             | Change it with                             |
+| :------------------------------------- | :----------------------------------------------------------------------------------------- | :----------------------------------------- |
+| NGINX                                  | [60 seconds](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout) | `proxy_read_timeout`                       |
+| Cloudflare in front of your own server | [125 seconds](https://developers.cloudflare.com/fundamentals/reference/connection-limits/) | The zone's settings, on an Enterprise plan |
+| The caller's HTTP client               | Its own timeout                                                                            | Its own settings                           |
+
+Raise `timeMs` only after raising those.
+
+**What fits in 50 seconds** depends on how fast your models answer. At most four calls run at once, so at a steady speed:
 
 | One call takes | Calls that finish in 50 s | For example, short messages into 10 locales |
 | :------------- | :------------------------ | :------------------------------------------ |
@@ -453,11 +467,11 @@ These are limits of one request. How many requests an account sends, and what th
 | 10 s           | 16                        | 40                                          |
 | 30 s           | 4                         | 10                                          |
 
+The calls were counted with **fake models that only wait** (`pnpm --filter @cloudflare/polystella-constellation bench`), not with real ones. The last column is calculated from them, at 25 messages a call. A real model takes longer for a longer text and isn't steady, so measure yours: `durationMs` and `usage.calls` in the [log](#request-ids-and-logs) show what fitted.
+
 **Sending the same request again starts over and pays for the finished texts again,** because nothing is stored yet. Send only the locales and texts that are missing.
 
-**Everything between the caller and the app has to wait longer than `timeMs`,** since the answer comes in one piece at the end. NGINX gives up after 60 seconds unless [`proxy_read_timeout`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout) says otherwise, and Cloudflare in front of your own server after [125 seconds](https://developers.cloudflare.com/fundamentals/reference/connection-limits/). The caller's own HTTP client may have a shorter timeout.
-
-**A chain of models needs a short first-token timeout.** Each model is called twice before the next one takes over, all in the same time. When the first model hangs and the second needs 12 seconds:
+**A chain of models needs a short first-token timeout.** Each model is called twice before the next one takes over, all in the same time. When the first model hangs and the second needs 12 seconds (also run with fake models):
 
 | The first model is given up on after | What happens                                                                             |
 | :----------------------------------- | :--------------------------------------------------------------------------------------- |
