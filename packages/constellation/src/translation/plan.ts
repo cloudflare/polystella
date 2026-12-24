@@ -10,8 +10,9 @@ import {
   resolveSource,
   sourceLocaleOf,
 } from "../model.js";
+import { MODEL_LIMIT_KEYS, type ModelLimits, type ModelRequest, isTimeout, limitRange, withinLimit } from "../models.js";
 import { fieldProblem } from "../server/parse.js";
-import { type ReadContent, readContent } from "./content.js";
+import { type ReadContent, oneLine, readContent } from "./content.js";
 import {
   type TranslationRequest,
   TranslationRequestError,
@@ -31,6 +32,12 @@ export interface TranslationPlan {
   targetLocales: string[];
   cache: TranslationRequest["cache"];
   content: ReadContent;
+  /** Within the deployment's limits. Whether stored settings allow the model isn't checked yet. */
+  model: ModelRequest;
+  /** What the whole content is about. */
+  documentContext: string | undefined;
+  /** How the caller wants this request translated. */
+  callerInstructions: string | undefined;
 }
 
 const refuse = (code: TranslationRequestErrorCode, message: string): never => {
@@ -53,13 +60,16 @@ export function planTranslation(
     account,
     workspace,
     retired,
+    limits,
   }: {
     account: ServiceAccount;
     workspace: Pick<Workspace, "projects">;
     retired: RetiredSource[];
+    limits: ModelLimits;
   },
 ): TranslationPlan {
   const request = parseTranslationRequest(body);
+  const model = modelRequest(request.model, limits);
 
   const resolved = resolveSource(account, "translate", request, workspace, retired);
   const project = resolved && workspace.projects[resolved.project];
@@ -104,7 +114,23 @@ export function planTranslation(
       messageSyntax: request.messageSyntax ?? saved?.messageSyntax ?? "polystella",
       hints: request.context?.hints ?? {},
     }),
+    model,
+    documentContext: oneLine(request.context?.document ?? "") || undefined,
+    callerInstructions: request.instructions?.trim() || undefined,
   };
+}
+
+function modelRequest(
+  { id, fallback, timeouts, ...own }: NonNullable<TranslationRequest["model"]> = {},
+  limits: ModelLimits,
+): ModelRequest {
+  const settings = { ...own, ...timeouts };
+  for (const key of MODEL_LIMIT_KEYS) {
+    const value = settings[key];
+    if (value !== undefined && value !== null && !withinLimit(key, value, limits))
+      refuse("INVALID_REQUEST", `model.${isTimeout(key) ? "timeouts." : ""}${key} must be ${limitRange(key, limits)}`);
+  }
+  return { model: id, fallback, ...settings };
 }
 
 function selection(format: ContentFormat, requested: string[] | undefined, saved: string[] | undefined): string[] {

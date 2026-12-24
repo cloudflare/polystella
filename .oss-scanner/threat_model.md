@@ -211,8 +211,9 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   effective list, a chain model the deployment no longer offers, or a
   temperature for a model that refuses it is an error. A stored value above
   a limit the deployment lowered later is ignored in favour of the next
-  layer's. A translation request can't name a model or a limit, and stored
-  settings that don't work refuse it before any call.
+  layer's. A translation request may name a model from the effective list and
+  set limits within the deployment's. Stored settings that it uses and that
+  don't work refuse it before any call.
 
 Tests: [model settings](../packages/constellation/tests/models.test.ts),
 [routes](../packages/constellation/tests/model-settings-server.test.ts).
@@ -278,6 +279,21 @@ no value.
 - **Hints** are the caller's own text. They are cut to one line and sent as
   quoted JSON notes, so they can't pose as a marker or a heading of the prompt.
   They can still influence the translation, like the content itself.
+- **Instructions and the document note** are the caller's own text too, at most
+  2,000 and 4,000 characters. Instructions are sent as one quoted line. The note
+  is on one line but not quoted, so it can read like a heading or a marker, which
+  changes only that caller's own request: replies are never read from the prompt.
+  The prompt lets instructions win over the project context, style rules and
+  additional notes, of which Constellation sends only style rules. They never win
+  over placeholders, preferred translations or Do not translate, and the checks
+  on each translation ignore them. The model may ignore the prompt: someone who can write
+  them can ask for the rest of the prompt, style rules included. Neither
+  reaches the log or an error, and the answer holds one only if the model repeats
+  it in a translation.
+- **A named model** must be allowed by the stored settings for every target
+  locale. The refusal reads the same for a model that isn't allowed and one the
+  installation doesn't have, and only the answer names it, never the log.
+  `maxTokens`, temperature and timeouts stay within the deployment's limits.
 - **YAML** is refused when it contains itself, holds more than 100,000 values
   with its aliases expanded, or has a value that can't be written back as it
   was. A document is read once and then again for each locale, without a time

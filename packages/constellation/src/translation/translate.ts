@@ -18,7 +18,10 @@ import {
   type LayerModelSettings,
   type ModelCatalog,
   type ModelLimits,
+  type ModelRequest,
   type ResolvedModelSettings,
+  effectiveModelSettings,
+  modelSettingsIndex,
   resolveModelSettings,
 } from "../models.js";
 import type { SnapshotStore } from "../server/ports.js";
@@ -39,7 +42,7 @@ import {
   overallStatus,
 } from "./outcomes.js";
 import { type TranslationPlan, planTranslation } from "./plan.js";
-import { TranslationRequestError, cut } from "./request.js";
+import { TranslationRequestError, cut, listed } from "./request.js";
 
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
 export type TranslatorLimits = Omit<ResolvedModelSettings, "chain" | "maxTokens"> & { maxTokens: number };
@@ -102,17 +105,34 @@ const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.m
   when: { pattern: "\\{\\{(?!ps_\\d+\\}\\})" },
 }));
 
-const LABEL_RULE: StyleRule = {
+const LABEL_RULE = {
   category: "link labels",
   instruction: "In [words][label] and ![words][label], translate the words and keep the label exactly as written.",
   example: "[the guide][the guide] -> [le guide][the guide]",
   when: { pattern: "\\]\\[" },
-};
+} satisfies StyleRule;
+
+/** The format's own instruction, followed by the `rules` that any of the texts needs. */
+function withRules({ promptInstruction, texts }: ReadContent, rules: (StyleRule & { when: { pattern: string } })[]): string | undefined {
+  const needed = rules.filter(({ when }) => {
+    const pattern = new RegExp(when.pattern);
+    return texts.some(({ text }) => pattern.test(text));
+  });
+  if (needed.length === 0) return promptInstruction;
+  const lines = needed.map(({ category, instruction, example }) => `- [${category}] ${instruction}\n  Example: ${example}`);
+  return [
+    ...(promptInstruction === undefined ? [] : [promptInstruction]),
+    ["PLACEHOLDER AND LINK RULES (always apply):", ...lines].join("\n"),
+  ].join("\n\n");
+}
 
 interface ChainModel {
   id: string;
   translator: Translator;
 }
+
+/** What goes into every prompt for one locale beside the texts. */
+type Guidance = PublishedGlossary & Pick<TranslateSegmentsOptions, "promptInstruction" | "documentContext" | "callerInstructions">;
 
 /** What a translator is built with. `own` is what model settings set for the locale; `/ready` asks with none. */
 export function translatorLimits(
@@ -129,25 +149,71 @@ export function translatorLimits(
   };
 }
 
-/** The locale's model chain, ready to call, or an error for the whole request: a caller can't fix a stored setting. */
+/** Refuses a model that isn't allowed for every target. The same words whether or not the installation has it, so they don't tell. */
+function refuseUnavailableModel(
+  catalog: ModelCatalog,
+  settings: LayerModelSettings[],
+  { project, source, targetLocales, model: { model } }: TranslationPlan,
+): void {
+  if (model === undefined) return;
+  const index = modelSettingsIndex(settings);
+  const refused = targetLocales.filter(
+    (locale) => !effectiveModelSettings(catalog, index, { project, source, locale }).allowed.includes(model),
+  );
+  if (refused.length > 0)
+    throw new TranslationRequestError(
+      "MODEL_NOT_AVAILABLE",
+      `Model "${cut(model)}" can't be used to translate this content source into ${listed(refused)}`,
+    );
+}
+
+/**
+ * The locale's models, ready to call, or an error for the whole request. The caller can fix a temperature they sent, or a
+ * saved one that only the model they named can't take. The rest of the stored settings are the operator's to fix.
+ */
 function localeModels(
   { catalog, limits, translator }: TranslationServices,
   settings: LayerModelSettings[],
   projects: Record<string, Project>,
-  { project, source }: TranslationPlan,
+  { project, source, model }: TranslationPlan,
   locale: string,
 ): { first: ChainModel; fallbacks: ChainModel[]; maxTokens: number } {
-  try {
-    const { chain, ...own } = resolveModelSettings({ catalog, settings, workspace: { projects }, project, source, locale });
+  const build = (request: ModelRequest) => {
+    const { chain, ...own } = resolveModelSettings({ catalog, settings, workspace: { projects }, project, source, locale, request });
     const callLimits = translatorLimits({ catalog, limits }, own);
     const make = (id: string): ChainModel => ({ id, translator: makeTranslator(translator, id, callLimits) });
     const [first, ...fallbacks] = chain.map(make);
     if (!first) throw new Error("The model chain is empty");
     return { first, fallbacks, maxTokens: callLimits.maxTokens };
+  };
+  const works = (request: ModelRequest): boolean => succeeds(() => build(request));
+  try {
+    return build(model);
   } catch (error) {
+    if (model.temperature !== null && works({ ...model, temperature: null })) {
+      const refuse = (message: string): never => {
+        throw new TranslationRequestError("OPTION_NOT_ALLOWED", message);
+      };
+      if (model.temperature !== undefined)
+        refuse(
+          `A model this request would use for ${locale} doesn't take model.temperature ${model.temperature}. Send another value, or null for none`,
+        );
+      const chainRefusesItsOwn = !works({}) && works({ temperature: null });
+      if (model.model !== undefined && !chainRefusesItsOwn)
+        refuse(`Model "${model.model}" doesn't take the temperature saved for ${locale}. Send model.temperature: null`);
+    }
     throw new TranslationRequestError("MODEL_SETTINGS_INVALID", `The model settings for ${locale} don't work, so nothing was translated`, {
       cause: new Error(`No models for ${project}/${source} in ${locale}`, { cause: error }),
     });
+  }
+}
+
+function succeeds(run: () => unknown): boolean {
+  try {
+    run();
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -155,8 +221,8 @@ function localeModels(
 function guidance(
   { number, byLocale, contentLocale }: PublishedRelease,
   locale: string,
-  { sourceLocale, content }: TranslationPlan,
-): PublishedGlossary & { warnings: TranslationProblem[] } {
+  { sourceLocale, content, documentContext, callerInstructions }: TranslationPlan,
+): Guidance & { warnings: TranslationProblem[] } {
   const published = byLocale.get(locale);
   const { glossary, inflectionRules } = published ?? { glossary: EMPTY_GLOSSARY, inflectionRules: undefined };
   // Preferred translations are written for one language, so they don't fit a text in another.
@@ -169,7 +235,15 @@ function guidance(
   // Core adds a catalog's own rules, which depend on its messages, and hides the labels of Markdown links from the model.
   const rules = content.format === "catalog" ? [] : content.format === "mdx" ? [...PLACEHOLDER_RULES, LABEL_RULE] : PLACEHOLDER_RULES;
   return {
-    glossary: { ...glossary, preferredTranslations, styleRules: [...glossary.styleRules, ...rules] },
+    // Caller instructions win over style rules, so beside them these rules go where nothing does, as Core does for a catalog.
+    glossary: {
+      ...glossary,
+      preferredTranslations,
+      styleRules: callerInstructions === undefined ? [...glossary.styleRules, ...rules] : glossary.styleRules,
+    },
+    promptInstruction: callerInstructions === undefined ? content.promptInstruction : withRules(content, rules),
+    documentContext,
+    callerInstructions,
     inflectionRules,
     warnings: published ? [] : [{ code: "NO_GLOSSARY", message }],
   };
@@ -185,8 +259,9 @@ export async function translateContent(
 ): Promise<TranslationResult> {
   const { db, catalog } = services;
   const [projects, retired, settings] = await Promise.all([loadProjects(db), loadRetiredSources(db), loadModelSettings(db)]);
-  const plan = planTranslation(body, { account, workspace: { projects }, retired });
+  const plan = planTranslation(body, { account, workspace: { projects }, retired, limits: catalog.limits });
   const { content, sourceLocale, targetLocales } = plan;
+  refuseUnavailableModel(catalog, settings, plan);
   const models = targetLocales.map((locale) => ({ locale, ...localeModels(services, settings, projects, plan, locale) }));
   const project = projects[plan.project];
   const release = await loadPublishedRelease(services, plan, project && sourceLocaleOf(project, plan.source));
@@ -195,7 +270,7 @@ export async function translateContent(
     ...guidance(release, target.locale, plan),
     calls: [] as ProviderCall[],
   }));
-  for (const target of targets) await refuseOversized(content, target, sourceLocale);
+  for (const { locale } of targets) await refuseOversized(release, locale, plan);
 
   const mayReadGlossary = accountCan(
     account,
@@ -235,13 +310,12 @@ export async function translateContent(
     // The first paid call comes after this line.
     running.throwIfAborted();
     translated = await Promise.all(
-      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, glossary, inflectionRules, warnings }) => {
+      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, warnings, ...guide }) => {
         const scope = { enter, calls, refused: new Map<string, Error>() };
         const outcomes = await translateTexts(content, {
           translator: meteredTranslator(first.translator, first.id, scope),
           fallbackTranslators: fallbacks.map(({ id, translator }) => meteredTranslator(translator, id, scope)),
-          glossary,
-          inflectionRules,
+          ...guide,
           sourceLocale,
           targetLocale: locale,
           // Core gives each model two calls before the next takes over. Any longer chain shares five, so a fourth model gets a
@@ -298,6 +372,9 @@ type CoreOptions = Pick<
   | "fallbackTranslators"
   | "glossary"
   | "inflectionRules"
+  | "promptInstruction"
+  | "documentContext"
+  | "callerInstructions"
   | "sourceLocale"
   | "targetLocale"
   | "maxRetries"
@@ -314,7 +391,6 @@ async function translateTexts(content: ReadContent, options: CoreOptions): Promi
       ...options,
       segments: content.texts,
       ...(content.groups === undefined ? {} : { groups: content.groups }),
-      promptInstruction: content.promptInstruction,
       partialResults: true,
       concurrency: MAX_CALLS_AT_ONCE,
     });
@@ -360,28 +436,37 @@ const SENDS_NOTHING: Translator = {
 };
 
 /** Refuses a text whose prompt Core wouldn't send, before anything is paid for the others. */
-async function refuseOversized(
-  content: ReadContent,
-  { locale, glossary, inflectionRules }: PublishedGlossary & { locale: string },
-  sourceLocale: string,
-): Promise<void> {
-  const outcomes = await translateTexts(content, {
-    translator: SENDS_NOTHING,
-    glossary,
-    inflectionRules,
-    sourceLocale,
-    targetLocale: locale,
-    maxRetries: 0,
-  });
-  const oversized = content.texts.find(({ id }) => {
-    const outcome = outcomes.get(id);
-    return outcome?.status === "failed" && outcome.codes.includes("SEGMENT_TOO_LARGE");
-  });
-  if (oversized)
-    throw new TranslationRequestError(
-      "SEGMENT_TOO_LARGE",
-      content.format === "text"
-        ? `Paragraph ${oversized.name}, with the instructions sent beside it, is too long for one model call. Split it with a blank line`
-        : `The text "${cut(oversized.name)}", with the instructions sent beside it, is too long for one model call. Split it, or shorten its hint`,
-    );
+async function refuseOversized(release: PublishedRelease, locale: string, plan: TranslationPlan): Promise<void> {
+  const { content, sourceLocale, documentContext, callerInstructions } = plan;
+  const tooLong = async (sent: TranslationPlan): Promise<SourceText[]> => {
+    const { warnings: _unused, ...guide } = guidance(release, locale, sent);
+    const outcomes = await translateTexts(content, {
+      ...guide,
+      translator: SENDS_NOTHING,
+      sourceLocale,
+      targetLocale: locale,
+      maxRetries: 0,
+    });
+    return content.texts.filter(({ id }) => {
+      const outcome = outcomes.get(id);
+      return outcome?.status === "failed" && outcome.codes.includes("SEGMENT_TOO_LARGE");
+    });
+  };
+  const oversized = await tooLong(plan);
+  if (oversized.length === 0) return;
+  const notes = [
+    ...(callerInstructions === undefined ? [] : ["instructions"]),
+    ...(documentContext === undefined ? [] : ["context.document"]),
+  ];
+  // A text that is too long without the notes comes first: shortening them wouldn't help it.
+  const alone = notes.length === 0 ? oversized : await tooLong({ ...plan, documentContext: undefined, callerInstructions: undefined });
+  const [named] = alone.length > 0 ? alone : oversized;
+  const name = content.format === "text" ? `Paragraph ${named?.name}` : `The text "${cut(named?.name ?? "")}"`;
+  const split = content.format === "text" ? "Split it with a blank line" : "Split it, or shorten its hint";
+  throw new TranslationRequestError(
+    "SEGMENT_TOO_LARGE",
+    alone.length > 0
+      ? `${name}, with the glossary and rules sent beside it, is too long for one model call. ${split}`
+      : `${name} fits one model call, but not with ${notes.join(" and ")} beside it. Shorten ${notes.join(" or ")}, or split the text`,
+  );
 }
