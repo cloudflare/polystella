@@ -88,12 +88,14 @@ function markupOf(text: string, format: "markdown" | "mdx", definitions: Readonl
   }
   const inline: string[] = [];
   const blocks: string[] = [];
-  const visit = (node: Node): void => {
+  // A loop, so a deeply nested reply can't overflow the stack.
+  const pending: Node[] = [root];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     const { type, value = "", children = [] } = node;
     const start = node.position?.start.offset ?? 0;
     const end = node.position?.end.offset ?? 0;
     // The definitions added above.
-    if (start >= text.length && linked.length > 0 && type.toLowerCase().endsWith("definition")) return;
+    if (start >= text.length && linked.length > 0 && type.toLowerCase().endsWith("definition")) continue;
     if (type === "link" || type === "image") inline.push(`the ${type} to ${node.url ?? ""}`);
     else if (type.endsWith("Reference")) inline.push(`the ${type.replace("Reference", "")} reference [${node.identifier ?? ""}]`);
     else if (type === "inlineCode") inline.push(`the code \`${value}\``);
@@ -101,9 +103,8 @@ function markupOf(text: string, format: "markdown" | "mdx", definitions: Readonl
     else if (type.startsWith("mdxJsx")) inline.push(source.slice(start, children[0]?.position?.start.offset ?? end));
     else if (type.endsWith("Expression")) inline.push(`{${value}}`);
     else if (!FREE.has(type)) blocks.push(type);
-    children.forEach(visit);
-  };
-  visit(root);
+    for (const child of children.toReversed()) pending.push(child);
+  }
   return { inline, blocks: blocks.join() };
 }
 
@@ -125,6 +126,17 @@ const compare = (source: string[], translation: string[]): string[] => {
   });
   return [...missing, ...added.map((item) => `${item} is not in the source, or not as often`)];
 };
+
+/**
+ * What to read a text behind, and the blocks that then hold it, first match wins. A list item may start with "export",
+ * which is code at the start of an MDX document. A heading or a cell may start with "# ", "- " or "1. ", which is only
+ * text there.
+ */
+const LEADS: [string, string][] = [
+  ["", "paragraph"],
+  ["- ", "list,listItem,paragraph"],
+  ["x ", "paragraph"],
+];
 
 /** What would end a heading or a cell of a table early, or join the cell to the next, though a paragraph can have it. */
 const SPLITTERS: [RegExp, string][] = [
@@ -148,9 +160,13 @@ export function checkMarkup({ format, definitions }: Pick<ReadContent, "format" 
     const read = (text: string, lead: string) => markupOf(lead + (inQuote ? text.replace(QUOTE_MARKS, "$1") : text), format, definitions);
     let known = sources.get(id);
     if (known === undefined) {
-      const markup = read(source, "");
-      // A list item may start with "export", which is code at the start of an MDX document.
-      known = markup ? { markup, lead: "" } : { markup: read(source, "- "), lead: "- " };
+      known = { markup: undefined, lead: "" };
+      for (const [lead, blocks] of LEADS) {
+        const markup = read(source, lead);
+        if (markup?.blocks !== blocks) continue;
+        known = { markup, lead };
+        break;
+      }
       sources.set(id, known);
     }
     const before = known.markup;
