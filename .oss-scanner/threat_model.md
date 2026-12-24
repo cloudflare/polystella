@@ -214,8 +214,19 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   layer's. A translation request can't name a model or a limit, and stored
   settings that don't work refuse it before any call.
 
+- Prices read from the Workers AI catalog or models.dev only feed cost
+  estimates and the Models screen; nothing is allowed, refused or charged by
+  them. Only the operator picks the sources. models.dev is off by default, has
+  a fixed HTTPS address, gets nothing about the installation, may not redirect
+  and is cut off at 20 MB. Only three numbers per model are kept, checked for
+  range, and a source's error text isn't logged. A wrong price there makes a
+  wrong estimate. Only an answered request from a signed-in person or a known
+  service account can start a refresh, and the database lets one start per day,
+  or per hour after a failure.
+
 Tests: [model settings](../packages/constellation/tests/models.test.ts),
-[routes](../packages/constellation/tests/model-settings-server.test.ts).
+[routes](../packages/constellation/tests/model-settings-server.test.ts),
+[prices](../packages/constellation/tests/model-prices.test.ts).
 
 ### Translation requests (Constellation)
 
