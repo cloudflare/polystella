@@ -1,3 +1,5 @@
+import type { ModelPrice } from "@cloudflare/polystella-core";
+
 import {
   type ApprovalRequest,
   type Change,
@@ -59,6 +61,7 @@ import {
   layerName,
   liveLayer,
   modelCatalog,
+  modelLabel,
   modelSettingsSummary,
   shownBreaks,
 } from "../models.js";
@@ -87,6 +90,7 @@ import {
   id,
   locale,
   machineSubject,
+  modelPrice,
   modelSettings,
   object,
   parseEntity,
@@ -95,7 +99,7 @@ import {
   string,
 } from "./parse.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
-import { type ModelPriceSources, modelPrices } from "./prices.js";
+import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
 import { removalStatements } from "./removal.js";
 import { type RequestContext, type RequestLog, answerLogged, errorDetail } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
@@ -103,6 +107,7 @@ import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUEST
 import {
   type StoredRelease,
   clearReview,
+  deleteModelPrice,
   deleteModelSettings,
   insertCredential,
   insertEvent,
@@ -135,6 +140,7 @@ import {
   retireSource,
   revokeCredential,
   saveDraft,
+  saveModelPrices,
   saveModelSettings,
   savePerson,
   saveRequest,
@@ -153,7 +159,7 @@ export interface ConstellationOptions {
   formats?: GlossaryFormat[] | undefined;
   /** The models people may choose for translation, and the limits no setting or request can pass. Unset turns model settings off. */
   models?: DeploymentModels | undefined;
-  /** Where to read list prices, once a day, for `models` without a `price` of their own. Unset, only those with one have a price. */
+  /** Where to read list prices, once a day, for `models` without a `price` of their own. Unset, only that one or one set on the Models screen counts. */
   modelPrices?: ModelPriceSources | undefined;
   /** Makes the translator for one of `models`. It turns on `POST /api/v1/translate`; unset, only glossaries are served. */
   translator?: TranslatorFactory | undefined;
@@ -188,6 +194,8 @@ export interface ConstellationState {
   formats: { id: string; label: string; import: boolean; export: boolean }[];
   /** The deployment's models and limits; null when it configures none. */
   models: ModelCatalog | null;
+  /** Where each price in `models` comes from, and whether there are sources to read again. */
+  modelPrices: { from: PriceOrigin[]; refetchable: boolean };
   modelSettings: LayerModelSettings[];
 }
 
@@ -249,6 +257,9 @@ const pinKey = ({ project, source }: { project: string; source: string }): strin
 const RACED_SAVE = "Someone published while this was being saved. Reload and try again.";
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+const priceSummary = ({ inputPerMillion, outputPerMillion, cachedInputPerMillion }: ModelPrice): string =>
+  `$${inputPerMillion} in, ${cachedInputPerMillion === undefined ? "" : `$${cachedInputPerMillion} cached in, `}$${outputPerMillion} out per million tokens`;
 
 /** Why an entry can't live in `scope`, or null when its project and source exist in `ws` and use its locale. */
 function missingScope(ws: Workspace, scope: Scope): string | null {
@@ -353,7 +364,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
   const requestLimits = translationLimits(options.translationLimits);
   if (options.modelPrices && !catalog) throw new Error("[constellation] modelPrices needs models, which lists the models to price");
-  const prices = catalog && options.modelPrices ? modelPrices(db, catalog, options.modelPrices) : undefined;
+  const prices = catalog ? modelPrices(db, catalog, options.modelPrices ?? {}) : undefined;
   let migration: Promise<void> | undefined;
   const migrated = (): Promise<void> =>
     (migration ??= migrate(db).catch((error: unknown) => {
@@ -413,7 +424,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       requests,
       events,
       modelSettingRows,
-      pricedCatalog,
+      priced,
     ] = await Promise.all([
       loadWorkspace(db),
       loadDrafts(db),
@@ -427,7 +438,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       loadRequests(db),
       loadEvents(db),
       loadModelSettings(db),
-      prices?.priced() ?? catalog,
+      prices?.priced(),
     ]);
     return {
       me: { ...me, admin: admins.has(me.email) },
@@ -444,7 +455,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       requests,
       events,
       formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
-      models: pricedCatalog,
+      models: priced?.catalog ?? null,
+      modelPrices: { from: priced?.from ?? [], refetchable: prices?.refetchable ?? false },
       modelSettings: modelSettingRows,
     };
   }
@@ -1078,6 +1090,51 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json(await state(me));
   }
 
+  /** Prices hold for the whole installation, so changing one takes the right to publish in every layer below. */
+  function pricesFor(me: Person): { catalog: ModelCatalog; prices: ModelPrices } {
+    if (!catalog || !prices) throw new HttpError(400, "This installation has no models configured");
+    // Only projects and their sources can be retired, never the shared layers.
+    if (!canPublish(me.grants, { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES }, []))
+      throw new HttpError(403, "You can't change model prices: that needs publish rights on Shared · all locales");
+    return { catalog, prices };
+  }
+
+  /** Sets one model's price for estimates, over any other source, or removes the one set here. The last save wins. */
+  async function modelPriceRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    const { catalog, prices } = pricesFor(me);
+    const model = string(body.model, "model", 200);
+    if (!catalog.available.some((m) => m.id === model)) throw new HttpError(400, "model must be one this installation offers");
+    const price = body.price === null ? null : modelPrice(body.price, "price");
+    const before = await prices.priced({ strict: true });
+    const old = before.catalog.available.find((m) => m.id === model)?.price;
+    const entered = before.from.some((p) => p.model === model && p.source === SCREEN);
+    if (!price && !entered) return json(await state(me));
+    const name = modelLabel(catalog, model);
+    await db.batch([
+      price ? saveModelPrices([{ model, source: SCREEN, price }], Date.now()) : deleteModelPrice(model, SCREEN),
+      event(
+        me,
+        "models",
+        price ? `${me.name} set the price of ${name}` : `${me.name} removed the price set for ${name}`,
+        [price && priceSummary(price), old && `was: ${priceSummary(old)}`].filter(Boolean).join(" · "),
+      ),
+    ]);
+    return json(await state(me));
+  }
+
+  /** Reads the price sources now. The answer has no state, so the web app can send this beside its other changes. */
+  async function refetchPricesRoute(me: Person): Promise<Response> {
+    const { prices } = pricesFor(me);
+    if (!prices.refetchable) throw new HttpError(400, "This installation has no source to read prices from");
+    const result = await prices.refetch((failed) =>
+      event(me, "models", `${me.name} updated the model prices`, failed.length > 0 ? `Couldn't read: ${failed.join(", ")}` : ""),
+    );
+    if ("failed" in result) return json(result);
+    const { waitSeconds, updated } = result;
+    const why = updated ? "Prices were just updated." : "Prices are being read, or a source just failed.";
+    return json({ error: `${why} Try again in ${plural(waitSeconds, "second")}.` }, 429, { "retry-after": String(waitSeconds) });
+  }
+
   function assertAdmin(me: Person): void {
     if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage service accounts");
   }
@@ -1282,7 +1339,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         {
           db,
           snapshots,
-          catalog: (await prices?.priced()) ?? catalog,
+          catalog: (await prices?.priced())?.catalog ?? catalog,
           limits: options.models?.limits ?? {},
           translator: options.translator,
           requestLimits,
@@ -1346,6 +1403,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (pathname === "/api/people") return peopleRoute(me, body);
     if (pathname === "/api/reviews/keep") return keepRoute(me, body);
     if (pathname === "/api/model-settings") return modelSettingsRoute(me, body);
+    if (pathname === "/api/model-prices") return modelPriceRoute(me, body);
+    if (pathname === "/api/model-prices/refresh") return refetchPricesRoute(me);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
     const account = ACCOUNT_PATH.exec(pathname);
     if (account?.[1] && account[2] === "keys") return addKeyRoute(me, account[1], body);

@@ -20,14 +20,81 @@ import {
   settingText,
   withinLimit,
 } from "../../src/index.js";
+import type { ConstellationState } from "../../src/server/index.js";
+import { MAX_PRICE } from "../../src/server/parse.js";
+import { plural } from "./describe";
 import { showsSources } from "./sources";
 
-// Cents always show; smaller fractions only when the price has them.
-const usd = (n: number): string => `$${Number.isInteger(Math.round(n * 1e6) / 1e4) ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
+export type PriceOrigin = ConstellationState["modelPrices"]["from"][number];
 
-/** "$0.27 in · $1.1 out per million tokens", or null when the deployment gives no price. */
-export const priceText = (price: ModelPrice | undefined): string | null =>
-  price ? `${usd(price.inputPerMillion)} in · ${usd(price.outputPerMillion)} out per million tokens` : null;
+/** `n` as people type it: JavaScript writes 0.0000001 as "1e-7". */
+const plainNumber = (n: number): string => (String(n).includes("e") ? n.toFixed(20).replace(/\.?0+$/, "") : String(n));
+
+// Cents always show; smaller fractions only when the price has them. A tiny price never shows as 0, which means free.
+function usd(n: number): string {
+  if (n > 0 && n < 0.0001) return `$${plainNumber(Number(n.toPrecision(2)))}`;
+  return `$${Number.isInteger(Math.round(n * 1e6) / 1e4) ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
+}
+
+/** "$0.27 in · $1.1 out per million tokens", or null when the model has no price. */
+export function priceText(price: ModelPrice | undefined): string | null {
+  if (!price) return null;
+  const cached = price.cachedInputPerMillion === undefined ? "" : ` · ${usd(price.cachedInputPerMillion)} cached in`;
+  return `${usd(price.inputPerMillion)} in${cached} · ${usd(price.outputPerMillion)} out per million tokens`;
+}
+
+function ageText(iso: string, now: number): string {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${plural(minutes, "minute")} ago`;
+  if (minutes < 24 * 60) return `${plural(Math.floor(minutes / 60), "hour")} ago`;
+  return `${plural(Math.floor(minutes / (24 * 60)), "day")} ago`;
+}
+
+const priceSourceName = (source: string): string =>
+  source === "workers-ai" ? "Workers AI" : source.replace(/^models\.dev\/(.+)$/, "models.dev ($1)");
+
+/** "Workers AI, 5 hours ago". */
+export function priceOriginText({ source, updatedAt }: PriceOrigin, now = Date.now()): string {
+  const from = source === "screen" ? "Entered here" : source === "code" ? "From the code" : priceSourceName(source);
+  return updatedAt === null ? from : `${from}, ${ageText(updatedAt, now)}`;
+}
+
+/** What to say after a refetch, given the sources that failed. */
+export const refetchText = (failed: string[]): string =>
+  failed.length === 0 ? "Prices updated." : `Couldn't read prices from ${failed.map(priceSourceName).join(" and ")}. The last ones stay.`;
+
+/** A price as the form edits it, in US dollars per million tokens. */
+export type PriceForm = Record<keyof ModelPrice, string>;
+
+export function priceFormOf(price: ModelPrice | undefined): PriceForm {
+  const typed = (n: number | undefined): string => (n === undefined ? "" : plainNumber(n));
+  return {
+    inputPerMillion: typed(price?.inputPerMillion),
+    outputPerMillion: typed(price?.outputPerMillion),
+    cachedInputPerMillion: typed(price?.cachedInputPerMillion),
+  };
+}
+
+export const PRICE_HINT = "Enter a number such as 0.27";
+
+/** Why a typed amount can't be saved. An empty one has no problem yet, since it may still be on its way. */
+export function priceFieldProblem(text: string): string | undefined {
+  if (text.trim() === "") return undefined;
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(text.trim())) return PRICE_HINT;
+  return Number(text) > MAX_PRICE ? `At most ${MAX_PRICE.toLocaleString("en")}` : undefined;
+}
+
+/** The price the form describes, or null while it can't be saved. Empty is never 0, which would mean free. */
+export function priceOfForm(form: PriceForm): ModelPrice | null {
+  const { inputPerMillion: input, outputPerMillion: output, cachedInputPerMillion: cached } = form;
+  if (input.trim() === "" || output.trim() === "" || [input, output, cached].some((text) => priceFieldProblem(text))) return null;
+  return {
+    inputPerMillion: Number(input),
+    outputPerMillion: Number(output),
+    ...(cached.trim() === "" ? {} : { cachedInputPerMillion: Number(cached) }),
+  };
+}
 
 /** One warning per stored value above the deployment's limit. Rows of layers no longer live apply nowhere, so they're left out. */
 export const ignoredWarnings = (catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): string[] =>

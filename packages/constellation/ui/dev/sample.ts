@@ -15,6 +15,7 @@ import {
   type Project,
   type Term,
 } from "../../src/index.js";
+import type { ConstellationOptions } from "../../src/server/index.js";
 
 /** Sample models with made-up prices, so the Models screen has something to show. */
 export const MODELS: DeploymentModels = {
@@ -25,6 +26,22 @@ export const MODELS: DeploymentModels = {
     { id: "claude-opus-4-7", label: "Claude Opus 4.7" },
   ],
   limits: { maxTokens: 16_384 },
+};
+
+/** A made-up Workers AI price list that knows Llama only, so the playground reads prices without a connection. */
+export const MODEL_PRICES: ConstellationOptions["modelPrices"] = {
+  workersAI: {
+    binding: {
+      models: async ({ search }) => {
+        await new Promise((done) => setTimeout(done, 1500));
+        const value = [
+          { unit: "per M input tokens", price: 0.29, currency: "USD" },
+          { unit: "per M output tokens", price: 2.25, currency: "USD" },
+        ];
+        return search.includes("llama") ? [{ name: search, properties: [{ property_id: "price", value }] }] : [];
+      },
+    },
+  },
 };
 
 const at = (project: string, locale: string, source = ALL_SOURCES): Scope => ({ project, source, locale });

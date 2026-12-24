@@ -215,17 +215,24 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   set limits within the deployment's. Stored settings that it uses and that
   don't work refuse it before any call.
 
-- Prices read from the Workers AI catalog or models.dev only feed cost
-  estimates and the Models screen; nothing is allowed, refused or charged by
-  them. Only the operator picks the sources. models.dev is off by default, has
-  a fixed HTTPS address, may not redirect and is cut off at 12 MB. It is sent
-  no key, text or setting; from a Worker, the platform adds the zone's name
-  (`CF-Worker`). Only three numbers per model are kept, checked for range, and
-  a source's error text isn't logged. A wrong price there makes a wrong
-  estimate. Only an answered request from a signed-in person or a known service
-  account can start a refresh, and the database lets one start per day, or per
-  hour after a failure, for each set of models and sources an app is deployed
-  with.
+- Model prices only feed cost estimates and the Models screen; nothing is
+  allowed, refused or charged by them. Setting one on the Models screen, or
+  reading the sources again, takes publish rights on Shared · all locales and is
+  recorded in activity. Service accounts can do neither. Such a read starts at
+  most once a minute, counting the daily one, never changes a price set on the
+  screen, and answers with the names of the sources that failed, never their
+  words.
+
+- Prices are read from the Workers AI catalog or models.dev. Only the operator
+  picks the sources. models.dev is off by default, has a fixed HTTPS address,
+  may not redirect and is cut off at 12 MB. It is sent no key, text or setting;
+  from a Worker, the platform adds the zone's name (`CF-Worker`). Only three
+  numbers per model are kept, checked for range, and a source's error text isn't
+  logged. A wrong price there makes a wrong estimate. Only a successful answer
+  to a signed-in person loading the web app's state, or to a service account's
+  translation, can start the daily refresh. The database lets one start per day,
+  or per hour after a failure, for each set of models and sources an app is
+  deployed with.
 
 Tests: [model settings](../packages/constellation/tests/models.test.ts),
 [routes](../packages/constellation/tests/model-settings-server.test.ts),
@@ -327,11 +334,12 @@ no value.
   check its result, so the limit holds for all of that together. Each text is
   also read alone, which isn't counted. A model's replies have a limit of the
   same kind for what they cost beyond three times their sources, and outside
-  code blocks a document has at most 100,000 characters. This is an estimate, not a proof: in a random
-  search over about 120,000 documents, the slowest accepted request (100 KB of
-  MDX with `~~~&#!\\` over and over, into 30 locales) held up the app for 6.9
-  seconds in all, and the slowest invalid MDX for 3.3 seconds before it was
-  refused. Slower ones may exist. Only accounts with `translate` can send them.
+  code blocks a document has at most 100,000 characters. This is an estimate,
+  not a proof: in a random search over about 120,000 documents, the slowest
+  accepted request (100 KB of MDX with `~~~&#!\\` over and over, into 30
+  locales) held up the app for 6.9 seconds in all, and the slowest invalid MDX
+  for 3.3 seconds before it was refused. Slower ones may exist. Only accounts
+  with `translate` can send them.
   Keys in data have a limit too, because each is part of the path of every text
   below it, and so have these paths times the locales, because each locale's
   errors repeat them. The largest answer measured was 36 MB.

@@ -32,6 +32,8 @@ interface Store {
   act: <Extra extends object = object>(path: string, body?: object) => Promise<(ConstellationState & Extra) | null>;
   /** POSTs to a route that answers with something else, then reloads the state. */
   post: <T>(path: string, body: object) => Promise<T | null>;
+  /** Like `post`, but later edits don't wait for it, and it throws its error instead of showing it. */
+  aside: <T>(path: string, body: object) => Promise<T>;
   download: (url: string) => Promise<void>;
 }
 
@@ -177,6 +179,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     remove: (...refs) => edit(refs.map((ref) => ({ ref, after: null }))),
     act: <Extra extends object = object>(path: string, body: object = {}) => sync.write<ConstellationState & Extra>(path, body),
     post: (path, body) => sync.send(path, body),
+    aside: sync.aside,
     download,
   };
   return <StoreContext value={store}>{children}</StoreContext>;
