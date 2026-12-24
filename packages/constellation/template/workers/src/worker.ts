@@ -8,6 +8,7 @@ import {
   devIdentity,
 } from "@cloudflare/polystella-constellation/server";
 import { type WorkersAIBindingRun, createWorkersAIBindingTranslator } from "@cloudflare/polystella-core/providers";
+import { waitUntil } from "cloudflare:workers";
 import { plainTextDoNotTranslate } from "./example-format.js";
 import { workersAIModels } from "./models.js";
 
@@ -23,7 +24,7 @@ interface Env {
   DEV_EMAIL?: string;
   /** "workers-ai" turns translation on, with the `AI` binding. */
   AI_PROVIDER?: string;
-  AI?: { run: WorkersAIBindingRun };
+  AI?: { run: WorkersAIBindingRun; models(params: { search: string }): Promise<unknown> };
 }
 
 /** Off with neither `AI_PROVIDER` nor the `AI` binding. One without the other, `/ready` answers 503 and logs why. */
@@ -70,6 +71,7 @@ export default {
         .filter(Boolean),
       formats: [...builtInFormats, plainTextDoNotTranslate],
       models: workersAIModels,
+      modelPrices: env.AI && { workersAI: { binding: env.AI }, waitUntil },
       translator: translator(env),
     });
     return app.fetch(request);

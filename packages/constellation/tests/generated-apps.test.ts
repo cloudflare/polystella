@@ -155,7 +155,17 @@ const PROVIDERS = {
   "https://api.anthropic.com/v1/messages": "anthropic",
   "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/openai/gpt-oss-120b": "workers-ai",
 };
+const CATALOG = "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/models/search?search=";
 globalThis.fetch = async (input, init) => {
+  if (input === "https://models.dev/api.json") {
+    process.stderr.write("READ models.dev\\n");
+    return Response.json({ anthropic: { models: { "claude-sonnet-5-6": { cost: { input: 2, output: 10 } } } }, "cloudflare-workers-ai": { models: {} } });
+  }
+  if (String(input).startsWith(CATALOG)) {
+    if (new Headers(init.headers).get("authorization") !== "Bearer ${CLOUDFLARE_TOKEN}") return new Response("", { status: 401 });
+    const value = [{ unit: "per M input tokens", price: 0.35, currency: "USD" }, { unit: "per M output tokens", price: 0.75, currency: "USD" }];
+    return Response.json({ result: [{ name: new URL(input).searchParams.get("search"), properties: [{ property_id: "price", value }] }] });
+  }
   const provider = PROVIDERS[String(input)];
   if (!provider) throw new Error("Unexpected request to " + input);
   const headers = new Headers(init.headers);
@@ -215,7 +225,18 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ["Anthropic, with no Cloudflare setting", { AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: ANTHROPIC_KEY }, "claude-sonnet-5-6", 0.0003],
+    [
+      "Anthropic, with no Cloudflare setting",
+      { AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: ANTHROPIC_KEY },
+      "claude-sonnet-5-6",
+      undefined,
+    ],
+    [
+      "Anthropic with models.dev prices",
+      { AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: ANTHROPIC_KEY, MODEL_PRICES: "models.dev" },
+      "claude-sonnet-5-6",
+      0.0003,
+    ],
     [
       "Workers AI over HTTP",
       { AI_PROVIDER: "workers-ai", CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID, CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN },
@@ -225,12 +246,22 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
   ])("translates through %s, and keeps the key out of every answer and log line", async (_name, env, model, cost) => {
     const { url, output } = await run(env);
     expect((await fetch(`${url}/ready`)).status).toBe(200);
-    const answer = await translate(url, key, "Your basket is empty.");
-    expect(answer.status, answer.text).toBe(200);
-    expect(answer.answer).toMatchObject({
-      results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: [model] } },
-      usage: { calls: 1, estimatedCostUsd: expect.closeTo(cost, 10) },
-    });
+    let translations = 0;
+    const estimate = async (): Promise<number | undefined> => {
+      translations += 1;
+      const { status, text, answer } = await translate(url, key, "Your basket is empty.");
+      expect(status, text).toBe(200);
+      expect(answer).toMatchObject({
+        results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: [model] } },
+        usage: { calls: 1 },
+      });
+      return (answer as { usage: { estimatedCostUsd?: number } }).usage.estimatedCostUsd;
+    };
+    // Prices are read after the first answer.
+    expect(await estimate()).toBeUndefined();
+    if (cost === undefined) expect(await estimate()).toBeUndefined();
+    else await expect.poll(estimate).toBeCloseTo(cost, 10);
+    expect(output().includes("READ models.dev")).toBe("MODEL_PRICES" in env);
 
     const secret = env.AI_PROVIDER === "anthropic" ? ANTHROPIC_KEY : CLOUDFLARE_TOKEN;
     const failures = ["fail 400", "fail 401", "fail 500", "fail network", "fail body", "fail shape"];
@@ -239,7 +270,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
       expect(failed, content).toMatchObject({ status: 500, answer: { code: "TRANSLATION_FAILED" } });
       expect(failed.text + failed.headers, content).not.toContain(secret);
     }
-    await expect.poll(() => output().match(/"route":"\/api\/v1\/translate"/g)).toHaveLength(failures.length + 1);
+    await expect.poll(() => output().match(/"route":"\/api\/v1\/translate"/g)).toHaveLength(failures.length + translations);
     expect(output()).not.toContain(secret);
     expect(output()).not.toContain("REMOTE CALL");
   });
@@ -291,6 +322,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
     [{ AI_PROVIDER: "workers-ai", CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID }, "AI_PROVIDER=workers-ai needs CLOUDFLARE_API_TOKEN."],
     [{ AI_PROVIDER: "workers-ai", CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN }, "AI_PROVIDER=workers-ai needs CLOUDFLARE_ACCOUNT_ID."],
     [{ AI_PROVIDER: "abc123" }, 'AI_PROVIDER must be "anthropic" or "workers-ai".'],
+    [{ MODEL_PRICES: "abc123" }, 'MODEL_PRICES must be "models.dev" or unset.'],
   ])("stops at startup on %o, naming the setting and never its value", (env: Record<string, string>, message) => {
     const result = spawnSync(process.execPath, ["src/server.ts"], {
       cwd: app,
@@ -313,6 +345,12 @@ export class FakeAI extends WorkerEntrypoint {
     const prompt = input.messages.at(-1).content;
     const response = [...prompt.matchAll(/^@@(\\d+)@@$/gm)].map(([, id]) => "@@" + id + "@@\\nVotre panier est vide.\\n").join("");
     return { response, usage: { prompt_tokens: 100, completion_tokens: 10 } };
+  }
+  /** Slower than any answer, so prices are stored only if the refresh outlives the answer it starts after. */
+  async models({ search }) {
+    await new Promise((done) => setTimeout(done, 1500));
+    const value = [{ unit: "per M input tokens", price: 1, currency: "USD" }, { unit: "per M output tokens", price: 2, currency: "USD" }];
+    return [{ name: search, properties: [{ property_id: "price", value }] }];
   }
 }
 export default { fetch: () => new Response() };
@@ -383,9 +421,16 @@ describe("the generated Workers app, in workerd", () => {
 
     const on = await run({ provider: true, binding: true });
     expect((await fetch(`${on.url}/ready`)).status).toBe(200);
-    expect(await translate(on.url, key, "Your basket is empty.")).toMatchObject({
+    const first = await translate(on.url, key, "Your basket is empty.");
+    expect(first).toMatchObject({
       status: 200,
       answer: { results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: ["@cf/openai/gpt-oss-120b"] } } },
+    });
+    expect(first.text).not.toContain("estimatedCostUsd");
+    // No request comes in meanwhile, so only `waitUntil` keeps the refresh alive.
+    await new Promise((done) => setTimeout(done, 3000));
+    expect(await translate(on.url, key, "Your basket is empty.")).toMatchObject({
+      answer: { usage: { estimatedCostUsd: expect.closeTo(0.00012, 10) } },
     });
     expect(on.output()).not.toContain("REMOTE CALL");
   });

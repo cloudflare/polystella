@@ -7,8 +7,7 @@ import process from "node:process";
 import { builtInFormats } from "@cloudflare/polystella-constellation";
 import { access } from "@cloudflare/polystella-constellation/cloudflare";
 import { fileSnapshots, nodeHandler, sqlite } from "@cloudflare/polystella-constellation/node";
-import { type TranslatorFactory, createConstellation, passkeys } from "@cloudflare/polystella-constellation/server";
-import type { DeploymentModels } from "@cloudflare/polystella-constellation";
+import { type ConstellationOptions, createConstellation, passkeys } from "@cloudflare/polystella-constellation/server";
 import { createAnthropicTranslator, createWorkersAIHttpTranslator } from "@cloudflare/polystella-core/providers";
 import { anthropicModels } from "./anthropic-models.ts";
 import { plainTextDoNotTranslate } from "./example-format.ts";
@@ -41,19 +40,28 @@ function signIn() {
 }
 
 /** Unset `AI_PROVIDER` leaves translation off. A refusal names the setting, never its value. */
-function translation(): { models: DeploymentModels; translator: TranslatorFactory } | undefined {
+function translation(): Pick<ConstellationOptions, "models" | "modelPrices" | "translator"> | undefined {
+  const prices = env.MODEL_PRICES?.trim();
+  if (prices && prices !== "models.dev") return fail('MODEL_PRICES must be "models.dev" or unset.');
+  /** The provider's id on models.dev, once that is turned on. */
+  const modelsDev = (id: string): string[] => (prices ? [id] : []);
   const provider = env.AI_PROVIDER?.trim();
   if (!provider) return undefined;
   const required = (name: string): string => env[name]?.trim() || fail(`AI_PROVIDER=${provider} needs ${name}.`);
   if (provider === "anthropic") {
     const apiKey = required("ANTHROPIC_API_KEY");
-    return { models: anthropicModels, translator: (modelId, limits) => createAnthropicTranslator({ apiKey, modelId, ...limits }) };
+    return {
+      models: anthropicModels,
+      modelPrices: { modelsDev: modelsDev("anthropic") },
+      translator: (modelId, limits) => createAnthropicTranslator({ apiKey, modelId, ...limits }),
+    };
   }
   if (provider === "workers-ai") {
     const accountId = required("CLOUDFLARE_ACCOUNT_ID");
     const apiToken = required("CLOUDFLARE_API_TOKEN");
     return {
       models: workersAIModels,
+      modelPrices: { workersAI: { accountId, apiToken }, modelsDev: modelsDev("cloudflare-workers-ai") },
       translator: (modelId, limits) => createWorkersAIHttpTranslator({ accountId, apiToken, modelId, ...limits }),
     };
   }
