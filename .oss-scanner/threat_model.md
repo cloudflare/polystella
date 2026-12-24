@@ -215,8 +215,21 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   set limits within the deployment's. Stored settings that it uses and that
   don't work refuse it before any call.
 
+- Prices read from the Workers AI catalog or models.dev only feed cost
+  estimates and the Models screen; nothing is allowed, refused or charged by
+  them. Only the operator picks the sources. models.dev is off by default, has
+  a fixed HTTPS address, may not redirect and is cut off at 12 MB. It is sent
+  no key, text or setting; from a Worker, the platform adds the zone's name
+  (`CF-Worker`). Only three numbers per model are kept, checked for range, and
+  a source's error text isn't logged. A wrong price there makes a wrong
+  estimate. Only an answered request from a signed-in person or a known service
+  account can start a refresh, and the database lets one start per day, or per
+  hour after a failure, for each set of models and sources an app is deployed
+  with.
+
 Tests: [model settings](../packages/constellation/tests/models.test.ts),
-[routes](../packages/constellation/tests/model-settings-server.test.ts).
+[routes](../packages/constellation/tests/model-settings-server.test.ts),
+[prices](../packages/constellation/tests/model-prices.test.ts).
 
 ### Translation requests (Constellation)
 
