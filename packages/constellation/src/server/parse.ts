@@ -375,7 +375,8 @@ export function modelPrice(value: unknown, at: string): ModelPrice {
   const problem = modelPriceProblem(value);
   if (problem) fail(`${at} ${problem}`);
   const price = value as ModelPrice;
-  if (Object.values(price).some((n) => n > MAX_PRICE)) fail(`${at} can't be above ${MAX_PRICE} US dollars per million tokens`);
+  if (Math.max(price.inputPerMillion, price.outputPerMillion, price.cachedInputPerMillion ?? 0) > MAX_PRICE)
+    fail(`${at} can't be above ${MAX_PRICE} US dollars per million tokens`);
   return price;
 }
 

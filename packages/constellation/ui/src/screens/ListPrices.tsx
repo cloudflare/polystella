@@ -131,6 +131,7 @@ function PriceEditor({
   onMessage: (message: string) => void;
 }) {
   const { act } = useStore();
+  const formElement = useRef<HTMLFormElement>(null);
   const [form, setForm] = useState<PriceForm>(() => priceFormOf(model.price));
   const [busy, setBusy] = useState(false);
   const price = priceOfForm(form);
@@ -142,7 +143,8 @@ function PriceEditor({
     const saved = await act("/api/model-prices", { model: model.id, price: next });
     setBusy(false);
     onMessage(saved ? `${next ? "Saved" : "Removed"} the price of ${name}.` : `Couldn't save the price of ${name}.`);
-    if (saved) onClose();
+    // Another model's form may be open by now, and closing it would drop what was typed there.
+    if (saved && formElement.current) onClose();
   };
   const field = (key: keyof PriceForm, label: string, hint: string, first = false) => {
     const problem = priceFieldProblem(form[key]);
@@ -163,6 +165,7 @@ function PriceEditor({
 
   return (
     <form
+      ref={formElement}
       aria-label={`Price of ${name}`}
       className="mt-2 flex flex-col gap-3 rounded-lg p-3 ring ring-kumo-hairline"
       onSubmit={(e) => {

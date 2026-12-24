@@ -422,9 +422,9 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       const models = { available: [{ id: "coded", price: usd(7, 7) }, { id: "alpha" }, { id: "beta" }] };
       const app = build({ models, modelPrices: { workersAI: { binding }, waitUntil } });
       await refreshed(app);
-      /** Runs `during` once a refetch is waiting on the catalog, then lets it finish. */
-      async function whileRefetching(during: () => Promise<unknown>): Promise<void> {
-        const hold = holdCatalog(() => [entry("alpha", 8, 9)]);
+      /** Runs `during` once a refetch is waiting on the catalog, then lets it finish with `fetched`. */
+      async function whileRefetching(fetched: unknown, during: () => Promise<unknown>): Promise<void> {
+        const hold = holdCatalog(() => [fetched]);
         searches = [];
         await startedAgo(61);
         const reading = refetch(app);
@@ -435,7 +435,9 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       }
 
       // Saved meanwhile: the price used is the saved one, and the fetched one is what shows once it is removed.
-      await whileRefetching(() => Promise.all([setPrice(app, "alpha", usd(5, 6)), setPrice(app, "coded", usd(4, 4))]));
+      await whileRefetching(entry("alpha", 8, 9), () =>
+        Promise.all([setPrice(app, "alpha", usd(5, 6)), setPrice(app, "coded", usd(4, 4))]),
+      );
       expect(await pricesOf(app)).toMatchObject({ alpha: usd(5, 6), coded: usd(4, 4) });
       expect(await originsOf(app)).toEqual(["coded: screen", "alpha: screen", "beta: workers-ai"]);
       await Promise.all([setPrice(app, "alpha", null), setPrice(app, "coded", null)]);
@@ -443,9 +445,8 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
 
       // Removed meanwhile: it stays removed, and the fetched or code price shows.
       await Promise.all([setPrice(app, "alpha", usd(5, 6)), setPrice(app, "coded", usd(4, 4))]);
-      catalog = async () => [entry("alpha", 10, 11)];
-      await whileRefetching(() => Promise.all([setPrice(app, "alpha", null), setPrice(app, "coded", null)]));
-      expect(await pricesOf(app)).toMatchObject({ alpha: usd(8, 9), coded: usd(7, 7) });
+      await whileRefetching(entry("alpha", 10, 11), () => Promise.all([setPrice(app, "alpha", null), setPrice(app, "coded", null)]));
+      expect(await pricesOf(app)).toMatchObject({ alpha: usd(10, 11), coded: usd(7, 7) });
       expect(await originsOf(app)).toEqual(["coded: code", "alpha: workers-ai", "beta: workers-ai"]);
     });
 

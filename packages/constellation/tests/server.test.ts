@@ -2887,6 +2887,8 @@ describe("service accounts", () => {
       ["POST", `/api/service-accounts/${all.id}/identities`, { name: "More", subject: "other.access" }],
       ["POST", `/api/service-accounts/${all.id}/credentials/${all.keyId}/revoke`, {}],
       ["POST", "/api/model-settings", { scope: WWW_DE, settings: { maxTokens: 1024 }, revision: 0 }],
+      ["POST", "/api/model-prices", { model: "alpha", price: { inputPerMillion: 1, outputPerMillion: 2 } }],
+      ["POST", "/api/model-prices/refresh", {}],
       ["POST", "/api/people", { email: "x@example.com", name: "X", grants: [] }],
     ] as const;
     const machinePaths = [

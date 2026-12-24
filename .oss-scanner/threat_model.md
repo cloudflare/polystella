@@ -228,10 +228,11 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   may not redirect and is cut off at 12 MB. It is sent no key, text or setting;
   from a Worker, the platform adds the zone's name (`CF-Worker`). Only three
   numbers per model are kept, checked for range, and a source's error text isn't
-  logged. A wrong price there makes a wrong estimate. Any answered request from
-  a signed-in person or a known service account can start the daily refresh, and
-  the database lets one start per day, or per hour after a failure, for each set
-  of models and sources an app is deployed with.
+  logged. A wrong price there makes a wrong estimate. Only a successful answer
+  to a signed-in person loading the web app's state, or to a service account's
+  translation, can start the daily refresh. The database lets one start per day,
+  or per hour after a failure, for each set of models and sources an app is
+  deployed with.
 
 Tests: [model settings](../packages/constellation/tests/models.test.ts),
 [routes](../packages/constellation/tests/model-settings-server.test.ts),
