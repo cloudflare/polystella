@@ -1,0 +1,122 @@
+import type { TranslationFailureCode, TranslationOutcome } from "@cloudflare/polystella-core";
+import type { TranslationUsage } from "./calls.js";
+import type { ReadContent } from "./content.js";
+
+/** A problem with one locale's translation. */
+export interface TranslationProblem {
+  code: string;
+  message: string;
+  /**
+   * The text it is about: a paragraph counted from 1, a catalog key, a path such as `products[0].name`, or `body:3` for the
+   * fourth text of a Markdown document. Absent when it is about the whole locale.
+   */
+  segment?: string | undefined;
+  /** The glossary entries that were missed, only for callers that may read the glossary. */
+  details?: string[] | undefined;
+}
+
+/** `partial`: some texts couldn't be translated. `failed`: none could, or the content can't be used. */
+export type TranslationStatus = "success" | "partial" | "failed";
+
+export interface LocaleTranslation {
+  status: TranslationStatus;
+  /** In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed. */
+  content?: unknown;
+  /** The models whose text is in `content`. */
+  modelsUsed: string[];
+  warnings: TranslationProblem[];
+  errors: TranslationProblem[];
+  usage: TranslationUsage;
+  /** Texts by where they came from. Nothing is cached yet, so `hits` is always 0. */
+  cache: { hits: number; misses: number; bypassed: number };
+}
+
+export interface TranslationResult {
+  /** Why the request failed, set only when no locale has a usable translation. */
+  error?: string | undefined;
+  code?: "TRANSLATION_FAILED" | "OUTPUT_TOO_LONG" | "INVALID_CONTENT" | undefined;
+  status: TranslationStatus;
+  results: Record<string, LocaleTranslation>;
+  usage: TranslationUsage;
+}
+
+const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
+  PLACEHOLDER_MISMATCH: "The translation lost, added or changed a placeholder",
+  MARKUP_MISMATCH: "The translation changed a link, code, a component or another part that isn't wording",
+  INVALID_MESSAGE: "The translation isn't a valid message, or its plural forms are wrong for the locale",
+  INVALID_SOURCE_MESSAGE: "The message isn't valid ICU, so it wasn't sent. Correct it",
+  GLOSSARY_MISMATCH: "The translation doesn't follow the glossary",
+  INCOMPLETE_REPLY: "The model's reply was incomplete or malformed",
+  OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply",
+  SEGMENT_TOO_LARGE: "The text and its instructions are too long for one model call",
+};
+
+const problem = (code: string, segment: string, details: string[] | undefined): TranslationProblem => ({
+  code,
+  message: PROBLEMS[code as TranslationFailureCode] ?? "The model provider couldn't answer",
+  segment,
+  ...(details === undefined ? {} : { details }),
+});
+
+/** Why a text failed. A finding of our own check carries its code as `rule`. */
+const codesOf = (outcome: Extract<TranslationOutcome, { status: "failed" }>): string[] => [
+  ...new Set(
+    outcome.codes.flatMap((code): string[] =>
+      code === "BLOCKED_BY_VALIDATOR" && outcome.findings?.length ? outcome.findings.map(({ rule }) => rule ?? code) : [code],
+    ),
+  ),
+];
+
+export function localeResult(
+  { format, texts, write }: ReadContent,
+  outcomes: ReadonlyMap<string, TranslationOutcome>,
+  localeWarnings: TranslationProblem[],
+  mayReadGlossary: boolean,
+): Omit<LocaleTranslation, "usage" | "cache"> {
+  const errors: TranslationProblem[] = [];
+  const warnings = [...localeWarnings];
+  const modelsUsed = new Set<string>();
+  const translations = new Map<string, string>();
+  for (const { id, name } of texts) {
+    const outcome = outcomes.get(id);
+    if (outcome?.status === "translated") {
+      modelsUsed.add(outcome.modelId);
+      translations.set(id, outcome.translation);
+      if (outcome.warnings) warnings.push(problem("GLOSSARY_MISMATCH", name, mayReadGlossary ? outcome.warnings : undefined));
+      continue;
+    }
+    const codes = outcome === undefined ? ["PROVIDER_ERROR"] : codesOf(outcome);
+    // Core's reasons for several codes come in one list, where a provider's words can stand beside the glossary's.
+    const details = mayReadGlossary && codes.length === 1 && codes[0] === "GLOSSARY_MISMATCH" ? outcome?.reasons : undefined;
+    errors.push(...codes.map((code) => problem(code, name, details)));
+  }
+  const content = translations.size === 0 ? undefined : written(write, translations);
+  if (content !== undefined)
+    return { status: translations.size === texts.length ? "success" : "partial", content, modelsUsed: [...modelsUsed], warnings, errors };
+  if (translations.size > 0)
+    errors.push({ code: "STRUCTURE_CHANGED", message: `The translated ${format} content no longer has the structure it was sent with` });
+  return { status: "failed", modelsUsed: [], warnings: localeWarnings, errors };
+}
+
+/** Undefined when a translation broke the content, which can also make it impossible to read. */
+function written(write: ReadContent["write"], translations: ReadonlyMap<string, string>): unknown {
+  try {
+    return write(translations);
+  } catch {
+    return undefined;
+  }
+}
+
+export function overallStatus(locales: LocaleTranslation[]): TranslationStatus {
+  const [first] = locales;
+  return first && locales.every(({ status }) => status === first.status) ? first.status : "partial";
+}
+
+/** Only when one thing is all that went wrong, and it is in what the caller sent, can the caller fix it. */
+export function failure(locales: LocaleTranslation[]): Pick<TranslationResult, "error" | "code"> {
+  const only = (code: string): boolean => locales.every(({ errors }) => errors.every((e) => e.code === code));
+  if (only("OUTPUT_TOO_LONG"))
+    return { error: "Every translation is longer than the model may write in one reply. Send shorter texts", code: "OUTPUT_TOO_LONG" };
+  if (only("INVALID_SOURCE_MESSAGE")) return { error: "No message is valid ICU. Each locale's errors name them", code: "INVALID_CONTENT" };
+  return { error: "Nothing could be translated. Each locale's errors say why", code: "TRANSLATION_FAILED" };
+}

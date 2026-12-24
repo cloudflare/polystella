@@ -979,7 +979,6 @@ describe("content sources", () => {
     for (const format of ["markdown", "mdx"]) {
       for (const path of ["seo.title", "tags[0]", "*", "[*]", "**", "tags.*", "[0]", "."])
         await refused({ format, fields: ["title", path] }, /isn't a top-level front matter field.*Nested fields and wildcards don't work/);
-      await refused({ format, fields: ['["tags[0]"]'] }, /with "\[" in its name can't be translated/);
       await refused({ format, fields: ["a..b"] }, /malformed key path/);
     }
     await refused({ format: "catalog", messageSyntax: "gettext" }, /messageSyntax must be one of polystella, icu/);
@@ -994,7 +993,7 @@ describe("content sources", () => {
       });
     }
     for (const format of ["markdown", "mdx"] as const) {
-      const fields = ["title", "tags", '["og.title"]', '["*"]'];
+      const fields = ["title", "tags", '["og.title"]', '["tags[0]"]', '["*"]'];
       const saved = await draft(blog([DEFAULT, { ...MOBILE, format, fields }]));
       expect((saved.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
         value: { sources: [DEFAULT, { ...MOBILE, format, fields }] },

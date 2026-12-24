@@ -303,9 +303,13 @@ function truncateRaw(text: string, max = 2000): string {
   return `${text.slice(0, headChars)}\n... [truncated middle, total length ${text.length}] ...\n${text.slice(-tailChars)}`;
 }
 
+/** Made once: making it takes about as long as building the rest of a small prompt. */
+let languageNames: Intl.DisplayNames | undefined;
+
 function localeName(code: string): string {
   try {
-    return new Intl.DisplayNames(["en-US"], { type: "language" }).of(code) ?? code;
+    languageNames ??= new Intl.DisplayNames(["en-US"], { type: "language" });
+    return languageNames.of(code) ?? code;
   } catch {
     return code;
   }

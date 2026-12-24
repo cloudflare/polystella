@@ -1,4 +1,5 @@
 import type { Heading, Paragraph, Root, TableCell } from "mdast";
+import type { Processor } from "unified";
 
 const TRANSLATABLE_BLOCK_TYPES = new Set(["paragraph", "heading", "tableCell"]);
 const RECURSE_INTO_TYPES = new Set([
@@ -52,7 +53,31 @@ export function byteOrderMark(source: string): string {
   return source.startsWith("\uFEFF") ? "\uFEFF" : "";
 }
 
+/** Where a block's text starts and ends, noted by `remarkNoteSpans`. */
+const notedSpans = new WeakMap<object, { start: number; end: number }>();
+
+/**
+ * Notes every block's span before GFM turns an address such as `"www.example.com"` into nodes without a position. Goes
+ * before `remarkGfm`, because the first extension's transform runs first.
+ */
+export function remarkNoteSpans(this: Processor): void {
+  const data = this.data() as { fromMarkdownExtensions?: unknown[] };
+  (data.fromMarkdownExtensions ??= []).push({ transforms: [noteInlineSpans] });
+}
+
+function noteInlineSpans(ast: Root): undefined {
+  const pending: unknown[] = [ast];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (!isMdastLikeNode(node)) continue;
+    const span = TRANSLATABLE_BLOCK_TYPES.has(node.type) ? inlineSpan(node as TranslatableBlock) : undefined;
+    if (span !== undefined) notedSpans.set(node, span);
+    for (const child of node.children ?? []) pending.push(child);
+  }
+}
+
 export function inlineSpan(block: TranslatableBlock): { start: number; end: number } | undefined {
+  const noted = notedSpans.get(block);
+  if (noted !== undefined) return noted;
   const first = block.children[0];
   const last = block.children.at(-1);
   const start = first?.position?.start?.offset;

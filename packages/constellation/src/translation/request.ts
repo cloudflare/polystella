@@ -14,9 +14,9 @@ export type TranslationRequestErrorCode =
   | "OPTION_NOT_ALLOWED"
   | "INVALID_FIELDS"
   | "FIELDS_REQUIRED"
+  | "INVALID_HINTS"
   | "INVALID_CONTENT"
   | "NOTHING_TO_TRANSLATE"
-  | "FORMAT_NOT_SUPPORTED"
   | "SEGMENT_TOO_LARGE"
   | "TRANSLATION_OFF"
   | "MODEL_SETTINGS_INVALID"
@@ -58,7 +58,9 @@ export const translationRequestSchema = z.strictObject({
       "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. " +
         "catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. " +
         "Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. " +
-        "In markdown and mdx, code, HTML blocks and component attributes stay as they are.",
+        "In markdown and mdx, code, HTML blocks and component attributes stay as they are. " +
+        "yaml and toml, and a front matter block with a translated field, are written anew: the values stay, comments and layout don't. " +
+        "In json, send a whole number above 9007199254740991 as a string, because a JSON number that large can change.",
     ),
   targetLocales: z
     .array(z.string())
@@ -90,6 +92,18 @@ export const translationRequestSchema = z.strictObject({
         "In json, yaml and toml a path that ends in a name or a position and finds a list or an object is refused: add .** for every text in it. " +
         "A front matter field takes a text or a list of texts.",
     ),
+  context: z
+    .strictObject({
+      hints: z
+        .record(z.string(), z.string())
+        .optional()
+        .describe(
+          "Notes that explain what single texts mean, never translated or returned. Each is named by a catalog key, or by the path of one " +
+            "selected text such as products[0].name or a front matter field; paths can't have wildcards. A hint for a text that isn't there is refused.",
+        ),
+    })
+    .optional()
+    .describe("What helps the model to choose the right words."),
   messageSyntax: z.enum(MESSAGE_SYNTAXES).optional().describe("How a catalog's messages write placeholders. Only for the catalog format."),
   cache: z
     .enum(["default", "bypass"])
@@ -104,7 +118,7 @@ const invalid = (message: string): never => {
 };
 
 const issuePath = (path: PropertyKey[]): string =>
-  path.map((part, i) => (typeof part === "number" ? `[${part}]` : `${i === 0 ? "" : "."}${String(part)}`)).join("") || "request";
+  path.map((part, i) => (typeof part === "number" ? `[${part}]` : `${i === 0 ? "" : "."}${cut(String(part))}`)).join("") || "request";
 
 const localeTag = (value: string, at: string): string => canonicalLocale(value) ?? invalid(`${at} must be a locale tag like pt-PT`);
 

@@ -298,7 +298,7 @@ Entries carry PolyStella's flags only where they differ from its defaults (exact
 
 ## Translating text
 
-A service account with `translate` on a content source sends one text and gets it back in every locale it asks for, in the same answer. The published glossary guides each translation, and the [model settings](#model-settings) pick the models.
+A service account with `translate` on a content source sends a text, a catalog or a document and gets it back in every locale it asks for, in the same answer. The published glossary guides each translation, and the [model settings](#model-settings) pick the models.
 
 **Turning it on.** Give `createConstellation` a `translator` next to `models`. It makes a PolyStella translator for one of your models; your provider's key stays in your code:
 
@@ -322,11 +322,15 @@ curl https://glossary.example.com/api/v1/translate \
 
 | Field           | Means                                                                                                                                                      |
 | :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `content`       | The text. Only plain text works for now, so `format` is `text` or left out (a source set to another format needs `"format": "text"`).                      |
+| `content`       | What to translate, in the shape its [format](#formats-of-a-translation-request) needs.                                                                     |
 | `targetLocales` | The locales to translate into: the source's own, or the one the project or the source is written in. If one isn't available, the whole request is refused. |
 | `project`       | Needed when the account may translate in several projects.                                                                                                 |
 | `source`        | Unset uses the only content source the account may translate, or else `default`.                                                                           |
 | `sourceLocale`  | The locale the text is written in. Unset uses the content source's, or else the project's. It is never detected.                                           |
+| `format`        | `text`, `catalog`, `json`, `yaml`, `toml`, `markdown` or `mdx`. Unset uses the content source's, or else `text` for a string.                              |
+| `fields`        | The paths to translate in a document, such as `products.*.name`, or `**` for every text. Unset uses the content source's.                                  |
+| `messageSyntax` | `polystella` or `icu`, for a catalog. Unset uses the content source's, or else `polystella`.                                                               |
+| `context.hints` | Notes on what single texts mean, by catalog key or path: `{ "menu.open": "A verb, on a button" }`. See [hints](#hints).                                    |
 | `cache`         | `default` or `bypass`. Nothing is cached yet, so both translate afresh.                                                                                    |
 
 ```json
@@ -364,15 +368,36 @@ curl https://glossary.example.com/api/v1/translate \
 }
 ```
 
-**Check `status` before you publish `content`.** The text is split at blank lines, and each paragraph succeeds or fails alone; the whitespace around paragraphs comes back unchanged.
+**Check `status` before you publish `content`.** Each paragraph, message or selected text succeeds or fails alone.
 
-| A locale's `status` | Means                                                                                                                           |
-| :------------------ | :------------------------------------------------------------------------------------------------------------------------------ |
-| `success`           | Every paragraph is translated. There can still be `warnings`.                                                                   |
-| `partial`           | Some paragraphs failed and **keep their original text** inside `content`. `errors` names each one in `segment`, counted from 1. |
-| `failed`            | No paragraph could be translated, so there is no `content`.                                                                     |
+| A locale's `status` | Means                                                                                                                                             |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `success`           | Every text is translated. There can still be `warnings`.                                                                                          |
+| `partial`           | Some texts failed. They **keep their original words** inside `content`, and in a catalog they are left out. `errors` names each one in `segment`. |
+| `failed`            | No text could be translated, or the translated document lost its structure (`STRUCTURE_CHANGED`), so there is no `content`.                       |
 
 The answer's own `status` sums up all locales the same way.
+
+### Formats of a translation request
+
+| `format`          | `content` is                          | Translated                                                                                          | `segment` in an error is                                                                |
+| :---------------- | :------------------------------------ | :-------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
+| `text`            | a string                              | every paragraph; blank lines separate them                                                          | the paragraph's number, from 1                                                          |
+| `catalog`         | an object of messages, flat or nested | every message                                                                                       | the key, such as `menu.open`                                                            |
+| `json`            | an object or a list, not a string     | the texts `fields` selects                                                                          | the path, such as `products[0].name`                                                    |
+| `yaml`, `toml`    | the file as a string                  | the texts `fields` selects                                                                          | the path                                                                                |
+| `markdown`, `mdx` | the file as a string                  | headings, paragraphs, list items and table cells, and the top-level front matter fields in `fields` | `body:0` for the first of them, `body:1` for the next, or the field: `title`, `tags[0]` |
+
+- **Catalogs** come back with the same groups, holding the messages that were translated and the blank ones; a group left empty is dropped. Placeholders, plural forms and tags are checked in the catalog's own syntax. A message that isn't valid ICU is never sent, and fails with `INVALID_SOURCE_MESSAGE`.
+- **Documents** come back whole. Each one is read again after translation: it must hold the translations, and must be the document you sent once the original texts are put back. Otherwise that locale fails with `STRUCTURE_CHANGED`; its calls still count.
+- **Markdown and MDX** are changed in place, so everything around the texts stays byte for byte, except a front matter block with a translated field. Links, code, expressions and components may move within a sentence but not change; one that does fails its text with `MARKUP_MISMATCH`. A short link such as `[guide]` or `[guide][]` comes back as `[le guide][guide]`: its words are translated and it still leads to the same place.
+- **YAML, TOML and a front matter block with a translated field are written anew.** The data stays the same, but not how it was written: comments, blank lines, quotes and custom tags go, `1.0` in TOML becomes `1`, and a YAML key such as `404` becomes the text `"404"`. Two keys that become the same name that way, such as `1` and `"1"`, are refused. A front matter block without a translated field isn't touched.
+- **YAML aliases.** The texts inside a list or a mapping that an alias repeats are translated once, and every place that uses it changes, selected or not. An alias to a single text (`a: &a Hi`, `b: *a`) is a text of its own: it is translated only when it is selected, and written out in full.
+- **Large whole numbers.** Above 9007199254740991, YAML and TOML must have them in quotes, or the request is refused. In JSON send them as strings: a JSON number that large is rounded before Constellation can see it, and nothing can tell.
+
+### Hints
+
+A hint explains one text to the model, such as whether “Open” is a verb. Name a catalog message by its key, and a selected text by its path without wildcards (`products[0].name`, `title`). The model never translates or returns a hint. One that matches no text is refused with `INVALID_HINTS` before anything is sent, so a renamed key can't lose its hint unnoticed. `text` and the body of a Markdown document take none.
 
 **The glossary.** One request uses one release for all its locales: the one the source is pinned to, or its latest. A publish that lands meanwhile changes nothing in it.
 
@@ -381,28 +406,28 @@ The answer's own `status` sums up all locales the same way.
 - A locale the release has nothing for, because the source has no release yet or its release is older than the locale (or, for the locales it is written in, older than this feature), is translated without a glossary and gets the warning `NO_GLOSSARY`.
 - A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them.
 
-**Placeholders.** `{{name}}` has to come back as it was, or the paragraph fails with `PLACEHOLDER_MISMATCH`. Other placeholder styles aren't checked.
+**Placeholders.** `{{name}}` has to come back as it was, or the text fails with `PLACEHOLDER_MISMATCH`. Outside catalogs, other placeholder styles aren't checked.
 
-**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A paragraph gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request.
+**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request.
 
-| Status | `code`                                                                                                                                                                                                                        | What to do                                                                |
-| :----- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------ |
-| `200`  |                                                                                                                                                                                                                               | At least one locale has `content`. Read each locale's `status`.           |
-| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `FORMAT_NOT_SUPPORTED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                    |
-| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`                                                                                                                                                                                | Use a source and locales the account may translate.                       |
-| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                        | Split long paragraphs with a blank line.                                  |
-| `499`  | `CANCELLED`                                                                                                                                                                                                                   | The caller left.                                                          |
-| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                          | No locale has usable text. The body still has `results` with every error. |
-| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                              | Someone who runs the app has to fix it. Nothing was sent to a model.      |
-| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                             | The app has no `translator`.                                              |
+| Status | `code`                                                                                                                                                                                                                 | What to do                                                                |
+| :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------ |
+| `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.           |
+| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                    |
+| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`                                                                                                                                                                         | Use a source and locales the account may translate.                       |
+| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names. A paragraph splits at a blank line.    |
+| `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                          |
+| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error. |
+| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.      |
+| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                              |
 
 **Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause.
 
-A text can't hold a line that starts and ends with `@@`, such as the diff header `@@ -1,3 +1,3 @@`: PolyStella uses that form itself, so it is refused with `INVALID_CONTENT`.
+PolyStella marks each text in its prompt with a line such as `@@1@@`. A text with a line that is one of the request's own markers is refused with `INVALID_CONTENT`. Other lines of that form, such as the diff header `@@ -1,3 +1,3 @@`, must come back as they were.
 
 **When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`. A Worker hears about it from compatibility date `2026-11-17`, or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; `nodeHandler` doesn't pass it on yet, so there the calls run to their end.
 
-**Not limited yet:** the length of a text beyond one model call per paragraph, the number of requests or locales, spending, and the time for a whole request. Until then, give `translate` only to callers you trust with your provider's bill.
+**Not limited yet:** the size of the content beyond one model call per text, the number of requests or locales, spending, and the time for a whole request. Until then, give `translate` only to callers you trust with your provider's bill.
 
 ## Model settings
 

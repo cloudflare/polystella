@@ -51,7 +51,8 @@ it("answers and logs at once when one locale crashes, and sends no more calls fo
 
   const { translateSegments: real } = await vi.importActual<typeof import("@cloudflare/polystella-core")>("@cloudflare/polystella-core");
   vi.mocked(translateSegments).mockImplementation(async (options) => {
-    if (options.targetLocale === "de-DE") return real(options);
+    // Without a retry it is the check of the sizes, which sends nothing.
+    if (options.targetLocale === "de-DE" || options.maxRetries === 0) return real(options);
     await german;
     throw new Error("A bug of ours");
   });

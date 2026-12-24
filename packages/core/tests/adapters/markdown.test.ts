@@ -84,6 +84,22 @@ describe("Markdown reconstruction", () => {
     expect(output).toContain("X:A **formatted** [paragraph](/docs).");
   });
 
+  it.each([
+    ['Say "www.example.com" now', "a.md"],
+    ["# \u8bbf\u95ee\uff1awww.example.com", "a.md"],
+    ["- \u201cwww.example.com\u201d", "a.mdx"],
+    ['| "www.example.com" | b |\n|---|---|', "a.md"],
+  ])("finds and replaces a text with an address right after punctuation: %s", (source, path) => {
+    const page = `${source}\n\nNext\n`;
+    const parsed = markdownAdapter.parse(page, path);
+    const [first, ...others] = markdownAdapter.extractSegments(parsed, page, { sourcePath: path, translatableKeys: {} });
+    expect(first?.text.length).toBeGreaterThan(10);
+    expect(others.at(-1)?.text).toBe("Next");
+    const written = markdownAdapter.applyTranslations(parsed, page, new Map([[first?.id ?? "", "Hallo"]]), { sourcePath: path });
+    expect(written).toBe(page.replace(first?.text ?? "", "Hallo"));
+    expect(splitMarkdownText(page).segments[0]?.text).toBe(first?.text);
+  });
+
   it("returns source bytes unchanged without translations or additions", () => {
     const parsed = markdownAdapter.parse(source, options.sourcePath);
     expect(markdownAdapter.applyTranslations(parsed, source, new Map())).toBe(source);
