@@ -207,6 +207,55 @@ describe("selectApplicableGlossary", () => {
     }
   });
 
+  it("finds what the document context uses for every unit, in the same order, alone or for a whole document at once", () => {
+    const rich: Glossary = {
+      ...EMPTY_GLOSSARY,
+      doNotTranslate: [{ term: "Zebra", ignoreCase: true }, "Ledger", { term: "Ledger", inflections: true }, "Atlas"],
+      preferredTranslations: { draft: "rascunho", basket: { translation: "cesto", inflections: true }, account: "conta" },
+      styleRules: [
+        { category: "tone", instruction: "Use the informal you." },
+        { category: "terms", instruction: "Name the shop.", when: { terms: ["shop"] } },
+        { category: "start", instruction: "Start with a verb.", when: { pattern: "^Save" } },
+        { category: "end", instruction: "End with a stop.", when: { pattern: "today$" } },
+      ],
+      notes: "Keep it short.",
+    };
+    const units: Segment[][] = [
+      [save],
+      [discard, { id: "cancel", text: "Cancel" }],
+      [close],
+      [{ id: "both", text: "Two baskets and an Atlas" }],
+    ];
+    const notes = [
+      "The shop where zebra baskets and Ledgers are paid from an account",
+      "Save the draft",
+      // Neither anchored pattern meets this one, though both meet it joined to a unit's text or cut in lines.
+      "Now Save it, today or later",
+      "An Atlas and a Ledger, today",
+      " \n",
+      undefined,
+    ];
+    for (const documentContext of notes) {
+      const bySegment = applicableBySegment(rich, units, { ...locales, documentContext });
+      for (const unit of units) {
+        const beside = documentContext === undefined ? unit : [...unit, { text: documentContext }];
+        const expected = JSON.stringify(selectApplicableGlossary(rich, beside, locales));
+        expect(JSON.stringify(selectApplicableGlossary(rich, unit, { ...locales, documentContext }))).toBe(expected);
+        for (const { id } of unit) expect(JSON.stringify(bySegment.get(id)), `${id}: ${documentContext}`).toBe(expected);
+      }
+    }
+    const [first] = notes;
+    expect(applicableBySegment(rich, units, { ...locales, documentContext: first }).get("close")).toEqual({
+      doNotTranslate: [
+        { term: "Ledger", inflections: true },
+        { term: "Zebra", ignoreCase: true },
+      ],
+      preferredTranslations: { account: "conta", basket: { translation: "cesto", inflections: true } },
+      styleRules: rich.styleRules.slice(0, 2),
+      notes: "Keep it short.",
+    });
+  });
+
   it("matches a term within one segment, never across two", () => {
     const split = [{ text: "Open the" }, { text: "Ledger app" }];
     const phrase = { ...EMPTY_GLOSSARY, doNotTranslate: ["the Ledger"] };

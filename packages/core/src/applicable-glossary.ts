@@ -43,10 +43,24 @@ export function selectApplicableGlossary(
   options: ApplicableGlossaryOptions = {},
 ): ApplicableGlossary {
   const { documentContext, ...match } = options;
-  const texts = unit.map(({ text }) => text);
-  const searched = documentContext === undefined || documentContext.trim() === "" ? texts : [...texts, documentContext];
+  return applicableTo(glossary, unit, match, documentSelection(glossary, documentContext, match));
+}
+
+/** What the document context uses, the same for every unit of a call. */
+function documentSelection(glossary: Glossary, documentContext: string | undefined, match: GlossaryMatchOptions): Glossary[] {
+  return documentContext === undefined || documentContext.trim() === ""
+    ? []
+    : [selectGlossaryForText(glossary, documentContext, match).glossary];
+}
+
+function applicableTo(
+  glossary: Glossary,
+  unit: readonly Pick<Segment, "text">[],
+  match: GlossaryMatchOptions,
+  fromDocument: readonly Glossary[],
+): ApplicableGlossary {
   // Each text on its own, so a term can't match across the join between two segments.
-  const selections = searched.map((text) => selectGlossaryForText(glossary, text, match).glossary);
+  const selections = [...unit.map(({ text }) => selectGlossaryForText(glossary, text, match).glossary), ...fromDocument];
   const used = <T>(pick: (selection: Glossary) => readonly T[]): Set<T> => new Set(selections.flatMap(pick));
   const doNotTranslate = used((selection) => selection.doNotTranslate);
   const preferred = used((selection) => Object.keys(selection.preferredTranslations));
@@ -87,9 +101,10 @@ export function applicableBySegment(
       (rule) => rule.when === undefined || "pattern" in rule.when || joined.glossary.styleRules.includes(rule),
     ),
   };
+  const fromDocument = documentSelection(candidates, documentContext, match);
   const bySegment = new Map<string, ApplicableGlossary>();
   for (const unit of units) {
-    const applicable = selectApplicableGlossary(candidates, unit, options);
+    const applicable = applicableTo(candidates, unit, match, fromDocument);
     for (const { id } of unit) bySegment.set(id, applicable);
   }
   return bySegment;
