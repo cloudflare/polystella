@@ -1,6 +1,6 @@
 // Requests and answers saved as version 1 first answered them. A change that fails here breaks a client that works today: add
 // an entry for something new, and never edit one to make it pass.
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { Entity } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
@@ -30,6 +30,10 @@ describe("requests and answers of version 1", () => {
   let app: Constellation;
   const keys: Record<string, string> = {};
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeAll(async () => {
     app = create({
       db: sqlite(),
@@ -42,6 +46,12 @@ describe("requests and answers of version 1", () => {
         modelId,
         async translate(_system, prompt, _signal, onResponse) {
           if (prompt.includes("Unreachable")) throw new Error("Down");
+          // The clock jumps past the request's time, so the answer is a 504 without waiting for it.
+          if (prompt.includes("Slow")) {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 10 * 60_000);
+            throw new Error("Down");
+          }
           onResponse?.({ inputTokens: 100, outputTokens: 10 });
           return prompt
             .split(/^@@([^@\n]+)@@$/m)

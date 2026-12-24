@@ -612,5 +612,131 @@
     "answer": {
       "status": "ready"
     }
+  },
+  {
+    "name": "a Markdown page with front matter fields",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "---\ntitle: Welcome\nid: p1\n---\n\nHello there.\n",
+      "targetLocales": ["fr-FR"],
+      "format": "markdown",
+      "fields": ["title"]
+    },
+    "status": 200,
+    "answer": {
+      "requestId": "<string>",
+      "status": "success",
+      "results": {
+        "fr-FR": {
+          "status": "success",
+          "content": "---\ntitle: \"FR: Welcome\"\nid: p1\n---\n\nFR: Hello there.\n",
+          "modelsUsed": ["alpha"],
+          "warnings": [],
+          "errors": [],
+          "usage": {
+            "calls": "<number>",
+            "inputTokens": "<number>",
+            "cachedInputTokens": "<number>",
+            "outputTokens": "<number>",
+            "reasoningTokens": "<number>",
+            "complete": true,
+            "estimatedCostUsd": "<number>"
+          },
+          "cache": {
+            "hits": "<number>",
+            "misses": "<number>",
+            "bypassed": "<number>"
+          }
+        }
+      },
+      "usage": {
+        "calls": "<number>",
+        "inputTokens": "<number>",
+        "cachedInputTokens": "<number>",
+        "outputTokens": "<number>",
+        "reasoningTokens": "<number>",
+        "complete": true,
+        "estimatedCostUsd": "<number>"
+      }
+    }
+  },
+  {
+    "name": "a request over a limit: more than 30 target locales",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Hello",
+      "targetLocales": [
+        "fr-FR",
+        "de-DE",
+        "es-ES",
+        "it-IT",
+        "pt-PT",
+        "nl-NL",
+        "pl-PL",
+        "cs-CZ",
+        "da-DK",
+        "el-GR",
+        "fi-FI",
+        "hu-HU",
+        "sv-SE",
+        "nb-NO",
+        "ro-RO",
+        "bg-BG",
+        "hr-HR",
+        "sk-SK",
+        "sl-SI",
+        "lt-LT",
+        "lv-LV",
+        "et-EE",
+        "tr-TR",
+        "ja-JP",
+        "ko-KR",
+        "zh-CN",
+        "ar-SA",
+        "he-IL",
+        "th-TH",
+        "vi-VN",
+        "id-ID"
+      ]
+    },
+    "status": 413,
+    "answer": {
+      "requestId": "<string>",
+      "error": "<string>",
+      "code": "REQUEST_TOO_LARGE"
+    }
+  },
+  {
+    "name": "time ran out before anything was translated",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Slow",
+      "targetLocales": ["fr-FR"]
+    },
+    "status": 504,
+    "answer": {
+      "requestId": "<string>",
+      "error": "<string>",
+      "code": "DEADLINE_EXCEEDED",
+      "status": "failed",
+      "results": {
+        "fr-FR": {
+          "status": "failed",
+          "errors": [
+            {
+              "code": "DEADLINE_EXCEEDED",
+              "message": "<string>",
+              "segment": "1"
+            }
+          ]
+        }
+      }
+    }
   }
 ]

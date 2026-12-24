@@ -16,7 +16,8 @@ describe("checking an answer against the document", () => {
     Response.json(body, { status, headers: { "x-request-id": "1", ...headers } });
   const refusal = { error: "No", code: "SAME_LOCALE", requestId: "1" };
   const usage = { calls: 1, inputTokens: 1, cachedInputTokens: 0, outputTokens: 1, reasoningTokens: 0, complete: true };
-  const result = { requestId: "1", status: "success", results: {}, usage };
+  const locale = { status: "success", modelsUsed: [], warnings: [], errors: [], usage, cache: { hits: 0, misses: 1, bypassed: 0 } };
+  const result = { requestId: "1", status: "success", results: { "fr-FR": locale }, usage };
 
   it("accepts what the document says", async () => {
     expect(await problemsOf(sent(), answer(refusal))).toEqual([]);
@@ -26,6 +27,8 @@ describe("checking an answer against the document", () => {
   it.each([
     ["a field it doesn't have", answer({ ...refusal, hint: "x" })],
     ["a field it doesn't have, deep inside", answer({ ...result, usage: { ...usage, seconds: 1 } }, 200)],
+    ["a missing field, deep inside", answer({ ...result, results: { "fr-FR": { ...locale, cache: undefined } } }, 200)],
+    ["a field of the wrong type", answer({ ...result, usage: { ...usage, calls: "1" } }, 200)],
     ["a code it doesn't have", answer({ ...refusal, code: "NEW_CODE" })],
     ["a code of another status", answer({ ...refusal, code: "REQUEST_TOO_LARGE" })],
     ["a missing field", answer({ error: "No", code: "SAME_LOCALE" })],

@@ -18,6 +18,17 @@ const closedCodes = (node: unknown): unknown[] =>
         key === "code" && typeof value === "object" && value !== null && "enum" in value ? [value] : closedCodes(value),
       );
 
+/** Every list of codes that may grow, with the description that says what each means. */
+const extensibleLists = (node: unknown): { codes: string[]; description: string }[] =>
+  typeof node !== "object" || node === null
+    ? []
+    : [
+        ...("x-extensible-enum" in node
+          ? [{ codes: node["x-extensible-enum"] as string[], description: "description" in node ? String(node.description) : "" }]
+          : []),
+        ...Object.values(node).flatMap(extensibleLists),
+      ];
+
 describe("the OpenAPI document", () => {
   // `pnpm --filter @cloudflare/polystella-constellation openapi` renews the file.
   it("is openapi.json; a changed document needs a new API_VERSION, then `pnpm --filter @cloudflare/polystella-constellation openapi`", async () => {
@@ -33,5 +44,41 @@ describe("the OpenAPI document", () => {
 
   it("closes no list of codes, which would break clients on a new one", async () => {
     expect(closedCodes(await served())).toEqual([]);
+  });
+
+  it("finds a closed list of codes where there is one", () => {
+    expect(closedCodes({ a: { properties: { code: { type: "string", enum: ["A"] } } } })).toHaveLength(1);
+    expect(closedCodes({ properties: { code: { type: "string", "x-extensible-enum": ["A"] } } })).toEqual([]);
+  });
+
+  it("says what every known code means, and never prints a missing meaning", async () => {
+    const document = await served();
+    expect(JSON.stringify(document)).not.toContain("undefined");
+    const lists = extensibleLists(document);
+    expect(lists.length).toBeGreaterThan(0);
+    for (const { codes, description } of lists) {
+      expect(description, codes.join()).toMatch(/^New codes may be added, so accept others\. Known codes:/);
+      const meanings = [...description.matchAll(/^- `([A-Z_]+)`: (.+)$/gm)];
+      expect(meanings.map(([, code]) => code)).toEqual(codes);
+      for (const [, code, meaning] of meanings) expect(meaning?.trim().length, code).toBeGreaterThan(10);
+    }
+  });
+
+  // Raising a default is compatible and lowering one isn't: either way it is a change of version 1, so edit this on purpose.
+  it("documents the defaults of the limits that version 1 started with", async () => {
+    const { description } = (await served()).info as { description: string };
+    const rows = [...description.matchAll(/^\| `(\w+)` \| (\d+) \|/gm)].map(([, name, value]) => [name, Number(value)]);
+    expect(Object.fromEntries(rows)).toEqual({
+      bytes: 250_000,
+      depth: 32,
+      values: 25_000,
+      locales: 30,
+      texts: 1_000,
+      translations: 1_000,
+      documentBytes: 50_000,
+      inputTokens: 250_000,
+      timeMs: 50_000,
+      replayMs: 3_600_000,
+    });
   });
 });
