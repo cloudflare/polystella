@@ -259,3 +259,35 @@ describe("rewriteInternalLinks", () => {
     expect(output).toBe("See [API docs](/api-docs) and [the blog](/pt-BR/blog).");
   });
 });
+
+describe("rewriteInternalLinks — files with a byte order mark", () => {
+  // Parsers don't count the mark, so each link is read one character early. The URL still comes out whole.
+  const document = [
+    'import Card from "./card.astro";',
+    "",
+    "# [Heading](/h)",
+    "",
+    'See [docs](/docs) and [b](/b "t").',
+    "",
+    "| Link |",
+    "| ---- |",
+    "| [x](/x) |",
+    "",
+    "<Card>",
+    "",
+    "- [inside](/inside)",
+    "",
+    "</Card>",
+    "",
+  ].join("\n");
+
+  it.each(["satteri", "remark"] as const)("rewrites the same links as without the mark (%s)", (markdownParser) => {
+    for (const source of [document, "[first](/first)", "---\ntitle: t\n---\n[a](/a)\n"]) {
+      const plain = rewriteInternalLinks(source, { ...opts, markdownParser });
+      const marked = rewriteInternalLinks(`\uFEFF${source}`, { ...opts, markdownParser });
+      expect(plain).not.toBe(source);
+      expect(marked).toBe(`\uFEFF${plain}`);
+      expect(rewriteInternalLinks(marked, { ...opts, markdownParser })).toBe(marked);
+    }
+  });
+});
