@@ -283,8 +283,10 @@ no value.
   2,000 and 4,000 characters. Instructions are sent as one quoted line. The note
   is on one line but not quoted, so it can read like a heading or a marker, which
   changes only that caller's own request: replies are never read from the prompt.
-  The prompt lets instructions win over style rules only, and the checks on each
-  translation ignore them. The model may ignore the prompt: someone who can write
+  The prompt lets instructions win over the project context, style rules and
+  additional notes, of which Constellation sends only style rules. They never win
+  over placeholders, preferred translations or Do not translate, and the checks
+  on each translation ignore them. The model may ignore the prompt: someone who can write
   them can ask for the rest of the prompt, style rules included. Neither
   reaches the log or an error, and the answer holds one only if the model repeats
   it in a translation.
