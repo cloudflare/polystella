@@ -283,11 +283,21 @@ no value.
 - **Hints** are the caller's own text. They are cut to one line and sent as
   quoted JSON notes, so they can't pose as a marker or a heading of the prompt.
   They can still influence the translation, like the content itself.
-- **YAML** is refused when it contains itself, holds more than 100,000 values
-  with its aliases expanded, or has a value that can't be written back as it
-  was. A document is read once and then again for each locale, without a time
-  limit (code only): tables, long lists and runs of brackets take the Markdown
-  parser quadratic time.
+- **YAML** is refused when it contains itself, or has a value that can't be
+  written back as it was.
+- **Size:** the body, the texts, the texts and bytes times the locales, the
+  values, the nesting and the estimated input tokens have limits
+  (`translationLimits`), all checked before the first paid call. They hold for
+  one request; an account's total isn't limited.
+- **Slow content** is refused before it is parsed. The Markdown parser takes
+  time that grows with the square of a paragraph's length, and MDX reads code
+  again at every `}`, so
+  [`markdown-size.ts`](../packages/constellation/src/translation/markdown-size.ts)
+  bounds both in one pass. Whatever it can't tell apart for sure counts as one
+  paragraph or as code. The slowest accepted document found by random search
+  held up the app for about two seconds. A document is read again for each
+  locale, to check its result, so that repeats. Keys in data have a limit too,
+  because each is part of the path of every text below it.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).

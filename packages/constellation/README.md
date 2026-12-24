@@ -440,12 +440,33 @@ createConstellation({
 });
 ```
 
-| Limit    | Default | What it counts                                                                                                                        |
-| :------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------ |
-| `bytes`  | 250,000 | The body of the request. At most 16 MB.                                                                                               |
-| `timeMs` | 50,000  | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. At least 10,000. |
+| Limit           | Default | What it counts                                                                                                                                                             |
+| :-------------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `texts`         | 1,000   | Texts to translate: paragraphs, messages or selected values.                                                                                                               |
+| `translations`  | 1,000   | Texts × target locales.                                                                                                                                                    |
+| `documentBytes` | 50,000  | Bytes of the texts to translate × target locales, so a page with 25 KB of text into two locales. Code and markup around them don't count, and catalogs have no such limit. |
+| `timeMs`        | 50,000  | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. At least 10,000.                                      |
+| `locales`       | 30      | Target locales.                                                                                                                                                            |
+| `inputTokens`   | 150,000 | Estimated tokens of all prompts for all locales, with the glossary and instructions, before any retry. A safety net, mainly for catalogs with very long messages.          |
+| `bytes`         | 250,000 | The body of the request. At most 16 MB.                                                                                                                                    |
+| `values`        | 25,000  | Everything in JSON, YAML, TOML or a catalog: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                 |
+| `depth`         | 32      | Lists and objects inside each other. Deeper content is refused with `INVALID_CONTENT`.                                                                                     |
+
+A request over a limit is refused with `REQUEST_TOO_LARGE` before any call. `error` names the limit, what was sent and what is allowed. Send fewer locales, or split the content.
 
 These are limits of one request. How many requests an account sends, and what they cost together, isn't limited yet, so give `translate` only to callers you trust with your provider's bill.
+
+**A few fixed limits protect the app itself.** Some content is slow to read, whatever its size, so it is refused before it is read:
+
+| Content                                    | Most allowed                                                                                                                           |
+| :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
+| One paragraph in Markdown or MDX           | 12,000 characters. Several long ones count together, and every `]` counts as 15 characters more.                                       |
+| Lines in Markdown or MDX that aren't blank | 6,000                                                                                                                                  |
+| Markers of lists, quotes and footnotes     | 6,000, and 32 at the start of one line                                                                                                 |
+| JavaScript in MDX                          | 4,000,000 words and signs. MDX reads code again from its start at each `}`, and an `export` at each blank line, and every time counts. |
+| Keys in JSON, YAML, TOML or a catalog      | 2,000,000 characters. A key counts again for every text below it.                                                                      |
+
+Code blocks don't count. In MDX, a code block or a list below an `export` or a component over several lines does: only a JavaScript parser could tell where such code ends.
 
 **When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. A locale whose model only times out goes behind the others.
 
@@ -459,15 +480,18 @@ These are limits of one request. How many requests an account sends, and what th
 
 Raise `timeMs` only after raising those.
 
-**What fits in 50 seconds** depends on how fast your models answer. At most four calls run at once, so at a steady speed:
+**What fits in 50 seconds** depends on the model. The default sizes come from a test with real models on Workers AI on 24 December 2026, with real UI texts and documentation pages:
 
-| One call takes | Calls that finish in 50 s | For example, short messages into 10 locales |
-| :------------- | :------------------------ | :------------------------------------------ |
-| 2 s            | 88                        | 220                                         |
-| 10 s           | 16                        | 40                                          |
-| 30 s           | 4                         | 10                                          |
+| Request                       | Time                                                                                                   |
+| :---------------------------- | :----------------------------------------------------------------------------------------------------- |
+| 1,000 texts into one language | 26–27 s with DeepSeek V4.1 Flash (3 runs, measured inside a larger request)                            |
+| 500 translations              | 27 s with Llama 3.3 70B (1 run), so about 800 to 900 in the time limit (an estimate)                   |
+| 5,000 translations            | Not finished: about 1,650 came back in 50 s with DeepSeek V4.1 Flash (2 runs)                          |
+| A page of 20.8 KB             | 15–17 s into one language, 30–32 s into two (3 runs each), so 30–35 s for 50 KB into one (an estimate) |
 
-The calls were counted with **fake models that only wait** (`pnpm --filter @cloudflare/polystella-constellation bench`), not with real ones. The last column is calculated from them, at 25 messages a call. A real model takes longer for a longer text and isn't steady, so measure yours: `durationMs` and `usage.calls` in the [log](#request-ids-and-logs) show what fitted.
+A slower model finishes less than the default sizes. At most four calls run at once, so at a steady speed 16 calls finish in the time limit when each takes 10 s, and 4 when it takes 30 s. Those were counted with **fake models that only wait** (`pnpm --filter @cloudflare/polystella-constellation bench`). Measure yours: `durationMs` and `usage.calls` in the [log](#request-ids-and-logs) show what fitted.
+
+**Your provider can have a lower limit of its own.** Workers AI allows [20 calls a minute](https://developers.cloudflare.com/workers-ai/platform/limits/#paid-models) for a model that needs the paid plan, such as DeepSeek, which is about 500 short texts. When a provider answers with a rate limit (`429`), no new call of the request starts for about 1 second, whatever its locale or model, then for 2, 4 and at most 8 seconds while the limit lasts. A refused call still counts as one of the text's calls, so a small request fails after a few seconds and a large one keeps what is finished.
 
 **Sending the same request again starts over and pays for the finished texts again,** because nothing is stored yet. Send only the locales and texts that are missing.
 

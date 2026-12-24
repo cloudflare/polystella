@@ -118,12 +118,14 @@ async function run({ locales, ...content }, model) {
 console.log(`\nWhat the app itself costs, with models that answer at once (Node ${process.version})`);
 const costs = {};
 for (const [name, request] of Object.entries({
-  "Catalog, 1,000 messages × 5": { ...catalog(1000), locales: 5 },
-  "Markdown, 100 KB × 8": { ...markdown(100_000), locales: 8 },
-  "Table, 1,900 rows × 2": { ...table(1900), locales: 2 },
-  "JSON, 1,000 texts × 5": { ...json(500), locales: 5 },
-  "YAML, 1,000 texts × 5": { ...yaml(500), locales: 5 },
-  "Text, 1,000 paragraphs × 5": { ...text(1000), locales: 5 },
+  "Catalog, 1,000 messages": { ...catalog(1000), locales: 1 },
+  "Catalog, 100 messages × 10": { ...catalog(100), locales: 10 },
+  "Markdown, 48 KB": { ...markdown(48_000), locales: 1 },
+  "Markdown, 4.8 KB × 10": { ...markdown(4_800), locales: 10 },
+  "Table, 499 rows": { ...table(499), locales: 1 },
+  "JSON, 600 texts": { ...json(300), locales: 1 },
+  "YAML, 600 texts": { ...yaml(300), locales: 1 },
+  "Text, 200 paragraphs": { ...text(200), locales: 1 },
 })) {
   await run(request, AT_ONCE);
   const delay = monitorEventLoopDelay({ resolution: 5 });
@@ -136,11 +138,11 @@ console.table(costs);
 
 console.log(`\nWhat fits in ${DEFAULT_TRANSLATION_LIMITS.timeMs / 1000} s, by how fast the model is`);
 const examples = {
-  "50 messages × 10": { ...catalog(50), locales: 10 },
-  "250 messages × 10": { ...catalog(250), locales: 10 },
-  "500 messages × 10": { ...catalog(500), locales: 10 },
-  "20 KB Markdown × 5": { ...markdown(20_000), locales: 5 },
-  "100 KB Markdown × 2": { ...markdown(100_000), locales: 2 },
+  "1,000 messages": { ...catalog(1000), locales: 1 },
+  "100 messages × 10": { ...catalog(100), locales: 10 },
+  "48 KB Markdown": { ...markdown(48_000), locales: 1 },
+  "24 KB Markdown × 2": { ...markdown(24_000), locales: 2 },
+  "4.8 KB Markdown × 10": { ...markdown(4_800), locales: 10 },
 };
 const runs = Object.entries(MODELS).flatMap(([speed, model]) =>
   Object.entries(examples).map(async ([name, request]) => [`${name}, ${speed}`, await run(request, model)]),
