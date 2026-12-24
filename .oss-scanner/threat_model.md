@@ -246,10 +246,14 @@ the deployment sets `translator`.
   texts, five with more than two models. A call the provider refused for
   good is not repeated. A request that is cancelled, or crashes in one locale,
   sends no more calls and is logged at once, with the running ones counted and
-  their cost unknown. The host has to report that the caller left (code only:
-  Node doesn't yet).
-- **Not limited yet (code only):** the size of the content, locales per request,
-  requests per account, spending, and the time a request may take. A
+  their cost unknown. The host has to report that the caller left: `nodeHandler`
+  does when the connection closes, and Workers do from compatibility date
+  2026-11-17 or with `enable_request_signal`.
+- **Time:** a request has one time limit (`translationLimits.timeMs`, 50 seconds
+  by default). Running calls are cut off 5 seconds before it, none starts in the
+  second before that, and a caller can't change it. It bounds waiting for
+  models, not the app's own work on the text.
+- **Not limited yet (code only):** requests per account and spending. A
   `translate` key is a key to the provider's bill.
 - **Style rule patterns** are regular expressions that publishers write and
   that run on the caller's text without a time limit (code only). A slow

@@ -410,24 +410,67 @@ A hint explains one text to the model, such as whether “Open” is a verb. Nam
 
 **Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request.
 
-| Status | `code`                                                                                                                                                                                                                 | What to do                                                                |
-| :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------ |
-| `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.           |
-| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                    |
-| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`                                                                                                                                                                         | Use a source and locales the account may translate.                       |
-| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names. A paragraph splits at a blank line.    |
-| `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                          |
-| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error. |
-| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.      |
-| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                              |
+| Status | `code`                                                                                                                                                                                                                 | What to do                                                                                               |
+| :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.                                          |
+| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                                                   |
+| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`                                                                                                                                                                         | Use a source and locales the account may translate.                                                      |
+| `413`  | `REQUEST_TOO_LARGE`                                                                                                                                                                                                    | Send less at a time. `error` names the [limit](#limits-of-a-translation-request).                        |
+| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names. A paragraph splits at a blank line.                                   |
+| `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                                                         |
+| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                                |
+| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                                     |
+| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                                                             |
+| `503`  | `DEADLINE_EXCEEDED`                                                                                                                                                                                                    | [Time ran out](#limits-of-a-translation-request) before any locale had usable text. Send less at a time. |
 
-**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause.
+**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again.
 
 PolyStella marks each text in its prompt with a line such as `@@1@@`. A text with a line that is one of the request's own markers is refused with `INVALID_CONTENT`. Other lines of that form, such as the diff header `@@ -1,3 +1,3 @@`, must come back as they were.
 
-**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`. A Worker hears about it from compatibility date `2026-11-17`, or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; `nodeHandler` doesn't pass it on yet, so there the calls run to their end.
+### Limits of a translation request
 
-**Not limited yet:** the size of the content beyond one model call per text, the number of requests or locales, spending, and the time for a whole request. Until then, give `translate` only to callers you trust with your provider's bill.
+The deployment sets them with `translationLimits`; one that is left out keeps its default, and a bad one stops the app at startup. A caller can't raise or lower them.
+
+```ts
+createConstellation({
+  // …
+  translationLimits: { timeMs: 110_000 },
+});
+```
+
+| Limit    | Default | What it counts                                                |
+| :------- | :------ | :------------------------------------------------------------ |
+| `bytes`  | 250,000 | The body of the request.                                      |
+| `timeMs` | 50,000  | Milliseconds from the request to its answer. At least 10,000. |
+
+These are limits of one request. How many requests an account sends, and what they cost together, isn't limited yet, so give `translate` only to callers you trust with your provider's bill.
+
+**When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. With four calls at once, that decides how much fits:
+
+| One call takes | Calls that finish in 50 s | For example, short messages into 10 locales |
+| :------------- | :------------------------ | :------------------------------------------ |
+| 2 s            | 88                        | 220                                         |
+| 10 s           | 16                        | 40                                          |
+| 30 s           | 4                         | 10                                          |
+
+**Sending the same request again starts over and pays for the finished texts again,** because nothing is stored yet. Send only the locales and texts that are missing.
+
+**Everything between the caller and the app has to wait longer than `timeMs`,** since the answer comes in one piece at the end. NGINX gives up after 60 seconds unless [`proxy_read_timeout`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout) says otherwise, and Cloudflare in front of your own server after [125 seconds](https://developers.cloudflare.com/fundamentals/reference/connection-limits/). The caller's own HTTP client may have a shorter timeout.
+
+**A chain of models needs a short first-token timeout.** Each model is called twice before the next one takes over, all in the same time. When the first model hangs and the second needs 12 seconds:
+
+| The first model is given up on after | What happens                                                                             |
+| :----------------------------------- | :--------------------------------------------------------------------------------------- |
+| 10 s                                 | It is called at 0 s and 10 s, the second model at 21 s, and the answer is there at 33 s. |
+| 20 s                                 | The second model is called at 41 s and cut off at 45 s: nothing.                         |
+| 60 s                                 | The first call is cut off at 45 s: nothing.                                              |
+
+Set the first-token timeout in the [model settings](#model-settings). It only works for models whose replies are streamed; for others, set the total timeout.
+
+**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`.
+
+- **On Node,** `nodeHandler` notices when the connection closes. If you call `toRequest` yourself, pass it a signal that you abort then. A proxy in front has to close its own connection too; NGINX does.
+- **On Workers,** the platform cancels the request and its calls. The app hears of it, and logs it, from compatibility date `2026-11-17` or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; without either there is no log record. This was tested once on the open-source Workers runtime (workerd), with a connection that was reset. There, a connection that was closed normally went unnoticed and the calls ran to their end. `wrangler dev` never passed either on, and production hasn't been tested.
 
 ## Model settings
 
@@ -512,7 +555,7 @@ A [translation](#translating-text) adds `translation`: the project, source and r
 
 The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
 
-On Node, errors the host answers before the app sees the request (a body over the size cap, or a full URL as the target) have no ID and no record.
+A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower cap as `maxBodyBytes`. It answers one kind of request itself, without an ID or a record: a full URL as the target, which never leads to one of the app's routes.
 
 ### Health and readiness
 
