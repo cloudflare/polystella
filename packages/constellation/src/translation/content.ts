@@ -11,46 +11,37 @@ import {
 } from "@cloudflare/polystella-core/adapters";
 import { type ContentFormat, type MessageSyntax, hasFrontMatter } from "../model.js";
 import { TranslationRequestError, cut } from "./request.js";
-import { hasMarkerLine, splitParagraphs } from "./text.js";
+import { definitionsIn } from "./markup.js";
+import { joinParagraphs, markersIn, splitParagraphs } from "./text.js";
+import { type WriteTranslations, catalogWriter, dataWriter, markdownWriter } from "./write.js";
 
-type DocumentFormat = Exclude<ContentFormat, "text" | "catalog">;
+type DataFormat = "json" | "yaml" | "toml";
+type DocumentFormat = DataFormat | "markdown" | "mdx";
 
-/** One message of a catalog. `key` is its dotted path, unique in the catalog. */
-export interface CatalogMessage {
-  key: string;
-  source: string;
+/** One text to translate. `id` is what the model sees, and `context` the caller's hint. */
+export interface SourceText extends Segment {
+  /** What the caller knows it by: a paragraph's number, a catalog key, or a path. */
+  name: string;
 }
 
 /** Content that was read and found to hold at least one text to translate. */
-export type ReadContent =
-  | { format: "text"; text: string }
-  | {
-      format: "catalog";
-      messageSyntax: MessageSyntax;
-      content: Record<string, unknown>;
-      /** Every message that isn't blank, in catalog order. */
-      messages: CatalogMessage[];
-    }
-  | {
-      format: DocumentFormat;
-      /** Writes translations back: `applyTranslations(parsed, text, translations, { sourcePath })`. */
-      adapter: FileAdapter;
-      parsed: unknown;
-      /** The content without a byte order mark; empty for JSON, which arrives parsed and whose adapter never reads it. */
-      text: string;
-      /** Tells the Markdown adapter whether it reads MDX. */
-      sourcePath: string;
-      segments: Segment[];
-    };
+export interface ReadContent {
+  format: ContentFormat;
+  /** Only the catalog format uses it. */
+  messageSyntax: MessageSyntax;
+  /** Every selected text that isn't blank. */
+  texts: SourceText[];
+  /** `texts` cut into sections that the model should see together. */
+  groups?: Segment[][] | undefined;
+  /** What the model must know about the format. */
+  promptInstruction?: string | undefined;
+  /** The labels that links and footnotes in the content can use, as Markdown compares them. */
+  definitions: ReadonlySet<string>;
+  write: WriteTranslations;
+}
 
 // Typed alike, because each one only ever gets what its own `parse` returned.
-const ADAPTERS = {
-  json: jsonAdapter,
-  yaml: yamlAdapter,
-  toml: tomlAdapter,
-  markdown: markdownAdapter,
-  mdx: markdownAdapter,
-} as Record<DocumentFormat, FileAdapter>;
+const DATA_ADAPTERS: Record<DataFormat, FileAdapter> = { json: jsonAdapter, yaml: yamlAdapter, toml: tomlAdapter as FileAdapter };
 const FORMAT_NAMES: Record<DocumentFormat, string> = { json: "JSON", yaml: "YAML", toml: "TOML", markdown: "Markdown", mdx: "MDX" };
 /** Key names Core's paths can't address. */
 const RESERVED_KEYS = ["__proto__", "prototype", "constructor"];
@@ -63,44 +54,88 @@ const refuseField = (message: string): never => {
   throw new TranslationRequestError("INVALID_FIELDS", message);
 };
 
+const refuseHint = (key: string, problem: string): never => {
+  throw new TranslationRequestError("INVALID_HINTS", `context.hints: "${cut(key)}" ${problem}`);
+};
+
 const isBlank = (text: string): boolean => text.trim() === "";
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const at = (path: string): string => (path === "" ? "the top level" : `"${cut(path)}"`);
 
 const requireText = (content: unknown, format: ContentFormat): string =>
   typeof content === "string" ? content : invalid(`content must be a string when the format is ${format}`);
 
-function requireSomething<T>(texts: T[]): T[] {
-  if (texts.length === 0) throw new TranslationRequestError("NOTHING_TO_TRANSLATE", "The content has no text to translate");
-  return texts;
+/** On one line, so nothing in a hint can look like a line of the prompt's own. */
+const oneLine = (hint: string): string => hint.replace(/[\s\u0085]+/g, " ").trim();
+
+export interface ReadSettings {
+  /** Checked key paths. */
+  fields: string[];
+  messageSyntax: MessageSyntax;
+  /** The caller's notes, by catalog key or path. */
+  hints: Record<string, string>;
 }
 
-/** `fields` are checked key paths; each format reads only the settings it has. */
-export function readContent(
-  format: ContentFormat,
-  content: unknown,
-  { fields, messageSyntax }: { fields: string[]; messageSyntax: MessageSyntax },
-): ReadContent {
-  if (format === "text") {
-    const text = requireText(content, format);
-    requireSomething(isBlank(text) ? [] : [text]);
-    // As sent: cutting the spaces around a paragraph can put a marker at the start of its line.
-    if (splitParagraphs(text).paragraphs.some(hasMarkerLine))
+/** Each format reads only the settings it has. */
+export function readContent(format: ContentFormat, content: unknown, settings: ReadSettings): ReadContent {
+  const read = readTexts(format, content, settings);
+  const texts = read.texts.filter(({ text }) => !isBlank(text));
+  if (texts.length === 0) throw new TranslationRequestError("NOTHING_TO_TRANSLATE", "The content has no text to translate");
+  // Core numbers the messages of each call itself.
+  const ids = format === "catalog" ? texts.map((_, i) => `catalog:${i}`) : texts.map(({ id }) => id);
+  refuseOwnMarkers(texts, new Set(ids));
+  try {
+    // Finds out before anything is paid for whether the content comes back the same, and isn't nested too deeply to be sent.
+    const originals = new Map(texts.map(({ id, text }) => [id, text]));
+    if (JSON.stringify(read.write(originals)) !== undefined) return { ...read, format, messageSyntax: settings.messageSyntax, texts };
+  } catch {
+    // The same refusal: an error may quote the content.
+  }
+  return invalid("content can't be written back as it is after translation. It may be nested too deeply");
+}
+
+/** Core would take such a line for the start of another text's translation. */
+function refuseOwnMarkers(texts: SourceText[], ids: ReadonlySet<string>): void {
+  for (const { name, text } of texts) {
+    if (markersIn(text).some((marker) => ids.has(marker)))
       invalid(
-        "content has a line that starts and ends with @@, such as the diff header @@ -1,3 +1,3 @@. That form is reserved, so change or remove the line",
+        `content has a line in "${cut(name)}" that starts and ends with @@ and has one of this request's own markers in between. Change or remove the line`,
       );
-    return { format, text };
+  }
+}
+
+type ReadTexts = Pick<ReadContent, "texts" | "groups" | "promptInstruction" | "definitions" | "write">;
+
+const NO_DEFINITIONS: ReadonlySet<string> = new Set();
+
+function readTexts(format: ContentFormat, content: unknown, { fields, hints }: ReadSettings): ReadTexts {
+  if (format === "text") {
+    const { paragraphs, gaps } = splitParagraphs(requireText(content, format));
+    const texts = paragraphs.map((text, i): SourceText => ({ id: String(i + 1), name: String(i + 1), text }));
+    return {
+      texts,
+      definitions: NO_DEFINITIONS,
+      write: (translations) => joinParagraphs({ paragraphs: texts.map(({ id, text }) => translations.get(id) ?? text), gaps }),
+    };
   }
   if (format === "catalog") {
     if (!isObject(content)) return invalid("content must be an object of messages when the format is catalog");
-    return { format, messageSyntax, content, messages: requireSomething(catalogMessages(content)) };
+    return { texts: catalogMessages(content, hints), definitions: NO_DEFINITIONS, write: catalogWriter(content) };
   }
-  return readDocument(format, content, fields);
+  try {
+    return format === "markdown" || format === "mdx"
+      ? readMarkdown(format, content, fields, hints)
+      : readData(format, content, fields, hints);
+  } catch (error) {
+    if (error instanceof TranslationRequestError) throw error;
+    // Even a bug of ours becomes INVALID_CONTENT: passing an unknown error on could put content in the server log.
+    return invalid(unreadable(format, error));
+  }
 }
 
 /** A loop, not recursion, so deep nesting can't overflow the stack. */
-function catalogMessages(catalog: Record<string, unknown>): CatalogMessage[] {
-  const messages: CatalogMessage[] = [];
-  const seen = new Set<string>();
+function catalogMessages(catalog: Record<string, unknown>, hints: Record<string, string>): SourceText[] {
+  const messages = new Map<string, SourceText>();
   const pending = Object.entries(catalog).reverse();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const [key, value] = next;
@@ -109,53 +144,83 @@ function catalogMessages(catalog: Record<string, unknown>): CatalogMessage[] {
       continue;
     }
     if (typeof value !== "string") return invalid(`content: the message "${cut(key)}" must be a string or a group of messages`);
-    if (seen.has(key)) invalid(`content has two messages with the key "${cut(key)}": one key with dots in it, and one in nested groups`);
-    seen.add(key);
-    if (!isBlank(value)) messages.push({ key, source: value });
+    if (messages.has(key))
+      invalid(`content has two messages with the key "${cut(key)}": one key with dots in it, and one in nested groups`);
+    messages.set(key, { id: key, name: key, text: value });
   }
-  return messages;
+  for (const [key, hint] of Object.entries(hints)) {
+    const message = messages.get(key) ?? refuseHint(key, "isn't a message of this catalog");
+    message.context = oneLine(hint);
+  }
+  return [...messages.values()];
 }
 
-function readDocument(format: DocumentFormat, content: unknown, fields: string[]): ReadContent {
+function readData(format: DataFormat, content: unknown, fields: string[], hints: Record<string, string>): ReadTexts {
   if (format === "json" && (typeof content !== "object" || content === null)) {
     return invalid("content must be an object or a list when the format is json, not JSON written as text");
   }
-  // Core's Markdown reader skips a byte order mark but not in its offsets, so translations would land one character off.
-  const text = format === "json" ? "" : requireText(content, format).replace(/^\uFEFF/, "");
-  const adapter = ADAPTERS[format];
+  const adapter = DATA_ADAPTERS[format];
+  const parsed = format === "json" ? content : adapter.parse(requireText(content, format).replace(/^\uFEFF/, ""));
+  // Only YAML can repeat a value. Reading a field walks every repeat, so a tiny request could run for ever.
+  if (format === "yaml") checkYaml(parsed, MAX_YAML_VALUES);
+  const select = (data: unknown): SourceText[] => {
+    const paths = new Set(fields.flatMap((field) => concretePaths(field, data)));
+    return textsAt(
+      data,
+      [...paths].map((path) => ({ id: path, name: path })),
+    );
+  };
+  const texts = select(parsed);
+  addHints(parsed, texts, hints);
+  return { texts, definitions: NO_DEFINITIONS, write: dataWriter(adapter, parsed, { texts, select, isJson: format === "json" }) };
+}
+
+function readMarkdown(format: "markdown" | "mdx", content: unknown, fields: string[], hints: Record<string, string>): ReadTexts {
+  const source = requireText(content, format);
+  // Core counts positions without a byte order mark.
+  const mark = source.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const text = source.slice(mark.length);
   const sourcePath = `content.${format}`;
-  let parsed: unknown;
-  let segments: Segment[];
-  try {
-    parsed = format === "json" ? content : adapter.parse(text, sourcePath);
-    if (hasFrontMatter(format)) {
-      const keys = fields.map((field) => String(parsePath(field).segments[0]));
-      checkFrontMatter(parsed, keys);
-      segments = adapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
-    } else {
-      // Only YAML can repeat a value. Reading a field walks every repeat, so a tiny request could run for ever.
-      if (format === "yaml") refuseEndlessAliases(parsed);
-      segments = selectedTexts(parsed, fields);
-    }
-  } catch (error) {
-    if (error instanceof TranslationRequestError) throw error;
-    // Even a bug of ours becomes INVALID_CONTENT: passing an unknown error on could put content in the server log.
-    return invalid(unreadable(format, error));
-  }
-  return { format, adapter, parsed, text, sourcePath, segments: requireSomething(segments.filter((s) => !isBlank(s.text))) };
+  const parsed = markdownAdapter.parse(text, sourcePath);
+  const keys = [...new Set(fields.map((field) => String(parsePath(field).segments[0])))];
+  const segments = markdownAdapter.extractSegments(parsed, text, { sourcePath, translatableKeys: { "**": keys } });
+  const body = segments.filter(({ id }) => id.startsWith("body:")).map((segment): SourceText => ({ ...segment, name: segment.id }));
+  const data = keys.length > 0 ? readFrontMatter(parsed.children.find((child) => child.type === "yaml")?.value ?? "", keys) : {};
+  // Core lists the same texts in the same order, but its ids don't quote a key such as "a.b", as a path must.
+  const names = keys.flatMap((key) => expandPath(`[${JSON.stringify(key)}].**`, data)).filter((path) => textAt(data, path) !== "");
+  const ids = segments.slice(body.length).map(({ id }) => id);
+  const front = textsAt(
+    data,
+    ids.flatMap((id, i) => (names[i] === undefined ? [] : [{ id, name: names[i] }])),
+  );
+  addHints(data, front, hints);
+  const texts = [...body, ...front];
+  const sent = texts.filter((t) => !isBlank(t.text));
+  const write = markdownWriter(text, { sourcePath, keys, texts });
+  return {
+    texts,
+    groups: markdownAdapter.groupSegments?.(parsed, sent),
+    promptInstruction: markdownAdapter.promptInstruction,
+    definitions: definitionsIn(parsed),
+    write: (translations) => {
+      const written = write(translations);
+      return written === undefined ? undefined : mark + written;
+    },
+  };
 }
 
 /** Core reads a text or a list of texts from a front matter field, and skips anything nested without a word. */
-function checkFrontMatter(root: unknown, keys: string[]): void {
-  if (keys.length === 0) return;
-  const node = (root as { children: { type: string; value?: string }[] }).children.find((child) => child.type === "yaml");
-  const data: unknown = yamlAdapter.parse(node?.value ?? "");
-  if (!isObject(data)) return;
-  for (const key of keys) {
-    const value = Object.hasOwn(data, key) ? data[key] : undefined;
+function readFrontMatter(block: string, keys: string[]): Record<string, unknown> {
+  const data = yamlAdapter.parse(block);
+  if (!isObject(data)) return {};
+  const values = keys.map((key) => (Object.hasOwn(data, key) ? data[key] : undefined));
+  // Core writes the whole block anew once one of its texts is translated. Aliases stay aliases, so any number of them will do.
+  if (values.some((value) => typeof value === "string" || Array.isArray(value))) checkYaml(data, Infinity);
+  for (const [i, value] of values.entries()) {
     if ((Array.isArray(value) ? value : [value]).some((item) => typeof item === "object" && item !== null))
-      refuseField(`The front matter field ${cut(key)} holds nested values, and only a text or a list of texts can be translated`);
+      refuseField(`The front matter field ${cut(keys[i] ?? "")} holds nested values, and only a text or a list of texts can be translated`);
   }
+  return data;
 }
 
 /** Parsers quote the text around a problem, so only its line is passed on. */
@@ -166,55 +231,106 @@ function unreadable(format: DocumentFormat, error: unknown): string {
     return `content can't be read as ${name}: an alias has no anchor before it, or is used too many times`;
   const { line, linePos } = error as { line?: unknown; linePos?: { line: number }[] };
   // Front matter has its own line count, which starts below the document's first line.
-  const at = typeof line === "number" ? line : linePos?.[0] && linePos[0].line + (hasFrontMatter(format) ? 1 : 0);
-  return `content can't be read as ${name}${at === undefined ? "" : ` (line ${at})`}. Check that it is valid and not nested too deeply`;
+  const lineNumber = typeof line === "number" ? line : linePos?.[0] && linePos[0].line + (hasFrontMatter(format) ? 1 : 0);
+  const numbers = format === "toml" ? `. A whole number above ${Number.MAX_SAFE_INTEGER} must be in quotes` : "";
+  return `content can't be read as ${name}${lineNumber === undefined ? "" : ` (line ${lineNumber})`}. Check that it is valid and not nested too deeply${numbers}`;
 }
 
 // shortcut: a fixed number, until the limits for a whole request make it a setting.
 const MAX_YAML_VALUES = 100_000;
 
-/** Refuses YAML that contains itself or grows too large with its aliases expanded. Visits each value once. */
-function refuseEndlessAliases(data: unknown): void {
+const isInexact = (value: unknown): boolean => Number.isInteger(value) && !Number.isSafeInteger(value);
+
+/**
+ * Refuses YAML that contains itself or grows too large with its aliases expanded, and values that would come back
+ * changed. Visits each value once.
+ */
+function checkYaml(data: unknown, maxValues: number): void {
+  const refuseNumber = (path: string): never =>
+    invalid(`content has a whole number at ${at(path)} that is too large to be kept exactly. Put it in quotes`);
   // How many values each list or object holds, itself included; 0 while its children are being counted.
   const sizes = new Map<unknown, number>();
-  const pending = [data];
-  while (pending.length > 0) {
-    const node = pending.at(-1);
+  const pending = [{ node: data, path: "" }];
+  for (let next = pending.at(-1); next !== undefined; next = pending.at(-1)) {
+    const { node, path } = next;
+    if (isInexact(node)) refuseNumber(path);
     if (typeof node !== "object" || node === null || sizes.get(node)) {
       pending.pop();
       continue;
     }
-    const children: unknown[] = Object.values(node);
+    if (!Array.isArray(node) && Object.getPrototypeOf(node) !== Object.prototype)
+      invalid(
+        `content has a YAML value at ${at(path)} that can't be written back: a date in YAML 1.1, !!timestamp, !!binary, !!set or !!omap. Use a quoted text, a list or a mapping`,
+      );
+    const children: [string, unknown][] = Object.entries(node);
     if (!sizes.has(node)) {
       sizes.set(node, 0);
-      for (const child of children) {
+      for (const [key, child] of children) {
+        const below = Array.isArray(node) ? `${path}[${key}]` : path === "" ? key : `${path}.${key}`;
+        // A key that was a number reads as the text of that number, already rounded.
+        if (!Array.isArray(node) && isInexact(Number(key)) && String(Number(key)) === key) refuseNumber(below);
         if (sizes.get(child) === 0) invalid("content has a YAML alias inside the value it stands for");
-        if (typeof child === "object" && child !== null) pending.push(child);
+        if (typeof child === "number" || typeof child === "object") pending.push({ node: child, path: below });
       }
       continue;
     }
     let size = 1;
-    for (const child of children) {
+    for (const [, child] of children) {
       size += sizes.get(child) ?? 1;
-      if (size > MAX_YAML_VALUES)
+      if (size > maxValues)
         invalid(
-          `content has more than ${MAX_YAML_VALUES} values with its YAML aliases expanded: the aliases repeat too much, or there is too much content`,
+          `content has more than ${maxValues} values with its YAML aliases expanded: the aliases repeat too much, or there is too much content`,
         );
     }
     sizes.set(node, size);
   }
 }
 
-function selectedTexts(data: unknown, fields: string[]): Segment[] {
-  const found = new Map<string, Segment>();
-  for (const id of new Set(fields.flatMap((field) => concretePaths(field, data)))) {
-    const { segments } = parsePath(id);
-    const text = readAtPath(data, segments);
-    // `list.0` and `list[0]` are one text.
-    const place = JSON.stringify(segments.map(String));
-    if (typeof text === "string" && !found.has(place)) found.set(place, { id, text });
+/** Where a path leads: `list.0` and `list[0]` are one place, and so are two paths to a value that a YAML alias shares. */
+function placeOf(data: unknown, path: string): { holder: unknown; key: string } {
+  const { segments } = parsePath(path);
+  return { holder: segments.length === 0 ? undefined : readAtPath(data, segments.slice(0, -1)), key: String(segments.at(-1)) };
+}
+
+const textAt = (data: unknown, path: string): unknown => readAtPath(data, parsePath(path).segments);
+
+/** The texts at `paths`, each place once. */
+function textsAt(data: unknown, paths: { id: string; name: string }[]): SourceText[] {
+  const texts: SourceText[] = [];
+  const seen = new Map<unknown, Set<string>>();
+  for (const { id, name } of paths) {
+    const text = textAt(data, name);
+    if (typeof text !== "string") continue;
+    const { holder, key } = placeOf(data, name);
+    const keys = seen.get(holder) ?? new Set();
+    seen.set(holder, keys);
+    if (!keys.has(key)) texts.push({ id, name, text });
+    keys.add(key);
   }
-  return [...found.values()];
+  return texts;
+}
+
+function addHints(data: unknown, texts: SourceText[], hints: Record<string, string>): void {
+  const named = Object.entries(hints);
+  if (named.length === 0) return;
+  const byHolder = new Map<unknown, Map<string, SourceText>>();
+  for (const text of texts) {
+    const { holder, key } = placeOf(data, text.name);
+    byHolder.set(holder, (byHolder.get(holder) ?? new Map<string, SourceText>()).set(key, text));
+  }
+  for (const [path, hint] of named) {
+    let place: ReturnType<typeof placeOf>;
+    try {
+      if (parsePath(path).hasWildcard) return refuseHint(path, "has a wildcard, and a hint is about one text");
+      place = placeOf(data, path);
+    } catch (error) {
+      if (error instanceof TranslationRequestError) throw error;
+      return refuseHint(path, "isn't a path, such as products[0].name");
+    }
+    const text = byHolder.get(place.holder)?.get(place.key) ?? refuseHint(path, "isn't one of the texts selected in this content");
+    if (text.context !== undefined) refuseHint(path, "is about a text that has another hint already");
+    text.context = oneLine(hint);
+  }
 }
 
 /**
@@ -267,7 +383,6 @@ function refuseUnplanned(field: string, segments: (string | number)[], data: unk
       const all = segments.length === 0 ? "**" : `${cut(field)}.**`;
       refuseField(`The field ${cut(field)} is a list or an object in this content. Use ${all} to translate every text in it`);
     }
-    if (node instanceof Map) invalid(`content has a YAML !!omap at "${cut(path)}", which can't be translated. Use a plain mapping`);
     const segment = segments[depth];
     for (const [key, value] of Object.entries(node)) {
       const matches = typeof segment === "number" ? Array.isArray(node) && String(segment) === key : segment === key;

@@ -1,0 +1,140 @@
+import type { TranslationFinding, TranslationValidator } from "@cloudflare/polystella-core";
+import { markdownAdapter } from "@cloudflare/polystella-core/adapters";
+import { describeTokenValidationIssue, validateTokenPreservation } from "@cloudflare/polystella-core/catalog/translate";
+import type { ReadContent } from "./content.js";
+import { countsOf, markersIn } from "./text.js";
+
+/** The parts of a Markdown tree this file reads. */
+interface Node {
+  type: string;
+  children?: Node[] | undefined;
+  value?: string | undefined;
+  url?: string | undefined;
+  identifier?: string | undefined;
+  position?: { start: { offset?: number | undefined }; end: { offset?: number | undefined } } | undefined;
+}
+
+/** Text and its style, which a translation may change. */
+const FREE = new Set(["root", "text", "emphasis", "strong", "delete", "break"]);
+
+/** The name of a link's or footnote's target, as Markdown compares it. */
+const labelOf = (label: string): string => label.replace(/\s+/g, " ").trim().toLowerCase().toUpperCase().toLowerCase();
+
+/** The labels that a document's links and footnotes can use. */
+export function definitionsIn(root: unknown): ReadonlySet<string> {
+  const labels = new Set<string>();
+  const pending = [root as Node];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (node.type === "definition") labels.add(labelOf(node.identifier ?? ""));
+    if (node.type === "footnoteDefinition") labels.add(labelOf(`^${node.identifier ?? ""}`));
+    // One at a time: a very long list would overflow the stack as arguments.
+    for (const child of node.children ?? []) pending.push(child);
+  }
+  return labels;
+}
+
+/** What a translation must keep: `inline` in any order, and `blocks` as they are. */
+interface Markup {
+  inline: string[];
+  blocks: string;
+}
+
+/** Inside a quote, the lines after the first start with its marks, which belong to the quote. */
+const QUOTE_MARKS = /(\n[ \t]*)(?:>[ \t]?)+/g;
+
+/** Reads one text as the document would. Undefined when it isn't valid on its own. */
+function markupOf(text: string, format: "markdown" | "mdx", definitions: ReadonlySet<string>): Markup | undefined {
+  const used = new Set(Array.from(text.matchAll(/\[([^[\]]+)\]/g), ([, label]) => labelOf(label ?? "")));
+  const linked = [...used].filter((label) => definitions.has(label)).map((label) => `\n\n[${label}]: x`);
+  const source = text + linked.join("");
+  let root: Node;
+  try {
+    root = markdownAdapter.parse(source, `text.${format}`);
+  } catch {
+    return undefined;
+  }
+  const inline: string[] = [];
+  const blocks: string[] = [];
+  const visit = (node: Node): void => {
+    const { type, value = "", children = [] } = node;
+    const start = node.position?.start.offset ?? 0;
+    const end = node.position?.end.offset ?? 0;
+    // The definitions added above.
+    if (start >= text.length && linked.length > 0 && type.toLowerCase().endsWith("definition")) return;
+    if (type === "link" || type === "image") inline.push(`the ${type} to ${node.url ?? ""}`);
+    else if (type.endsWith("Reference")) inline.push(`the ${type.replace("Reference", "")} reference [${node.identifier ?? ""}]`);
+    else if (type === "inlineCode") inline.push(`the code \`${value}\``);
+    else if (type === "html") inline.push(value);
+    else if (type.startsWith("mdxJsx")) inline.push(source.slice(start, children[0]?.position?.start.offset ?? end));
+    else if (type.endsWith("Expression")) inline.push(`{${value}}`);
+    else if (!FREE.has(type)) blocks.push(type);
+    children.forEach(visit);
+  };
+  visit(root);
+  return { inline, blocks: blocks.join() };
+}
+
+/** Each item of `expected` that `actual` lacks, once. */
+const lacking = (expected: string[], actual: string[]): string[] => {
+  const counts = countsOf(actual);
+  return [...countsOf(expected)].filter(([item, count]) => count > (counts.get(item) ?? 0)).map(([item]) => item);
+};
+
+const compare = (source: string[], translation: string[]): string[] => [
+  ...lacking(source, translation).map((item) => `missing ${item}`),
+  ...lacking(translation, source).map((item) => `${item} is not in the source, or not as often`),
+];
+
+/** What a line break or a bare | can split: a heading, or a cell of a table. */
+const SPLITTERS: [RegExp, string][] = [
+  [/[\r\n]/, "a line break is not in the source"],
+  [/(?<!\\)\|/, "a | is not in the source; write \\| instead"],
+];
+
+/**
+ * Our own check of each translation, beside Core's: it has the same placeholders, lines that look like markers, links,
+ * code, expressions and components, and is still one text. The messages go to the model, and `rule` to the caller.
+ */
+export function checkMarkup({ format, definitions }: Pick<ReadContent, "format" | "definitions">): TranslationValidator {
+  const sources = new Map<string, { markup: Markup | undefined; lead: string }>();
+  const markupProblems = (id: string, source: string, translation: string): string[] => {
+    const markers = compare(markersIn(source), markersIn(translation)).map((problem) => `marker line: ${problem}`);
+    // Front matter is plain text.
+    if ((format !== "markdown" && format !== "mdx") || !id.startsWith("body:")) return markers;
+    const inQuote = source.search(QUOTE_MARKS) !== -1;
+    const read = (text: string, lead: string) => markupOf(lead + (inQuote ? text.replace(QUOTE_MARKS, "$1") : text), format, definitions);
+    let known = sources.get(id);
+    if (known === undefined) {
+      const markup = read(source, "");
+      // A list item may start with "export", which is code at the start of an MDX document.
+      known = markup ? { markup, lead: "" } : { markup: read(source, "- "), lead: "- " };
+      sources.set(id, known);
+    }
+    const before = known.markup;
+    const after = read(translation, known.lead);
+    if (after === undefined || before === undefined) return [...markers, "the translation isn't valid MDX"];
+    const added = SPLITTERS.flatMap(([splitter, problem]) => (splitter.test(translation) && !splitter.test(source) ? [problem] : []));
+    const isSplit = before.blocks !== after.blocks;
+    return [
+      ...markers,
+      ...compare(before.inline, after.inline),
+      ...added,
+      ...(isSplit
+        ? ["the text must stay one paragraph: it can't become a heading, list, quote or code block. Write a number at its start as 1\\."]
+        : []),
+    ];
+  };
+  return ({ translations }) =>
+    translations.flatMap(({ segment, translation }): TranslationFinding[] => {
+      // Core checks a catalog's placeholders itself, by the catalog's own syntax.
+      const issue = format === "catalog" ? null : validateTokenPreservation(segment.id, segment.text, translation);
+      const placeholders = issue ? describeTokenValidationIssue(issue) : [];
+      const markup = markupProblems(segment.id, segment.text, translation);
+      return [
+        { rule: "PLACEHOLDER_MISMATCH", problems: placeholders },
+        { rule: "MARKUP_MISMATCH", problems: markup },
+      ].flatMap(({ rule, problems }) =>
+        problems.length === 0 ? [] : [{ id: segment.id, severity: "blocking" as const, message: problems.join("; "), rule }],
+      );
+    });
+}

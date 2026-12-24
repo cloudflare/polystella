@@ -1,15 +1,23 @@
-// shortcut: Core reads every line like this as one of its own segment markers and drops what follows a wrong one, so such
-// lines are refused in the text and in replies. Remove both checks once Core tells its markers from the text.
-const MARKER_LINE = /^@@([^@\n]+?)@@\s*$/gm;
+/** A line Core may read as one of its own segment markers, which look like this one: `@@1@@`. */
+const MARKER_LINE = /^[ \t>]*@@([^@\n]+)@@\s*$/gm;
 
-const markersIn = (text: string): string[] => Array.from(text.matchAll(MARKER_LINE), ([, id]) => String(id).trim());
+/** What stands between the @@ of each such line. */
+export const markersIn = (text: string): string[] => Array.from(text.matchAll(MARKER_LINE), ([, id]) => String(id).trim());
 
-export const hasMarkerLine = (text: string): boolean => markersIn(text).length > 0;
+/** How often each item is in `items`. */
+export function countsOf(items: Iterable<string>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1);
+  return counts;
+}
 
-/** Whether a reply has a marker line its prompt didn't, or has one twice: Core would silently lose the text around it. */
+/**
+ * Whether a reply has a marker line its prompt didn't, or has one more often: Core drops the text after a marker it
+ * doesn't know.
+ */
 export function hasStrayMarker(reply: string, prompt: string): boolean {
-  const sent = new Set(markersIn(prompt));
-  return markersIn(reply).some((id) => !sent.delete(id));
+  const sent = countsOf(markersIn(prompt));
+  return [...countsOf(markersIn(reply))].some(([marker, count]) => count > (sent.get(marker) ?? 0));
 }
 
 const countFences = (text: string): number => text.match(/^```/gm)?.length ?? 0;

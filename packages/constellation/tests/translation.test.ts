@@ -49,18 +49,12 @@ function refusal(body: unknown, setup: Setup = {}): { code: string; message: str
 }
 const code = (body: unknown, setup?: Setup): string => refusal(body, setup).code;
 
-const segments = (content: unknown, extra: Record<string, unknown>, setup?: Setup): [string, string][] => {
-  const read = plan(request(content, extra), setup).content;
-  if (!("segments" in read)) throw new Error("Not a document");
-  return read.segments.map(({ id, text }) => [id, text]);
-};
+/** What a caller knows each text by, and the text. */
+const named = (content: unknown, extra: Record<string, unknown>, setup?: Setup): [string, string][] =>
+  plan(request(content, extra), setup).content.texts.map(({ name, text }) => [name, text]);
 const texts = (content: unknown, extra: Record<string, unknown>, setup?: Setup): string[] =>
-  segments(content, extra, setup).map(([, text]) => text);
-const messages = (content: unknown): [string, string][] => {
-  const read = plan(request(content, { format: "catalog" })).content;
-  if (read.format !== "catalog") throw new Error("Not a catalog");
-  return read.messages.map(({ key, source }) => [key, source]);
-};
+  named(content, extra, setup).map(([, text]) => text);
+const messages = (content: unknown): [string, string][] => named(content, { format: "catalog" });
 
 const network = vi.fn(() => {
   throw new Error("A check called the network");
@@ -73,13 +67,13 @@ afterEach(() => {
 
 describe("request shape", () => {
   it("plans a text with only the required options", () => {
-    expect(plan(request("Hello"))).toEqual({
+    expect(plan(request("Hello"))).toMatchObject({
       project: "shop",
       source: "default",
       sourceLocale: "en",
       targetLocales: ["de-DE"],
       cache: "default",
-      content: { format: "text", text: "Hello" },
+      content: { format: "text", texts: [{ id: "1", name: "1", text: "Hello" }] },
     });
     expect(plan(request("Hello", { cache: "bypass" })).cache).toBe("bypass");
   });
@@ -107,10 +101,12 @@ describe("request shape", () => {
   });
 
   it("names unknown options, also those planned for later and __proto__", () => {
-    for (const option of ["context", "instructions", "model", "targetLocale", "toString"]) {
+    for (const option of ["instructions", "model", "targetLocale", "toString"]) {
       const { code, message } = refusal(request("Hello", { [option]: SECRET }));
       expect([code, message]).toEqual(["UNKNOWN_OPTION", `Unknown options: ${option}`]);
     }
+    for (const option of ["document", "tone"])
+      expect(code(request({ a: "Hello" }, { format: "catalog", context: { [option]: SECRET } }))).toBe("UNKNOWN_OPTION");
     const body: unknown = JSON.parse(`{"content":"Hello","targetLocales":["de-DE"],"__proto__":{"format":"text"}}`);
     expect(refusal(body)).toEqual({ code: "UNKNOWN_OPTION", message: "Unknown options: __proto__" });
   });
@@ -273,7 +269,7 @@ describe("format and saved settings", () => {
     const icu = { workspace: shop({ format: "catalog", messageSyntax: "icu" }) };
     expect(plan(request({ a: "Hi" }), icu).content).toMatchObject({ messageSyntax: "icu" });
     expect(plan(request({ a: "Hi" }, { messageSyntax: "polystella" }), icu).content).toMatchObject({ messageSyntax: "polystella" });
-    expect(plan(request("Hi", { format: "text" }), icu).content).toEqual({ format: "text", text: "Hi" });
+    expect(texts("Hi", { format: "text" }, icu)).toEqual(["Hi"]);
     expect(plan(request({ a: "Hi" }, { format: "catalog" })).content).toMatchObject({ messageSyntax: "polystella" });
   });
 
@@ -339,10 +335,8 @@ describe("content per format", () => {
     ];
     const extra = { format: "yaml", fields: ["**"] };
     expect(code(request(bomb.join("\n"), extra))).toBe("INVALID_CONTENT");
-    expect(segments("a: &a {name: Hi}\nb: *a\n", extra)).toEqual([
-      ["a.name", "Hi"],
-      ["b.name", "Hi"],
-    ]);
+    // One text, so its translation can't differ from place to place.
+    expect(named("a: &a {name: Hi}\nb: *a\n", extra)).toEqual([["a.name", "Hi"]]);
   });
 
   it("refuses YAML that contains itself before it walks any field, and keeps repeated values", () => {
@@ -356,8 +350,8 @@ describe("content per format", () => {
         expect([code, message]).toEqual(["INVALID_CONTENT", "content has a YAML alias inside the value it stands for"]);
       }
     const shared = "a: &a [Hi]\nb: [*a, *a, {c: *a}]\nd: &d {e: *a, f: *a}\ng: [*d, *d]\n";
-    expect(texts(shared, { format: "yaml", fields: ["**"] })).toEqual(Array(10).fill("Hi"));
-    expect(texts(shared, { format: "yaml", fields: ["g.*.*.*"] })).toEqual(Array(4).fill("Hi"));
+    expect(named(shared, { format: "yaml", fields: ["**"] })).toEqual([["a[0]", "Hi"]]);
+    expect(named(shared, { format: "yaml", fields: ["g.*.*.*"] })).toEqual([["g[0].e[0]", "Hi"]]);
   });
 
   it("refuses YAML whose aliases repeat too much, before it walks any field", () => {
@@ -375,7 +369,7 @@ describe("content per format", () => {
         expect(message).toContain("more than 100000 values with its YAML aliases expanded: the aliases repeat too much");
       }
     expect(performance.now() - started).toBeLessThan(2_000);
-    // Front matter is never expanded: only the named fields are read, one level deep.
+    // Front matter is never expanded: only the named fields are read, one level deep, and aliases are written as aliases.
     const page = `---\n${doubled("[]", 40).replace(SECRET, "Hi")}\n---\n\nBody\n`;
     expect(texts(page, { format: "markdown", fields: ["t"] })).toEqual(["Body", "Hi"]);
     expect(code(request(page, { format: "markdown", fields: ["a40"] }))).toBe("INVALID_FIELDS");
@@ -388,27 +382,16 @@ describe("content per format", () => {
     expect(code(request(flat(99_998), { format: "yaml", fields: ["t"] }))).toBe("INVALID_CONTENT");
     const catalog = Array.from({ length: 20_000 }, (_, i) => `${i % 200 ? "" : `group${i}:\n`}  k${i}: Text ${i}`).join("\n");
     const shared = "\nbase: &base {ok: OK, no: Cancel}\nform: *base\ndialog: {buttons: *base}\n";
-    expect(texts(catalog + shared, { format: "yaml", fields: ["**"] })).toHaveLength(20_006);
+    expect(texts(catalog + shared, { format: "yaml", fields: ["**"] })).toHaveLength(20_002);
   }, 30_000);
 
-  it("answers content nested too deeply for a reader, and reads a deep catalog", () => {
+  it("answers content nested too deeply to read or to send back", () => {
     const nested = (depth: number): unknown => JSON.parse(`${'{"a":'.repeat(depth)}"x"${"}".repeat(depth)}`);
     expect(code(request(nested(50_000), { format: "json", fields: ["**"] }))).toBe("INVALID_CONTENT");
     expect(code(request("[".repeat(20_000) + "]".repeat(20_000), { format: "yaml", fields: ["**"] }))).toBe("INVALID_CONTENT");
     expect(code(request(`${">".repeat(20_000)} hi\n`, { format: "markdown" }))).toBe("INVALID_CONTENT");
-    expect(messages(nested(50_000))).toHaveLength(1);
-  });
-
-  it("hands on what writing the translation back needs", () => {
-    const mdx = plan(request("# Hi\n\n<Note>Text</Note>\n", { format: "mdx" })).content;
-    if (!("adapter" in mdx)) throw new Error("Not a document");
-    const translations = new Map(mdx.segments.map(({ id, text }) => [id, text.replace("Hi", "Hallo")]));
-    expect(mdx.adapter.applyTranslations(mdx.parsed, mdx.text, translations, { sourcePath: mdx.sourcePath })).toContain("# Hallo");
-
-    const json = plan(request({ "a.b": "Hi", n: 1 }, { format: "json", fields: ["*"] })).content;
-    if (!("adapter" in json)) throw new Error("Not a document");
-    const written = json.adapter.applyTranslations(json.parsed, json.text, new Map([[json.segments[0]?.id ?? "", "Hallo"]]));
-    expect(JSON.parse(written)).toEqual({ "a.b": "Hallo", n: 1 });
+    expect(code(request(nested(50_000), { format: "catalog" }))).toBe("INVALID_CONTENT");
+    expect(messages(nested(500))).toHaveLength(1);
   });
 });
 
@@ -434,7 +417,7 @@ describe("catalogs", () => {
 
   it("leaves blank messages in the content but out of the messages", () => {
     const content = { title: "Hi", subtitle: "", note: " " };
-    expect(plan(request(content, { format: "catalog" })).content).toMatchObject({ content, messages: [{ key: "title", source: "Hi" }] });
+    expect(plan(request(content, { format: "catalog" })).content).toMatchObject({ texts: [{ name: "title", text: "Hi" }] });
   });
 
   it("refuses two messages with one dotted key, and values that aren't text, by key only", () => {
@@ -530,29 +513,34 @@ describe("fields", () => {
     expect(texts({ "a.b": "x", a: { b: "y" } }, json(["*"]))).toEqual(["x"]);
     expect(texts({ products }, json(['products["a.b"].name', "products.a.b.name"]))).toEqual(["dotted", "nested"]);
     // "@" would break the marker lines a model answers with.
-    expect(segments({ "me@@home": "x" }, json(["me@@home"]))).toEqual([['["me\\u0040\\u0040home"]', "x"]]);
+    expect(named({ "me@@home": "x" }, json(["me@@home"]))).toEqual([['["me\\u0040\\u0040home"]', "x"]]);
   });
 
   it("reads the right text when a field has only wildcards and positions", () => {
     expect(texts({ "a.b": ["Hi"], a: { b: ["Other"] } }, json(["*[0]"]))).toEqual(["Hi"]);
     expect(texts([{ "a.b": "Hi", c: 1 }, { d: "No" }], json(["[0].*"]))).toEqual(["Hi"]);
-    expect(segments({ " k": ["Hi"], "me@@home": ["You", "No"] }, json(["*[0]"]))).toEqual([
+    expect(named({ " k": ["Hi"], "me@@home": ["You", "No"] }, json(["*[0]"]))).toEqual([
       ['[" k"][0]', "Hi"],
       ['["me\\u0040\\u0040home"][0]', "You"],
     ]);
     expect(texts({ " k": ["Hi"], l: ["Yo"] }, json(["*[0]", "**", "l.0", "l[0]"]))).toEqual(["Hi", "Yo"]);
   });
 
-  it("refuses text in a YAML !!omap, which Core can't address, only when it is selected", () => {
+  it("refuses YAML that can't be written back, selected or not, naming where", () => {
     const yaml = (...fields: string[]) => ({ format: "yaml", fields });
     const content = `title: Hi\nmenu: !!omap\n  - a: ${SECRET}\n`;
-    for (const field of ["**", "menu.**", "*.a", "menu.a"]) {
+    for (const field of ["**", "menu.**", "*.a", "menu.a", "*"]) {
       const { code, message } = refusal(request(content, yaml("title", field)));
       expect(code).toBe("INVALID_CONTENT");
       expect(message).toContain('"menu"');
       expect(message).not.toContain(SECRET);
     }
-    expect(texts(content, yaml("title", "*"))).toEqual(["Hi"]);
+    const values = ["!!binary aGk=", "!!set {x}", "!!timestamp 2026-01-02"].map((value) => `title: Hi\nlist: [1, {menu: ${value}}]`);
+    for (const value of [...values, "%YAML 1.1\n---\ntitle: Hi\nlist: [1, {menu: 2026-01-02}]"]) {
+      const { code, message } = refusal(request(value, yaml("title")));
+      expect([code, message]).toEqual(["INVALID_CONTENT", expect.stringContaining('"list[1].menu"')]);
+      expect(texts(`---\n${value.replace(/^%.*\n---\n/, "")}\n---\n\nBody\n`, { format: "markdown" })).toEqual(["Body"]);
+    }
   });
 
   it("refuses fields naming a reserved key", () => {
@@ -605,7 +593,7 @@ describe("fields", () => {
     for (const format of ["markdown", "mdx"]) {
       expect(texts(content, { format })).toEqual(["Body"]);
       expect(texts(content, { format, fields: ["title", "tags", '["a.b"]', "missing"] })).toEqual(["Body", "Front", "one", "Dotted"]);
-      for (const field of ["seo.title", "*", "**", "tags[0]", '["tags[0]"]'])
+      for (const field of ["seo.title", "*", "**", "tags[0]"])
         expect(code(request(content, { format, fields: [field] }))).toBe("INVALID_FIELDS");
     }
     const nested = `---\nseo: {title: ${SECRET}}\nfaq: [ok, {q: ${SECRET}}]\nyear: 2026\n---\n\nBody\n`;
@@ -773,7 +761,7 @@ describe("saved settings for each format", () => {
   const outcome = (content: unknown, extra: Record<string, unknown>, settings: Partial<ContentSource>): string => {
     try {
       const read = plan(request(content, extra), { workspace: shop(settings) }).content;
-      return `${read.format}:${("segments" in read ? read.segments.map((s) => s.text) : []).join("|")}`;
+      return `${read.format}:${read.texts.map(({ text }) => text).join("|")}`;
     } catch (error) {
       if (error instanceof TranslationRequestError) return error.code;
       throw error;
@@ -812,7 +800,7 @@ describe("saved settings for each format", () => {
     ["saved Markdown, MDX asked for", { format: "markdown", fields: ["title"] }, FRONT, { format: "mdx" }, "mdx:Body"],
     ["saved Markdown, Markdown named", { format: "markdown", fields: ["title"] }, FRONT, { format: "markdown" }, "markdown:Body|Front"],
     ["saved Markdown, fields emptied", { format: "markdown", fields: ["title"] }, FRONT, { fields: [] }, "markdown:Body"],
-    ["saved text", { format: "text" }, "Hi", {}, "text:"],
+    ["saved text", { format: "text" }, "Hi", {}, "text:Hi"],
     ["saved text, content that isn't text", { format: "text" }, { a: "Hi" }, {}, "INVALID_CONTENT"],
     ["saved text, fields sent", { format: "text" }, "Hi", { fields: ["a"] }, "OPTION_NOT_ALLOWED"],
     ["saved catalog, text", { format: "catalog" }, "Hi", {}, "INVALID_CONTENT"],
@@ -823,7 +811,7 @@ describe("saved settings for each format", () => {
       { format: "json" },
       "FIELDS_REQUIRED",
     ],
-    ["saved JSON, text asked for", { format: "json", fields: ["a"] }, "Hi", { format: "text" }, "text:"],
+    ["saved JSON, text asked for", { format: "json", fields: ["a"] }, "Hi", { format: "text" }, "text:Hi"],
     [
       "saved format, other options only",
       { format: "json", fields: ["a"] },
@@ -837,16 +825,14 @@ describe("saved settings for each format", () => {
     const icu = { workspace: shop({ format: "catalog", messageSyntax: "icu" }) };
     expect(plan(request({ a: "Hi" }, { format: "catalog" }), icu).content).toMatchObject({ messageSyntax: "icu" });
     expect(code(request({ a: "Hi" }, { format: "json", messageSyntax: "icu", fields: ["**"] }), icu)).toBe("OPTION_NOT_ALLOWED");
-    expect(plan(request("Hi", { format: "text" }), icu).content).toEqual({ format: "text", text: "Hi" });
+    expect(texts("Hi", { format: "text" }, icu)).toEqual(["Hi"]);
   });
 });
 
 describe("content that is easy to get wrong", () => {
-  const writeBack = (content: unknown, extra: Record<string, unknown>): string => {
-    const read = plan(request(content, extra)).content;
-    if (!("adapter" in read)) throw new Error("Not a document");
-    const translations = new Map(read.segments.map(({ id, text }) => [id, `<${text}>`]));
-    return read.adapter.applyTranslations(read.parsed, read.text, translations, { sourcePath: read.sourcePath });
+  const writeBack = (content: unknown, extra: Record<string, unknown>): unknown => {
+    const { texts, write } = plan(request(content, extra)).content;
+    return write(new Map(texts.map(({ id, text }) => [id, `«${text}»`])));
   };
 
   it("refuses more content that has nothing to translate", () => {
@@ -878,44 +864,44 @@ describe("content that is easy to get wrong", () => {
   it("keeps a lone surrogate, Windows line breaks and a byte order mark, where they can be written back", () => {
     expect(texts({ a: "bad \ud800 x" }, { format: "json", fields: ["**"] })).toEqual(["bad \ud800 x"]);
     expect(messages({ a: "bad \ud800 x" })).toEqual([["a", "bad \ud800 x"]]);
-    expect(plan(request("bad \ud800", {})).content).toEqual({ format: "text", text: "bad \ud800" });
+    expect(texts("bad \ud800", {})).toEqual(["bad \ud800"]);
     expect(texts("Hi \ud800 there\n", { format: "markdown" })).toEqual(["Hi \ud800 there"]);
-    expect(JSON.parse(writeBack({ a: "bad \ud800 x" }, { format: "json", fields: ["**"] }))).toEqual({ a: "<bad \ud800 x>" });
-    expect(writeBack("\uFEFFa: Hi\r\nb: There\r\n", { format: "yaml", fields: ["**"] })).toMatch(/a: <Hi>\s+b: <There>/);
-    expect(writeBack('\uFEFFa = "Hi"\r\nb = "There"\r\n', { format: "toml", fields: ["**"] })).toMatch(/a = "<Hi>"\s+b = "<There>"/);
-    expect(plan(request("\uFEFFHi\r\nthere")).content).toEqual({ format: "text", text: "\uFEFFHi\r\nthere" });
+    expect(writeBack({ a: "bad \ud800 x" }, { format: "json", fields: ["**"] })).toEqual({ a: "«bad \ud800 x»" });
+    expect(writeBack("\uFEFFa: Hi\r\nb: There\r\n", { format: "yaml", fields: ["**"] })).toMatch(/a: «Hi»\s+b: «There»/);
+    expect(writeBack('\uFEFFa = "Hi"\r\nb = "There"\r\n', { format: "toml", fields: ["**"] })).toMatch(/a = "«Hi»"\s+b = "«There»"/);
+    expect(writeBack("\uFEFFHi\r\nthere", {})).toBe("\uFEFF«Hi\r\nthere»");
     expect(code(request("\uFEFF", {}))).toBe("NOTHING_TO_TRANSLATE");
   });
 
   it("writes every selected text back to its own place", () => {
     const cases: [string, string, Record<string, unknown>, (string | RegExp)[]][] = [
-      ["yaml", "- a\n- b: c\n", { fields: ["**"] }, ["- <a>", "b: <c>"]],
-      ["yaml", "Hello", { fields: ["**"] }, ["<Hello>"]],
-      ["yaml", "a: Hi\n\nb:\n  - There\n  - n: 1\n", { fields: ["a", "b.**"] }, ["a: <Hi>", "- <There>", "n: 1"]],
-      ["yaml", "1: One\ntrue: Yes\n", { fields: ["**"] }, [/1"?: <One>/, /true"?: <Yes>/]],
-      ["yaml", "base: &b {name: Base}\nchild:\n  <<: *b\n  extra: Ex\n", { fields: ["**"] }, ["name: <Base>", "extra: <Ex>", /<<: \*\w+/]],
-      ["yaml", "base: &b {name: Base}\nchild:\n  <<: *b\n  extra: Ex\n", { fields: ["child.extra"] }, ["name: Base", "extra: <Ex>"]],
+      ["yaml", "- a\n- b: c\n", { fields: ["**"] }, ["- «a»", "b: «c»"]],
+      ["yaml", "Hello", { fields: ["**"] }, ["«Hello»"]],
+      ["yaml", "a: Hi\n\nb:\n  - There\n  - n: 1\n", { fields: ["a", "b.**"] }, ["a: «Hi»", "- «There»", "n: 1"]],
+      ["yaml", "1: One\ntrue: Yes\n", { fields: ["**"] }, [/1"?: «One»/, /true"?: «Yes»/]],
+      ["yaml", "base: &b {name: Base}\nchild:\n  <<: *b\n  extra: Ex\n", { fields: ["**"] }, ["name: «Base»", "extra: «Ex»", /<<: \*\w+/]],
+      ["yaml", "base: &b {name: Base}\nchild:\n  <<: *b\n  extra: Ex\n", { fields: ["child.extra"] }, ["name: Base", "extra: «Ex»"]],
       [
         "toml",
         '[[items]]\nname = "A"\n[[items]]\nname = "B"\nn = 2\n',
         { fields: ["items.*.name"] },
-        ['name = "<A>"', 'name = "<B>"', "n = 2"],
+        ['name = "«A»"', 'name = "«B»"', "n = 2"],
       ],
-      ["toml", '[[items]]\nname = "A"\n[[items]]\nname = "B"\n', { fields: ["items[1].name"] }, ['name = "A"', 'name = "<B>"']],
-      ["toml", 'items = [{name = "A"}, {name = "B"}]\n', { fields: ["items.*.name"] }, ['name = "<A>"', 'name = "<B>"']],
-      ["toml", '"a.b" = "x"\n[t]\n"c d" = "y"\n', { fields: ["**"] }, ['"a.b" = "<x>"', '"c d" = "<y>"']],
-      ["markdown", "---\ntitle: Front\nother: Keep\n---\n", { fields: ["title"] }, ["title: <Front>", "other: Keep"]],
-      ["mdx", "---\ntitle: Front\n---\n", { fields: ["title"] }, ["title: <Front>"]],
-      ["markdown", "# Hi\n\nPara\n", { fields: ["title"] }, ["# <Hi>", "<Para>"]],
-      ["markdown", "\uFEFF---\ntitle: Front\n---\n\nBody\n", { fields: ["title"] }, ["title: <Front>\n---\n\n<Body>\n"]],
-      ["mdx", "\uFEFFBody\n\nTwo\n", {}, ["<Body>\n\n<Two>\n"]],
-      ["markdown", "---\ntitle: a: b\n---\n\nBody\n", {}, ["title: a: b", "<Body>"]],
-      ["mdx", "---\ntitle: a: b\n---\n\nBody\n", {}, ["title: a: b", "<Body>"]],
+      ["toml", '[[items]]\nname = "A"\n[[items]]\nname = "B"\n', { fields: ["items[1].name"] }, ['name = "A"', 'name = "«B»"']],
+      ["toml", 'items = [{name = "A"}, {name = "B"}]\n', { fields: ["items.*.name"] }, ['name = "«A»"', 'name = "«B»"']],
+      ["toml", '"a.b" = "x"\n[t]\n"c d" = "y"\n', { fields: ["**"] }, ['"a.b" = "«x»"', '"c d" = "«y»"']],
+      ["markdown", "---\ntitle: Front\nother: Keep\n---\n", { fields: ["title"] }, ["title: «Front»", "other: Keep"]],
+      ["mdx", "---\ntitle: Front\n---\n", { fields: ["title"] }, ["title: «Front»"]],
+      ["markdown", "# Hi\n\nPara\n", { fields: ["title"] }, ["# «Hi»", "«Para»"]],
+      ["markdown", "\uFEFF---\ntitle: Front\n---\n\nBody\n", { fields: ["title"] }, ["title: «Front»\n---\n\n«Body»\n"]],
+      ["mdx", "\uFEFFBody\n\nTwo\n", {}, ["«Body»\n\n«Two»\n"]],
+      ["markdown", "---\ntitle: a: b\n---\n\nBody\n", {}, ["title: a: b", "«Body»"]],
+      ["mdx", "---\ntitle: a: b\n---\n\nBody\n", {}, ["title: a: b", "«Body»"]],
       [
         "markdown",
         "---\r\ntitle: Front\r\n---\r\n\r\nBody\r\nmore\r\n\r\nTwo\r\n",
         { fields: ["title"] },
-        ["title: <Front>", "<Body\r\nmore>", "<Two>"],
+        ["title: «Front»", "«Body\r\nmore»", "«Two»"],
       ],
     ];
     for (const [format, content, extra, written] of cases) {
@@ -938,17 +924,17 @@ describe("content that is easy to get wrong", () => {
     };
     const mark = (value: unknown): unknown =>
       typeof value === "string"
-        ? `<${value}>`
+        ? `«${value}»`
         : Array.isArray(value)
           ? value.map(mark)
           : typeof value === "object" && value !== null
             ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, mark(inner)]))
             : value;
-    expect(JSON.parse(writeBack(content, { format: "json", fields: ["**"] }))).toEqual(mark(content));
-    expect(JSON.parse(writeBack(content, { format: "json", fields: ['["a.b"]', "a.b"] }))).toEqual({
+    expect(writeBack(content, { format: "json", fields: ["**"] })).toEqual(mark(content));
+    expect(writeBack(content, { format: "json", fields: ['["a.b"]', "a.b"] })).toEqual({
       ...content,
-      "a.b": "<dotted>",
-      a: { b: "<nested>" },
+      "a.b": "«dotted»",
+      a: { b: "«nested»" },
     });
   });
 
@@ -1003,5 +989,129 @@ describe("content that is easy to get wrong", () => {
       expect(message).not.toContain(SECRET);
     }
     expect(messages({ a: {}, b: "x" })).toEqual([["b", "x"]]);
+  });
+});
+
+describe("hints", () => {
+  const hinted = (content: unknown, extra: Record<string, unknown>, hints: Record<string, string>): [string, string | undefined][] =>
+    plan(request(content, { ...extra, context: { hints } })).content.texts.map(({ name, context }) => [name, context]);
+  const all = { fields: ["**"] };
+
+  it("belong to the text at their key or path, however the path is spelled", () => {
+    expect(hinted({ a: { b: "One" }, "c.d": "Two" }, { format: "catalog" }, { "a.b": "x", "c.d": "y" })).toEqual([
+      ["a.b", "x"],
+      ["c.d", "y"],
+    ]);
+    expect(hinted({ "a.b": ["One"], a: { b: ["Two"] } }, { format: "json", ...all }, { "a.b.0": "x", '["a.b"][0]': "y" })).toEqual([
+      ['["a.b"][0]', "y"],
+      ["a.b[0]", "x"],
+    ]);
+    // Both paths of a YAML alias lead to one text.
+    expect(hinted("a: &a {t: Hi}\nb: [*a]\n", { format: "yaml", ...all }, { "b[0].t": "x" })).toEqual([["a.t", "x"]]);
+    expect(hinted("Hi", { format: "yaml", ...all }, { ".": "x" })).toEqual([[".", "x"]]);
+    const front = "---\ntitle: Hi\n'tags[0]': Odd\ntags: ['', One]\n---\n\nBody\n";
+    const fields = ["title", "tags", '["tags[0]"]'];
+    expect(hinted(front, { format: "markdown", fields }, { title: "x", "tags.1": "y", '["tags[0]"]': "z" })).toEqual([
+      ["body:0", undefined],
+      ["title", "x"],
+      ["tags[1]", "y"],
+      ['["tags[0]"]', "z"],
+    ]);
+  });
+
+  it("may be about a text that is blank, and are cut to one line", () => {
+    expect(hinted({ a: "", b: "Hi" }, { format: "catalog" }, { a: "x", b: " one\r\n\u2028two\u0085 " })).toEqual([["b", "one two"]]);
+    expect(hinted({ a: "", b: "Hi" }, { format: "json", ...all }, { a: "x" })).toEqual([["b", undefined]]);
+  });
+
+  it.each<[string, unknown, Record<string, unknown>, string]>([
+    ["an unknown key", { a: "Hi" }, { format: "catalog" }, "b"],
+    ["a group", { a: { b: "Hi" } }, { format: "catalog" }, "a"],
+    ["a text that isn't selected", { a: "Hi", b: "No" }, { format: "json", fields: ["a"] }, "b"],
+    ["a list", { a: ["Hi"] }, { format: "json", ...all }, "a"],
+    ["a number", { a: "Hi", b: 1 }, { format: "json", ...all }, "b"],
+    ["a wildcard", { a: "Hi" }, { format: "json", ...all }, "*"],
+    ["a broken path", { a: "Hi" }, { format: "json", ...all }, "a..b"],
+    ["a reserved name", { a: "Hi" }, { format: "json", ...all }, "constructor"],
+    ["a place that isn't there", { a: "Hi" }, { format: "json", ...all }, "x.y.z"],
+    ["the body of a document", "Hi", { format: "markdown" }, "body:0"],
+    ["a front matter field that isn't selected", "---\ntitle: Hi\n---\n\nHi", { format: "mdx" }, "title"],
+  ])("are refused for %s", (_name, content, extra, key) => {
+    const { code, message } = refusal(request(content, { ...extra, context: { hints: { [key]: SECRET } } }));
+    expect([code, message]).toEqual(["INVALID_HINTS", expect.stringContaining(`"${key}"`)]);
+    expect(message).not.toContain(SECRET);
+  });
+
+  it("are refused twice for one text, and when they aren't text", () => {
+    const twice = { format: "json", fields: ["**"], context: { hints: { "a[0]": "x", "a.0": "y" } } };
+    expect(code(request({ a: ["Hi"] }, twice))).toBe("INVALID_HINTS");
+    const { code: shape, message } = refusal(request({ a: "Hi" }, { format: "catalog", context: { hints: { ["k".repeat(200)]: 1 } } }));
+    expect(shape).toBe("INVALID_REQUEST");
+    expect(message.length).toBeLessThan(140);
+  });
+});
+
+describe("whole numbers too large to keep", () => {
+  const big = "9007199254740993";
+
+  it.each([
+    ["a value", `a: Hi\nlist: [1, {n: ${big}}]`, '"list[1].n"'],
+    ["a negative value", `a: Hi\nn: -${big}`, '"n"'],
+    ["a value in hexadecimal", "a: Hi\nn: 0xFFFFFFFFFFFFFFFF", '"n"'],
+    ["a key", "a: Hi\nb:\n  12345678901234567890: x", '"b.12345678901234567000"'],
+    ["a list of its own", `- Hi\n- ${big}`, '"[1]"'],
+  ])("are refused as %s in YAML, naming where", (_name, content, where) => {
+    const { code, message } = refusal(request(content, { format: "yaml", fields: ["**"] }));
+    expect([code, message]).toEqual(["INVALID_CONTENT", expect.stringContaining(where)]);
+    expect(message).toContain("Put it in quotes");
+  });
+
+  it("are refused in TOML and in front matter that is written anew, and nowhere else", () => {
+    const { code: refused, message } = refusal(request(`a = "Hi"\nn = ${big}`, { format: "toml", fields: ["a"] }));
+    expect([refused, message]).toEqual(["INVALID_CONTENT", expect.stringMatching(/\(line 2\).*must be in quotes/)]);
+    const page = `---\ntitle: Hi\nid: ${big}\n---\n\nBody\n`;
+    expect(code(request(page, { format: "markdown", fields: ["title"] }))).toBe("INVALID_CONTENT");
+    expect(texts(page, { format: "markdown", fields: ["missing"] })).toEqual(["Body"]);
+    const kept = `a: Hi\nn: 9007199254740991\ns: "${big}"\n"${big}": 1.5\nf: 0.1`;
+    expect(texts(kept, { format: "yaml", fields: ["a"] })).toEqual(["Hi"]);
+  });
+});
+
+describe("the check on the whole translated content", () => {
+  const written = (content: unknown, extra: Record<string, unknown>, from: string, to: string): unknown => {
+    const { texts: all, write } = plan(request(content, extra)).content;
+    return write(new Map(all.flatMap(({ id, text }): [string, string][] => (text === from ? [[id, to]] : []))));
+  };
+  const page = "---\ntitle: Front\n---\n\n# Head\n\nText\n\n- one\n- two\n\n| a | b |\n|---|---|\n| c | d |\n";
+  const markdown = { format: "markdown", fields: ["title"] };
+
+  it.each([
+    ["Head", "Tête\nde page"],
+    ["Head", "Tête #"],
+    ["Text", "Un\n\ndeux"],
+    ["Text", "# Titre"],
+    ["Text", "```\ncode"],
+    ["Text", "[x]: https://x.y"],
+    ["one", "- un"],
+    ["c", "c | x"],
+  ])("finds that %j became %j", (from, to) => expect(written(page, markdown, from, to)).toBeUndefined());
+
+  it("keeps odd front matter, and content whose words change alone", () => {
+    expect(written(page, markdown, "Front", "a: b\n---\n# c")).toContain("title: |-\n  a: b\n  ---\n  # c\n---\n\n# Head");
+    expect(written(page, markdown, "one", "**un** `x`")).toBe(page.replace("one", "**un** `x`"));
+  });
+
+  it("keeps data whole, whatever the translation looks like", () => {
+    const odd = "a: 'b'\n- \"c\" # d\n---\n";
+    expect(written("x: Hi\ny: [1, null]\n", { format: "yaml", fields: ["x"] }, "Hi", odd)).toContain("y:\n  - 1\n  - null");
+    expect(written('x = "Hi"\ny = [1]\n', { format: "toml", fields: ["x"] }, "Hi", odd)).toContain("y = [ 1 ]");
+    const json: unknown = JSON.parse('{"__proto__":{"n":1},"x":"Hi","10":true}');
+    expect(JSON.stringify(written(json, { format: "json", fields: ["x"] }, "Hi", odd))).toBe(
+      `{"10":true,"__proto__":{"n":1},"x":${JSON.stringify(odd)}}`,
+    );
+    const catalog: unknown = JSON.parse('{"__proto__":{"x":"Hi"},"gone":{"y":"No"},"blank":""}');
+    expect(JSON.stringify(written(catalog, { format: "catalog" }, "Hi", odd))).toBe(
+      `{"__proto__":{"x":${JSON.stringify(odd)}},"blank":""}`,
+    );
   });
 });
