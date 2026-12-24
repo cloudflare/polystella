@@ -571,21 +571,22 @@ describe("how much a request may hold", () => {
   });
 
   it("takes keys of 2,000,000 characters in all, and refuses one more", () => {
+    // A blank message and a value that isn't selected have a key too, but no name in an answer.
+    const keys = (length: number) => ({ ["k".repeat(length - 1)]: "", t: "Hi" });
     const most = 2_000_000;
-    const keys = (extra: Record<string, string>) => ({ ["k".repeat(most)]: "Hi", ...extra });
     for (const [format, extra] of [
       ["catalog", {}],
-      ["json", { fields: ["**"] }],
+      ["json", { fields: ["t"] }],
     ] as const) {
-      expect(texts(keys({}), { format, ...extra }), format).toEqual(["Hi"]);
-      const { code, message } = refusal(request(keys({ z: "Ho" }), { format, ...extra }));
+      expect(texts(keys(most), { format, ...extra }), format).toEqual(["Hi"]);
+      const { code, message } = refusal(request(keys(most + 1), { format, ...extra }));
       expect([code, message], format).toEqual(["REQUEST_TOO_LARGE", expect.stringContaining("characters in its keys")]);
     }
   });
 
   it("counts the names of the selected texts for every target locale, because each one's errors repeat them", () => {
-    // 500,000 characters into four locales are 2,000,000.
-    const key = "k".repeat(500_000);
+    // 125,000 characters into four locales are 500,000.
+    const key = "k".repeat(125_000);
     const targetLocales = LOCALES;
     for (const [format, extra] of [
       ["catalog", {}],
@@ -593,7 +594,7 @@ describe("how much a request may hold", () => {
     ] as const) {
       expect(texts({ [key]: "Hi" }, { format, targetLocales, ...extra }), format).toEqual(["Hi"]);
       const { code, message } = refusal(request({ [`${key}k`]: "Hi" }, { format, targetLocales, ...extra }));
-      expect([code, message], format).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/^The request has more than 2000000 .* names/)]);
+      expect([code, message], format).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/^The request has more than 500000 .* names/)]);
       expect(message).not.toContain("kkk");
     }
     const mostlyLeftOut = { [key]: { a: "Hi", b: "Ho" }, title: "Hey" };

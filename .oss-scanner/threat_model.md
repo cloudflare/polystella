@@ -342,7 +342,7 @@ no value.
   with `translate` can send them.
   Keys in data have a limit too, because each is part of the path of every text
   below it, and so have these paths times the locales, because each locale's
-  errors repeat them. The largest answer measured was 36 MB.
+  errors repeat them. The largest answer measured was 17 MB.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).

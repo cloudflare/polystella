@@ -484,7 +484,7 @@ These are limits of one request. How many requests an account sends, and what th
 | Markdown and MDX                                         | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together. |
 | Markers of lists, quotes and footnotes                   | 32 at the start of one line                                                                                                              |
 | Keys in JSON, YAML, TOML or a catalog                    | 2,000,000 characters. A key counts again for every text below it.                                                                        |
-| Names of the texts, such as a key with all keys above it | 2,000,000 characters × target locales, because each locale's errors repeat them. Only the texts to translate count.                      |
+| Names of the texts, such as a key with all keys above it | 500,000 characters × target locales, because each locale's errors repeat them. Only the texts to translate count.                        |
 
 Long to read are very long paragraphs, tables or HTML without an empty line, lists with thousands of items, and data or code in MDX, which is read again from its start at each `}`. Code blocks hardly count, except in MDX below an `export` or a component over several lines: only a JavaScript parser could tell where such code ends. Of 1,566 real README files, changelogs and docs pages with up to 50 KB of text, two were refused, both generated API references of 76 and 128 KB. Splitting such a page helps, or an empty line between its blocks.
 

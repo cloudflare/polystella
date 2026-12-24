@@ -13,7 +13,7 @@ import {
 } from "../model.js";
 import { MODEL_LIMIT_KEYS, type ModelLimits, type ModelRequest, isTimeout, limitRange, withinLimit } from "../models.js";
 import { TOO_MANY_FIELDS, fieldProblem } from "../server/parse.js";
-import { MAX_PATH_CHARACTERS, type ReadContent, oneLine, readContent } from "./content.js";
+import { type ReadContent, oneLine, readContent } from "./content.js";
 import { type TranslationLimits, checkLimit } from "./limits.js";
 import {
   type TranslationRequest,
@@ -51,6 +51,8 @@ const refuseSource = (): never =>
 
 /** A longer path may be content sent in the wrong place, and explaining it would repeat parts of it. */
 const MAX_EXPLAINED_FIELD = 60;
+/** Every locale's errors repeat the name of each text, so long names can make the answer fill the memory. */
+const MAX_NAME_CHARACTERS = 500_000;
 
 /**
  * Checks a whole request or throws a `TranslationRequestError`. The order matters: what the caller sent, then what the
@@ -119,10 +121,10 @@ export function planTranslation(
   });
   const { texts } = content;
   checkLimit(requestLimits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);
-  if (texts.reduce((sum, { name }) => sum + name.length, 0) * locales > MAX_PATH_CHARACTERS)
+  if (texts.reduce((sum, { name }) => sum + name.length, 0) * locales > MAX_NAME_CHARACTERS)
     refuse(
       "REQUEST_TOO_LARGE",
-      `The request has more than ${MAX_PATH_CHARACTERS} characters in the names of its texts, which count again for each of its ` +
+      `The request has more than ${MAX_NAME_CHARACTERS} characters in the names of its texts, which count again for each of its ` +
         `${locales} target locales. Send fewer target locales, or split the content`,
     );
   if (format !== "catalog") {
