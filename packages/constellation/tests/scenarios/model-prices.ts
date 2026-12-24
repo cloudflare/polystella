@@ -232,6 +232,24 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       expect(await refreshed(build({ modelPrices: { workersAI: { binding }, waitUntil } }))).toEqual({ alpha: undefined, beta: undefined });
     });
 
+    it("answers and keeps its prices when a file is nested 100,000 levels deep, or cut off inside them", async () => {
+      const app = build({ modelPrices: { workersAI: { binding }, modelsDev: ["shop"], waitUntil } });
+      modelsDev = () => Response.json(file({ shop: { alpha: { input: 1, output: 2 } } }));
+      expect(await refreshed(app)).toMatchObject({ alpha: usd(1, 2) });
+      for (const [body, hours] of [
+        ["[".repeat(100_000) + "]".repeat(100_000), 24],
+        ['{"shop":{"models":{"alpha":{"cost":' + "[".repeat(100_000) + "]".repeat(100_000) + "}}}}", 24],
+        ['{"a":'.repeat(100_000) + "1" + "}".repeat(100_000), 24],
+        ["[".repeat(100_000), 1],
+      ] as const) {
+        modelsDev = () => new Response(body);
+        await makeDue();
+        expect(await refreshed(app)).toMatchObject({ alpha: usd(1, 2) });
+        expect(await nextAfter()).toBe(hours);
+      }
+      expect(lines()).not.toMatch(/Unhandled|RangeError|Maximum call stack/);
+    });
+
     it("stops a price file that is too large", async () => {
       let sent = 0;
       const chunk = new Uint8Array(1_000_000).fill(32);
