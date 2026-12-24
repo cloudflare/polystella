@@ -238,7 +238,30 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       modelsDev = () => new Response(new ReadableStream({ pull: (c) => (sent++ < 60 ? c.enqueue(chunk) : c.close()) }));
       await refreshed(build({ modelPrices: { modelsDev: ["shop"], waitUntil } }));
       expect(lines()).toContain("from models.dev: other");
-      expect(sent).toBeLessThan(40);
+      expect(sent).toBeLessThan(25);
+    });
+
+    it("reads a long list of models five at a time", async () => {
+      let [open, most] = [0, 0];
+      catalog = async (search) => {
+        most = Math.max(most, ++open);
+        await new Promise((done) => setTimeout(done, 2));
+        open -= 1;
+        // A failure gives its place back too.
+        if (search === "m3") throw new Error(SECRET);
+        return [entry(search, 1, 2)];
+      };
+      const available = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}` }));
+      const prices = await refreshed(build({ models: { available }, modelPrices: { workersAI: { binding }, waitUntil } }));
+      expect(Object.keys(prices).filter((id) => !prices[id])).toEqual(["m3"]);
+      expect(searches).toHaveLength(30);
+      expect(most).toBe(5);
+    });
+
+    it("reads nothing when every model has a price in the code", async () => {
+      const models = { available: [{ id: "alpha", price: usd(1, 1) }] };
+      await refreshed(build({ models, modelPrices: { workersAI: { binding }, modelsDev: ["shop"], waitUntil } }));
+      expect([refreshes, searches, downloads]).toEqual([[], [], []]);
     });
 
     it("answers while a source hangs, and starts nothing for a caller it doesn't know", async () => {

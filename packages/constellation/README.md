@@ -465,10 +465,10 @@ createConstellation({
 ```
 
 - **`workersAI`** reads the Workers AI model catalog, and comes first.
-- **`modelsDev`** reads [models.dev](https://models.dev), a public list of model prices, for the provider ids you name. Sellers price the same model differently, so name the ones you pay; the first that has the model counts. It is off unless you set it, and nothing about your app is sent.
+- **`modelsDev`** reads [models.dev](https://models.dev), a public list of model prices, for the provider ids you name. Sellers price the same model differently, so name the ones you pay; the first that has the model counts. It is off unless you set it. No key, text or setting is sent, but on Workers the request names your zone in its `CF-Worker` header, as every request from a Worker does.
 - **`waitUntil`** keeps a refresh running after the answer. Without it, a Worker can stop every refresh before it ends. Node needs none.
 
-Prices are kept in the database, shared by every copy of the app, and read again once a day, or an hour after a failure. A refresh starts once the web app's data or a translation has been answered, so no answer waits for it, and the first ones after a new model or source have no estimate. When a source fails or drops a model, the last price stays, and a failure prints one line in the log. A price of 0 for both input and output counts as no price, because lists use it for models sold in a subscription.
+Prices are kept in the database, shared by every copy of the app, and read again once a day, or an hour after a failure. A refresh starts once the web app's data or a translation has been answered, so no answer waits for it, and the first ones after a new model or source have no estimate. When a source fails or drops a model, the last price stays, and each source that failed prints one line in the log. A price of 0 for both input and output counts as no price, because lists use it for models sold in a subscription.
 
 From models.dev, the app uses the base price for input, cached input and output. It ignores higher prices for long prompts, which start above the longest prompt PolyStella sends, and a separate price for reasoning, which it counts as output. The file is about 7.5 MB, so on Workers `modelsDev` needs a paid plan: reading it takes more processor time than a free one allows per request.
 

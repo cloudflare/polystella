@@ -2,6 +2,7 @@ import { type ModelPrice, modelPriceProblem } from "@cloudflare/polystella-core"
 import { type WorkersAICatalogSource, workersAIPriceLookup } from "@cloudflare/polystella-core/providers";
 
 import type { ModelCatalog } from "../models.js";
+import { createGate } from "../translation/gate.js";
 import { errorDetail } from "./request-log.js";
 import type { SqlDatabase } from "./sql.js";
 import { claimPriceRefresh, finishPriceRefresh, loadModelPrices, saveModelPrices } from "./store.js";
@@ -26,11 +27,14 @@ export interface StoredPrice {
 const WORKERS_AI = "workers-ai";
 const MODELS_DEV = "models.dev";
 const MODELS_DEV_URL = "https://models.dev/api.json";
-const MODELS_DEV_MAX_BYTES = 20_000_000;
+/** The file is about 7.5 MB. One much larger could take the memory of the other requests in the same Worker. */
+const MODELS_DEV_MAX_BYTES = 12_000_000;
 const MAX_PER_MILLION = 10_000;
 const HOUR_MS = 3_600_000;
 /** Below the 30 seconds a Worker gets after its answer. */
 const REFRESH_TIMEOUT_MS = 20_000;
+/** A Worker has six connections, and the web app and translations need some too. */
+const MAX_READS_AT_ONCE = 5;
 
 /** One read, of one or more sources. */
 interface PriceRead {
@@ -146,7 +150,8 @@ export function modelPrices(db: SqlDatabase, catalog: ModelCatalog, sources: Mod
         },
       });
   }
-  if (modelsDev.length > 0) reads.push({ from: MODELS_DEV, prices: (signal) => modelsDevPrices(modelsDev, models, signal) });
+  if (modelsDev.length > 0 && models.length > 0)
+    reads.push({ from: MODELS_DEV, prices: (signal) => modelsDevPrices(modelsDev, models, signal) });
 
   async function refresh(): Promise<void> {
     const now = Date.now();
@@ -155,9 +160,10 @@ export function modelPrices(db: SqlDatabase, catalog: ModelCatalog, sources: Mod
     const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
     const stopped = aborted(signal);
     const failed = new Map<string, string>();
+    const enter = createGate(MAX_READS_AT_ONCE);
     const found = await Promise.all(
       reads.map(({ from, prices }) =>
-        Promise.race([prices(signal), stopped]).catch((error: unknown) => {
+        Promise.race([enter(signal).then((leave) => prices(signal).finally(leave)), stopped]).catch((error: unknown) => {
           failed.set(from, errorKind(error));
           return [];
         }),
