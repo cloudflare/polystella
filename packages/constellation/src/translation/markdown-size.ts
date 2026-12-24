@@ -1,6 +1,7 @@
-import { checkSize } from "./limits.js";
 import { TranslationRequestError } from "./request.js";
 
+/** Characters outside code blocks. It bounds what is slow in a way that nothing below counts. */
+const MAX_LENGTH = 100_000;
 const MAX_MARKERS_ON_A_LINE = 32;
 /**
  * The most that reading one request's Markdown may cost, over all its locales. The unit is one character that the parser goes
@@ -18,7 +19,6 @@ const CODE = 20;
 const PAIR_OF_MARKERS = 0.4;
 /** For each character of the whole page and each footnote inside another block: they all stay open until its end. */
 const INNER_FOOTNOTE = 10;
-const LETTER = 20;
 const LINE = 200;
 const FILLED_LINE = 2_000;
 
@@ -90,6 +90,12 @@ function cellsOf(line: string): number {
 export function checkMarkdown(text: string, format: "markdown" | "mdx", locales: number): void {
   // It is read once before the first call, and each locale's result once more.
   const share = markdownCost(text, format) * (locales + 1);
+  if (share === Infinity)
+    throw new TranslationRequestError(
+      "REQUEST_TOO_LARGE",
+      `The request has more than ${MAX_LENGTH} characters of Markdown outside code blocks, or more than ${MAX_MARKERS_ON_A_LINE} ` +
+        "list, quote and footnote markers at the start of one line. Split the content",
+    );
   if (share > 1)
     throw new TranslationRequestError(
       "REQUEST_TOO_LARGE",
@@ -100,6 +106,7 @@ export function checkMarkdown(text: string, format: "markdown" | "mdx", locales:
 
 /**
  * How long the parser is busy with `text`, as a share of the most for one request, in time that grows only with the length.
+ * `Infinity` for what is refused whatever the parser would take.
  * Lines count as one paragraph unless the parser is sure to read them apart or as code: a caller must not be able to hide one.
  */
 export function markdownCost(text: string, format: "markdown" | "mdx"): number {
@@ -108,15 +115,15 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
   // Markdown isn't read in front matter. Below one that never ends, the parser takes a list item for more of the paragraph above it.
   const frontMatterEnd = lines[0] === "---" ? lines.findIndex((line, i) => i > 0 && FRONT_MATTER_END.test(line)) : -1;
   const endsFrontMatter = !text.startsWith("---") || frontMatterEnd > 0;
-  let [cost, markers, innerFootnotes] = [lines.length * LINE, 0, 0];
+  let [cost, length, markers, innerFootnotes] = [lines.length * LINE, 0, 0, 0];
   const longHtml = new Set<RegExp>();
   // MDX reads code again from its start at every `}`, and an export at every blank line, until it is complete. Code in a
   // sentence ends with its paragraph. Code that starts a line can go on below, and is then taken to be open for good.
   const code = { isOpen: false, isExport: false, size: 0, read: 0 };
   let paragraph = { length: 0, marks: 0, words: 0, hasBracket: false, hasCode: false };
   const endParagraph = (): void => {
-    const { length, marks, words, hasBracket } = paragraph;
-    cost += length * (LETTER + marks + (hasBracket ? words * WORD_AFTER_BRACKET : 0));
+    const { marks, words, hasBracket } = paragraph;
+    cost += paragraph.length * (marks + (hasBracket ? words * WORD_AFTER_BRACKET : 0));
     paragraph = { length: 0, marks: 0, words: 0, hasBracket: false, hasCode: false };
     if (!code.isOpen) code.size = 0;
   };
@@ -132,6 +139,8 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
       if (marks?.startsWith(fence) && BLANK.test(line.slice(marked?.length))) fence = undefined;
       continue;
     }
+    length += line.length + 1;
+    if (length > MAX_LENGTH) return Infinity;
     // Also on the line where the last long block ends.
     const isSure = longHtml.size === 0;
     if (block !== "text" || (isSure && (HEADING.test(line) || (endsFrontMatter && !code.isOpen && LIST_ITEM.test(line))))) endParagraph();
@@ -157,7 +166,7 @@ export function markdownCost(text: string, format: "markdown" | "mdx"): number {
     cost += FILLED_LINE;
     const [before = ""] = MARKERS.exec(line) ?? [];
     const onLine = count(before, ONE_MARKER);
-    checkSize(onLine, MAX_MARKERS_ON_A_LINE, "list, quote and footnote markers at the start of one line");
+    if (onLine > MAX_MARKERS_ON_A_LINE) return Infinity;
     markers += onLine;
     // One at the very start of its line is in nothing else.
     innerFootnotes += before.slice(1).split("[^").length - 1;

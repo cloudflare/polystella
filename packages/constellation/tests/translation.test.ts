@@ -572,13 +572,20 @@ describe("Markdown that would keep the parser busy", () => {
     ["in a template", `Hi {\`${fill("${1}", 13_000)}\`}\n`],
     ["in an export", `export const rows = [\n${fill("1, 1, 1, 1,\n\n", 40_000)}]\n\nHi\n`],
     ["below an export that seems complete", `{a}\nexport const rows = 1\n+ [\n${fill("1, 1, 1, 1,\n\n", 40_000)}]\n\nHi\n`],
-    ["in an export of empty lines", `export const rows = ${fill("\n")}[]\n\nHi\n`],
+    ["in an export of empty lines", `export const rows = ${fill("\n", 90_000)}[]\n\nHi\n`],
     ["that a text seems to end", `{"}"\n+ [\n${fill("{}, {}, {}, {},\n\n", 40_000)}]}\n\nHi\n`],
   ])("refuses code %s that MDX would read again and again", (_name, content) => {
     const started = performance.now();
     const { code, message } = refusal(request(content, { format: "mdx" }), wide);
     expect(performance.now() - started).toBeLessThan(500);
     expect([code, message]).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/^The request's Markdown takes \d+%.* code in MDX/)]);
+  });
+
+  it("takes any length of code, but not of what is outside it", () => {
+    const line = "Open the basket.\n\n";
+    const page = (length: number) => `${fill("const a = 1;\n", 100_000).replace(/^/, "```js\n")}\`\`\`\n\n${fill(line, length)}`;
+    expect(texts(page(90_000), { format: "markdown" }, wide).length).toBeGreaterThan(4_000);
+    expect(refusal(request(page(101_000), { format: "markdown" }), wide).message).toMatch(/^The request has more than 100000 characters/);
   });
 
   it("counts the time for every target locale, because each result is read again", () => {
@@ -596,6 +603,7 @@ describe("Markdown that would keep the parser busy", () => {
       (await check({ translations: [{ segment, translation }], sourceLocale: "en", targetLocale: "de-DE" })).map(({ message }) => message);
     const started = performance.now();
     expect(await problems(fill("a* ", 100_000))).toEqual([expect.stringContaining("too long to check")]);
+    expect(await problems(`${"> ".repeat(1_000)}Hallo`)).toEqual([expect.stringContaining("too long to check")]);
     expect(performance.now() - started).toBeLessThan(500);
     let replies = 0;
     while ((await problems(fill("a* ", 6_000))).length === 0 && replies < 100) replies += 1;
