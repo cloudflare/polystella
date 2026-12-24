@@ -374,6 +374,11 @@ describe("content per format", () => {
     expect(code(request(bomb.join("\n"), extra))).toBe("INVALID_CONTENT");
     // One text, so its translation can't differ from place to place.
     expect(named("a: &a {name: Hi}\nb: *a\n", extra)).toEqual([["a.name", "Hi"]]);
+    // A single text is copied, not shared.
+    expect(named("a: &a Hi\nb: *a\n", extra)).toEqual([
+      ["a", "Hi"],
+      ["b", "Hi"],
+    ]);
   });
 
   it("refuses YAML that contains itself before it walks any field, and keeps repeated values", () => {
@@ -1182,6 +1187,27 @@ describe("the check on the whole translated content", () => {
     // Neither line of defence may be dead weight in this test.
     expect(found.blocked).toBeGreaterThan(0);
     expect(found.accepted).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["# # Head", "# Head", "T\u00eate"],
+    ["# 1. Start", "1. Start", "D\u00e9but"],
+    ["| # hi |\n|---|", "# hi", "salut"],
+    ["| - hi |\n|---|", "- hi", "salut"],
+    ["| > hi |\n|---|", "> hi", "1. salut"],
+    ["- export it", "export it", "exporte"],
+  ])("takes a good translation of a text that only looks like a block: %j", async (page, text, translation) => {
+    for (const format of ["markdown", "mdx"]) {
+      const content = plan(request(`${page}\n`, { format })).content;
+      const [segment] = content.texts;
+      expect(segment?.text).toBe(text);
+      if (!segment) continue;
+      const checked = (words: string) =>
+        checkMarkup(content)({ translations: [{ segment, translation: words }], sourceLocale: "en", targetLocale: "fr-FR" });
+      expect(await checked(translation), format).toEqual([]);
+      expect(content.write(new Map([[segment.id, translation]])), format).toBe(`${page.replace(text, translation)}\n`);
+      expect(await checked(`${translation} <b>x</b>`), format).toHaveLength(1);
+    }
   });
 
   it("refuses a document in which a text that is fine alone means something else", async () => {
