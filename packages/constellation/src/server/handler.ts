@@ -1012,7 +1012,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!canPublish(me.grants, target, retired))
       throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
     const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
-    // A stored row stays resettable where it applies nowhere, a shared locale no project uses say.
+    // A stored row stays resettable where nobody can save it, a shared locale no project translates into say.
     const missing =
       !settings && current
         ? null

@@ -20,6 +20,7 @@ import {
   modelSettingsBreaks,
   modelSettingsSummary,
   resolveModelSettings,
+  scopeKey,
   shownBreaks,
 } from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, project, workspace } from "./fixtures.js";
@@ -561,6 +562,18 @@ describe("checkModelSettingsEdit edge cases", () => {
     ]);
   });
 
+  it("blames only the allowed lists that leave a view no model", () => {
+    const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }, { id: "claude-opus-4-7" }] });
+    const blamed = (rows: LayerModelSettings[]) =>
+      modelSettingsBreaks(dropped, ws, rows).find((b) => scopeKey(b.view) === scopeKey(MOBILE_DE))?.excludedBy;
+    // Global leaves Claude out and Shared · de-DE nothing, but only the project's list allows no model that is offered.
+    const others = [row(GLOBAL, { allowed: ["deepseek", "gpt"] }), row(SHARED_DE, { allowed: ["deepseek", "gpt", "claude-opus-4-7"] })];
+    expect(blamed([...others, row(BLOG, { allowed: ["llama"] })])).toEqual([BLOG]);
+    expect(blamed([row(BLOG, { allowed: ["llama"] }), row(GLOBAL, { allowed: ["llama"] })])).toEqual([GLOBAL, BLOG]);
+    // Each allows a model, but not the same one.
+    expect(blamed([row(MOBILE, { allowed: ["gpt"] }), row(BLOG_DE, { allowed: ["deepseek"] })])).toEqual([BLOG_DE, MOBILE]);
+  });
+
   it("tells about a view with no allowed model once, not also about its chain", () => {
     const dropped = modelCatalog({ available: [{ id: "deepseek" }, { id: "gpt" }] });
     const all = modelSettingsBreaks(dropped, ws, [row(MOBILE, { allowed: ["llama"], chain: ["gpt"] })]);
@@ -619,9 +632,15 @@ describe("describeBreak wording", () => {
   });
 
   it("words no-models, unavailable and a chain from the deployment", () => {
-    expect(describeBreak(catalog, ws, { view: BLOG, problem: "no-models", models: [], from: null })).toBe(
-      "blog has no model left to use: every model is excluded by an allowed list. Allow at least one model there.",
+    const none = { view: MOBILE_DE, problem: "no-models", models: [], from: null } satisfies ModelSettingsBreak;
+    expect(describeBreak(catalog, ws, { ...none, excludedBy: [GLOBAL, BLOG, MOBILE] })).toBe(
+      "blog · Mobile · de-DE has no model left to use: every model is excluded by the allowed lists on Global, blog and blog · Mobile. Change or reset those lists, broadest first, until a model is left.",
     );
+    // No project uses this shared locale, so its list can only be reset.
+    expect(describeBreak(catalog, ws, { ...none, excludedBy: [at("shared", "en")] })).toContain(
+      "by the allowed list on Shared · en. Reset that list until a model is left.",
+    );
+    expect(describeBreak(catalog, ws, none)).toBe("blog · Mobile · de-DE has no model to use: this installation offers none.");
     expect(describeBreak(catalog, ws, { view: MOBILE_DE, problem: "unavailable", models: ["gpt", "llama"], from: null })).toBe(
       "blog · Mobile · de-DE uses the chain set on the deployment, but this installation no longer offers GPT, llama. Change that chain.",
     );
@@ -633,5 +652,13 @@ describe("describeBreak wording", () => {
     expect(describeBreak(catalog, ws, b, BLOG)).toContain("send no temperature on blog · Mobile · de-DE,");
     expect(describeBreak(catalog, ws, b, GLOBAL)).toContain("send no temperature on blog · Mobile · de-DE,");
     expect(describeBreak(catalog, ws, b)).toContain("send no temperature on blog · Mobile · de-DE,");
+  });
+
+  it("never sends a fix to a shared locale no project uses, whose settings can only be reset", () => {
+    const [view, unused] = [at("blog", "en", "mobile"), at("shared", "en")];
+    const temperature = { view, problem: "temperature", models: ["claude-opus-4-7"], from: GLOBAL } satisfies ModelSettingsBreak;
+    const chain = { view, problem: "not-allowed", models: ["llama"], from: GLOBAL } satisfies ModelSettingsBreak;
+    expect(describeBreak(catalog, ws, temperature, unused)).toContain("send no temperature on blog · Mobile,");
+    expect(describeBreak(catalog, ws, chain, unused)).toContain("Change the chain on Global to allowed models");
   });
 });

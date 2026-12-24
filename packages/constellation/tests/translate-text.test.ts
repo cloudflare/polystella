@@ -1,9 +1,12 @@
+import { getEventListeners } from "node:events";
+
 import { parseGlossaryBundle } from "@cloudflare/polystella-core";
 import { describe, expect, it } from "vitest";
 
 import { buildBundle, buildDefaultLocales } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
+import { meteredTranslator } from "../src/translation/calls.js";
 import { createGate } from "../src/translation/gate.js";
 import { joinParagraphs, splitParagraphs } from "../src/translation/text.js";
 import { GLOBAL, at, dnt, inflection, project, rule, term, workspace } from "./fixtures.js";
@@ -60,6 +63,18 @@ describe("paragraphs", () => {
   it("reads a long run of spaces in one go", () => {
     const text = `a${" ".repeat(500_000)}b`;
     expect(splitParagraphs(text).paragraphs).toEqual([text]);
+  });
+});
+
+describe("a provider call", () => {
+  it("leaves nothing behind on the request's signal, whether it answers or fails", async () => {
+    const { signal } = new AbortController();
+    const scope = { enter: createGate(1), calls: [], refused: new Map<string, Error>() };
+    const translate = (prompt: string) => (prompt === "fail" ? Promise.reject(new Error("down")) : Promise.resolve("Bonjour"));
+    const translator = meteredTranslator({ modelId: "m", translate }, "m", scope);
+    await expect(translator.translate("", "", signal)).resolves.toBe("Bonjour");
+    await expect(translator.translate("fail", "", signal)).rejects.toThrow("down");
+    expect(getEventListeners(signal, "abort")).toEqual([]);
   });
 });
 

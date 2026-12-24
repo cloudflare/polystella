@@ -521,6 +521,20 @@ describe("planReleases edge cases", () => {
     expect(publish(before, [change(null, { kind: "project", value: project("empty", []) })])).toEqual([]);
   });
 
+  it("releases a new source without locales only when the locale it is written in has rules", () => {
+    const added = change(null, { kind: "project", value: project("script", [], { sourceLocale: "en-GB" }) });
+    const first = [{ project: "script", source: "default", locales: [], dropped: [] }];
+    const own = workspace({ rules: [rule("spelling", "spelling", at("shared", "en-GB"), "Use British spelling.")] });
+    expect(publish(own, [added])).toEqual(first);
+    expect(publish(workspace({ dnt: [dnt("chat", GLOBAL, "Chat")] }), [added])).toEqual(first);
+    // Rules for another locale, and preferred translations, which are written from this language, give it nothing.
+    const other = workspace({
+      rules: [rule("tone", "tone", SHARED_DE, "Be formal.")],
+      terms: [term("t", at("shared", "en-GB"), "Cart", "Basket")],
+    });
+    expect(publish(other, [added])).toEqual([]);
+  });
+
   it("releases nothing for a project that was deleted", () => {
     const before = workspace();
     expect(publish(before, [change({ kind: "project", value: project("www", ["de-DE"]) }, null)])).toEqual([]);
