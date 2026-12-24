@@ -370,6 +370,7 @@ export async function translateContent(
   }
   const locales = translated.map(([, result]) => result);
   const status = overallStatus(locales);
+  const calls = targets.flatMap((target) => target.calls);
   log(
     record(
       status,
@@ -377,13 +378,10 @@ export async function translateContent(
     ),
   );
   return {
-    ...(status === "failed" ? failure(locales) : {}),
+    ...(status === "failed" ? failure(locales, calls) : {}),
     status,
     results: Object.fromEntries(translated),
-    usage: usageOf(
-      targets.flatMap((target) => target.calls),
-      catalog,
-    ),
+    usage: usageOf(calls, catalog),
   };
 }
 
