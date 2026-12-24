@@ -40,6 +40,7 @@ export function finishInstallationBuild(): AstroIntegration {
           if (!name.endsWith(".html")) continue;
           const file = join(root, name);
           const html = await readFile(file, "utf8");
+          if (!html.includes("<head>")) throw new Error(`${name} has no <head> to put the security policy in`);
           // First in the head, because a policy only covers what comes after it.
           const meta = `<head><meta http-equiv="content-security-policy" content="${policy(html)}">`;
           await writeFile(file, html.replace("<head>", meta));

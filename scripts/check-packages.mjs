@@ -685,6 +685,12 @@ async function assertReferencePages(packageInfo, files) {
     const page = `dist/ui/reference/${operationId}/index.html`;
     if (!files.has(`package/${page}`)) throw new Error(`${packageInfo.name}: ${page} is missing`);
   }
+  for (const [file, { contents }] of files) {
+    if (!file.startsWith("package/dist/ui/reference/") || !file.endsWith(".html")) continue;
+    if (!contents.toString("utf8").includes('<head><meta http-equiv="content-security-policy"')) {
+      throw new Error(`${packageInfo.name}: ${file.slice("package/".length)} has no security policy`);
+    }
+  }
 }
 
 function assertSourceMaps(packageInfo, files) {

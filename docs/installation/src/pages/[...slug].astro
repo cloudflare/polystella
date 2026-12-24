@@ -2,6 +2,7 @@
 import { API_HOME_CHUNK_SIZE, ApiLayout } from "@/components/ui/api-layout";
 import { ApiTryIt } from "@/components/ui/api-try-it";
 import { Button } from "@/components/ui/button";
+import { ShortcutsToggle } from "@/components/ui/shortcuts";
 import { getApiRoute, getApiStaticPaths, withBase } from "@cloudflare/nimbus-docs/runtime";
 import "@/styles/globals.css";
 import "@/styles/prose.css";
@@ -36,6 +37,8 @@ const { page, nav, collection, version, coordinate, home } = result;
       <a href={withBase("/", import.meta.env.BASE_URL)} class="font-semibold text-foreground no-underline">
         Constellation API
       </a>
+      {/* The "/" key, which the sidebar's filter shows, only works on a page that can turn it off. */}
+      <ShortcutsToggle compact class="ms-auto" />
     </header>
     {/* No Markdown copies here, so no page actions that would link to them. */}
     <ApiLayout

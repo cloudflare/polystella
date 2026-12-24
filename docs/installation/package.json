@@ -4,9 +4,9 @@
   "type": "module",
   "description": "Not a workspace package: Astro and astro-icon read here what to compile and which icons to load. polystella-docs installs it all.",
   "devDependencies": {
-    "@cloudflare/nimbus-docs": "^0.21.1",
-    "@iconify-json/ph": "^1.2.0",
-    "astro": "^7.5.1",
-    "astro-icon": "^1.2.0"
+    "@cloudflare/nimbus-docs": "*",
+    "@iconify-json/ph": "*",
+    "astro": "*",
+    "astro-icon": "*"
   }
 }

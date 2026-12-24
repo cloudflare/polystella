@@ -481,6 +481,15 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   `http://localhost`. The Node handler builds request URLs from the configured
   origin, never the `Host` header. It refuses absolute-form targets, caps
   bodies and keeps static files inside the web app's directory.
+- **API reference:** `/reference/` is static pages on the app's own address
+  whose **Try it** takes a service account key; whoever can open the web app
+  can read them (behind Access, signed-in people; with passkeys, anyone) unless
+  the deployment turns them off. Their content security policy lets them load
+  from and call only that address, and the browser keeps the key only with
+  **Remember in this tab**, and other field values, such as text to translate,
+  in the tab. Both hosts stop other pages framing the app (on Workers through
+  `_headers`). The [package check](../scripts/check-packages.mjs) fails if a
+  packed page has no policy.
 
 Tests: [server](../packages/constellation/tests/server.test.ts),
 [Access](../packages/constellation/tests/cloudflare.test.ts),
