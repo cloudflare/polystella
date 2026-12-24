@@ -91,11 +91,12 @@ allows up to two rounds of corrections and `maxRetries: 0` allows none.
 They happen only on cache misses.
 
 `provider.maxPromptTokens` (default `8000`) caps a whole prompt: the
-instructions, matched terms, style rules, notes, document context, section
-headings and segments. A batch over it is split until it fits, and each
-part is measured with its own instructions. A single segment that is
-still over it fails with "prompt for segment … is about N tokens, over
-maxPromptTokens"; shorten the style rules or notes, or raise the ceiling.
+instructions, matched terms, style rules, notes, document context, caller
+instructions, section headings and segments. A batch over it is split
+until it fits, and each part is measured with its own instructions. A
+single segment that is still over it fails with "prompt for segment … is about N tokens, over
+maxPromptTokens"; shorten the style rules, the notes or the other
+texts the error names, or raise the ceiling.
 Callers of Core that pass `partialResults: true` get that segment back as
 a failed outcome with the code `SEGMENT_TOO_LARGE`, and every other
 segment, the rest of its section included, is still translated.
@@ -163,6 +164,11 @@ keep using their original (or no) context until natural body-edit
 turnover re-translates them. The trade-off is intentional —
 context tuning shouldn't cost a full retranslation.
 
+Callers of Core set the block themselves with `documentContext`, on
+`translateSegments` and on the catalog calls (`translateCatalogEntries`,
+`translateUiStringsForLocale`). It also decides which glossary entries
+and conditional style rules apply.
+
 ## Section headings
 
 Markdown body segments are sent with the headings of the section they
@@ -183,14 +189,53 @@ headings when they disagree. Headings are not in the cache key, and a
 glossary term that appears only in a heading doesn't pull its preferred
 translation into the prompt.
 
+## Caller instructions
+
+Callers of Core can direct the tone and wording of one call with
+`callerInstructions`, for segments and catalogs alike:
+
+```ts
+import { translateCatalogEntries } from "@cloudflare/polystella-core/catalog/translate";
+
+const { translations } = await translateCatalogEntries({
+  ...options,
+  documentContext: "Labels of the checkout page of a bakery.",
+  callerInstructions: "Address the reader informally.",
+});
+```
+
+Every request of that call carries them, retries and fallback models
+included. When they conflict with something else in the prompt:
+
+| They win over              | They never win over                               |
+| -------------------------- | ------------------------------------------------- |
+| The project context        | The output format                                 |
+| The glossary's style rules | Markup, placeholder and plural rules              |
+| The glossary's notes       | Preferred translations and do-not-translate terms |
+|                            | Corrections of a failed answer                    |
+
+The checks on each translation stay the same whatever the instructions
+say: if they ask the model to drop a catalog message's placeholder or a
+segment's inline markup and it does, that text still fails. Core doesn't
+check tokens such as `{{name}}` in plain segment text, with or without
+instructions, so pass a `validator` if your segments have them.
+
+The instructions are sent as one quoted line, so their text can't pass
+for another part of the prompt, and they never bring in glossary entries.
+
+Neither text is in a cache key, so add both to your own key if you store
+results. The Astro integration, the EmDash plugin and the CLIs have no
+setting for caller instructions.
+
 ## Instructions per request
 
 Each request gets only the instructions its own text needs: the rule
 for inline-markup placeholders only when it has some, correction notes
 only when it resends a failed segment, and for UI strings the
 placeholder and plural rules only when its messages use them. Your
-glossary's notes and style rules without `when`, the project context
-and the output format are always sent.
+glossary's notes and style rules without `when`, the project context,
+the document context, the caller instructions and the output format are
+always sent.
 
 See ARCHITECTURE.md `#translation-batching` for the implementation
 detail.

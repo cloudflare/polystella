@@ -29,9 +29,18 @@ export interface TranslateBatchOptions {
   glossary: Glossary;
   sourceLocale: string;
   targetLocale: string;
+  /** The project context: what the project is and how it is translated in general. */
   context?: string | undefined;
+  /** What the whole input is about. Glossary entries and style rules that match it apply too. Blank is the same as not set. */
   documentContext?: string | undefined;
+  /** The file format's or host's own instruction, such as which markers to keep. Core adds its markup rule and corrections. */
   promptInstruction?: string | undefined;
+  /**
+   * How the caller wants this one call translated, such as "address the reader informally". They win over `context`, style
+   * rules and notes, and over nothing else; Core's checks ignore them. Named for who writes them, unlike
+   * `promptInstruction` (the file format or host) and `context` (the project). Blank is the same as not set.
+   */
+  callerInstructions?: string | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
   matchInflections?: boolean | undefined;
   /** See `GlossaryMatchOptions`. Not part of the glossary, so it doesn't change glossary hashes. */
@@ -66,7 +75,7 @@ export interface TranslateBatchAttemptEvent {
   sourceCharacters: number;
   systemPrompt: string;
   userPrompt: string;
-  /** The glossary terms this batch's prompt carried, out of all of them. */
+  /** The glossary terms and rules this prompt carried, out of all; a catalog's message rules count only without `callerInstructions`. */
   glossary: GlossaryStats;
   /** What the provider reported about the reply, when it reports anything. */
   providerResponse?: ProviderResponseInfo | undefined;
@@ -106,6 +115,7 @@ type BatchPromptOptions = Pick<
   | "context"
   | "documentContext"
   | "promptInstruction"
+  | "callerInstructions"
   | "matchInflections"
   | "inflectionRules"
 >;
@@ -223,6 +233,7 @@ async function sendBatch(
     context,
     documentContext,
     promptInstruction,
+    callerInstructions,
     onRetry,
     onBatchAttempt,
     retryMinTimeoutMs = 0,
@@ -240,6 +251,7 @@ async function sendBatch(
     context,
     documentContext,
     promptInstruction,
+    callerInstructions,
     matchInflections: options.matchInflections,
     inflectionRules: options.inflectionRules,
   };
