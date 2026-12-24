@@ -11,8 +11,9 @@ import {
   resolveSource,
   sourceLocaleOf,
 } from "../model.js";
+import { MODEL_LIMIT_KEYS, type ModelLimits, type ModelRequest, isTimeout, limitRange, withinLimit } from "../models.js";
 import { TOO_MANY_FIELDS, fieldProblem } from "../server/parse.js";
-import { type ReadContent, readContent } from "./content.js";
+import { type ReadContent, oneLine, readContent } from "./content.js";
 import { type TranslationLimits, checkLimit } from "./limits.js";
 import {
   type TranslationRequest,
@@ -33,6 +34,12 @@ export interface TranslationPlan {
   targetLocales: string[];
   cache: TranslationRequest["cache"];
   content: ReadContent;
+  /** Within the deployment's limits. Whether stored settings allow the model isn't checked yet. */
+  model: ModelRequest;
+  /** What the whole content is about. */
+  documentContext: string | undefined;
+  /** How the caller wants this request translated. */
+  callerInstructions: string | undefined;
 }
 
 const refuse = (code: TranslationRequestErrorCode, message: string): never => {
@@ -56,16 +63,19 @@ export function planTranslation(
     workspace,
     retired,
     limits,
+    requestLimits,
   }: {
     account: ServiceAccount;
     workspace: Pick<Workspace, "projects">;
     retired: RetiredSource[];
-    limits: TranslationLimits;
+    limits: ModelLimits;
+    requestLimits: TranslationLimits;
   },
 ): TranslationPlan {
   const request = parseTranslationRequest(body);
+  const model = modelRequest(request.model, limits);
   const locales = request.targetLocales.length;
-  checkLimit(limits, "locales", locales, "target locales", "Send fewer target locales");
+  checkLimit(requestLimits, "locales", locales, "target locales", "Send fewer target locales");
   if ((request.fields?.length ?? 0) > MAX_FIELDS) refuse("REQUEST_TOO_LARGE", `fields: ${TOO_MANY_FIELDS}`);
 
   const resolved = resolveSource(account, "translate", request, workspace, retired);
@@ -104,13 +114,13 @@ export function planTranslation(
     fields: selection(format, request.fields, saved?.fields),
     messageSyntax: request.messageSyntax ?? saved?.messageSyntax ?? "polystella",
     hints: request.context?.hints ?? {},
-    limits,
+    limits: requestLimits,
   });
   const { texts } = content;
-  checkLimit(limits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);
+  checkLimit(requestLimits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);
   if (format !== "catalog") {
     const bytes = new TextEncoder().encode(texts.map(({ text }) => text).join("")).length;
-    checkLimit(limits, "documentBytes", bytes * locales, `bytes of text to translate (${bytes} bytes, ${locales} target locales)`);
+    checkLimit(requestLimits, "documentBytes", bytes * locales, `bytes of text to translate (${bytes} bytes, ${locales} target locales)`);
   }
   return {
     project: project.id,
@@ -119,7 +129,23 @@ export function planTranslation(
     targetLocales: request.targetLocales,
     cache: request.cache,
     content,
+    model,
+    documentContext: oneLine(request.context?.document ?? "") || undefined,
+    callerInstructions: request.instructions?.trim() || undefined,
   };
+}
+
+function modelRequest(
+  { id, fallback, timeouts, ...own }: NonNullable<TranslationRequest["model"]> = {},
+  limits: ModelLimits,
+): ModelRequest {
+  const settings = { ...own, ...timeouts };
+  for (const key of MODEL_LIMIT_KEYS) {
+    const value = settings[key];
+    if (value !== undefined && value !== null && !withinLimit(key, value, limits))
+      refuse("INVALID_REQUEST", `model.${isTimeout(key) ? "timeouts." : ""}${key} must be ${limitRange(key, limits)}`);
+  }
+  return { model: id, fallback, ...settings };
 }
 
 function selection(format: ContentFormat, requested: string[] | undefined, saved: string[] | undefined): string[] {

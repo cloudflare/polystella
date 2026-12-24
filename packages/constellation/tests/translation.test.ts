@@ -2,7 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { markdownAdapter } from "@cloudflare/polystella-core/adapters";
 import * as z from "zod";
 
-import type { AccountGrant, ContentSource, Project, RetiredSource, ServiceAccount, Workspace } from "../src/index.js";
+import {
+  type AccountGrant,
+  type ContentSource,
+  type Project,
+  type RetiredSource,
+  type ServiceAccount,
+  type Workspace,
+  modelCatalog,
+} from "../src/index.js";
 import { DEFAULT_TRANSLATION_LIMITS, type TranslationLimits } from "../src/translation/limits.js";
 import { checkMarkup } from "../src/translation/markup.js";
 import { planTranslation } from "../src/translation/plan.js";
@@ -37,10 +45,18 @@ interface Setup {
   account?: ServiceAccount;
   workspace?: Workspace;
   retired?: RetiredSource[];
-  limits?: TranslationLimits;
+  requestLimits?: TranslationLimits;
 }
+const { limits } = modelCatalog({ available: [{ id: "alpha" }] });
 const plan = (body: unknown, setup: Setup = {}) =>
-  planTranslation(body, { account: account(), workspace: shop(), retired: [], limits: DEFAULT_TRANSLATION_LIMITS, ...setup });
+  planTranslation(body, {
+    account: account(),
+    workspace: shop(),
+    retired: [],
+    limits,
+    requestLimits: DEFAULT_TRANSLATION_LIMITS,
+    ...setup,
+  });
 const request = (content: unknown, extra: Record<string, unknown> = {}) => ({ content, targetLocales: ["de-DE"], ...extra });
 
 function refusal(body: unknown, setup: Setup = {}): { code: string; message: string } {
@@ -96,6 +112,15 @@ describe("request shape", () => {
     ["an unknown cache mode", request("Hello", { cache: SECRET })],
     ["fields that aren't a list", request({ a: "Hello" }, { format: "json", fields: "a" })],
     ["null for an option", request("Hello", { project: null })],
+    ["a model named without id", request("Hello", { model: SECRET })],
+    ["a model id that isn't a string", request("Hello", { model: { id: 1 } })],
+    ["a number as text", request("Hello", { model: { maxTokens: "4096" } })],
+    ["null for a number other than the temperature", request("Hello", { model: { maxTokens: null } })],
+    ["a number that JSON reads as infinity", request("Hello", { model: { maxTokens: Infinity, temperature: -Infinity } })],
+    ["infinite timeouts", request("Hello", { model: { timeouts: { timeoutMs: Infinity } } })],
+    ["instructions that aren't text", request("Hello", { instructions: [SECRET] })],
+    ["instructions that are too long", request("Hello", { instructions: SECRET.padEnd(2001, "x") })],
+    ["a document note that is too long", request("Hello", { context: { document: SECRET.padEnd(4001, "x") } })],
     ["a list", []],
     ["a string", "Hello"],
     ["nothing", undefined],
@@ -105,13 +130,29 @@ describe("request shape", () => {
     expect(message).not.toContain(SECRET);
   });
 
+  it("takes instructions and a document note up to their limit, and blank ones as not set", () => {
+    const [document, instructions] = ["d".repeat(4000), "i".repeat(2000)];
+    expect(plan(request("Hello", { instructions, context: { document } }))).toMatchObject({
+      documentContext: document,
+      callerInstructions: instructions,
+    });
+    const blank = plan(request("Hello", { instructions: " \n", context: { document: "\n\u2028 " } }));
+    expect([blank.documentContext, blank.callerInstructions]).toEqual([undefined, undefined]);
+  });
+
+  it("counts characters, not UTF-16 units, so emoji don't use two", () => {
+    expect(plan(request("Hello", { instructions: "😀".repeat(2000), context: { document: "😀".repeat(4000) } }))).toBeTruthy();
+    expect(code(request("Hello", { instructions: "😀".repeat(2001) }))).toBe("INVALID_REQUEST");
+    expect(code(request("Hello", { context: { document: "😀".repeat(4001) } }))).toBe("INVALID_REQUEST");
+  });
+
   it("names unknown options, also those planned for later and __proto__", () => {
-    for (const option of ["instructions", "model", "targetLocale", "toString"]) {
+    for (const option of ["style", "targetLocale", "toString"]) {
       const { code, message } = refusal(request("Hello", { [option]: SECRET }));
       expect([code, message]).toEqual(["UNKNOWN_OPTION", `Unknown options: ${option}`]);
     }
-    for (const option of ["document", "tone"])
-      expect(code(request({ a: "Hello" }, { format: "catalog", context: { [option]: SECRET } }))).toBe("UNKNOWN_OPTION");
+    for (const extra of [{ context: { tone: SECRET } }, { model: { timeoutMs: 5000 } }, { model: { timeouts: { totalMs: 5000 } } }])
+      expect(code(request({ a: "Hello" }, { format: "catalog", ...extra }))).toBe("UNKNOWN_OPTION");
     const body: unknown = JSON.parse(`{"content":"Hello","targetLocales":["de-DE"],"__proto__":{"format":"text"}}`);
     expect(refusal(body)).toEqual({ code: "UNKNOWN_OPTION", message: "Unknown options: __proto__" });
   });
@@ -403,7 +444,9 @@ describe("content per format", () => {
 });
 
 describe("how much a request may hold", () => {
-  const limited = (limits: Partial<TranslationLimits>): Setup => ({ limits: { ...DEFAULT_TRANSLATION_LIMITS, ...limits } });
+  const limited = (limits: Partial<TranslationLimits>): Setup => ({
+    requestLimits: { ...DEFAULT_TRANSLATION_LIMITS, ...limits },
+  });
   const messagesOf = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}`, "Hi"]));
 
   it.each<[keyof TranslationLimits, number, unknown, Record<string, unknown>, string]>([
@@ -494,7 +537,7 @@ describe("how much a request may hold", () => {
 describe("Markdown that would keep the parser busy", () => {
   /** `part` over and over, up to the most bytes a body may have. */
   const fill = (part: string, size = DEFAULT_TRANSLATION_LIMITS.bytes - 1_000) => part.repeat(Math.ceil(size / part.length));
-  const wide = { limits: { ...DEFAULT_TRANSLATION_LIMITS, texts: 1e6, translations: 1e6, documentBytes: 1e9 } };
+  const wide = { requestLimits: { ...DEFAULT_TRANSLATION_LIMITS, texts: 1e6, translations: 1e6, documentBytes: 1e9 } };
 
   it.each([
     ["brackets", fill("[")],
@@ -871,6 +914,7 @@ describe("the order of the checks", () => {
   it.each<[string, unknown, Setup | undefined, string]>([
     ["an unknown option before any other shape problem", { content: "x", targetLocales: [], bogus: 1 }, undefined, "UNKNOWN_OPTION"],
     ["the shape before the source", request("x", { targetLocales: ["de_DE"], project: "ghost" }), undefined, "INVALID_REQUEST"],
+    ["the model's limits before the source", request("x", { model: { maxTokens: 1 }, project: "ghost" }), undefined, "INVALID_REQUEST"],
     ["the source before the targets", request("x", { targetLocales: ["sv-SE"], project: "ghost" }), undefined, "SOURCE_NOT_AVAILABLE"],
     ["the targets before the source locale", request("x", { targetLocales: ["sv-SE"] }), NO_SOURCE_LOCALE, "TARGET_NOT_AVAILABLE"],
     [

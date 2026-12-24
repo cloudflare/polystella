@@ -320,18 +320,21 @@ curl https://glossary.example.com/api/v1/translate \
   -d '{ "project": "bookshop", "content": "Your basket is empty.", "targetLocales": ["fr-FR", "pt-PT"] }'
 ```
 
-| Field           | Means                                                                                                                                                      |
-| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `content`       | What to translate, in the shape its [format](#formats-of-a-translation-request) needs.                                                                     |
-| `targetLocales` | The locales to translate into: the source's own, or the one the project or the source is written in. If one isn't available, the whole request is refused. |
-| `project`       | Needed when the account may translate in several projects.                                                                                                 |
-| `source`        | Unset uses the only content source the account may translate, or else `default`.                                                                           |
-| `sourceLocale`  | The locale the text is written in. Unset uses the content source's, or else the project's. It is never detected.                                           |
-| `format`        | `text`, `catalog`, `json`, `yaml`, `toml`, `markdown` or `mdx`. Unset uses the content source's, or else `text` for a string.                              |
-| `fields`        | The paths to translate in a document, such as `products.*.name`, or `**` for every text. Unset uses the content source's.                                  |
-| `messageSyntax` | `polystella` or `icu`, for a catalog. Unset uses the content source's, or else `polystella`.                                                               |
-| `context.hints` | Notes on what single texts mean, by catalog key or path: `{ "menu.open": "A verb, on a button" }`. See [hints](#hints).                                    |
-| `cache`         | `default` or `bypass`. Nothing is cached yet, so both translate afresh.                                                                                    |
+| Field              | Means                                                                                                                                                      |
+| :----------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `content`          | What to translate, in the shape its [format](#formats-of-a-translation-request) needs.                                                                     |
+| `targetLocales`    | The locales to translate into: the source's own, or the one the project or the source is written in. If one isn't available, the whole request is refused. |
+| `project`          | Needed when the account may translate in several projects.                                                                                                 |
+| `source`           | Unset uses the only content source the account may translate, or else `default`.                                                                           |
+| `sourceLocale`     | The locale the text is written in. Unset uses the content source's, or else the project's. It is never detected.                                           |
+| `format`           | `text`, `catalog`, `json`, `yaml`, `toml`, `markdown` or `mdx`. Unset uses the content source's, or else `text` for a string.                              |
+| `fields`           | The paths to translate in a document, such as `products.*.name`, or `**` for every text. Unset uses the content source's.                                  |
+| `messageSyntax`    | `polystella` or `icu`, for a catalog. Unset uses the content source's, or else `polystella`.                                                               |
+| `context.hints`    | Notes on what single texts mean, by catalog key or path: `{ "menu.open": "A verb, on a button" }`. See [hints](#hints).                                    |
+| `context.document` | A note about the whole content, up to 4,000 characters: `"A checkout page for returning customers"`.                                                       |
+| `instructions`     | How to translate this one request, up to 2,000 characters: `"Use an informal tone"`. See [instructions](#instructions-and-model).                          |
+| `model`            | The model and its limits for this one request: `{ "id": "claude-sonnet-4-6", "maxTokens": 4096 }`. See [model](#instructions-and-model).                   |
+| `cache`            | `default` or `bypass`. Nothing is cached yet, so both translate afresh.                                                                                    |
 
 ```json
 {
@@ -399,24 +402,42 @@ The answer's own `status` sums up all locales the same way.
 
 A hint explains one text to the model, such as whether “Open” is a verb. Name a catalog message by its key, and a selected text by its path without wildcards (`products[0].name`, `title`). The model never translates or returns a hint. One that matches no text is refused with `INVALID_HINTS` before anything is sent, so a renamed key can't lose its hint unnoticed. `text` and the body of a Markdown document take none.
 
+### Instructions and model
+
+Both change one request only, never what is saved.
+
+**`instructions`** win over the project's style rules. They never win over placeholders, preferred translations or Do not translate: every check stays, so a translation that follows an instruction to drop a placeholder still fails. `context.document` says what the content is, and glossary entries and style rules that match it are sent too. Both go into every call, so they cost tokens in each. When they are why a text doesn't fit one call, `SEGMENT_TOO_LARGE` names them.
+
+**`model`** replaces parts of the [model settings](#model-settings). Every field is optional:
+
+| Field         | Means                                                                                                                                                                                                                                                                                     |
+| :------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`          | The model to use. It has to be allowed for every target locale, or the whole request is refused with `MODEL_NOT_AVAILABLE`. It runs alone.                                                                                                                                                |
+| `fallback`    | With `id`, `true` lets the saved chain take over when that model fails. Without `id`, `false` uses only the first model of the chain.                                                                                                                                                     |
+| `maxTokens`   | The most output tokens for one call.                                                                                                                                                                                                                                                      |
+| `temperature` | `null` sends none, so the model uses its own. One that a model can't take is refused with `OPTION_NOT_ALLOWED`, and so is a model in `id` that can't take the saved one: send `null` with it. If the saved chain can't take the saved one either, the answer is `MODEL_SETTINGS_INVALID`. |
+| `timeouts`    | `timeoutMs` for the whole reply, `firstTokenTimeoutMs` and `idleTimeoutMs`, each for one call.                                                                                                                                                                                            |
+
+A number outside the deployment's [`limits`](#model-settings) is refused with the accepted range, never adjusted. All of this is checked before the first call.
+
 **The glossary.** One request uses one release for all its locales: the one the source is pinned to, or its latest. A publish that lands meanwhile changes nothing in it.
 
 - Preferred translations are written for one language. A text in another language than the content source's gets none of them; Do not translate entries and style rules still apply. `en-GB` and `en-US` count as one language.
 - Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again. A new source without target locales gets its first release this way once the locale it is written in has rules.
 - A locale the release has nothing for, because the source has no release yet or its release is older than the locale (or, for the locales it is written in, older than this feature), is translated without a glossary and gets the warning `NO_GLOSSARY`.
-- A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them.
+- A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them. The model also sees `instructions` and `context.document`, and whoever can write them can ask it for everything else in its prompt, such as the style rules.
 
 **Placeholders.** `{{name}}` has to come back as it was, or the text fails with `PLACEHOLDER_MISMATCH`. Outside catalogs, other placeholder styles aren't checked.
 
-**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request.
+**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request. **A low `model.maxTokens` means more calls,** because each holds fewer texts, and every call pays for `instructions` and `context.document` again: with 256, a large catalog can cost many times more.
 
 | Status | `code`                                                                                                                                                                                                                 | What to do                                                                                               |
 | :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
 | `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.                                          |
 | `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                                                   |
-| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`                                                                                                                                                                         | Use a source and locales the account may translate.                                                      |
+| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`, `MODEL_NOT_AVAILABLE`                                                                                                                                                  | Use a source and locales the account may translate, and a model that is allowed there.                   |
 | `413`  | `REQUEST_TOO_LARGE`                                                                                                                                                                                                    | Send less at a time. `error` names the [limit](#limits-of-a-translation-request).                        |
-| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names. A paragraph splits at a blank line.                                   |
+| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names, or shorten what it says to. A paragraph splits at a blank line.       |
 | `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                                                         |
 | `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                                |
 | `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                                     |
@@ -545,7 +566,7 @@ Changes apply at once, with no draft or approval, but need a person with a publi
 
 If the deployment later drops a model a chain names, requests for that chain fail with `MODEL_SETTINGS_INVALID`, and the log names the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
 
-`resolveModelSettings` (root export) works out each request's settings. It also supports what `POST /api/v1/translate` doesn't take yet: a request may name a model, which then runs alone unless it opts into falling back to the rest of the chain, and may override the limits within the deployment's. A model outside the effective list is an error naming the model and the source, never swapped for another; every fallback is checked the same way. Settings changes won't touch cached translations once translations are cached: the model is part of the cache key, so a different model simply misses the cache, while token limits, timeouts and temperature aren't, so earlier results stay valid. Cache bypass skips both reading and writing the cache: it gives a fresh answer for that one call, and the next normal call still gets the earlier cached one.
+`resolveModelSettings` (root export) works out each request's settings. [A request](#instructions-and-model) may name a model and replace the limits within the deployment's. A model outside the effective list is an error, never swapped for another; every fallback is checked the same way. Settings changes won't touch cached translations once translations are cached: the model is part of the cache key, so a different model simply misses the cache, while token limits, timeouts and temperature aren't, so earlier results stay valid. Cache bypass skips both reading and writing the cache: it gives a fresh answer for that one call, and the next normal call still gets the earlier cached one.
 
 ## Formats
 
@@ -589,7 +610,7 @@ The app prints one JSON line per request, so the ID a caller got leads to one re
 
 `route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error and a failed readiness check add `error`: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
 
-A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, and a cancelled one what it had spent. A provider's own error text is never kept.
+A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, and a cancelled one what it had spent. A provider's own error text is never kept. Neither are `instructions`, `context.document` or the name of a model that was refused.
 
 The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
 

@@ -8,6 +8,7 @@ export type TranslationRequestErrorCode =
   | "UNKNOWN_OPTION"
   | "SOURCE_NOT_AVAILABLE"
   | "TARGET_NOT_AVAILABLE"
+  | "MODEL_NOT_AVAILABLE"
   | "SOURCE_LOCALE_REQUIRED"
   | "SAME_LOCALE"
   | "FORMAT_REQUIRED"
@@ -50,6 +51,13 @@ export const listed = (names: string[]): string =>
     .slice(0, MAX_LISTED)
     .map((name) => cut(name))
     .join(", ") + (names.length > MAX_LISTED ? ` and ${names.length - MAX_LISTED} more` : "");
+
+/**
+ * In characters. Both go in every prompt. Core counts four characters as a token in every language, so together they take
+ * about 1,650 of the 8,000 it allows. Chinese or Japanese really takes several times that, which Core doesn't see.
+ */
+export const MAX_DOCUMENT_CONTEXT = 4000;
+export const MAX_INSTRUCTIONS = 2000;
 
 /** What a caller may send. The descriptions are written for the readers of the API's OpenAPI document. */
 export const translationRequestSchema = z.strictObject({
@@ -95,6 +103,11 @@ export const translationRequestSchema = z.strictObject({
     ),
   context: z
     .strictObject({
+      document: z
+        .string()
+        .max(MAX_DOCUMENT_CONTEXT)
+        .optional()
+        .describe("A note about the whole content, such as what it is and who reads it. Never translated or returned."),
       hints: z
         .record(z.string(), z.string())
         .optional()
@@ -105,6 +118,43 @@ export const translationRequestSchema = z.strictObject({
     })
     .optional()
     .describe("What helps the model to choose the right words."),
+  instructions: z
+    .string()
+    .max(MAX_INSTRUCTIONS)
+    .optional()
+    .describe(
+      "How to translate this one request, such as: Use an informal tone. They win over the project's style rules, and never over " +
+        "placeholders, preferred translations or terms that must not be translated.",
+    ),
+  model: z
+    .strictObject({
+      id: z
+        .string()
+        .optional()
+        .describe(
+          "A model that the model settings allow for every target locale, or the request is refused. It runs alone unless fallback is true.",
+        ),
+      fallback: z
+        .boolean()
+        .optional()
+        .describe(
+          "With id, true lets the saved chain take over when that model fails. Without id, false uses only the chain's first model.",
+        ),
+      maxTokens: z.number().optional().describe("The most output tokens for one call."),
+      temperature: z.number().nullable().optional().describe("The sampling temperature. null sends none, so the model uses its own."),
+      timeouts: z
+        .strictObject({
+          timeoutMs: z.number().optional().describe("For the whole reply."),
+          firstTokenTimeoutMs: z.number().optional().describe("Until the first token."),
+          idleTimeoutMs: z.number().optional().describe("Between two tokens."),
+        })
+        .optional()
+        .describe("How long one call may take, in milliseconds."),
+    })
+    .optional()
+    .describe(
+      "Replaces the saved model settings for this request. A number outside the installation's limits is refused with the accepted range.",
+    ),
   messageSyntax: z.enum(MESSAGE_SYNTAXES).optional().describe("How a catalog's messages write placeholders. Only for the catalog format."),
   cache: z
     .enum(["default", "bypass"])

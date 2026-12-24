@@ -405,7 +405,7 @@ export class ModelSettingsError extends Error {
 export interface ModelRequest {
   /** An explicit model. It runs alone unless `fallback` is true; it is never swapped for another. */
   model?: string | undefined;
-  /** With `model`: fall back to the rest of the effective chain. Never adds models. */
+  /** With `model`: fall back to the rest of the effective chain. Without: false uses only the chain's first. Never adds models. */
   fallback?: boolean | undefined;
   maxTokens?: number | undefined;
   /** `null` sends none. */
@@ -457,6 +457,8 @@ export function resolveModelSettings(input: {
       );
     }
     chain = request.fallback ? [request.model, ...chain.filter((id) => id !== request.model)] : [request.model];
+  } else if (request.fallback === false) {
+    chain = chain.slice(0, 1);
   }
   const from = effective.chainFrom ? layerName(ws, effective.chainFrom) : "the deployment";
   for (const id of chain) {

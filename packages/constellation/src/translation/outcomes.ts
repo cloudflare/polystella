@@ -48,7 +48,7 @@ const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
   GLOSSARY_MISMATCH: "The translation doesn't follow the glossary",
   INCOMPLETE_REPLY: "The model's reply was incomplete or malformed",
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply",
-  SEGMENT_TOO_LARGE: "The text and its instructions are too long for one model call",
+  SEGMENT_TOO_LARGE: "The text and what is sent beside it are too long for one model call",
   DEADLINE_EXCEEDED: "Time ran out before this text was translated",
 };
 
