@@ -62,7 +62,7 @@ const problem = (code: string, segment: string, details: string[] | undefined): 
 const codesOf = (outcome: Extract<TranslationOutcome, { status: "failed" }>): string[] => [
   ...new Set(
     outcome.codes.flatMap((code): string[] =>
-      code === "BLOCKED_BY_VALIDATOR" ? (outcome.findings ?? []).map(({ rule }) => rule ?? code) : [code],
+      code === "BLOCKED_BY_VALIDATOR" && outcome.findings?.length ? outcome.findings.map(({ rule }) => rule ?? code) : [code],
     ),
   ),
 ];
