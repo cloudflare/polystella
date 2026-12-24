@@ -211,8 +211,9 @@ Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
   effective list, a chain model the deployment no longer offers, or a
   temperature for a model that refuses it is an error. A stored value above
   a limit the deployment lowered later is ignored in favour of the next
-  layer's. A translation request can't name a model or a limit, and stored
-  settings that don't work refuse it before any call.
+  layer's. A translation request may name a model from the effective list and
+  set limits within the deployment's. Stored settings that it uses and that
+  don't work refuse it before any call.
 
 Tests: [model settings](../packages/constellation/tests/models.test.ts),
 [routes](../packages/constellation/tests/model-settings-server.test.ts).
