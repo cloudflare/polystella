@@ -29,6 +29,7 @@ const state = (...drafts: string[]): ConstellationState => ({
   events: [],
   formats: [],
   models: null,
+  modelPrices: { from: [], refetchable: false },
   modelSettings: [],
   signIn: "external",
 });
@@ -140,6 +141,64 @@ describe("sync", () => {
     await server.answer(ok(state("a")));
     expect(await Promise.all(reloads)).toEqual([true, true]);
     expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "GET /api/state"]);
+  });
+
+  it("saves an edit made during a slow request beside the line, and reloads after both without losing it", async () => {
+    const server = stubServer();
+    const shown: ConstellationState[] = [];
+    const errors: string[] = [];
+    // The slow request is answered by hand, so it can end after a request sent later.
+    let endSlow!: (answer: Response) => void;
+    const slow = new Promise<Response>((resolve) => (endSlow = resolve));
+    const fetch = (path: string, init?: RequestInit) => (path === "/slow" ? slow : server.fetch(path, init));
+    const sync = createSync({ fetch, show: (s) => shown.push(s), fail: (m) => errors.push(m) });
+    const shownDrafts = () => shown.at(-1)?.drafts.map((d) => d.ref);
+    const loaded = sync.load();
+    await server.answer(ok(state()));
+    await loaded;
+
+    const refetch = sync.aside<{ failed: string[] }>("/slow", {});
+    const first = sync.write("/api/drafts", {}, saveRule("a"));
+    await server.answer(ok(state("a")));
+    expect(await first).toMatchObject({ drafts: [{ ref: "rule:a" }] });
+    const second = sync.write("/api/drafts", {}, saveRule("b"));
+    await flush();
+    endSlow(new Response(JSON.stringify({ failed: ["workers-ai"] })));
+    expect(await refetch).toEqual({ failed: ["workers-ai"] });
+    await flush();
+    // The reload waits for the second edit, which is still on its way.
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "POST /api/drafts"]);
+    expect(shownDrafts()).toEqual(["rule:a", "rule:b"]);
+    await server.answer(ok(state("a", "b")));
+    await second;
+    expect(server.calls.at(-1)).toBe("GET /api/state");
+    await server.answer(ok(state("a", "b")));
+    expect(shownDrafts()).toEqual(["rule:a", "rule:b"]);
+    expect(errors).toEqual([]);
+  });
+
+  it("throws the error of a request beside the line instead of showing it, and reloads", async () => {
+    const { server, sync, errors } = await setup();
+    const refetch = sync.aside("/api/model-prices/refresh", {}).catch((e: unknown) => e);
+    await server.answer(failure(429, "Prices were just updated. Try again in 40 seconds."));
+    expect(await refetch).toMatchObject({ message: "Prices were just updated. Try again in 40 seconds.", status: 429 });
+    await flush();
+    expect(server.calls.at(-1)).toBe("GET /api/state");
+    expect(errors).toEqual([]);
+  });
+
+  it("doesn't count a request beside the line as unsaved work, and lets an edit go at once", async () => {
+    const { server, sync } = await setup();
+    const refetch = sync.aside("/api/model-prices/refresh", {});
+    await flush();
+    expect(sync.pending()).toBe(false);
+    void sync.write("/api/drafts", {}, saveRule("a"));
+    await flush();
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/model-prices/refresh", "POST /api/drafts"]);
+    expect(sync.pending()).toBe(true);
+    await server.answer(new Response("{}"));
+    await refetch;
+    await server.answer(ok(state("a")));
   });
 
   it("reports the HTTP status when loading the state fails, and none for a network error", async () => {

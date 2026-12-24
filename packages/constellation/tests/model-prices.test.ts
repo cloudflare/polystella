@@ -30,7 +30,7 @@ describe("a source that never answers", () => {
       stop.abort(new DOMException("late", "TimeoutError"));
       await work;
       expect(printed.mock.calls.flat().join("\n")).toContain("from workers-ai: timeout");
-      expect((await prices.priced()).available).toEqual([{ id: "alpha", price: { inputPerMillion: 1, outputPerMillion: 2 } }]);
+      expect((await prices.priced()).catalog.available).toEqual([{ id: "alpha", price: { inputPerMillion: 1, outputPerMillion: 2 } }]);
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();

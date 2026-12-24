@@ -54,6 +54,8 @@ export interface Sync {
   write: <T extends ConstellationState>(path: string, body: object, items?: DraftItem[]) => Promise<T | null>;
   /** POSTs to a route that answers with something else, then reloads the state. */
   send: <T>(path: string, body: object) => Promise<T | null>;
+  /** Like `send`, for something slow that changes no edit: nothing waits for it, and it throws its error instead of showing it. */
+  aside: <T>(path: string, body: object) => Promise<T>;
   /** True while a write hasn't been answered; closing the page now would drop it. */
   pending: () => boolean;
 }
@@ -144,5 +146,8 @@ export function createSync({ fetch, show, fail }: SyncOptions): Sync {
     }
   }
 
-  return { load, write, send, pending: () => onTheirWay.length > 0 };
+  // The reload waits in line, so it can't replace an edit saved meanwhile with an older state.
+  const aside = <T>(path: string, body: object): Promise<T> => call<T>(path, body).finally(() => void load(true));
+
+  return { load, write, send, aside, pending: () => onTheirWay.length > 0 };
 }

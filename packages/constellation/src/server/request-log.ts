@@ -56,6 +56,8 @@ const ROUTES = [
   "/api/people",
   "/api/reviews/keep",
   "/api/model-settings",
+  "/api/model-prices",
+  "/api/model-prices/refresh",
   "/api/service-accounts",
   "/api/service-accounts/{id}",
   "/api/service-accounts/{id}/keys",

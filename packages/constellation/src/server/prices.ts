@@ -3,9 +3,10 @@ import { type WorkersAICatalogSource, workersAIPriceLookup } from "@cloudflare/p
 
 import type { ModelCatalog } from "../models.js";
 import { createGate } from "../translation/gate.js";
+import { MAX_PRICE } from "./parse.js";
 import { errorDetail } from "./request-log.js";
-import type { SqlDatabase } from "./sql.js";
-import { claimPriceRefresh, finishPriceRefresh, loadModelPrices, saveModelPrices } from "./store.js";
+import type { SqlDatabase, SqlStatement } from "./sql.js";
+import { claimPriceRefresh, finishPriceRefresh, loadModelPrices, loadPriceRefresh, saveModelPrices } from "./store.js";
 
 /** Where prices come from for models without one in `models`. The first source that knows a model gives its price. */
 export interface ModelPriceSources {
@@ -17,7 +18,7 @@ export interface ModelPriceSources {
 
 export interface StoredPrice {
   model: string;
-  /** "workers-ai", or "models.dev/" and the provider id. */
+  /** "screen", "workers-ai", or "models.dev/" and the provider id. */
   source: string;
   price: ModelPrice;
 }
@@ -27,8 +28,12 @@ const MODELS_DEV = "models.dev";
 const MODELS_DEV_URL = "https://models.dev/api.json";
 /** The file is about 7.5 MB. One much larger could take the memory of the other requests in the same Worker. */
 const MODELS_DEV_MAX_BYTES = 12_000_000;
-const MAX_PER_MILLION = 10_000;
+/** The source of a price entered on the Models screen. A refresh never writes it. */
+export const SCREEN = "screen";
+const CODE = "code";
 const HOUR_MS = 3_600_000;
+/** From the start of one refresh to the next refetch. Longer than a refresh takes, so it also keeps two from running at once. */
+const REFETCH_PAUSE_MS = 60_000;
 /** Below the 30 seconds a Worker gets after its answer. */
 const REFRESH_TIMEOUT_MS = 20_000;
 /** A Worker has six connections, and the web app and translations need some too. */
@@ -48,7 +53,7 @@ function usablePrice(price: Record<keyof ModelPrice, unknown>): ModelPrice | und
   if (modelPriceProblem(price) !== undefined) return undefined;
   const { inputPerMillion, outputPerMillion, cachedInputPerMillion } = price as ModelPrice;
   if (inputPerMillion === 0 && outputPerMillion === 0) return undefined;
-  if (Math.max(inputPerMillion, outputPerMillion, cachedInputPerMillion ?? 0) > MAX_PER_MILLION) return undefined;
+  if (Math.max(inputPerMillion, outputPerMillion, cachedInputPerMillion ?? 0) > MAX_PRICE) return undefined;
   return { inputPerMillion, outputPerMillion, ...(cachedInputPerMillion === undefined ? {} : { cachedInputPerMillion }) };
 }
 
@@ -118,17 +123,36 @@ function checkSources(sources: ModelPriceSources): void {
     fail("move waitUntil out of modelPrices, to the option waitUntil of createConstellation");
 }
 
+/** Where a model's price comes from. */
+export interface PriceOrigin {
+  model: string;
+  /** "screen", "code", "workers-ai", or "models.dev/" and the provider id. */
+  source: string;
+  /** When it was entered or last read; null for one in the code. */
+  updatedAt: string | null;
+}
+
 export interface ModelPrices {
-  /** The deployment's models with the prices known now. It reads the database only, never a price source. */
-  priced(): Promise<ModelCatalog>;
+  /** Whether there is anything to refetch. */
+  refetchable: boolean;
+  /**
+   * The deployment's models with the prices known now, and their origins. It reads the database only, never a price source.
+   * When that fails it leaves the stored prices out, or throws with `strict`.
+   */
+  priced(options?: { strict: boolean }): Promise<{ catalog: ModelCatalog; from: PriceOrigin[] }>;
   /** Starts a refresh when one is due, and returns at once. Nothing it does can fail the request it runs after. */
   refreshWhenDue(): void;
+  /**
+   * Refreshes now and waits for it, unless one started in the last minute. `also` is written with the prices. `failed` names
+   * the sources that couldn't be read, whose last prices stay.
+   */
+  refetch(also: (failed: string[]) => SqlStatement): Promise<{ failed: string[] } | { waitSeconds: number; updated: boolean }>;
 }
 
 /**
- * Prices for `catalog`: its own, else those stored from `sources`, which are read again once a day, or an hour after a
- * failure. The database decides who refreshes, so all copies of an app share one refresh and its result. `keepRunning` lets
- * a refresh outlive the answer.
+ * Prices for `catalog`: the one entered on the Models screen, else its own, else those stored from `sources`, which are
+ * read again once a day, or an hour after a failure. The database decides who refreshes, so all copies of an app share one
+ * refresh and its result. `keepRunning` lets a refresh go on after the answer, or after its caller has left.
  */
 export function modelPrices(
   db: SqlDatabase,
@@ -160,10 +184,12 @@ export function modelPrices(
   if (modelsDev.length > 0 && models.length > 0)
     reads.push({ from: MODELS_DEV, prices: (signal) => modelsDevPrices(modelsDev, models, signal) });
 
-  async function refresh(): Promise<void> {
+  /** The sources that failed, or undefined when it isn't this caller's turn. */
+  async function refresh(refetch?: { also: (failed: string[]) => SqlStatement }): Promise<string[] | undefined> {
     const now = Date.now();
+    const startedBefore = refetch && now - REFETCH_PAUSE_MS;
     // Due again in an hour already, in case this one fails or a Worker stops it halfway.
-    if (!(await claimPriceRefresh(db, { asked, now, next: now + HOUR_MS }))) return;
+    if (!(await claimPriceRefresh(db, { asked, now, next: now + HOUR_MS, startedBefore }))) return undefined;
     const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
     const stopped = aborted(signal);
     const failed = new Map<string, string>();
@@ -180,24 +206,49 @@ export function modelPrices(
     await db.batch([
       saveModelPrices(found.flat(), at),
       ...(failed.size === 0 ? [finishPriceRefresh({ asked, next: at + 24 * HOUR_MS })] : []),
+      ...(refetch ? [refetch.also([...failed.keys()])] : []),
     ]);
     for (const [from, kind] of failed) console.error(`Couldn't read model prices from ${from}: ${kind}. The last ones stay`);
+    return [...failed.keys()];
   }
 
   return {
-    async priced() {
-      if (models.length === 0 || names.length === 0) return catalog;
+    refetchable: reads.length > 0,
+    async priced({ strict } = { strict: false }) {
       const stored = await loadModelPrices(db).catch((error: unknown) => {
+        if (strict) throw error;
         console.error(`Couldn't read the stored model prices: ${errorDetail(error)}`);
         return [];
       });
-      const priceOf = (model: string): ModelPrice | undefined =>
-        names.flatMap((source) => stored.find((p) => p.model === model && p.source === source)?.price ?? [])[0];
-      return { ...catalog, available: catalog.available.map((m) => (m.price ? m : { ...m, price: priceOf(m.id) })) };
+      const from: PriceOrigin[] = [];
+      const available = catalog.available.map((m) => {
+        const storedFrom = (source: string) => stored.find((p) => p.model === m.id && p.source === source);
+        const found =
+          storedFrom(SCREEN) ??
+          (m.price ? { source: CODE, price: m.price, updatedAt: null } : names.flatMap((source) => storedFrom(source) ?? [])[0]);
+        if (!found) return m;
+        from.push({ model: m.id, source: found.source, updatedAt: found.updatedAt });
+        return { ...m, price: found.price };
+      });
+      return { catalog: { ...catalog, available }, from };
     },
     refreshWhenDue() {
       if (reads.length === 0) return;
       keepRunning(refresh().catch((error: unknown) => console.error(`Couldn't refresh the model prices: ${errorDetail(error)}`)));
+    },
+    async refetch(also) {
+      const work = refresh({ also });
+      // The caller gets this error, so the copy kept running mustn't report it a second time.
+      keepRunning(work.catch(() => undefined));
+      const failed = await work;
+      if (failed) return { failed };
+      const last = await loadPriceRefresh(db, asked);
+      const wait = last ? last.started + REFETCH_PAUSE_MS - Date.now() : 0;
+      return {
+        waitSeconds: Math.min(Math.max(Math.ceil(wait / 1000), 1), REFETCH_PAUSE_MS / 1000),
+        // Only a refresh without failures puts the next one more than an hour after its start.
+        updated: last !== undefined && last.next - last.started > HOUR_MS,
+      };
     },
   };
 }

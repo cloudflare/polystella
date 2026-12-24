@@ -345,11 +345,12 @@ export const deleteModelSettingsOf = (removed: RemovedScope[]): SqlStatement => 
   params: [JSON.stringify(removed)],
 });
 
-export const loadModelPrices = async (db: SqlDatabase): Promise<StoredPrice[]> =>
-  (await db.all("SELECT model, source, price FROM model_prices")).map((r) => ({
+export const loadModelPrices = async (db: SqlDatabase): Promise<(StoredPrice & { updatedAt: string })[]> =>
+  (await db.all("SELECT model, source, price, updated_at FROM model_prices")).map((r) => ({
     model: text(r.model),
     source: text(r.source),
     price: json(r.price),
+    updatedAt: text(r.updated_at),
   }));
 
 /** One statement and one JSON parameter however many prices, to stay within D1's limits on both. */
@@ -360,19 +361,38 @@ export const saveModelPrices = (prices: StoredPrice[], at: number): SqlStatement
   params: [new Date(at).toISOString(), JSON.stringify(prices)],
 });
 
-/** Whether this caller does the refresh: one statement, so of two at the same moment only one gets it. */
+export const deleteModelPrice = (model: string, source: string): SqlStatement => ({
+  sql: "DELETE FROM model_prices WHERE model = ? AND source = ?",
+  params: [model, source],
+});
+
+/**
+ * Whether this caller does the refresh: one statement, so of two at the same moment only one gets it. With
+ * `startedBefore` it needn't be due, only the last one started by then.
+ */
 export const claimPriceRefresh = async (
   db: SqlDatabase,
-  { asked, now, next }: { asked: string; now: number; next: number },
+  { asked, now, next, startedBefore }: { asked: string; now: number; next: number; startedBefore?: number | undefined },
 ): Promise<boolean> =>
   (
     await db.all(
       `INSERT INTO model_price_refreshes (asked, started_at, next_at) VALUES (?, ?, ?)
        ON CONFLICT(asked) DO UPDATE SET started_at = excluded.started_at, next_at = excluded.next_at
-       WHERE model_price_refreshes.next_at <= excluded.started_at RETURNING asked`,
-      [asked, new Date(now).toISOString(), new Date(next).toISOString()],
+       WHERE model_price_refreshes.next_at <= excluded.started_at OR model_price_refreshes.started_at <= ? RETURNING asked`,
+      [
+        asked,
+        new Date(now).toISOString(),
+        new Date(next).toISOString(),
+        startedBefore === undefined ? null : new Date(startedBefore).toISOString(),
+      ],
     )
   ).length > 0;
+
+/** When the last refresh started and the next is due, in milliseconds. */
+export async function loadPriceRefresh(db: SqlDatabase, asked: string): Promise<{ started: number; next: number } | undefined> {
+  const [row] = await db.all("SELECT started_at, next_at FROM model_price_refreshes WHERE asked = ?", [asked]);
+  return row && { started: Date.parse(text(row.started_at)), next: Date.parse(text(row.next_at)) };
+}
 
 export const finishPriceRefresh = ({ asked, next }: { asked: string; next: number }): SqlStatement => ({
   sql: "UPDATE model_price_refreshes SET next_at = ? WHERE asked = ?",
