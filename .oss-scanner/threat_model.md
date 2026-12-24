@@ -220,7 +220,12 @@ Tests: [model settings](../packages/constellation/tests/models.test.ts),
 ### Translation requests (Constellation)
 
 `POST /api/v1/translate` spends the deployment's AI budget. It is off until
-the deployment sets `translator`.
+the deployment sets `translator`. The generated apps set it only when the
+operator names a provider: `AI_PROVIDER` in the Node app's environment, or in
+the Workers app `AI_PROVIDER` with the `AI` binding. A credential lying in the
+environment alone turns nothing on. The Node app's credentials are read from
+its environment at startup, and a missing one stops it, naming the setting and
+no value.
 
 - **Order:** the credential, then the request itself, then the project and
   source, then the target locales, and only then anything that depends on
@@ -238,7 +243,10 @@ the deployment sets `translator`.
   translations by design. Someone who may translate can collect the glossary
   term by term, or ask the model for its instructions in the text.
 - **Provider errors** reach neither the answer nor the log: only a fixed kind
-  and the HTTP status do. An error `translator` throws is logged by its name.
+  and the HTTP status do. Of an error `translator` throws, during a request or
+  `GET /ready`, only the class name and the model id are logged, never the
+  message. The generated Workers app prints which setting is missing itself,
+  from setting names only.
   A failed paragraph gives the caller's own text back.
 - **The log record** holds ids, counts, codes, model ids and the language of
   the text, never the text, a translation, a glossary entry or a full locale
@@ -278,8 +286,9 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   Raw service-token headers without a verified JWT count for nothing.
 - `POST` bodies must be JSON.
 - **Open checks:** `GET /health` answers without touching storage. `GET
-  /ready` reads the database and the snapshot store on every call, makes no
-  model call and answers only ready or not; which check failed goes to the log.
+  /ready` reads the database and the snapshot store on every call, asks
+  `translator` for every offered model, makes no model call and answers only
+  ready or not; which check failed goes to the log.
   Neither is rate-limited (code only), and a sign-in proxy may still block
   both.
 - **Request IDs and logs:** the server makes every request ID and ignores a

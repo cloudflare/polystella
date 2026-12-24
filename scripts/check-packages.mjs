@@ -341,7 +341,10 @@ async function checkConstellationRecover(consumerDirectory) {
 // The generated app resolves the packed package from the consumer's node_modules one level up.
 async function checkConstellationNodeApp(directory) {
   // Every variable the app reads is set here, so a HOST, ORIGIN or DATA_DIR in the caller's shell can't leak in.
-  const appVariables = ["ORIGIN", "HOST", "PORT", "ADMINS", "DATA_DIR", "SIGN_IN", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD"];
+  const appVariables = [
+    ...["ORIGIN", "HOST", "PORT", "ADMINS", "DATA_DIR", "SIGN_IN", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD"],
+    ...["AI_PROVIDER", "ANTHROPIC_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+  ];
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !appVariables.includes(name)));
   const dataDirectory = await mkdtemp(path.join(directory, "smoke-data-"));
   const child = spawn(process.execPath, ["src/server.ts"], {
