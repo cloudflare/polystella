@@ -26,7 +26,10 @@ const filesOnDisk = (directory: string) =>
     .map((entry) => entry.split(sep).join("/"))
     .sort();
 const manifestName = (directory: string) => (JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { name: string }).name;
-const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+const versionIn = (manifest: string) =>
+  (JSON.parse(readFileSync(new URL(manifest, import.meta.url), "utf8")) as { version: string }).version;
+const version = versionIn("../package.json");
+const coreVersion = versionIn("../../core/package.json");
 
 describe("init", () => {
   it("writes the template with the name, package version and today's date filled in", () => {
@@ -45,12 +48,16 @@ describe("init", () => {
     const manifest = JSON.parse(read("package.json")) as { name: string; dependencies: Record<string, string> };
     expect(manifest.name).toBe("my-glossary");
     expect(manifest.dependencies["@cloudflare/polystella-constellation"]).toBe(`^${version}`);
+    expect(manifest.dependencies["@cloudflare/polystella-core"]).toBe(`^${coreVersion}`);
+    // Uncommented, the binding would make `wrangler dev` ask a glossary-only developer to sign in to Cloudflare.
+    expect(read("wrangler.jsonc")).toContain('// "ai": { "binding": "AI" },');
+    expect(read("wrangler.jsonc")).toContain('"AI_PROVIDER": ""');
     expect(read("wrangler.jsonc")).toContain(`"compatibility_date": "${new Date().toISOString().slice(0, 10)}"`);
     expect(read("wrangler.jsonc")).toContain('"bucket_name": "my-glossary-snapshots"');
     // Otherwise the static assets answer both with the start page, whatever state the app is in.
     expect(read("wrangler.jsonc")).toContain('"run_worker_first": ["/api/*", "/glossaries/*", "/health", "/ready"]');
     for (const file of ["README.md", "package.json", "wrangler.jsonc", "src/worker.ts"]) expect(read(file)).not.toMatch(/\{\{/);
-    expect(read("src/worker.ts")).toContain('import { models } from "./models.js"');
+    expect(read("src/worker.ts")).toContain('import { workersAIModels } from "./models.js"');
     // An unset variable must reach /health and /ready, not throw before the app is made.
     for (const name of ["ADMINS", "ACCESS_AUD"]) expect(read("src/worker.ts")).toContain(`(env.${name} ?? "")`);
   });
@@ -77,6 +84,7 @@ describe("init", () => {
         "README.md",
         "env.example",
         "package.json",
+        "src/anthropic-models.ts",
         "src/example-format.ts",
         "src/models.ts",
         "src/server.ts",
@@ -86,10 +94,11 @@ describe("init", () => {
       const manifest = JSON.parse(read("package.json")) as { name: string; dependencies: Record<string, string> };
       expect(manifest.name).toBe("my-glossary");
       expect(manifest.dependencies["@cloudflare/polystella-constellation"]).toBe(`^${version}`);
+      expect(manifest.dependencies["@cloudflare/polystella-core"]).toBe(`^${coreVersion}`);
       expect(read("README.md")).toMatch(/^# my-glossary\n/);
       expect(read(".gitignore").split("\n")).toEqual(expect.arrayContaining(["node_modules/", "data/", ".env"]));
       expect(read("src/server.ts")).toContain('from "./example-format.ts"');
-      expect(read("src/server.ts")).toContain('import { models } from "./models.ts"');
+      expect(read("src/server.ts")).toContain('import { workersAIModels } from "./models.ts"');
       expect(existsSync(join(directory, "gitignore"))).toBe(false);
       for (const file of filesOnDisk(directory)) expect(read(file), file).not.toMatch(/\{\{|\}\}/);
     });

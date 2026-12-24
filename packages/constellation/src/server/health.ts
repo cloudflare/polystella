@@ -8,10 +8,12 @@ interface Installation {
   snapshots: SnapshotStore;
   admins: string[];
   migrated: () => Promise<void>;
+  /** Makes a translator for every model offered, as a translation request would; nothing when translation is off. */
+  makeTranslators: () => void;
 }
 
 /** What has to work before an installation is ready. Checks cost nothing: no model call. */
-const checksOf = ({ db, snapshots, admins, migrated }: Installation): Record<string, () => Promise<unknown>> => ({
+const checksOf = ({ db, snapshots, admins, migrated, makeTranslators }: Installation): Record<string, () => Promise<unknown>> => ({
   settings: async () => {
     if (!admins.some((email) => email.trim() !== "")) throw new Error("admins is empty");
   },
@@ -21,6 +23,8 @@ const checksOf = ({ db, snapshots, admins, migrated }: Installation): Record<str
   },
   // A missing key answers null, so this fails only when the store itself does.
   "snapshot store": async () => snapshots.get("ready"),
+  // A factory throws when its provider's settings are incomplete, which a Worker can't find out at startup.
+  translator: async () => makeTranslators(),
 });
 
 async function failedChecks(installation: Installation): Promise<string[]> {

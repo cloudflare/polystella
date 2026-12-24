@@ -108,6 +108,16 @@ export type TranslationRecord =
       providerErrors: Record<string, number>;
     };
 
+/** A factory's error message may hold the provider's words or a key, so a log gets only its class and the model. */
+export function makeTranslator(factory: TranslatorFactory, modelId: string, limits: TranslatorLimits): Translator {
+  try {
+    return factory(modelId, limits);
+  } catch (error) {
+    const thrown = error instanceof Error ? error.constructor.name : "a value that isn't an Error";
+    throw new Error(`translator threw ${thrown} for model "${modelId}"`);
+  }
+}
+
 const MAX_CALLS_AT_ONCE = 4;
 const DEFAULT_MAX_TOKENS = 8192;
 const RETRY_BACKOFF_MS = 250;
@@ -160,14 +170,7 @@ function localeModels(
       ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
       ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     };
-    const make = (id: string): ChainModel => {
-      try {
-        return { id, translator: translator(id, callLimits) };
-      } catch (error) {
-        // Its message may hold the provider's words or a key, so only its name goes to the log.
-        throw new Error(`translator threw ${error instanceof Error ? error.name : "a value that isn't an Error"} for model "${id}"`);
-      }
-    };
+    const make = (id: string): ChainModel => ({ id, translator: makeTranslator(translator, id, callLimits) });
     const [first, ...fallbacks] = chain.map(make);
     if (!first) throw new Error("The model chain is empty");
     return { first, fallbacks, maxTokens: callLimits.maxTokens };

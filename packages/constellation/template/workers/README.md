@@ -36,9 +36,17 @@ A [Constellation](https://github.com/cloudflare/polystella/tree/main/packages/co
 
 The schema creates itself on the first request, and updates itself after you upgrade the package.
 
+## Translate text
+
+`POST /api/v1/translate` is off until you turn it on. It translates through [Workers AI](https://developers.cloudflare.com/workers-ai/) on your account, which is billed. In `wrangler.jsonc`, uncomment the `"ai"` binding, set `"AI_PROVIDER": "workers-ai"` and deploy. `/ready` answers `503` while only one of the two is there, and the Worker's log says which is missing, by name.
+
+With the binding, `npm run dev` needs `npx wrangler login` too, and translating locally runs on your account.
+
+`src/models.ts` lists the models and their list prices. Check the [prices](https://developers.cloudflare.com/workers-ai/platform/pricing/): they change, and cost estimates use yours. Give a service account the `translate` permission to call it: see [Translating text](https://github.com/cloudflare/polystella/tree/main/packages/constellation#translating-text).
+
 ## Monitor it
 
-`GET /health` says the Worker runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer, or `ADMINS` is empty. The app asks for no sign-in on either, but Cloudflare Access still blocks them: to let a monitor in, add `/health` and `/ready` to the public path overrides. Every answer from the Worker has an `X-Request-Id` header that matches one line in its logs; the web app's own files are served without it.
+`GET /health` says the Worker runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer, `ADMINS` is empty, or translation is half set up. The app asks for no sign-in on either, but Cloudflare Access still blocks them: to let a monitor in, add `/health` and `/ready` to the public path overrides. Every answer from the Worker has an `X-Request-Id` header that matches one line in its logs; the web app's own files are served without it.
 
 ## Connect a project
 

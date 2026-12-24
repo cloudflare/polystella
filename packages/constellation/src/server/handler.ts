@@ -75,7 +75,7 @@ import {
   sourceLabel,
 } from "../releases.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
-import { type TranslationResult, type TranslatorFactory, translateContent } from "../translation/translate.js";
+import { type TranslationResult, type TranslatorFactory, makeTranslator, translateContent } from "../translation/translate.js";
 import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -345,6 +345,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       migration = undefined;
       throw error;
     }));
+
+  const makeTranslators = (): void => {
+    const { translator } = options;
+    if (!translator || !catalog) return;
+    const { maxTokens, timeoutMs } = catalog.limits;
+    for (const { id } of catalog.available) makeTranslator(translator, id, { maxTokens, timeoutMs });
+  };
 
   async function signedIn(request: Request): Promise<Person> {
     const user = await identity(request);
@@ -1331,7 +1338,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     fetch: (request) =>
       answerLogged(request, options.log, async (context) => {
         // Before migrating, so /health answers while storage is down.
-        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated });
+        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
         if (health) return health;
         await migrated();
         return route(request, context);
