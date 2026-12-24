@@ -1610,7 +1610,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
           expect(starts[4]).toBeGreaterThanOrEqual(1);
           expect(starts[8]).toBeGreaterThanOrEqual(3);
           // Whoever was refused first is still ahead of later locales.
-          expect(calls.slice(0, 12).map((call) => call.target)).toEqual([...Array<string>(12).fill("cs-CZ")].fill("da-DK", 14));
+          expect(calls.slice(0, 20).map((call) => call.target)).toEqual([...Array<string>(20).fill("cs-CZ")].fill("da-DK", 14));
         });
 
         it.each([
@@ -1629,6 +1629,11 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
             targetLocales: NORDIC,
           });
           expect([status, answer.status]).toEqual([good === 0 ? TRANSLATION_STATUS.DEADLINE_EXCEEDED : 200, expected]);
+          expect(answer.error).toBe(
+            good === 0
+              ? "Time ran out before anything was translated. The model provider limits how much may be sent to it. Try again later"
+              : undefined,
+          );
           expect(seconds * 1000).toBe(stopAt);
           expect(Math.max(...starts) * 1000).toBeLessThan(lastCallAt);
           // Waits of 1, 2 and 4 seconds, then 8 each time.
