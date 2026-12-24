@@ -115,6 +115,7 @@ export function planTranslation(
     messageSyntax: request.messageSyntax ?? saved?.messageSyntax ?? "polystella",
     hints: request.context?.hints ?? {},
     limits: requestLimits,
+    locales,
   });
   const { texts } = content;
   checkLimit(requestLimits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);

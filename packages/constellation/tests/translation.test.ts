@@ -558,7 +558,10 @@ describe("Markdown that would keep the parser busy", () => {
       const started = performance.now();
       const { code, message } = refusal(request(content, { format }), wide);
       expect(performance.now() - started).toBeLessThan(500);
-      expect([code, message]).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/^The request has more than \d+ [a-z]/)]);
+      expect([code, message]).toEqual([
+        "REQUEST_TOO_LARGE",
+        expect.stringMatching(/^The request('s Markdown takes \d+% of the most| has more than \d+ [a-z])/),
+      ]);
       expect(message).not.toMatch(/a\]|\[a|https/);
     }
   });
@@ -575,7 +578,29 @@ describe("Markdown that would keep the parser busy", () => {
     const started = performance.now();
     const { code, message } = refusal(request(content, { format: "mdx" }), wide);
     expect(performance.now() - started).toBeLessThan(500);
-    expect([code, message]).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/code in MDX/)]);
+    expect([code, message]).toEqual(["REQUEST_TOO_LARGE", expect.stringMatching(/^The request's Markdown takes \d+%.* code in MDX/)]);
+  });
+
+  it("counts the time for every target locale, because each result is read again", () => {
+    const content = fill("a* ", 11_000);
+    expect(texts(content, { format: "markdown" }, wide)).toHaveLength(1);
+    const { code, message } = refusal(request(content, { format: "markdown", targetLocales: LOCALES }), wide);
+    expect(code).toBe("REQUEST_TOO_LARGE");
+    expect(message).toMatch(/for 4 target locales\..* or send fewer target locales$/);
+  });
+
+  it("doesn't read replies that would take too long, one by one or all together", async () => {
+    const check = checkMarkup({ format: "markdown", definitions: new Set() });
+    const segment = { id: "body:0", text: "Hello" };
+    const problems = async (translation: string) =>
+      (await check({ translations: [{ segment, translation }], sourceLocale: "en", targetLocale: "de-DE" })).map(({ message }) => message);
+    const started = performance.now();
+    expect(await problems(fill("a* ", 100_000))).toEqual([expect.stringContaining("too long to check")]);
+    expect(performance.now() - started).toBeLessThan(500);
+    let replies = 0;
+    while ((await problems(fill("a* ", 6_000))).length === 0 && replies < 100) replies += 1;
+    expect(replies).toBeGreaterThan(3);
+    expect(replies).toBeLessThan(100);
   });
 
   it("takes a long ordinary page, with code, tables and data that hold many of the same marks", () => {

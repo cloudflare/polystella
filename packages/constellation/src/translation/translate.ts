@@ -296,6 +296,7 @@ export async function translateContent(
   );
   // One gate per request, not one for the installation: on Workers a request whose caller left may never give its places back.
   const enter = createGate(MAX_CALLS_AT_ONCE, lastCallAt);
+  const validator = checkMarkup(content);
   const record = (
     status: Extract<TranslationRecord, { status: string }>["status"],
     locales: Record<string, string[]> = {},
@@ -343,7 +344,7 @@ export async function translateContent(
           maxRetries: fallbacks.length > 1 ? 4 : 2,
           retryMinTimeoutMs: RETRY_BACKOFF_MS,
           inputTokenBudget: batchTokens(maxTokens),
-          validator: checkMarkup(content),
+          validator,
           signal: running,
           deadline: stopAt,
         });

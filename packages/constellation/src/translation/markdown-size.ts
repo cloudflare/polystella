@@ -1,18 +1,33 @@
 import { checkSize } from "./limits.js";
+import { TranslationRequestError } from "./request.js";
 
-const MAX_LINES = 6_000;
-const MAX_MARKERS = 6_000;
 const MAX_MARKERS_ON_A_LINE = 32;
-/** The parser goes back over a whole paragraph for almost any mark in it, so its time grows with the square of this. */
-const MAX_PARAGRAPH = 12_000;
-/** For a `]` the parser goes back once more, to look for its `[`. Measured: it takes as long as this many characters. */
-const CLOSING_BRACKET_WEIGHT = 15;
-/** The most words and signs of code that MDX may read, counted each time it reads them. Measured: about a second. */
-const MAX_CODE = 4_000_000;
+/**
+ * The most that reading one request's Markdown may cost, over all its locales. The unit is one character that the parser goes
+ * back over, at most 14 ns, so this is about two seconds. Each text is also read alone, which can double that.
+ */
+const MAX_COST = 150_000_000;
+// What else costs time, in the same unit. All of them were measured.
+/** For a `]` the parser goes back once more, to look for its `[`. */
+const CLOSING_BRACKET = 15;
+/** After a `[` it also goes back wherever an email or web address could start: at each word, and twice at an "h" or "w". */
+const WORD_AFTER_BRACKET = 0.4;
+/** For each word and sign of JavaScript, each time MDX reads it. */
+const CODE = 20;
+/** For each pair of list items, because the parser goes over all of them again for each one. */
+const PAIR_OF_MARKERS = 0.4;
+/** For each character of the whole page and each footnote inside another block: they all stay open until its end. */
+const INNER_FOOTNOTE = 10;
+const LETTER = 20;
+const LINE = 200;
+const FILLED_LINE = 2_000;
 
 /** The markers of lists, quotes and footnotes with nothing before them on their line. */
 const MARKERS = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?!\S)|\[\^[^\]\s]+\]:))+/;
 const ONE_MARKER = />|[-+*](?!\S)|\d[.)](?!\S)|\[\^/g;
+const SIGN = /[^\p{L}\p{M}\p{N}\s]/gu;
+const WORD = /(?<![a-z\d])[a-z\d]/gi;
+const WORD_LIKE_AN_ADDRESS = /(?<![a-z\d])[hw]/gi;
 
 // Lines that the parser never adds to the paragraph above them.
 const BLANK = /^[ \t]*$/;
@@ -43,11 +58,19 @@ const LONG_HTML = [
   [/<(?:pre|script|style|textarea)/i, /<\/(?:pre|script|style|textarea)>/i],
 ] as const;
 
-/** An import, or an export of a flat value, that surely ends on its line. */
-const MODULE_LINE =
-  /^(?:import [\w$*{}, ]+ from (?:"[^"\\]*"|'[^'\\]*')|export const \w+ = (?:\w+|(?:\{(?:[\w \t:,]|"[^"\\]*"|'[^'\\]*')*\}|\[(?:[\w \t,]|"[^"\\]*"|'[^'\\]*')*\]|"[^"\\]*"|'[^'\\]*')));?[ \t]*$/;
-/** Code and tags in MDX so simple that they surely end where they seem to. */
-const CLOSED_CODE = /\{(?:[^{}"'`/\\<]*|\s*"[^"\\{}]*"\s*|\s*'[^'\\{}]*'\s*|\/\*[^*{}]*\*\/)\}/g;
+// Code in MDX that surely ends on its line. Where it breaks off, as in {a +} or {new}, the parser takes it to go on, and reads it
+// again at every later `}`, so only what is certain to be complete is in these.
+const STRING = /"[^"\\{}]*"|'[^'\\{}]*'/.source;
+const FLAT_VALUE = `(?:${STRING}|true|false|null|0|[1-9]\\d*)`;
+const FLAT_LIST = `\\[[ \\t]*(?:${FLAT_VALUE}(?:,[ \\t]*${FLAT_VALUE})*)?[ \\t]*\\]`;
+const FLAT_ITEM = `[a-zA-Z]\\w*:[ \\t]*${FLAT_VALUE}`;
+const FLAT_OBJECT = `\\{[ \\t]*(?:${FLAT_ITEM}(?:,[ \\t]*${FLAT_ITEM})*)?[ \\t]*\\}`;
+const MODULE_LINE = new RegExp(
+  `^(?:import (?:\\w+|(?:\\w+, )?(?:\\{[\\w, ]*\\}|\\* as \\w+)) from (?:${STRING})|export const \\w+ = (?:${FLAT_VALUE}|${FLAT_LIST}|${FLAT_OBJECT}));?[ \\t]*$`,
+);
+const KEYWORD =
+  "await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|function|if|implements|import|in|instanceof|interface|let|new|package|private|protected|public|return|static|super|switch|throw|try|typeof|var|void|while|with|yield";
+const CLOSED_CODE = new RegExp(`\\{\\s*(?:(?!(?:${KEYWORD})\\b)[a-zA-Z]\\w*(?:\\.[a-zA-Z]\\w*)*|${STRING}|/\\*[^*{}]*\\*/)?\\s*\\}`, "g");
 const CLOSED_TAG = /<(?:[^<>"'`{}]|"[^"{}]*"|'[^'{}]*')*>/g;
 const MAX_CLOSED_LINE = 2_000;
 
@@ -55,31 +78,46 @@ const MAX_CLOSED_LINE = 2_000;
 const leavesCodeOpen = (line: string): boolean =>
   /[{<]/.test(line) && (line.length > MAX_CLOSED_LINE || /[{<]/.test(line.replace(CLOSED_CODE, "").replace(CLOSED_TAG, "")));
 
+const count = (text: string, mark: RegExp): number => text.match(mark)?.length ?? 0;
+
 /** The cells of a table row that starts and ends with a pipe, or 0. */
 function cellsOf(line: string): number {
   const pipes = [...line.matchAll(/\\[\\|]|\|/g)].filter(([pipe]) => pipe === "|");
   return pipes[0]?.index === 0 && pipes.at(-1)?.index === line.length - 1 ? pipes.length - 1 : 0;
 }
 
+/** Refuses Markdown and MDX that would keep the parser busy for more than a moment. */
+export function checkMarkdown(text: string, format: "markdown" | "mdx", locales: number): void {
+  // It is read once before the first call, and each locale's result once more.
+  const share = markdownCost(text, format) * (locales + 1);
+  if (share > 1)
+    throw new TranslationRequestError(
+      "REQUEST_TOO_LARGE",
+      `The request's Markdown takes ${Math.ceil(share * 100)}% of the most the app may spend on reading it, for ${locales} target locales. ` +
+        "Long paragraphs, long lists and code in MDX take the most. Split them, or send fewer target locales",
+    );
+}
+
 /**
- * Refuses Markdown and MDX that would keep the parser busy for more than a moment, in time that grows only with the length.
+ * How long the parser is busy with `text`, as a share of the most for one request, in time that grows only with the length.
  * Lines count as one paragraph unless the parser is sure to read them apart or as code: a caller must not be able to hide one.
  */
-export function checkMarkdown(text: string, format: "markdown" | "mdx"): void {
+export function markdownCost(text: string, format: "markdown" | "mdx"): number {
   const isMarkdown = format === "markdown";
   const lines = text.split(/\r\n|\n|\r/);
   // Markdown isn't read in front matter. Below one that never ends, the parser takes a list item for more of the paragraph above it.
   const frontMatterEnd = lines[0] === "---" ? lines.findIndex((line, i) => i > 0 && FRONT_MATTER_END.test(line)) : -1;
   const endsFrontMatter = !text.startsWith("---") || frontMatterEnd > 0;
-  let [filled, markers, squares] = [0, 0, 0];
+  let [cost, markers, innerFootnotes] = [lines.length * LINE, 0, 0];
   const longHtml = new Set<RegExp>();
   // MDX reads code again from its start at every `}`, and an export at every blank line, until it is complete. Code in a
   // sentence ends with its paragraph. Code that starts a line can go on below, and is then taken to be open for good.
   const code = { isOpen: false, isExport: false, size: 0, read: 0 };
-  let paragraph = { length: 0, brackets: 0, hasCode: false };
+  let paragraph = { length: 0, marks: 0, words: 0, hasBracket: false, hasCode: false };
   const endParagraph = (): void => {
-    squares += paragraph.length * (paragraph.length + CLOSING_BRACKET_WEIGHT * paragraph.brackets);
-    paragraph = { length: 0, brackets: 0, hasCode: false };
+    const { length, marks, words, hasBracket } = paragraph;
+    cost += length * (LETTER + marks + (hasBracket ? words * WORD_AFTER_BRACKET : 0));
+    paragraph = { length: 0, marks: 0, words: 0, hasBracket: false, hasCode: false };
     if (!code.isOpen) code.size = 0;
   };
   /** The marks that started the code block this line is in. */
@@ -116,11 +154,13 @@ export function checkMarkdown(text: string, format: "markdown" | "mdx"): void {
         continue;
       }
     }
-    filled += 1;
+    cost += FILLED_LINE;
     const [before = ""] = MARKERS.exec(line) ?? [];
-    const onLine = before.match(ONE_MARKER)?.length ?? 0;
+    const onLine = count(before, ONE_MARKER);
     checkSize(onLine, MAX_MARKERS_ON_A_LINE, "list, quote and footnote markers at the start of one line");
     markers += onLine;
+    // One at the very start of its line is in nothing else.
+    innerFootnotes += before.slice(1).split("[^").length - 1;
 
     const content = line.slice(before.length).trimStart();
     mayBeHtml ||= content.startsWith("<");
@@ -154,15 +194,11 @@ export function checkMarkdown(text: string, format: "markdown" | "mdx"): void {
     else if (block !== "table" || !line.startsWith("|")) block = "text";
     if (block === "html") continue;
     paragraph.length += line.length + 1;
-    paragraph.brackets += line.split("]").length - 1;
+    // The line counts as a mark too: below a quote or list, the parser goes back for each line without a marker.
+    paragraph.marks += 1 + count(line, SIGN) + (line.split("]").length - 1) * CLOSING_BRACKET;
+    paragraph.words += count(line, WORD) + count(line, WORD_LIKE_AN_ADDRESS);
+    paragraph.hasBracket ||= line.includes("[");
   }
   endParagraph();
-  checkSize(filled, MAX_LINES, "lines of Markdown that aren't blank");
-  checkSize(markers, MAX_MARKERS, "list, quote and footnote markers");
-  checkSize(code.read, MAX_CODE, "words and signs of code in MDX, which count again for each } and each blank line below them");
-  checkSize(
-    Math.sqrt(squares + (code.read / MAX_CODE) * MAX_PARAGRAPH ** 2),
-    MAX_PARAGRAPH,
-    "characters in one paragraph. Several long ones, closing square brackets and code in MDX count for more",
-  );
+  return (cost + code.read * CODE + markers ** 2 * PAIR_OF_MARKERS + innerFootnotes * text.length * INNER_FOOTNOTE) / MAX_COST;
 }

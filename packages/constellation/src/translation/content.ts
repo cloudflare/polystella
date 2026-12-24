@@ -77,6 +77,8 @@ export interface ReadSettings {
   /** The caller's notes, by catalog key or path. */
   hints: Record<string, string>;
   limits: TranslationLimits;
+  /** How many target locales the request has. */
+  locales: number;
 }
 
 /** Each format reads only the settings it has. */
@@ -180,12 +182,12 @@ function readData(format: DataFormat, content: unknown, { fields, hints, limits 
   return { texts, definitions: NO_DEFINITIONS, write: dataWriter(adapter, parsed, { texts, select, isJson: format === "json" }) };
 }
 
-function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hints }: ReadSettings): ReadTexts {
+function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hints, locales }: ReadSettings): ReadTexts {
   const source = requireText(content, format);
   // Core counts positions without a byte order mark.
   const mark = source.startsWith("\uFEFF") ? "\uFEFF" : "";
   const text = source.slice(mark.length);
-  checkMarkdown(text, format);
+  checkMarkdown(text, format, locales);
   const sourcePath = `content.${format}`;
   const parsed = markdownAdapter.parse(text, sourcePath);
   const keys = [...new Set(fields.map((field) => String(parsePath(field).segments[0])))];
