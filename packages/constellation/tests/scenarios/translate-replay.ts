@@ -11,7 +11,7 @@ import type {
   SqlDatabase,
   createConstellation,
 } from "../../src/server/index.js";
-import { DEFAULT_TRANSLATION_LIMITS } from "../../src/translation/limits.js";
+import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
 
 export interface TranslateReplayHost {
   createConstellation: typeof createConstellation;
@@ -87,16 +87,22 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     let statements: string[];
     /** Makes a write fail or wait. */
     let beforeWrite: (sql: string) => Promise<void> | undefined;
+    /** How many statements the database is busy with. */
+    let busy = 0;
+    const whileBusy = <T>(work: Promise<T>): Promise<T> => {
+      busy += 1;
+      return work.finally(() => (busy -= 1));
+    };
 
     const db: SqlDatabase = {
       all: (sql, params) => {
         statements.push(sql);
-        return store.all(sql, params);
+        return whileBusy(store.all(sql, params));
       },
       batch: async (batch) => {
         statements.push(...batch.map(({ sql }) => sql));
         for (const { sql } of batch) await beforeWrite(sql);
-        return store.batch(batch);
+        return whileBusy(store.batch(batch));
       },
     };
     const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
@@ -145,13 +151,19 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     const setGrants = ({ id }: Account, grants: AccountGrant[], disabled = false) =>
       admin(`/api/service-accounts/${id}`, { name: "CI", grants, disabled });
 
+    /** `body` may be written text, for a key that an object can't have, such as `__proto__`. */
     async function send(
-      body: object,
+      body: object | string,
       key: string | undefined,
       { as = account.secret, on = app, signal }: { as?: string; on?: Constellation; signal?: AbortSignal } = {},
     ): Promise<Sent> {
       const headers = { ...JSON_BODY, authorization: `Bearer ${as}`, ...(key === undefined ? {} : { "idempotency-key": key }) };
-      const init = { method: "POST", headers, body: JSON.stringify(body), ...(signal ? { signal } : {}) };
+      const init = {
+        method: "POST",
+        headers,
+        body: typeof body === "string" ? body : JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      };
       const response = await on.fetch(new Request(`${ORIGIN}/api/v1/translate`, init));
       const text = await response.text();
       const answer = JSON.parse(text) as Answer;
@@ -176,6 +188,37 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         return answered;
       };
       return { asked, answer };
+    }
+
+    /** Runs `work` on a clock that jumps to the next timer when the database isn't busy, and says how long that took. */
+    async function onFakeClock<T>(work: () => Promise<T>): Promise<{ done: T; elapsed: number; timers: number }> {
+      const { setTimeout: realTimeout } = globalThis;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        let finished = false;
+        const began = Date.now();
+        const running = work().finally(() => (finished = true));
+        while (!finished) {
+          await new Promise((resume) => realTimeout(resume, 0));
+          if (!finished && busy === 0 && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+        }
+        return { done: await running, elapsed: Date.now() - began, timers: vi.getTimerCount() };
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    /** The answer's text without what a repeat changes: its own request id, and `replayOf`. */
+    const bare = ({ text, answer }: Sent): string =>
+      text.replace(`"requestId":"${answer.requestId}"`, '"requestId":""').replace(`"replayOf":"${answer.replayOf}",`, "");
+    /** Every row of the tables that hold the app's own data, without the schema's bookkeeping. */
+    async function dataRows(): Promise<Record<string, unknown[]>> {
+      const names = await store.all(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
+           AND name NOT IN ('schema_version', 'translation_replays') AND name NOT GLOB 'model_price*' ORDER BY name`,
+      );
+      return Object.fromEntries(
+        await Promise.all(names.map(async ({ name }) => [String(name), await store.all(`SELECT * FROM "${String(name)}"`)])),
+      );
     }
 
     beforeAll(async () => {
@@ -311,6 +354,9 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       const locked = Date.parse(String(lock?.expires_at)) - Date.now();
       expect(locked).toBeGreaterThan(timeMs);
       expect(locked).toBeLessThanOrEqual(timeMs + 10_000);
+      await setGrants(account, [grant(["translate"], { project: "library" })]);
+      expect((await send(HELLO, "crash")).answer.code).toBe("SOURCE_NOT_AVAILABLE");
+      await setGrants(account, [grant(["translate"])]);
       await endAt(Date.now() + 1_500);
       expect(Number((await send(HELLO, "crash")).retryAfter)).toBeLessThanOrEqual(2);
 
@@ -435,9 +481,12 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(hour).toBeCloseTo(1, 1);
       expect(days).toBeCloseTo(48, 1);
 
-      await endAt(Date.now());
-      expect((await send(HELLO, "hour")).answer).not.toHaveProperty("replayOf");
-      expect(calls).toHaveLength(3);
+      // After that time the key is free for any request, not only for the same one.
+      for (const body of [{ ...HELLO, content: "Bye" }, HELLO]) {
+        await endAt(Date.now());
+        expect((await send(body, "hour")).answer).toMatchObject({ results: { "fr-FR": { content: `fr-FR: ${body.content}` } } });
+      }
+      expect(calls).toHaveLength(4);
 
       const old = Array.from({ length: 15 }, (_, i) => ({
         sql: "INSERT INTO translation_replays VALUES (?, 'f', 'r', 'bookshop', 'default', '{}', ?)",
@@ -606,6 +655,146 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       // Looking it up, claiming it, and saving the answer in one write with the cleanup.
       expect(statements.filter(about).map((sql) => sql.split(/\s/)[0])).toEqual(["SELECT", "INSERT", "UPDATE", "DELETE"]);
       expect(await rows()).toHaveLength(1);
+    });
+
+    it("holds the caller up until the request's time limit when the save never answers, and no longer", async () => {
+      let release: () => void = () => undefined;
+      const stuck = new Promise<void>((resolve) => (release = resolve));
+      beforeWrite = (sql) => (sql.startsWith("UPDATE translation_replays") ? stuck : undefined);
+      try {
+        const { done, elapsed, timers } = await onFakeClock(() => send(HELLO, "k"));
+        expect(done).toMatchObject({ status: 200, answer: { status: "success", results: { "fr-FR": { content: "fr-FR: Hello" } } } });
+        expect(elapsed).toBe(DEFAULT_TRANSLATION_LIMITS.timeMs);
+        expect(timers).toBe(0);
+        expect((await send(HELLO, "k")).answer.code).toBe("REQUEST_IN_PROGRESS");
+      } finally {
+        release();
+      }
+      // A save that comes late still counts.
+      await Promise.all(background);
+      expect((await send(HELLO, "k")).answer).toHaveProperty("replayOf");
+      expect(calls).toHaveLength(1);
+    });
+
+    it("keeps its data and takes keys after an upgrade from the schema without translation_replays", async () => {
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
+      await store.batch([{ sql: "DROP TABLE translation_replays" }, { sql: "DELETE FROM schema_version WHERE version >= 15" }]);
+      const kept = await dataRows();
+      expect(kept.service_accounts).not.toHaveLength(0);
+      expect(kept.credentials).not.toHaveLength(0);
+      expect(kept.entities).not.toHaveLength(0);
+
+      const upgraded = build();
+      await upgraded.fetch(new Request(`${ORIGIN}/api/state`));
+      expect(await dataRows()).toEqual(kept);
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
+      expect(await store.all("SELECT name FROM sqlite_master WHERE name GLOB 'translation_replays*' ORDER BY name")).toEqual([
+        { name: "translation_replays" },
+        { name: "translation_replays_expiry" },
+      ]);
+
+      // The glossary term is still used, so the preferred translation of "Basket" is checked.
+      provider = () => "Votre sac";
+      const body = { ...HELLO, content: "Your Basket\n\nHello" };
+      const first = await send(body, "after", { on: upgraded });
+      expect(first.answer.results["fr-FR"]?.warnings.concat(first.answer.results["fr-FR"].errors)).toMatchObject([
+        { code: "GLOSSARY_MISMATCH" },
+      ]);
+      const paid = calls.length;
+      const again = await send(body, "after", { on: upgraded });
+      expect(again.answer.replayOf).toBe(first.answer.requestId);
+      expect(bare(again)).toBe(bare(first));
+      expect(calls).toHaveLength(paid);
+    });
+
+    it("answers 504 and frees the key when nothing was finished in time, and keeps what was finished", async () => {
+      provider = () => new Promise(() => undefined);
+      const { stopAt } = callTimes(0, DEFAULT_TRANSLATION_LIMITS);
+      const none = await onFakeClock(() => send(HELLO, "late"));
+      expect(none.done).toMatchObject({ status: 504, answer: { code: "DEADLINE_EXCEEDED" } });
+      expect(none.elapsed).toBe(stopAt);
+      expect(await rows()).toEqual([]);
+      provider = (text, target) => `${target}: ${text}`;
+      const retry = await send(HELLO, "late");
+      expect(retry.answer).toMatchObject({ status: "success", results: { "fr-FR": { content: "fr-FR: Hello" } } });
+      expect(retry.answer).not.toHaveProperty("replayOf");
+      expect(calls).toHaveLength(2);
+
+      provider = (text, target) => (target === "pt-PT" ? new Promise(() => undefined) : `${target}: ${text}`);
+      const body = { ...HELLO, targetLocales: ["fr-FR", "pt-PT"] };
+      const { done: first } = await onFakeClock(() => send(body, "some"));
+      expect(first).toMatchObject({
+        status: 200,
+        answer: {
+          status: "partial",
+          results: { "fr-FR": { content: "fr-FR: Hello" }, "pt-PT": { errors: [{ code: "DEADLINE_EXCEEDED" }] } },
+        },
+      });
+      const paid = calls.length;
+      const again = await send(body, "some");
+      expect(again.answer.replayOf).toBe(first.answer.requestId);
+      expect(bare(again)).toBe(bare(first));
+      expect(calls).toHaveLength(paid);
+    });
+
+    it.each([
+      ["a cut-off answer", `{"status":"success","results":{"fr-FR":{"content":"STORED-WORDS`],
+      ["null", "null"],
+      ["an empty object", "{}"],
+      ["a list", `["STORED-WORDS"]`],
+      ["a text", `"STORED-WORDS"`],
+      ["results that aren't there", `{"status":"success","results":null,"note":"STORED-WORDS"}`],
+    ])("refuses clearly, without a half answer or a call, when the stored answer is %s", async (_what, stored) => {
+      const { requestId } = (await send(HELLO, "k")).answer;
+      for (const permissions of [["translate"], ["translate", "glossary:read"]] as Permission[][]) {
+        await setGrants(account, [grant(permissions)]);
+        await store.batch([{ sql: "UPDATE translation_replays SET answer = ?", params: [stored] }]);
+        const refused = await send(HELLO, "k");
+        expect(refused).toMatchObject({ status: 409, retryAfter: null, answer: { code: "ANSWER_NOT_KEPT" } });
+        expect(refused.answer.error).toContain(`${requestId}, finished and was paid for, but its answer can't be read back`);
+        expect(Object.keys(refused.answer).sort()).toEqual(["code", "error", "requestId"]);
+        expect(refused.text).not.toContain("STORED-WORDS");
+        expect(printedLines()).toContain(`Couldn't read the stored answer of request ${requestId}`);
+        expect(JSON.stringify(logged) + printedLines()).not.toContain("STORED-WORDS");
+      }
+      expect(calls).toHaveLength(1);
+    });
+
+    describe("repeats an answer byte for byte", () => {
+      const fields = ["title", "10", "2", "n.*", "a.10", "a.2", "a.list.*"];
+      const text = String.raw`Say \"hi\" \\ bye, 🚀 and A\u2028B\u2029C`;
+      const request = (format: string, content: string, rest = "") =>
+        `{"project":"bookshop","format":"${format}","targetLocales":["fr-FR","pt-PT"]${rest},"content":${content}}`;
+      const catalog = String.raw`{"title":"${text}","10":"Ten","2":"Two","cart":{"10":"In ten","2":"In two","deep":{"__proto__":{"x":"Proto"},"bad":"Broken {{x}}"}},"__proto__":{"y":"Group"}}`;
+      const json = String.raw`{"title":"${text}","n":[1,2.5,-0,1e21,0.1,null,true],"nothing":null,"10":"Ten","2":"Two","a":{"10":"In ten","2":"In two","__proto__":"Proto","list":["One","Two {{x}}"]},"__proto__":{"p":"Group"}}`;
+      const markdown = JSON.stringify(
+        [
+          '---\ntitle: "Say \\"hi\\" \\\\ bye 🚀"\n10: ten\n---',
+          "# Heading 🚀",
+          'Words with "quotes", a backslash \\ and A\u2028B.',
+          "> Quote\n>\n> - Item one\n>   - Broken {{x}}\n> - Item two",
+          "1. First\n2. Second",
+        ].join("\n\n"),
+      );
+
+      it.each([
+        ["catalog", request("catalog", catalog), 2],
+        ["json", request("json", json, `,"fields":${JSON.stringify(fields)}`), 2],
+        ["markdown", request("markdown", markdown, `,"fields":["title"]`), 0],
+      ])("for a %s with a failed text", async (_format, body, protoKeys) => {
+        provider = (words, target) => (words.includes("{{x}}") && target === "fr-FR" ? "Cassé" : `${target}: ${words}`);
+        const first = await send(body, "k");
+        expect(first).toMatchObject({ status: 200, answer: { status: "partial" } });
+        expect(first.answer.results["fr-FR"]?.errors).not.toEqual([]);
+        expect(first.text).toContain("\u2028");
+        expect(first.text).toContain("🚀");
+        expect(first.text.split('"__proto__"').length - 1).toBe(protoKeys * 2);
+        const paid = calls.length;
+        const again = await send(body, "k");
+        expect(again.answer.replayOf).toBe(first.answer.requestId);
+        expect(bare(again)).toBe(bare(first));
+        expect(calls).toHaveLength(paid);
+      });
     });
   });
 }

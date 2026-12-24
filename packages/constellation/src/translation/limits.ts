@@ -52,7 +52,7 @@ const MIN_TIME_MS = 2 * ANSWER_MS;
 /** The limits with a range of their own. The others go from 1 to any whole number. */
 const RANGES: Partial<Record<keyof TranslationLimits, { least?: number; most?: number }>> = {
   bytes: { most: MAX_BODY_BYTES },
-  timeMs: { least: MIN_TIME_MS },
+  timeMs: { least: MIN_TIME_MS, most: 24 * HOUR_MS },
   replayMs: { least: HOUR_MS, most: 30 * 24 * HOUR_MS },
 };
 

@@ -352,7 +352,8 @@ no value.
   weren't translated, and the glossary entries that were missed. It is kept for
   one hour by default (`translationLimits.replayMs`, up to 30 days) in the
   database, not encrypted, so whoever can read the database can read it. After
-  that nobody gets it through the API, and later requests with a key delete it.
+  that nobody gets it through the API, and later requests with a key that run a
+  translation delete it.
   Copies last longer: up to 30 days in D1's own history, and possibly longer in
   the database file and the backups of a Node app. A request without the header
   stores nothing.

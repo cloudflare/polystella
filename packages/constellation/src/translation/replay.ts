@@ -8,8 +8,6 @@ import type { TranslationServices } from "./translate.js";
 
 /** How long after its time limit a request can still be busy with its answer. A key held longer belongs to one that crashed. */
 const LOCK_MARGIN_MS = 10_000;
-/** The longest a crash can hold a key, however long the deployment lets a request take. */
-const MAX_LOCK_MS = 24 * 3_600_000;
 /** In bytes of UTF-8. D1 takes rows of up to 2 MB. */
 const MAX_ANSWER_BYTES = 1_900_000;
 /** Stands for an answer that was larger. */
@@ -41,17 +39,29 @@ export function stillRunning(lockedUntil: number): never {
   );
 }
 
-/** The result of the request that has the key. Throws while there is none, and when it wasn't kept. */
+/** The result of the request that has the key. Throws while there is none, and when it can't be given again. */
 export function keptResult({ answer, requestId, expiresAt }: StoredReplay): TranslationResult {
   if (answer === null) return stillRunning(expiresAt);
+  const tooLarge = answer === NOT_KEPT;
+  const result = tooLarge ? undefined : readBack(answer);
+  if (result) return result;
+  if (!tooLarge) console.error(`Couldn't read the stored answer of request ${requestId}`);
   // Without a time to try again: a client would wait, and then pay again without anyone deciding to.
-  if (answer === NOT_KEPT)
-    throw new TranslationRequestError(
-      "ANSWER_NOT_KEPT",
-      `The first request with this Idempotency-Key, ${requestId}, finished and was paid for, but its answer was too large to keep. ` +
-        "Sending this with a new key translates and pays again",
-    );
-  return JSON.parse(answer) as TranslationResult;
+  throw new TranslationRequestError(
+    "ANSWER_NOT_KEPT",
+    `The first request with this Idempotency-Key, ${requestId}, finished and was paid for, but its answer ` +
+      `${tooLarge ? "was too large to keep" : "can't be read back"}. Sending this with a new key translates and pays again`,
+  );
+}
+
+/** Undefined when `answer` was damaged or changed in the database. */
+function readBack(answer: string): TranslationResult | undefined {
+  try {
+    const result = JSON.parse(answer) as TranslationResult | null;
+    return result?.results instanceof Object ? result : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -79,7 +89,7 @@ export async function openReplayKey(
   }: { key: string; account: string; request: TranslationRequest; requestId: string; startedAt: number },
 ): Promise<ReplayKey> {
   const [id, fingerprint] = await Promise.all([sha256(JSON.stringify([account, "translate", key])), sha256(written(key, request))]);
-  const endsAt = startedAt + Math.min(requestLimits.timeMs, MAX_LOCK_MS);
+  const endsAt = startedAt + requestLimits.timeMs;
 
   async function write(statement: SqlStatement, what: string): Promise<void> {
     const done = db
@@ -115,8 +125,9 @@ export async function openReplayKey(
     },
     async save(result) {
       const answer = JSON.stringify(result);
-      const kept = new TextEncoder().encode(answer).length > MAX_ANSWER_BYTES ? NOT_KEPT : answer;
-      return write(saveReplay(id, requestId, kept, Date.now() + requestLimits.replayMs), "keep the answer");
+      // A text never has fewer bytes than characters, so one that is far too large isn't copied to measure it.
+      const tooLarge = answer.length > MAX_ANSWER_BYTES || new TextEncoder().encode(answer).length > MAX_ANSWER_BYTES;
+      return write(saveReplay(id, requestId, tooLarge ? NOT_KEPT : answer, Date.now() + requestLimits.replayMs), "keep the answer");
     },
     free,
   };
