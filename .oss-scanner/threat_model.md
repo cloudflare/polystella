@@ -279,8 +279,10 @@ no value.
   quoted JSON notes, so they can't pose as a marker or a heading of the prompt.
   They can still influence the translation, like the content itself.
 - **Instructions and the document note** are the caller's own text too, at most
-  2,000 and 4,000 characters, each sent on one line for the same reason. The
-  prompt lets instructions win over style rules only, and the checks on each
+  2,000 and 4,000 characters. Instructions are sent as one quoted line. The note
+  is on one line but not quoted, so it can read like a heading or a marker, which
+  changes only that caller's own request: replies are never read from the prompt.
+  The prompt lets instructions win over style rules only, and the checks on each
   translation ignore them. The model may ignore the prompt: someone who can write
   them can ask for the rest of the prompt, style rules included. Neither
   reaches the log or an error, and the answer holds one only if the model repeats

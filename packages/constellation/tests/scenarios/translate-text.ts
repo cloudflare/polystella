@@ -1873,6 +1873,14 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
           expect(record).not.toHaveProperty("error");
           expect(JSON.stringify(record)).not.toContain(id);
         }
+      // The caller's mistake comes first, also when another locale's stored chain is broken.
+      await setModels(at("choosy", "fr-FR"), { chain: ["beta"] });
+      const both = await translate(
+        { ...request, targetLocales: ["fr-FR", "pt-PT"], model: { id: "gamma", fallback: true } },
+        { on: build({ models: { available: [{ id: "alpha" }, { id: "gamma" }] } }) },
+      );
+      expect(both.answer.code).toBe("MODEL_NOT_AVAILABLE");
+      await setModels(at("choosy", "fr-FR"), null);
       const elsewhere = await translate({ ...request, project: "nowhere", model: { id: madeUp } });
       expect(elsewhere.answer.code).toBe("SOURCE_NOT_AVAILABLE");
       expect(JSON.stringify(elsewhere)).not.toContain(madeUp);
@@ -2023,6 +2031,21 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       }
     });
 
+    it("lets the document note bring in the glossary entries it uses, for every text", async () => {
+      await pin("bookshop", 1);
+      const context = { document: "The page where a Basket is paid for" };
+      for (const [format, content] of [
+        ["text", "Hello"],
+        ["catalog", { a: "Hello" }],
+      ]) {
+        calls = [];
+        await translate({ content, format, targetLocales: ["fr-FR"] });
+        const { answer } = await translate({ content, format, context, targetLocales: ["fr-FR"] });
+        expect(calls.map((c) => c.system.includes("- Basket -> Panier"))).toEqual([false, true]);
+        expect(answer.status).toBe("success");
+      }
+    });
+
     it("sends the same prompt as ever without instructions or a document note, also when they are blank", async () => {
       const content = "See [the guide] {'{{x}}'}\n\n[the guide]: https://x.y\n";
       const request = { content, format: "mdx", targetLocales: ["pt-PT"] };
@@ -2085,12 +2108,30 @@ STYLE RULES (apply these throughout):
         ["catalog", { ok: "Hi", big: long }, { context }, 'The text "big" fits one model call, but not with context.document beside it.'],
         ["json", { big: long }, { fields: ["**"], instructions, context }, "not with instructions and context.document beside it."],
         ["text", "x".repeat(40_000), { instructions, context }, "Paragraph 1, with the glossary and rules sent beside it, is too long"],
+        // Shortening the notes would only help the first.
+        ["text", `${long}\n\n${"x".repeat(40_000)}`, { instructions, context }, "Paragraph 2, with the glossary and rules sent beside it,"],
       ];
       for (const [format, content, extra, error] of cases) {
         const { status, answer } = await translate({ content, format, ...extra, targetLocales: ["fr-FR"] });
         expect([status, answer.code]).toEqual([413, "SEGMENT_TOO_LARGE"]);
         expect(answer.error).toContain(error);
       }
+      expect(calls).toEqual([]);
+      // At the exact edge too, where the placeholder rule that instructions add to every call must not count as the project's.
+      const request = (length: number, extra: object) =>
+        translate({ content: `${"x".repeat(length)}\n\n{{a}}`, ...extra, targetLocales: ["fr-FR"] });
+      provider = (call) => reply(call, (text) => (text === "{{a}}" ? text : "Oui"));
+      let [fits, over] = [20_000, 40_000];
+      while (over - fits > 1) {
+        const middle = Math.floor((fits + over) / 2);
+        if ((await request(middle, {})).status === 200) fits = middle;
+        else over = middle;
+      }
+      calls = [];
+      expect((await request(fits, { instructions: "Hi" })).answer.error).toContain(
+        "Paragraph 1 fits one model call, but not with instructions",
+      );
+      expect((await request(over, { instructions: "Hi" })).answer.error).toContain("Paragraph 1, with the glossary and rules");
       expect(calls).toEqual([]);
       provider = (call) => reply(call, () => "Oui");
       expect((await translate({ content: long, targetLocales: ["fr-FR"] })).status).toBe(200);

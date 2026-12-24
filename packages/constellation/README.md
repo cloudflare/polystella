@@ -410,13 +410,13 @@ Both change one request only, never what is saved.
 
 **`model`** replaces parts of the [model settings](#model-settings). Every field is optional:
 
-| Field         | Means                                                                                                                                                                                         |
-| :------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`          | The model to use. It has to be allowed for every target locale, or the whole request is refused with `MODEL_NOT_AVAILABLE`. It runs alone.                                                    |
-| `fallback`    | With `id`, `true` lets the saved chain take over when that model fails. Without `id`, `false` uses only the first model of the chain.                                                         |
-| `maxTokens`   | The most output tokens for one call.                                                                                                                                                          |
-| `temperature` | `null` sends none, so the model uses its own. One that a model can't take is refused with `OPTION_NOT_ALLOWED`, and so is a model in `id` that can't take the saved one: send `null` with it. |
-| `timeouts`    | `timeoutMs` for the whole reply, `firstTokenTimeoutMs` and `idleTimeoutMs`, each for one call.                                                                                                |
+| Field         | Means                                                                                                                                                                                                                                      |
+| :------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`          | The model to use. It has to be allowed for every target locale, or the whole request is refused with `MODEL_NOT_AVAILABLE`. It runs alone.                                                                                                 |
+| `fallback`    | With `id`, `true` lets the saved chain take over when that model fails. Without `id`, `false` uses only the first model of the chain.                                                                                                      |
+| `maxTokens`   | The most output tokens for one call.                                                                                                                                                                                                       |
+| `temperature` | `null` sends none, so the model uses its own. One that a model can't take is refused with `OPTION_NOT_ALLOWED`, and so is a model in `id` that can't take the saved one, unless the saved chain can't take it either: send `null` with it. |
+| `timeouts`    | `timeoutMs` for the whole reply, `firstTokenTimeoutMs` and `idleTimeoutMs`, each for one call.                                                                                                                                             |
 
 A number outside the deployment's [`limits`](#model-settings) is refused with the accepted range, never adjusted. All of this is checked before the first call.
 
@@ -429,7 +429,7 @@ A number outside the deployment's [`limits`](#model-settings) is refused with th
 
 **Placeholders.** `{{name}}` has to come back as it was, or the text fails with `PLACEHOLDER_MISMATCH`. Outside catalogs, other placeholder styles aren't checked.
 
-**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request.
+**Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × your list price, and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request. **A low `model.maxTokens` means more calls,** because each holds fewer texts, and every call pays for `instructions` and `context.document` again: with 256, a large catalog can cost many times more.
 
 | Status | `code`                                                                                                                                                                                                                 | What to do                                                                                         |
 | :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |

@@ -114,7 +114,10 @@ const LABEL_RULE = {
 
 /** The format's own instruction, followed by the `rules` that any of the texts needs. */
 function withRules({ promptInstruction, texts }: ReadContent, rules: (StyleRule & { when: { pattern: string } })[]): string | undefined {
-  const needed = rules.filter(({ when }) => texts.some(({ text }) => new RegExp(when.pattern).test(text)));
+  const needed = rules.filter(({ when }) => {
+    const pattern = new RegExp(when.pattern);
+    return texts.some(({ text }) => pattern.test(text));
+  });
   if (needed.length === 0) return promptInstruction;
   const lines = needed.map(({ category, instruction, example }) => `- [${category}] ${instruction}\n  Example: ${example}`);
   return [
@@ -267,7 +270,7 @@ export async function translateContent(
     ...guidance(release, target.locale, plan),
     calls: [] as ProviderCall[],
   }));
-  for (const target of targets) await refuseOversized(content, target, sourceLocale);
+  for (const { locale } of targets) await refuseOversized(release, locale, plan);
 
   const mayReadGlossary = accountCan(
     account,
@@ -433,18 +436,13 @@ const SENDS_NOTHING: Translator = {
 };
 
 /** Refuses a text whose prompt Core wouldn't send, before anything is paid for the others. */
-async function refuseOversized(
-  content: ReadContent,
-  { locale, glossary, inflectionRules, promptInstruction, documentContext, callerInstructions }: Guidance & { locale: string },
-  sourceLocale: string,
-): Promise<void> {
-  const tooLong = async (texts: Pick<Guidance, "documentContext" | "callerInstructions">): Promise<SourceText[]> => {
+async function refuseOversized(release: PublishedRelease, locale: string, plan: TranslationPlan): Promise<void> {
+  const { content, sourceLocale, documentContext, callerInstructions } = plan;
+  const tooLong = async (sent: TranslationPlan): Promise<SourceText[]> => {
+    const { warnings: _unused, ...guide } = guidance(release, locale, sent);
     const outcomes = await translateTexts(content, {
-      ...texts,
+      ...guide,
       translator: SENDS_NOTHING,
-      glossary,
-      inflectionRules,
-      promptInstruction,
       sourceLocale,
       targetLocale: locale,
       maxRetries: 0,
@@ -454,19 +452,21 @@ async function refuseOversized(
       return outcome?.status === "failed" && outcome.codes.includes("SEGMENT_TOO_LARGE");
     });
   };
-  const [oversized] = await tooLong({ documentContext, callerInstructions });
-  if (!oversized) return;
-  const own = [
+  const oversized = await tooLong(plan);
+  if (oversized.length === 0) return;
+  const notes = [
     ...(callerInstructions === undefined ? [] : ["instructions"]),
     ...(documentContext === undefined ? [] : ["context.document"]),
   ];
-  const fitsAlone = own.length > 0 && !(await tooLong({})).includes(oversized);
-  const name = content.format === "text" ? `Paragraph ${oversized.name}` : `The text "${cut(oversized.name)}"`;
+  // A text that is too long without the notes comes first: shortening them wouldn't help it.
+  const alone = notes.length === 0 ? oversized : await tooLong({ ...plan, documentContext: undefined, callerInstructions: undefined });
+  const [named] = alone.length > 0 ? alone : oversized;
+  const name = content.format === "text" ? `Paragraph ${named?.name}` : `The text "${cut(named?.name ?? "")}"`;
   const split = content.format === "text" ? "Split it with a blank line" : "Split it, or shorten its hint";
   throw new TranslationRequestError(
     "SEGMENT_TOO_LARGE",
-    fitsAlone
-      ? `${name} fits one model call, but not with ${own.join(" and ")} beside it. Shorten ${own.join(" or ")}, or split the text`
-      : `${name}, with the glossary and rules sent beside it, is too long for one model call. ${split}`,
+    alone.length > 0
+      ? `${name}, with the glossary and rules sent beside it, is too long for one model call. ${split}`
+      : `${name} fits one model call, but not with ${notes.join(" and ")} beside it. Shorten ${notes.join(" or ")}, or split the text`,
   );
 }
