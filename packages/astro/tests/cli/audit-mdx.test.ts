@@ -74,6 +74,22 @@ describe("audit-mdx CLI", () => {
     expect(lines.join("\n")).toContain("unsupported-expression-prop");
   });
 
+  it("reports the same findings for a file with a byte order mark", async () => {
+    const files = baseFiles(`export default { sourceDir: "./content", include: ["**/*.mdx"] };\n`);
+    const audit = async (page: string) => {
+      const cwd = await makeProject({ ...files, "content/docs/page.mdx": page });
+      const lines: string[] = [];
+      await runAuditMdx({ json: true, help: false }, { cwd, log: (msg) => lines.push(msg), err: (msg) => lines.push(msg) });
+      return lines.join("\n");
+    };
+    const page = '<Callout title="Beta notice" />\n';
+
+    const marked = await audit(`\uFEFF${page}`);
+
+    expect(marked).toContain("Callout.title");
+    expect(marked).toBe(await audit(page));
+  });
+
   it("emits JSON output", async () => {
     const cwd = await makeProject(baseFiles(`export default { sourceDir: "./content", include: ["**/*.mdx"] };\n`));
     const lines: string[] = [];

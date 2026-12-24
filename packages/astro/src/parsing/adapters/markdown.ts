@@ -6,10 +6,10 @@ import {
 } from "@cloudflare/polystella-core/adapters";
 import type { Segment } from "@cloudflare/polystella-core";
 import type { Root, Yaml } from "mdast";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse, stringify as stringifyYaml } from "yaml";
 
 import type { AdapterDocumentContextOptions, AdapterParseOptions, AdapterRewriteUrlsOptions, FileTypeAdapter } from "../adapter.js";
-import { parseMarkdown, resolveMarkdownParser } from "../parse.js";
+import { byteOrderMark, parseMarkdown, resolveMarkdownParser } from "../parse.js";
 
 const portableMarkdownAdapter = createMarkdownAdapter();
 
@@ -46,7 +46,9 @@ export const markdownAdapter: FileTypeAdapter<Root> = {
 
   rewriteUrls(bytes: string, options: AdapterRewriteUrlsOptions): string {
     if (options.paths.length === 0) return bytes;
-    const ast = parseMarkdown(bytes, { parser: options.markdownParser });
+    const mark = byteOrderMark(bytes);
+    const text = bytes.slice(mark.length);
+    const ast = parseMarkdown(text, { parser: options.markdownParser });
     const frontmatterNode = ast.children.find((child): child is Yaml => child.type === "yaml");
     const start = frontmatterNode?.position?.start?.offset;
     const end = frontmatterNode?.position?.end?.offset;
@@ -64,7 +66,7 @@ export const markdownAdapter: FileTypeAdapter<Root> = {
     }
     if (!changed) return bytes;
     const inner = stringifyYaml(frontmatter).replace(/\n+$/, "");
-    return `${bytes.slice(0, start)}---\n${inner}\n---${bytes.slice(end)}`;
+    return `${mark}${text.slice(0, start)}---\n${inner}\n---${text.slice(end)}`;
   },
 
   groupSegments(parsed: Root, segments: Segment[]): Segment[][] {
@@ -93,6 +95,11 @@ function readFrontmatter(parsed: Root): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+// The `yaml` package's warnings quote the file's own lines in the log. Errors still throw.
+function parseYaml(source: string): unknown {
+  return parse(source, { logLevel: "error" });
 }
 
 function titleCaseKey(key: string): string {

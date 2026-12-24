@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { parseMdx } from "./parse.js";
+import { byteOrderMark, parseMdx } from "./parse.js";
 
 export interface RewriteMdxRelativeImportsForStagingOptions {
   /** Absolute path to the source MDX file the staged bytes came from. */
@@ -16,7 +16,9 @@ interface Replacement {
 }
 
 export function rewriteMdxRelativeImportsForStaging(bytes: string, opts: RewriteMdxRelativeImportsForStagingOptions): string {
-  const root = parseMdx(bytes);
+  const mark = byteOrderMark(bytes);
+  const text = bytes.slice(mark.length);
+  const root = parseMdx(text);
   const replacements: Replacement[] = [];
 
   for (const child of root.children) {
@@ -49,12 +51,12 @@ export function rewriteMdxRelativeImportsForStaging(bytes: string, opts: Rewrite
 
   if (replacements.length === 0) return bytes;
 
-  let out = bytes;
+  let out = text;
   for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
     if (replacement.start < 0 || replacement.end > out.length || replacement.start >= replacement.end) continue;
     out = `${out.slice(0, replacement.start)}${replacement.text}${out.slice(replacement.end)}`;
   }
-  return out;
+  return mark + out;
 }
 
 function rewriteRelativeSpecifier(specifier: string, opts: RewriteMdxRelativeImportsForStagingOptions): string {
