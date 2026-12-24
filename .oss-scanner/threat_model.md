@@ -273,7 +273,8 @@ the deployment sets `translator`.
 - **YAML** is refused when it contains itself, holds more than 100,000 values
   with its aliases expanded, or has a value that can't be written back as it
   was. A document is read once and then again for each locale, without a time
-  limit (code only): Markdown tables take the parser quadratic time.
+  limit (code only): tables, long lists and runs of brackets take the Markdown
+  parser quadratic time.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).

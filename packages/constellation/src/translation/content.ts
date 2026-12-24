@@ -164,7 +164,7 @@ function readData(format: DataFormat, content: unknown, fields: string[], hints:
   // Only YAML can repeat a value. Reading a field walks every repeat, so a tiny request could run for ever.
   if (format === "yaml") checkYaml(parsed, MAX_YAML_VALUES);
   const select = (data: unknown): SourceText[] => {
-    const paths = new Set(fields.flatMap((field) => concretePaths(field, data)));
+    const paths = new Set([...new Set(fields)].flatMap((field) => concretePaths(field, data)));
     return textsAt(
       data,
       [...paths].map((path) => ({ id: path, name: path })),
@@ -203,7 +203,7 @@ function readMarkdown(format: "markdown" | "mdx", content: unknown, fields: stri
   addHints(data, front, hints);
   const texts = [...body, ...front];
   const sent = texts.filter((t) => !isBlank(t.text));
-  const write = markdownWriter(text, { sourcePath, keys, texts });
+  const write = markdownWriter(text, { parsed, sourcePath, keys, texts });
   return {
     texts,
     groups: markdownAdapter.groupSegments?.(parsed, sent),

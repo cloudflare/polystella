@@ -1496,6 +1496,10 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         ["markdown", "In 1986 it rained", "1986. gadā lija", "one paragraph"],
         ["markdown", "Hello there", "Salut\n\n# Titre", "a line break"],
         ["markdown", "| a |\n|---|", "un | deux", "a | is not in the source"],
+        // Each would end the heading, or join the cell to the next, and so break the whole document.
+        ["markdown", "# Heading", "Titre #", "a # at the end is not in the source"],
+        ["markdown", "|a|\n|-|", "un\\", "a \\ at the end is not in the source"],
+        ["markdown", "Hello\n\n[a\u00a0b]: https://x.y", "Salut [a\u00a0b]", "the link reference [a\u00a0b] is not in the source"],
       ];
       for (const [format, content, wrong, correction] of cases) {
         calls = [];
@@ -1508,16 +1512,16 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     });
 
     it("fails only the locale whose translation breaks the document, and counts what it cost", async () => {
-      // Markdown takes a # at the end of a heading for its closing mark.
-      provider = (call) => reply(call, (text) => (call.target === "fr-FR" && text === "Heading" ? "Titre #" : `ok ${text}`));
-      const request = { content: "# Heading\n\nText\n", format: "markdown" };
+      // Fine alone, but in a list it becomes a checkbox.
+      provider = (call) => reply(call, (text) => (call.target === "fr-FR" && text === "Hello" ? "[ ] Salut" : `ok ${text}`));
+      const request = { content: "- Hello\n\nText\n", format: "markdown" };
       const { status, answer, record } = await translate({ ...request, targetLocales: ["fr-FR", "pt-PT"] });
       expect(status).toBe(200);
       const broken = locale(answer, "fr-FR");
       expect(broken).toMatchObject({ status: "failed", modelsUsed: [], usage: { calls: 1, inputTokens: 100 } });
       expect(broken).not.toHaveProperty("content");
       expect(broken.errors).toEqual([{ code: "STRUCTURE_CHANGED", message: expect.any(String) as string }]);
-      expect(locale(answer, "pt-PT")).toMatchObject({ status: "success", content: "# ok Heading\n\nok Text\n" });
+      expect(locale(answer, "pt-PT")).toMatchObject({ status: "success", content: "- ok Hello\n\nok Text\n" });
       expect(record.translation).toMatchObject({ locales: { "fr-FR": ["STRUCTURE_CHANGED"], "pt-PT": [] }, usage: { calls: 2 } });
       const alone = await translate({ ...request, targetLocales: ["fr-FR"] });
       expect(alone).toMatchObject({ status: 500, answer: { code: "TRANSLATION_FAILED" } });
@@ -1726,6 +1730,14 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       const cases: [string, string, string, string, string, string][] = [
         [
           "zh-CN",
+          "Visit www.example.com to start.\n",
+          "\u8bbf\u95ee\uff08www.example.com\uff09\u5f00\u59cb\u3002",
+          "\u5f00\u59cb\uff1awww.example.com",
+          "missing the link to http://www.example.com; put a space after a web address",
+          "Visit www.example.com to start.",
+        ],
+        [
+          "zh-CN",
           "Visit https://example.com/help, then restart.\n",
           "请访问 https://example.com/help，然后重新启动。",
           "请访问 https://example.com/help ，然后重新启动。",
@@ -1737,7 +1749,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
           "Visit https://example.com/help, then restart.\n",
           "قم بزيارة https://example.com/help، ثم أعد التشغيل.",
           "قم بزيارة https://example.com/help ، ثم أعد التشغيل.",
-          "https://example.com/help، is not in the source",
+          "missing the link to https://example.com/help; put a space after a web address",
           "Visit https://example.com/help, then restart.",
         ],
         [

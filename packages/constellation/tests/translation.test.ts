@@ -1148,18 +1148,15 @@ describe("the check on the whole translated content", () => {
     expect(found.accepted).toBeGreaterThan(0);
   });
 
-  it("refuses what two texts only make together, when each passes the check alone", async () => {
-    const doc =
-      "## <https://e.test/a> ![b](https://e.test/b.png) www.e.test/c me@e.test\n\nwww.e.test/d me@e.test ![e](https://e.test/e.png)\n";
-    const content = plan(request(doc, { format: "markdown" })).content;
-    const [first, second] = content.texts;
-    if (!first || !second) throw new Error("two texts expected");
-    const translations = [
-      { segment: first, translation: `${first.text}<!--` },
-      { segment: second, translation: `-->${second.text}` },
-    ];
+  it("refuses a document in which a text that is fine alone means something else", async () => {
+    // In a list it becomes a checkbox.
+    const content = plan(request("- Hello\n", { format: "markdown" })).content;
+    const [segment] = content.texts;
+    if (!segment) throw new Error("a text expected");
+    const translation = "[ ] Hallo";
+    const translations = [{ segment, translation }];
     expect(await checkMarkup(content)({ translations, sourceLocale: "en", targetLocale: "de-DE" })).toEqual([]);
-    expect(content.write(new Map(translations.map(({ segment, translation }) => [segment.id, translation])))).toBeUndefined();
+    expect(content.write(new Map([[segment.id, translation]]))).toBeUndefined();
   });
 
   it("finds that a backslash at the end of a cell with no space after it joins it to the next", () => {

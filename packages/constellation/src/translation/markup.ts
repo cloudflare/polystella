@@ -18,8 +18,14 @@ interface Node {
 /** Text and its style, which a translation may change. */
 const FREE = new Set(["root", "text", "emphasis", "strong", "delete", "break"]);
 
-/** The name of a link's or footnote's target, as Markdown compares it. */
-const labelOf = (label: string): string => label.replace(/\s+/g, " ").trim().toLowerCase().toUpperCase().toLowerCase();
+/** The name of a link's or footnote's target, as Markdown compares it: a no-break space, for one, isn't a space to it. */
+const labelOf = (label: string): string =>
+  label
+    .replace(/[\t\n\r ]+/g, " ")
+    .replace(/^ | $/g, "")
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase();
 
 /** Every node, in no particular order. A loop, so deep nesting can't overflow the stack. */
 function* nodesIn(root: unknown): Generator<Node> {
@@ -110,15 +116,22 @@ const lacking = (expected: string[], actual: string[]): string[] => {
 /** A model often translates the label of a link too. */
 const LABELLED = /^the (?:link|image) reference (\[[^]*\])$/;
 
-const compare = (source: string[], translation: string[]): string[] => [
-  ...lacking(source, translation).map((item) => `missing ${item.replace(LABELLED, "$&, written as [translated words]$1")}`),
-  ...lacking(translation, source).map((item) => `${item} is not in the source, or not as often`),
-];
+const compare = (source: string[], translation: string[]): string[] => {
+  const added = lacking(translation, source);
+  const missing = lacking(source, translation).map((item) => {
+    // The words right after a bare address become part of it, as in languages that write no space there.
+    const isJoined = added.some((other) => other.startsWith(item)) && /^the link to \w/.test(item);
+    return `missing ${item.replace(LABELLED, "$&, written as [translated words]$1")}${isJoined ? "; put a space after a web address" : ""}`;
+  });
+  return [...missing, ...added.map((item) => `${item} is not in the source, or not as often`)];
+};
 
-/** What a line break or a bare | can split: a heading, or a cell of a table. */
+/** What would end a heading or a cell of a table early, or join the cell to the next, though a paragraph can have it. */
 const SPLITTERS: [RegExp, string][] = [
   [/[\r\n]/, "a line break is not in the source"],
   [/(?<!\\)\|/, "a | is not in the source; write \\| instead"],
+  [/(?:^|[ \t])#+[ \t]*$/, "a # at the end is not in the source; write \\# instead"],
+  [/(?<!\\)(?:\\\\)*\\$/, "a \\ at the end is not in the source"],
 ];
 
 /**
@@ -142,7 +155,8 @@ export function checkMarkup({ format, definitions }: Pick<ReadContent, "format" 
     }
     const before = known.markup;
     const after = read(translation, known.lead);
-    if (after === undefined || before === undefined) return [...markers, "the translation isn't valid MDX"];
+    if (after === undefined || before === undefined)
+      return [...markers, "the translation isn't valid MDX; write a plain < as \\< and a plain { as \\{"];
     const added = SPLITTERS.flatMap(([splitter, problem]) => (splitter.test(translation) && !splitter.test(source) ? [problem] : []));
     const isSplit = before.blocks !== after.blocks;
     return [
