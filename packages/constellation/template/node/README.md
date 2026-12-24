@@ -119,6 +119,8 @@ While translation is off, the app offers no model settings. If you switch provid
 
 Everything lives in `data/` (or `DATA_DIR`): the database `constellation.sqlite`, and the `snapshots` folder with one bundle file per release. A backup needs both. The database records which snapshot file each release uses, and snapshot files are only ever added, never changed.
 
+**A backup can hold translated text.** The database keeps the answer of a translation request sent with an `Idempotency-Key` for an hour, to [repeat it](https://github.com/cloudflare/polystella/tree/main/packages/constellation#repeating-a-request). A backup made in that hour keeps it for as long as you keep the backup, and deleted text can stay in the database file, and so in a copy of it, for longer. A request without that header stores nothing.
+
 The simplest complete backup stops the app for a moment:
 
 ```sh
