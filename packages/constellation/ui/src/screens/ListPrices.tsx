@@ -155,6 +155,7 @@ function PriceEditor({
         autoFocus={first}
         value={form[key]}
         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+        aria-invalid={problem !== undefined}
         {...(problem ? { error: problem } : { description: hint })}
       />
     );

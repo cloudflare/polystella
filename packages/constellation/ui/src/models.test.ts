@@ -131,6 +131,16 @@ describe("helpers", () => {
     expect(priceOfForm(priceFormOf(undefined))).toBeNull();
   });
 
+  it("fills the form from a price, and keeps 0 (free) apart from an empty field", () => {
+    const free = { inputPerMillion: 0, outputPerMillion: 0, cachedInputPerMillion: 0 };
+    expect(priceFormOf(free)).toEqual({ inputPerMillion: "0", outputPerMillion: "0", cachedInputPerMillion: "0" });
+    expect(priceOfForm(priceFormOf(free))).toEqual(free);
+    // An empty cached input is left out, so it follows the input price.
+    const form = { ...priceFormOf({ inputPerMillion: 1, outputPerMillion: 2 }), cachedInputPerMillion: "  " };
+    expect(priceOfForm(form)).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
+    for (const odd of ["+1", "1.2.3", "1 2", "١٢", "NaN", "."]) expect(priceFieldProblem(odd), odd).toBeDefined();
+  });
+
   it("prices: zero, tiny and long fractions", () => {
     expect(priceText({ inputPerMillion: 1, outputPerMillion: 2, cachedInputPerMillion: 0.1 })).toBe(
       "$1.00 in · $0.10 cached in · $2.00 out per million tokens",
@@ -138,6 +148,9 @@ describe("helpers", () => {
     expect(priceText({ inputPerMillion: 0, outputPerMillion: 0 })).toBe("$0.00 in · $0.00 out per million tokens");
     expect(priceText({ inputPerMillion: 15, outputPerMillion: 75 })).toBe("$15.00 in · $75.00 out per million tokens");
     expect(priceText({ inputPerMillion: 0.123456, outputPerMillion: 1 })).toBe("$0.1235 in · $1.00 out per million tokens");
+    const tiny = { inputPerMillion: 0.0000001, outputPerMillion: 0.00001234 };
+    expect(priceText(tiny)).toBe("$0.0000001 in · $0.000012 out per million tokens");
+    expect(priceOfForm(priceFormOf(tiny))).toEqual(tiny);
   });
 
   it("move leaves the original untouched and handles one-item and end positions", () => {

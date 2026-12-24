@@ -172,7 +172,7 @@ function Prices({ catalog, models }: { catalog: ModelCatalog; models: string[] }
     const text = priceText(catalog.available.find((m) => m.id === id)?.price);
     return text ? [`${modelLabel(catalog, id)}: ${text}`] : [];
   });
-  return priced.length > 0 ? <p className="text-xs text-kumo-subtle">List price · {priced.join(" · ")}</p> : null;
+  return priced.length > 0 ? <p className="text-xs text-kumo-subtle">List price · {priced.join("; ")}</p> : null;
 }
 
 /** The form for the layer the pickers select, with a live preview of what saving would break. */

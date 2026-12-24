@@ -187,6 +187,20 @@ describe("sync", () => {
     expect(errors).toEqual([]);
   });
 
+  it("doesn't count a request beside the line as unsaved work, and lets an edit go at once", async () => {
+    const { server, sync } = await setup();
+    const refetch = sync.aside("/api/model-prices/refresh", {});
+    await flush();
+    expect(sync.pending()).toBe(false);
+    void sync.write("/api/drafts", {}, saveRule("a"));
+    await flush();
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/model-prices/refresh", "POST /api/drafts"]);
+    expect(sync.pending()).toBe(true);
+    await server.answer(new Response("{}"));
+    await refetch;
+    await server.answer(ok(state("a")));
+  });
+
   it("reports the HTTP status when loading the state fails, and none for a network error", async () => {
     const server = stubServer();
     const failures: [string, number | undefined][] = [];

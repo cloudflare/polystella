@@ -27,8 +27,14 @@ import { showsSources } from "./sources";
 
 export type PriceOrigin = ConstellationState["modelPrices"]["from"][number];
 
-// Cents always show; smaller fractions only when the price has them.
-const usd = (n: number): string => `$${Number.isInteger(Math.round(n * 1e6) / 1e4) ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
+/** `n` as people type it: JavaScript writes 0.0000001 as "1e-7". */
+const plainNumber = (n: number): string => (String(n).includes("e") ? n.toFixed(20).replace(/\.?0+$/, "") : String(n));
+
+// Cents always show; smaller fractions only when the price has them. A tiny price never shows as 0, which means free.
+function usd(n: number): string {
+  if (n > 0 && n < 0.0001) return `$${plainNumber(Number(n.toPrecision(2)))}`;
+  return `$${Number.isInteger(Math.round(n * 1e6) / 1e4) ? n.toFixed(2) : String(Number(n.toFixed(4)))}`;
+}
 
 /** "$0.27 in · $1.1 out per million tokens", or null when the model has no price. */
 export function priceText(price: ModelPrice | undefined): string | null {
@@ -61,11 +67,14 @@ export const refetchText = (failed: string[]): string =>
 /** A price as the form edits it, in US dollars per million tokens. */
 export type PriceForm = Record<keyof ModelPrice, string>;
 
-export const priceFormOf = (price: ModelPrice | undefined): PriceForm => ({
-  inputPerMillion: String(price?.inputPerMillion ?? ""),
-  outputPerMillion: String(price?.outputPerMillion ?? ""),
-  cachedInputPerMillion: String(price?.cachedInputPerMillion ?? ""),
-});
+export function priceFormOf(price: ModelPrice | undefined): PriceForm {
+  const typed = (n: number | undefined): string => (n === undefined ? "" : plainNumber(n));
+  return {
+    inputPerMillion: typed(price?.inputPerMillion),
+    outputPerMillion: typed(price?.outputPerMillion),
+    cachedInputPerMillion: typed(price?.cachedInputPerMillion),
+  };
+}
 
 export const PRICE_HINT = "Enter a number such as 0.27";
 
