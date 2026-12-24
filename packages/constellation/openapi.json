@@ -746,7 +746,12 @@
         "type": "object",
         "properties": {
           "content": {
-            "description": "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. In markdown and mdx, code, HTML blocks and component attributes stay as they are. yaml and toml, and a front matter block with a translated field, are written anew: the values stay, comments and layout don't. In json, send a whole number above 9007199254740991 as a string, because a JSON number that large can change."
+            "description": "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. In markdown and mdx, code, HTML blocks and component attributes stay as they are. yaml and toml, and a front matter block with a translated field, are written anew: the values stay, comments and layout don't. In json, send a whole number above 9007199254740991 as a string, because a JSON number that large can change.",
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
           },
           "targetLocales": {
             "minItems": 1,
@@ -953,7 +958,12 @@
             "description": "partial: some texts couldn't be translated. failed: none could, or the content can't be used."
           },
           "content": {
-            "description": "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed."
+            "description": "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed.",
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
           },
           "modelsUsed": {
             "type": "array",
