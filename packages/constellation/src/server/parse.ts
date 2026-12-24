@@ -1,4 +1,10 @@
-import { GLOSSARY_ENTRY_FLAGS, type GlossaryEntryFlags, glossaryInflectionRulesProblem } from "@cloudflare/polystella-core";
+import {
+  GLOSSARY_ENTRY_FLAGS,
+  type GlossaryEntryFlags,
+  type ModelPrice,
+  glossaryInflectionRulesProblem,
+  modelPriceProblem,
+} from "@cloudflare/polystella-core";
 import { parsePath } from "@cloudflare/polystella-core/adapters";
 import type { Entity } from "../changes.js";
 import {
@@ -361,6 +367,18 @@ const modelList = (value: unknown, at: string): string[] => {
   const repeated = list.find((m, i) => list.indexOf(m) !== i);
   return repeated === undefined ? list : fail(`${at} lists ${repeated} twice`);
 };
+
+/** Above any list price, so a larger one is a typo or another unit. In US dollars per million tokens. */
+export const MAX_PRICE = 10_000;
+
+export function modelPrice(value: unknown, at: string): ModelPrice {
+  const problem = modelPriceProblem(value);
+  if (problem) fail(`${at} ${problem}`);
+  const price = value as ModelPrice;
+  if (Math.max(price.inputPerMillion, price.outputPerMillion, price.cachedInputPerMillion ?? 0) > MAX_PRICE)
+    fail(`${at} can't be above ${MAX_PRICE} US dollars per million tokens`);
+  return price;
+}
 
 /** A layer's model settings from a request, each value within the deployment's limits, rebuilt with a fixed key order. */
 export function modelSettings(value: unknown, catalog: ModelCatalog): ModelSettings {

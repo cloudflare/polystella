@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { ALL_LOCALES, ALL_SOURCES, SHARED, type Workspace, modelCatalog } from "../../src/index.js";
-import { formOf, ignoredWarnings, move, priceText, settingsOf, unpickableRows } from "./models";
+import {
+  formOf,
+  ignoredWarnings,
+  move,
+  priceFieldProblem,
+  priceFormOf,
+  priceOfForm,
+  priceOriginText,
+  priceText,
+  refetchText,
+  settingsOf,
+  unpickableRows,
+} from "./models";
 
 const { limits } = modelCatalog({ available: [{ id: "a" }], limits: { maxTokens: 8192, temperature: 1 } });
 
@@ -79,10 +91,66 @@ describe("helpers", () => {
     expect(settingsOf({ ...formOf(undefined), chain: [], allowed: [] }, limits)).toEqual({ settings: { chain: [], allowed: [] } });
   });
 
+  it("says where a price comes from and how old it is", () => {
+    const now = Date.parse("2026-12-24T12:00:00.000Z");
+    const text = (source: string, updatedAt: string | null) => priceOriginText({ model: "m", source, updatedAt }, now);
+    expect(text("screen", "2026-12-21T11:00:00.000Z")).toBe("Entered here, 3 days ago");
+    expect(text("code", null)).toBe("From the code");
+    expect(text("workers-ai", "2026-12-24T07:00:00.000Z")).toBe("Workers AI, 5 hours ago");
+    expect(text("models.dev/anthropic", "2026-12-24T11:59:00.000Z")).toBe("models.dev (anthropic), 1 minute ago");
+    // The database's clock can be a little ahead of the browser's.
+    expect(text("workers-ai", "2026-12-24T12:00:30.000Z")).toBe("Workers AI, just now");
+  });
+
+  it("says which sources a refetch couldn't read", () => {
+    expect(refetchText([])).toBe("Prices updated.");
+    expect(refetchText(["workers-ai"])).toBe("Couldn't read prices from Workers AI. The last ones stay.");
+    expect(refetchText(["workers-ai", "models.dev"])).toBe("Couldn't read prices from Workers AI and models.dev. The last ones stay.");
+  });
+
+  it("reads a price from the form, never taking an empty or odd field for a number", () => {
+    const form = (inputPerMillion: string, outputPerMillion: string, cachedInputPerMillion = "") => ({
+      inputPerMillion,
+      outputPerMillion,
+      cachedInputPerMillion,
+    });
+    expect(priceOfForm(form(" 0.27 ", "1.1"))).toEqual({ inputPerMillion: 0.27, outputPerMillion: 1.1 });
+    expect(priceOfForm(form("0", "0", "0"))).toEqual({ inputPerMillion: 0, outputPerMillion: 0, cachedInputPerMillion: 0 });
+    expect(priceOfForm(form(".5", "2.", "0.05"))).toEqual({ inputPerMillion: 0.5, outputPerMillion: 2, cachedInputPerMillion: 0.05 });
+    for (const odd of ["", " ", "0,27", "-1", "$1", "0x10", "1e3", "Infinity", "10001"]) {
+      expect(priceOfForm(form(odd, "1")), odd).toBeNull();
+      expect(priceOfForm(form("1", odd)), odd).toBeNull();
+      if (odd.trim() !== "") {
+        expect(priceOfForm(form("1", "1", odd)), odd).toBeNull();
+        expect(priceFieldProblem(odd), odd).toBeDefined();
+      }
+    }
+    expect(priceFieldProblem("0,27")).toBe("Enter a number such as 0.27");
+    expect(priceFieldProblem("10001")).toBe("At most 10,000");
+    expect(priceOfForm(priceFormOf({ inputPerMillion: 0.3, outputPerMillion: 2 }))).toEqual({ inputPerMillion: 0.3, outputPerMillion: 2 });
+    expect(priceOfForm(priceFormOf(undefined))).toBeNull();
+  });
+
+  it("fills the form from a price, and keeps 0 (free) apart from an empty field", () => {
+    const free = { inputPerMillion: 0, outputPerMillion: 0, cachedInputPerMillion: 0 };
+    expect(priceFormOf(free)).toEqual({ inputPerMillion: "0", outputPerMillion: "0", cachedInputPerMillion: "0" });
+    expect(priceOfForm(priceFormOf(free))).toEqual(free);
+    // An empty cached input is left out, so it follows the input price.
+    const form = { ...priceFormOf({ inputPerMillion: 1, outputPerMillion: 2 }), cachedInputPerMillion: "  " };
+    expect(priceOfForm(form)).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
+    for (const odd of ["+1", "1.2.3", "1 2", "١٢", "NaN", "."]) expect(priceFieldProblem(odd), odd).toBeDefined();
+  });
+
   it("prices: zero, tiny and long fractions", () => {
+    expect(priceText({ inputPerMillion: 1, outputPerMillion: 2, cachedInputPerMillion: 0.1 })).toBe(
+      "$1.00 in · $0.10 cached in · $2.00 out per million tokens",
+    );
     expect(priceText({ inputPerMillion: 0, outputPerMillion: 0 })).toBe("$0.00 in · $0.00 out per million tokens");
     expect(priceText({ inputPerMillion: 15, outputPerMillion: 75 })).toBe("$15.00 in · $75.00 out per million tokens");
     expect(priceText({ inputPerMillion: 0.123456, outputPerMillion: 1 })).toBe("$0.1235 in · $1.00 out per million tokens");
+    const tiny = { inputPerMillion: 0.0000001, outputPerMillion: 0.00001234 };
+    expect(priceText(tiny)).toBe("$0.0000001 in · $0.000012 out per million tokens");
+    expect(priceOfForm(priceFormOf(tiny))).toEqual(tiny);
   });
 
   it("move leaves the original untouched and handles one-item and end positions", () => {
