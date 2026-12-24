@@ -227,8 +227,9 @@ API behind ports for SQL, snapshot storage and identity
 built-in passkey sign-in in
 [`server/passkeys.ts`](./packages/constellation/src/server/passkeys.ts).
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
-OpenAPI document of the machine API from the same `zod` schemas; a test keeps it
-equal to the committed
+OpenAPI document of the machine API: the translation request and answer schemas
+come from those `zod` schemas, and the bundle, error, health and readiness ones
+are written there by hand. A test keeps the document equal to the committed
 [`openapi.json`](./packages/constellation/openapi.json).
 `/cloudflare` adapts D1, R2 and Access; `/node` (the only Node-only directory)
 adapts `node:sqlite`, the filesystem and `node:http`
