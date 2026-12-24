@@ -108,11 +108,6 @@ export async function answerLogged(
       response = json({ error: "Something went wrong" }, 500);
     }
   }
-  if (response.status >= 400 && response.headers.get("content-type")?.startsWith("application/json")) {
-    const body = (await response.json()) as object;
-    response = new Response(JSON.stringify({ ...body, requestId: context.requestId }), response);
-  }
-  response.headers.set("x-request-id", context.requestId);
   const { pathname } = new URL(request.url);
   const record: RequestRecord = {
     ...context,
@@ -126,5 +121,11 @@ export async function answerLogged(
     const name = error instanceof Error ? error.name : "unknown error";
     console.error(`The log failed for request ${record.requestId}: ${name}`);
   });
+  // Only after the log: a Worker whose caller left is stopped at its next wait, and the record would be lost with it.
+  if (response.status >= 400 && response.headers.get("content-type")?.startsWith("application/json")) {
+    const body = (await response.json()) as object;
+    response = new Response(JSON.stringify({ ...body, requestId: context.requestId }), response);
+  }
+  response.headers.set("x-request-id", context.requestId);
   return response;
 }

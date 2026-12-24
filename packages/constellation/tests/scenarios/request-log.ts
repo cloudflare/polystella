@@ -280,6 +280,37 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       }
     });
 
+    it("stops reading a body of unknown length once it is over 16 MB", async () => {
+      let sent = 0;
+      const endless = new ReadableStream<Uint8Array>({
+        pull: (stream) => {
+          sent += 1;
+          stream.enqueue(new Uint8Array(1024 * 1024).fill(32));
+        },
+      });
+      const init = { method: "POST", headers: { "content-type": "application/json" }, body: endless, duplex: "half" };
+      const big = await call("/api/drafts", init);
+      expect(big).toMatchObject({
+        status: 413,
+        body: { error: "The request has more than 16777216 bytes. Send less at a time", requestId: big.id },
+      });
+      expect(sent).toBeLessThan(20);
+    });
+
+    it("logs an error before it waits for anything else, since a Worker can end there", async () => {
+      const order: string[] = [];
+      const reading = vi.spyOn(Response.prototype, "json").mockImplementation(async function (this: Response) {
+        order.push("wait");
+        return JSON.parse(await this.text()) as unknown;
+      });
+      try {
+        await build({ log: () => order.push("log") }).fetch(new Request(`${ORIGIN}/api/nope`));
+      } finally {
+        reading.mockRestore();
+      }
+      expect(order).toEqual(["log", "wait"]);
+    });
+
     it("puts the id in a 409, a 410, a 413, a 415 and a 429, and logs their routes", async () => {
       const identity = { name: "Deploy", subject: `${"a".repeat(32)}.access` };
       expect((await post(`/api/service-accounts/${accountId}/identities`, identity)).status).toBe(200);

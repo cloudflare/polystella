@@ -6,11 +6,32 @@ export const json = (body: unknown, status = 200, headers: HeadersInit = {}): Re
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
   });
 
-export async function readJson(request: Request): Promise<Record<string, unknown>> {
+/** The most any request body may hold. A host or a route can allow less. */
+export const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+export const bodyTooLarge = (max: number): HttpError => new HttpError(413, `The request has more than ${max} bytes. Send less at a time`);
+
+async function readText(request: Request, max: number): Promise<string> {
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > max) throw bodyTooLarge(max);
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+/** The body as a JSON object. Reading stops with a 413 as soon as it passes `max` bytes. */
+export async function readJson(request: Request, max = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   // A JSON content type forces a CORS preflight, so other sites can't post with the user's sign-in cookie.
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new HttpError(415, "Send JSON");
   try {
-    return object(await request.json(), "body");
+    return object(JSON.parse(await readText(request, max)), "body");
   } catch (error) {
     throw error instanceof HttpError ? error : new HttpError(400, "The body is not valid JSON");
   }
