@@ -312,7 +312,7 @@ createConstellation({
 });
 ```
 
-`limits` holds the output token limit, the temperature and the timeouts for that call. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
+The [generated apps](#running-it) have this wired up: each app's README says which settings turn it on. `limits` holds the output token limit, the temperature and the timeouts for that call. `/ready` asks `translator` for every model and answers `503` while it throws, without calling a provider. Anyone can ask `/ready`, so keep `translator` cheap and make no call in it. The log gets only the error's class and the model id, never its message, which could hold a key, so print the name of a missing setting yourself. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
 
 ```sh
 curl https://glossary.example.com/api/v1/translate \
@@ -446,7 +446,7 @@ createConstellation({
 });
 ```
 
-- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep it in `src/models.ts`; leave `models` out to turn model settings off.
+- **`available`** is the outer limit, in order. With no settings anywhere, every model is allowed and the first one translates. `label` is what the app shows; `price` (US dollars per million tokens, PolyStella's `ModelPrice`) is shown next to the model only when given. A bad option stops the app at startup. The generated apps keep the Workers AI list in `src/models.ts`, and the Node app its Anthropic list in `src/anthropic-models.ts`, with list prices that are yours to check and keep current; leave `models` out to turn model settings off.
 - **`limits`** caps output tokens, temperature and the three timeouts (total, first token, idle) for every setting and request. A limit left out takes PolyStella's ceiling, the same as EmDash's: output tokens from 256 to 131,072, temperature from 0 to 2, timeouts from 1 second to 10 minutes. Claude models before 4.7 take a temperature from 0 to 1 only, which PolyStella's provider enforces.
 
 Each of the six layers can set, on the **Models** screen or with `POST /api/model-settings`:
@@ -516,10 +516,10 @@ On Node, errors the host answers before the app sees the request (a body over th
 
 ### Health and readiness
 
-| Endpoint      | Says                                                                                                                  |
-| :------------ | :-------------------------------------------------------------------------------------------------------------------- |
-| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                             |
-| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, or `admins` is empty. |
+| Endpoint      | Says                                                                                                                                       |
+| :------------ | :----------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                                  |
+| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, `admins` is empty, or `translator` throws. |
 
 `/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`.
 

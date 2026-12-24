@@ -1,4 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +27,8 @@ function filesIn(directory: string): string[] {
   );
 }
 
+const versionIn = (manifest: string): string => (JSON.parse(readFileSync(manifest, "utf8")) as { version: string }).version;
+
 /** Writes a Constellation app for `target` into `directory`, which must be empty or missing. Returns the files written. */
 export function init(directory: string, options: InitOptions = {}): string[] {
   const { target = "workers" } = options;
@@ -38,8 +41,14 @@ export function init(directory: string, options: InitOptions = {}): string[] {
   if (existed && !statSync(directory).isDirectory()) throw new Error(`${directory} isn't a directory`);
   if (existed && readdirSync(directory).length > 0) throw new Error(`${directory} isn't empty`);
 
-  const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
-  const values: Record<string, string> = { name, version, date: new Date().toISOString().slice(0, 10) };
+  // The app imports Core's providers, from the same Core this package was built with.
+  const core = join(createRequire(import.meta.url).resolve("@cloudflare/polystella-core"), "../../package.json");
+  const values: Record<string, string> = {
+    name,
+    version: versionIn(join(packageRoot, "package.json")),
+    coreVersion: versionIn(core),
+    date: new Date().toISOString().slice(0, 10),
+  };
   try {
     for (const part of ["common", target]) cpSync(join(packageRoot, "template", part), directory, { recursive: true });
     // npm drops .gitignore files from published packages, so the template ships it without the dot.
@@ -49,7 +58,7 @@ export function init(directory: string, options: InitOptions = {}): string[] {
       const content = readFileSync(file, "utf8");
       writeFileSync(
         file,
-        content.replace(/\{\{(name|version|date)\}\}/g, (_, key: string) => values[key] ?? ""),
+        content.replace(/\{\{(name|version|coreVersion|date)\}\}/g, (_, key: string) => values[key] ?? ""),
       );
     }
     return files.map((file) => relative(directory, file).replaceAll(sep, "/")).sort();

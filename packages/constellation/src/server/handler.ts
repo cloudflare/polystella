@@ -76,7 +76,7 @@ import {
 } from "../releases.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
-import { type TranslatorFactory, translateContent } from "../translation/translate.js";
+import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
 import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -346,6 +346,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       migration = undefined;
       throw error;
     }));
+
+  const makeTranslators = (): void => {
+    const { translator } = options;
+    if (!translator || !catalog) return;
+    const limits = translatorLimits({ catalog, limits: options.models?.limits ?? {} });
+    for (const { id } of catalog.available) makeTranslator(translator, id, limits);
+  };
 
   async function signedIn(request: Request): Promise<Person> {
     const user = await identity(request);
@@ -1332,7 +1339,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     fetch: (request) =>
       answerLogged(request, options.log, async (context) => {
         // Before migrating, so /health answers while storage is down.
-        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated });
+        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
         if (health) return health;
         await migrated();
         return route(request, context);

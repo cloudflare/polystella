@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cloudflare/polystella-constellation": "^{{version}}"
+    "@cloudflare/polystella-constellation": "^{{version}}",
+    "@cloudflare/polystella-core": "^{{coreVersion}}"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

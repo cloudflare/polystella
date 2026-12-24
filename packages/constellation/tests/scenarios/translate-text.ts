@@ -553,6 +553,15 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(calls.at(-1)?.limits).toEqual(limits);
     });
 
+    it("builds /ready's translators with the limits a request would", async () => {
+      const models = { ...MODELS, limits: { maxTokens: 16_384, idleTimeoutMs: 4000 } };
+      await translate({ content: "Hello", targetLocales: ["fr-FR"] }, { on: build({ models }) });
+      const made: TranslatorLimits[] = [];
+      const on = build({ models, translator: (modelId, limits) => (made.push(limits), { modelId, translate: async () => "" }) });
+      expect((await on.fetch(new Request(`${ORIGIN}/ready`))).status).toBe(200);
+      expect(made).toEqual(MODELS.available.map(() => calls.at(-1)?.limits));
+    });
+
     it("answers 500 with every locale's errors when the provider fails completely", async () => {
       provider = () => {
         throw http(500);

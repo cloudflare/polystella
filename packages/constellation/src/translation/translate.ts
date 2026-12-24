@@ -44,7 +44,10 @@ import { TranslationRequestError, cut } from "./request.js";
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
 export type TranslatorLimits = Omit<ResolvedModelSettings, "chain" | "maxTokens"> & { maxTokens: number };
 
-/** Makes the translator for one of the deployment's models. Called for every model a request may use, before its first call. */
+/**
+ * Makes the translator for one of the deployment's models. Called for every model a request may use, before its first call,
+ * and by `/ready`, which anyone may ask: keep it cheap and make no call.
+ */
 export type TranslatorFactory = (modelId: string, limits: TranslatorLimits) => Translator;
 
 export interface TranslationServices {
@@ -78,6 +81,16 @@ export type TranslationRecord =
       providerErrors: Record<string, number>;
     };
 
+/** A factory's error message may hold the provider's words or a key, so a log gets only its class and the model. */
+export function makeTranslator(factory: TranslatorFactory, modelId: string, limits: TranslatorLimits): Translator {
+  try {
+    return factory(modelId, limits);
+  } catch (error) {
+    const thrown = error instanceof Error ? error.constructor.name : "a value that isn't an Error";
+    throw new Error(`translator threw ${thrown} for model "${modelId}"`);
+  }
+}
+
 const MAX_CALLS_AT_ONCE = 4;
 const DEFAULT_MAX_TOKENS = 8192;
 const RETRY_BACKOFF_MS = 250;
@@ -101,6 +114,21 @@ interface ChainModel {
   translator: Translator;
 }
 
+/** What a translator is built with. `own` is what model settings set for the locale; `/ready` asks with none. */
+export function translatorLimits(
+  { catalog, limits }: Pick<TranslationServices, "catalog" | "limits">,
+  own: Omit<ResolvedModelSettings, "chain"> = {},
+): TranslatorLimits {
+  const { firstTokenTimeoutMs = limits.firstTokenTimeoutMs, idleTimeoutMs = limits.idleTimeoutMs } = own;
+  return {
+    ...own,
+    maxTokens: own.maxTokens ?? Math.min(DEFAULT_MAX_TOKENS, catalog.limits.maxTokens),
+    timeoutMs: own.timeoutMs ?? catalog.limits.timeoutMs,
+    ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
+    ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+  };
+}
+
 /** The locale's model chain, ready to call, or an error for the whole request: a caller can't fix a stored setting. */
 function localeModels(
   { catalog, limits, translator }: TranslationServices,
@@ -111,22 +139,8 @@ function localeModels(
 ): { first: ChainModel; fallbacks: ChainModel[]; maxTokens: number } {
   try {
     const { chain, ...own } = resolveModelSettings({ catalog, settings, workspace: { projects }, project, source, locale });
-    const { firstTokenTimeoutMs = limits.firstTokenTimeoutMs, idleTimeoutMs = limits.idleTimeoutMs } = own;
-    const callLimits: TranslatorLimits = {
-      ...own,
-      maxTokens: own.maxTokens ?? Math.min(DEFAULT_MAX_TOKENS, catalog.limits.maxTokens),
-      timeoutMs: own.timeoutMs ?? catalog.limits.timeoutMs,
-      ...(firstTokenTimeoutMs === undefined ? {} : { firstTokenTimeoutMs }),
-      ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
-    };
-    const make = (id: string): ChainModel => {
-      try {
-        return { id, translator: translator(id, callLimits) };
-      } catch (error) {
-        // Its message may hold the provider's words or a key, so only its name goes to the log.
-        throw new Error(`translator threw ${error instanceof Error ? error.name : "a value that isn't an Error"} for model "${id}"`);
-      }
-    };
+    const callLimits = translatorLimits({ catalog, limits }, own);
+    const make = (id: string): ChainModel => ({ id, translator: makeTranslator(translator, id, callLimits) });
     const [first, ...fallbacks] = chain.map(make);
     if (!first) throw new Error("The model chain is empty");
     return { first, fallbacks, maxTokens: callLimits.maxTokens };

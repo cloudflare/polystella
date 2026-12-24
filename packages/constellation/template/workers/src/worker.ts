@@ -1,8 +1,15 @@
 import { builtInFormats } from "@cloudflare/polystella-constellation";
 import { access, d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
-import { type Constellation, type Identity, createConstellation, devIdentity } from "@cloudflare/polystella-constellation/server";
+import {
+  type Constellation,
+  type Identity,
+  type TranslatorFactory,
+  createConstellation,
+  devIdentity,
+} from "@cloudflare/polystella-constellation/server";
+import { type WorkersAIBindingRun, createWorkersAIBindingTranslator } from "@cloudflare/polystella-core/providers";
 import { plainTextDoNotTranslate } from "./example-format.js";
-import { models } from "./models.js";
+import { workersAIModels } from "./models.js";
 
 interface Env {
   DB: D1Database;
@@ -14,6 +21,26 @@ interface Env {
   ADMINS?: string;
   /** Set in .dev.vars to be signed in as this email under `wrangler dev`. */
   DEV_EMAIL?: string;
+  /** "workers-ai" turns translation on, with the `AI` binding. */
+  AI_PROVIDER?: string;
+  AI?: { run: WorkersAIBindingRun };
+}
+
+/** Off with neither `AI_PROVIDER` nor the `AI` binding. One without the other, `/ready` answers 503 and logs why. */
+function translator({ AI, AI_PROVIDER }: Env): TranslatorFactory | undefined {
+  const provider = AI_PROVIDER?.trim();
+  if (!provider && !AI) return undefined;
+  // Constellation never logs a factory's message, so it is printed here: setting names only, never a value.
+  const missing = (message: string): never => {
+    console.error(message);
+    throw new Error(message);
+  };
+  return (modelId, limits) => {
+    if (provider !== "workers-ai")
+      return missing(`Set AI_PROVIDER to "workers-ai" in wrangler.jsonc${AI ? ", or remove the AI binding" : ""}`);
+    if (!AI) return missing('AI_PROVIDER is set, so add the "ai" binding named AI to wrangler.jsonc');
+    return createWorkersAIBindingTranslator({ modelId, ...limits, run: (model, input) => AI.run(model, input) });
+  };
 }
 
 function identity(env: Env): Identity {
@@ -42,7 +69,8 @@ export default {
         .map((email) => email.trim())
         .filter(Boolean),
       formats: [...builtInFormats, plainTextDoNotTranslate],
-      models,
+      models: workersAIModels,
+      translator: translator(env),
     });
     return app.fetch(request);
   },
