@@ -324,15 +324,17 @@ no value.
   [`markdown-size.ts`](../packages/constellation/src/translation/markdown-size.ts)
   estimates that time in one pass. Whatever it can't tell apart for sure counts
   as one paragraph or as code. A document is read again for each locale, to
-  check its result, so the limit holds for all of that together. A model's
-  replies have a limit of the same kind, and outside code blocks a document has
-  at most 100,000 characters. This is an estimate, not a proof: in a random
+  check its result, so the limit holds for all of that together. Each text is
+  also read alone, which isn't counted. A model's replies have a limit of the
+  same kind for what they cost beyond three times their sources, and outside
+  code blocks a document has at most 100,000 characters. This is an estimate, not a proof: in a random
   search over about 120,000 documents, the slowest accepted request (100 KB of
   MDX with `~~~&#!\\` over and over, into 30 locales) held up the app for 6.9
   seconds in all, and the slowest invalid MDX for 3.3 seconds before it was
   refused. Slower ones may exist. Only accounts with `translate` can send them.
   Keys in data have a limit too, because each is part of the path of every text
-  below it.
+  below it, and so have these paths times the locales, because each locale's
+  errors repeat them. The largest answer measured was 36 MB.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts).

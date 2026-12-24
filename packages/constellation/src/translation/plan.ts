@@ -13,7 +13,7 @@ import {
 } from "../model.js";
 import { MODEL_LIMIT_KEYS, type ModelLimits, type ModelRequest, isTimeout, limitRange, withinLimit } from "../models.js";
 import { TOO_MANY_FIELDS, fieldProblem } from "../server/parse.js";
-import { type ReadContent, oneLine, readContent } from "./content.js";
+import { MAX_PATH_CHARACTERS, type ReadContent, oneLine, readContent } from "./content.js";
 import { type TranslationLimits, checkLimit } from "./limits.js";
 import {
   type TranslationRequest,
@@ -119,6 +119,12 @@ export function planTranslation(
   });
   const { texts } = content;
   checkLimit(requestLimits, "translations", texts.length * locales, `translations (${texts.length} texts, ${locales} target locales)`);
+  if (texts.reduce((sum, { name }) => sum + name.length, 0) * locales > MAX_PATH_CHARACTERS)
+    refuse(
+      "REQUEST_TOO_LARGE",
+      `The request has more than ${MAX_PATH_CHARACTERS} characters in the names of its texts, which count again for each of its ` +
+        `${locales} target locales. Send fewer target locales, or split the content`,
+    );
   if (format !== "catalog") {
     const bytes = new TextEncoder().encode(texts.map(({ text }) => text).join("")).length;
     checkLimit(requestLimits, "documentBytes", bytes * locales, `bytes of text to translate (${bytes} bytes, ${locales} target locales)`);

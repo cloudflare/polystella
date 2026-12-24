@@ -251,8 +251,8 @@ function unreadable(format: DocumentFormat, error: unknown): string {
   return `content can't be read as ${name}${lineNumber === undefined ? "" : ` (line ${lineNumber})`}. Check that it is valid and not nested too deeply${numbers}`;
 }
 
-/** A key is part of the path of every text below it, so one long key can fill the memory. */
-const MAX_PATH_CHARACTERS = 2_000_000;
+/** A key is part of the path of every text below it, and every locale's errors repeat that path, so one long key can fill the memory. */
+export const MAX_PATH_CHARACTERS = 2_000_000;
 
 /** Refuses data that is nested too deeply or holds too much, before each field walks all of it. A loop, for the same reason. */
 function checkData(content: unknown, { depth, values }: TranslationLimits): void {

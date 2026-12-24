@@ -1,6 +1,7 @@
 import { getEventListeners } from "node:events";
 
 import { parseGlossaryBundle } from "@cloudflare/polystella-core";
+import { createWorkersAIBindingTranslator } from "@cloudflare/polystella-core/providers";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildBundle, buildDefaultLocales } from "../src/index.js";
@@ -8,9 +9,11 @@ import { sqlite } from "../src/node/index.js";
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
 import { meteredTranslator } from "../src/translation/calls.js";
 import { createGate } from "../src/translation/gate.js";
+import { markdownCost } from "../src/translation/markdown-size.js";
 import { joinParagraphs, splitParagraphs } from "../src/translation/text.js";
-import { GLOBAL, at, dnt, inflection, project, rule, term, workspace } from "./fixtures.js";
+import { GLOBAL, WORLD_LOCALES, at, dnt, inflection, project, rule, term, workspace } from "./fixtures.js";
 import { defineTranslateTextScenario } from "./scenarios/translate-text.js";
+import { translationApp } from "./translate-app.js";
 
 // tests/workerd/translate-text.test.ts runs the same scenario on the built package with D1 and R2.
 defineTranslateTextScenario({ createConstellation, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) }, "on Node");
@@ -75,6 +78,19 @@ describe("a provider call", () => {
     await expect(translator.translate("", "", signal)).resolves.toBe("Bonjour");
     await expect(translator.translate("fail", "", signal)).rejects.toThrow("down");
     expect(getEventListeners(signal, "abort")).toEqual([]);
+  });
+
+  it("counts the Workers AI binding's own code for a rate limit as a 429, so the others wait", async () => {
+    const outcomes: unknown[] = [];
+    const enter = async () => (outcome?: unknown) => void outcomes.push(outcome);
+    const scope = { enter, lastCallAt: Infinity, calls: [] as { error?: string | undefined; modelId: string }[], refused: new Map() };
+    for (const message of ["3021: Rate limited", "3040: Capacity temporarily exceeded", "5004: Invalid data", "Error 3021: x"]) {
+      const run = () => Promise.reject(new Error(message));
+      const translator = meteredTranslator(createWorkersAIBindingTranslator({ modelId: "m", maxTokens: 256, run }), "m", scope);
+      await expect(translator.translate("", "")).rejects.toThrow();
+    }
+    expect(outcomes).toEqual(["rate limited", "rate limited", undefined, undefined]);
+    expect(scope.calls.map(({ error }) => error)).toEqual(["http_429", "http_429", "other", "other"]);
   });
 });
 
@@ -143,6 +159,26 @@ describe("the gate", () => {
     }
   });
 
+  it("doesn't take a good reply to a call from before the rate limit for the end of it", async () => {
+    vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const enter = createGate(2);
+      const [limited, slow] = await Promise.all([enter(), enter()]);
+      limited("rate limited");
+      slow("answered");
+      for (const at of [1000, 3000]) {
+        const next = enter();
+        await vi.advanceTimersToNextTimerAsync();
+        (await next)("rate limited");
+        expect(Date.now()).toBe(at);
+      }
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps every place when someone aborts just as one frees up, in either order", async () => {
     const state = (promise: Promise<unknown>) =>
       Promise.race([promise.then(() => "in"), new Promise((done) => setTimeout(done, 5, "waiting"))]);
@@ -170,4 +206,90 @@ describe("the gate", () => {
     expect(await state(enter())).toBe("waiting");
     only();
   });
+});
+
+describe("a Markdown page that takes most of the reading budget", () => {
+  const sentence = (i: number) =>
+    `Open the **basket** and [choose a size](/sizes/${i}) before you [pay now](https://example.com/pay/${i}), then check *your* order in the [account page](/account) once more. `;
+  const paragraph = (characters: number) => {
+    let text = "";
+    for (let i = 0; text.length < characters; i++) text += sentence(i);
+    return text.trim();
+  };
+  const section = (i: number) =>
+    [
+      `## Section ${i}`,
+      paragraph(350),
+      `- item [link](/a/${i}) with *emphasis*\n- another item with \`code\`\n- third item`,
+      `> A quote with **bold** text and a [link](/q/${i}).`,
+      "| Name | Use |\n| --- | --- |\n| `a[0]` | [Read](https://example.com/a) *this* |\n| b | c |",
+      "```js\nconst a = [1, 2];\n```",
+      paragraph(700),
+    ].join("\n\n");
+  const PAGES: Record<string, { page: (size: number) => string; most: number }> = {
+    "a few long paragraphs": { page: (size) => Array.from({ length: 4 }, () => paragraph(size * 200)).join("\n\n"), most: 500 },
+    "a mixed page": { page: (size) => Array.from({ length: size }, (_, i) => section(i)).join("\n\n"), most: 200 },
+  };
+
+  /** The biggest page that uses less than `share` of the budget for `locales`: the one that the checks before any call let through. */
+  function pageUsing(share: number, kind: string, locales: number): string {
+    const { page, most } = PAGES[kind] ?? { page: () => "", most: 0 };
+    let [low, high] = [1, most];
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (markdownCost(page(middle), "markdown") * (locales + 1) < share) low = middle;
+      else high = middle - 1;
+    }
+    return page(low);
+  }
+
+  /** A text longer by `factor`, with every placeholder, link address and code as it was. */
+  const longer = (text: string, factor: number) =>
+    text
+      .split(/(\{\{ps_\d+\}\}|\]\([^)]*\)|`[^`]*`)/)
+      .map((part, i) =>
+        i % 2 === 1 ? part : part.replace(/[A-Za-z]{3,}/g, (word) => word + word.slice(0, Math.ceil(word.length * (factor - 1)))),
+      )
+      .join("");
+
+  it.each([
+    ...["a few long paragraphs", "a mixed page"].flatMap((kind) => [1, 4, 29].map((count) => [kind, count, 1] as const)),
+    // What an ordinary page uses at most.
+    ...["a few long paragraphs", "a mixed page"].map((kind) => [kind, 29, 0.59] as const),
+  ])(
+    "finishes every locale of %s into %i locales at %d of the budget, with translations 1.7 times as long and each text asked for twice",
+    async (kind, count, share) => {
+      const locales = WORLD_LOCALES.slice(0, count);
+      const content = pageUsing(share, kind, count);
+      expect(markdownCost(content, "markdown") * (count + 1)).toBeLessThan(share);
+      const asked = new Set<string>();
+      const { translate } = await translationApp(
+        locales,
+        () => ({
+          modelId: "alpha",
+          // The first reply to each text has an HTML tag that the source lacks, and the second is right.
+          async translate(system, prompt) {
+            const target = /^Translate from .* \(([\w-]+)\)\.$/m.exec(system)?.[1] ?? "?";
+            const parts = prompt.split(/^@@([^@\n]+)@@$/m).slice(1);
+            return parts
+              .flatMap((part, i) => {
+                if (i % 2 === 1) return [];
+                const first = !asked.has(`${target}:${part}`);
+                asked.add(`${target}:${part}`);
+                const words = longer((parts[i + 1] ?? "").trim(), 1.7);
+                return [`@@${part}@@\n${first ? `${words} <b>x</b>` : words}\n`];
+              })
+              .join("\n");
+          },
+        }),
+        { translationLimits: { documentBytes: 1e9, inputTokens: 1e9, texts: 1e6, translations: 1e6 } },
+      );
+      const response = await translate({ content, format: "markdown", targetLocales: locales });
+      const { results } = (await response.json()) as { results: Record<string, { status: string; errors: { code: string }[] }> };
+      const outcome = (tag: string) => [results[tag]?.status, ...new Set(results[tag]?.errors.map(({ code }) => code))].join(" ");
+      expect(Object.fromEntries(locales.map((tag) => [tag, outcome(tag)]))).toEqual(
+        Object.fromEntries(locales.map((tag) => [tag, "success"])),
+      );
+    },
+  );
 });

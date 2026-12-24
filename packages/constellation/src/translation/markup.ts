@@ -147,16 +147,18 @@ const SPLITTERS: [RegExp, string][] = [
   [/(?<!\\)(?:\\\\)*\\$/, "a \\ at the end is not in the source"],
 ];
 
-/** A model can write what the parser is slow to read, so all its replies together get twice what the request's own Markdown gets. */
-const MAX_REPLY_COST = 2;
+/** A translation 1.7 times as long as its source costs this many times as much to read. */
+const USUAL_GROWTH = 3;
+/** A model can write what the parser is slow to read. This is for all replies together, beyond the usual growth, in page budgets. */
+const MAX_EXTRA_COST = 2;
 
 /**
  * Our own check of each translation, beside Core's: it has the same placeholders, lines that look like markers, links,
  * code, expressions and components, and is still one text. The messages go to the model, and `rule` to the caller.
  */
 export function checkMarkup({ format, definitions }: Pick<ReadContent, "format" | "definitions">): TranslationValidator {
-  const sources = new Map<string, { markup: Markup | undefined; lead: string }>();
-  let replyCost = 0;
+  const sources = new Map<string, { markup: Markup | undefined; lead: string; cost: number }>();
+  let extraCost = 0;
   const markupProblems = (id: string, source: string, translation: string): string[] => {
     const markers = compare(markersIn(source), markersIn(translation)).map((problem) => `marker line: ${problem}`);
     // Front matter is plain text.
@@ -165,18 +167,18 @@ export function checkMarkup({ format, definitions }: Pick<ReadContent, "format" 
     const read = (text: string, lead: string) => markupOf(lead + (inQuote ? text.replace(QUOTE_MARKS, "$1") : text), format, definitions);
     let known = sources.get(id);
     if (known === undefined) {
-      known = { markup: undefined, lead: "" };
+      known = { markup: undefined, lead: "", cost: markdownCost(source, format) };
       for (const [lead, blocks] of LEADS) {
         const markup = read(source, lead);
         if (markup?.blocks !== blocks) continue;
-        known = { markup, lead };
+        known = { ...known, markup, lead };
         break;
       }
       sources.set(id, known);
     }
-    const cost = markdownCost(translation, format);
-    if (replyCost + cost > MAX_REPLY_COST) return [...markers, "the translation is too long to check, or has too many marks"];
-    replyCost += cost;
+    const extra = Math.max(0, markdownCost(translation, format) - USUAL_GROWTH * known.cost);
+    if (!(extraCost + extra <= MAX_EXTRA_COST)) return [...markers, "the translation is too long to check, or has too many marks"];
+    extraCost += extra;
     const before = known.markup;
     const after = read(translation, known.lead);
     if (after === undefined || before === undefined)

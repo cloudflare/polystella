@@ -34,8 +34,10 @@ export function createGate(
   };
   return async (signal, rank = () => 0) => {
     signal?.throwIfAborted();
+    let closingsBefore = 0;
     await new Promise<void>((resolve, reject) => {
       const admit = (): void => {
+        closingsBefore = closings;
         signal?.removeEventListener("abort", giveUp);
         resolve();
       };
@@ -49,11 +51,12 @@ export function createGate(
       waiting.push(place);
       admitNext();
     });
-    const closingsBefore = closings;
     return (outcome) => {
-      if (outcome === "answered") nextWait = FIRST_WAIT_MS;
-      // Calls that were out together meet the same limit, so only the first of them makes the others wait.
-      if (outcome === "rate limited" && closings === closingsBefore) {
+      // Calls that were out together meet the same limit, so only the first of them makes the others wait, and a good reply
+      // to one of them doesn't mean that the limit is over.
+      const isCurrent = closings === closingsBefore;
+      if (outcome === "answered" && isCurrent) nextWait = FIRST_WAIT_MS;
+      if (outcome === "rate limited" && isCurrent) {
         closings += 1;
         opensAt = Math.min(Date.now() + Math.round(nextWait * (1 + Math.random() / 4)), lastCallAt);
         nextWait = Math.min(2 * nextWait, LONGEST_WAIT_MS);
