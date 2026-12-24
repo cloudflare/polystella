@@ -35,7 +35,8 @@ function translator({ AI, AI_PROVIDER }: Env): TranslatorFactory | undefined {
     throw new Error(message);
   };
   return (modelId, limits) => {
-    if (AI_PROVIDER !== "workers-ai") return missing('Set AI_PROVIDER to "workers-ai" in wrangler.jsonc, or remove the AI binding');
+    if (AI_PROVIDER !== "workers-ai")
+      return missing(`Set AI_PROVIDER to "workers-ai" in wrangler.jsonc${AI ? ", or remove the AI binding" : ""}`);
     if (!AI) return missing('AI_PROVIDER is set, so add the "ai" binding named AI to wrangler.jsonc');
     return createWorkersAIBindingTranslator({ modelId, ...limits, run: (model, input) => AI.run(model, input) });
   };

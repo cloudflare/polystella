@@ -39,7 +39,10 @@ import { type Paragraphs, joinParagraphs, splitParagraphs } from "./text.js";
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
 export type TranslatorLimits = Omit<ResolvedModelSettings, "chain" | "maxTokens"> & { maxTokens: number };
 
-/** Makes the translator for one of the deployment's models. Called for every model a request may use, before its first call. */
+/**
+ * Makes the translator for one of the deployment's models. Called for every model a request may use, before its first call,
+ * and by `/ready`, which anyone may ask: keep it cheap and make no call.
+ */
 export type TranslatorFactory = (modelId: string, limits: TranslatorLimits) => Translator;
 
 export interface TranslationServices {

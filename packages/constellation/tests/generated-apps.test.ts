@@ -2,6 +2,7 @@
 // `wrangler dev`, with fake providers and no connection beyond this machine. Needs the built packages.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,8 +16,9 @@ import { createConstellation, devIdentity } from "../src/server/index.js";
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = fileURLToPath(new URL("../../../node_modules/wrangler/bin/wrangler.js", import.meta.url));
 const ADMIN = "you@example.com";
-const ANTHROPIC_KEY = "sk-ant-test-0123456789abcdefghijklmnopqrstuvwxyz";
-const CLOUDFLARE_TOKEN = "cf-test-0123456789abcdefghijklmnopqrstuvwxyz";
+// Short on purpose: the log masks runs of 32 or more key-like characters, which would hide a leak.
+const ANTHROPIC_KEY = "anthropic-test-key";
+const CLOUDFLARE_TOKEN = "cloudflare-test-token";
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 
 const scratch = mkdtempSync(join(tmpdir(), "constellation-apps-"));
@@ -175,7 +177,8 @@ globalThis.fetch = async (input, init) => {
 };
 `;
 
-describe("the generated Node app", () => {
+// Each test starts Node processes, and six failing calls wait out Core's retry backoff: too close to the default 5 s.
+describe("the generated Node app", { timeout: 60_000 }, () => {
   let app: string;
   let key: string;
   let fake: string;
@@ -239,6 +242,47 @@ describe("the generated Node app", () => {
     await expect.poll(() => output().match(/"route":"\/api\/v1\/translate"/g)).toHaveLength(failures.length + 1);
     expect(output()).not.toContain(secret);
     expect(output()).not.toContain("REMOTE CALL");
+  });
+
+  // The HTTP client refuses these as a header value; what it says about them must not carry the key.
+  it.each([
+    ["a newline", "\n"],
+    ["a control character", "\u0001"],
+    ["a character a header can't carry", "€"],
+  ])("keeps a key with %s out of every answer and log line", async (_name, odd) => {
+    const secret = `sk-ant-before-${odd}after-0123456789`;
+    const { url, output } = await run({ AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: secret });
+    expect((await fetch(`${url}/ready`)).status).toBe(200);
+    const failed = await translate(url, key, "Your basket is empty.");
+    expect(failed).toMatchObject({ status: 500, answer: { code: "TRANSLATION_FAILED" } });
+    await expect.poll(output).toContain('"route":"/api/v1/translate"');
+    for (const part of secret.split(odd)) expect(failed.text + failed.headers + output()).not.toContain(part);
+  });
+
+  it("exits on a port it can't listen on without printing a credential", async () => {
+    const taken = createServer();
+    await new Promise<void>((done) => taken.listen(0, "127.0.0.1", done));
+    try {
+      for (const PORT of ["not-a-port", String((taken.address() as AddressInfo).port)]) {
+        const result = spawnSync(process.execPath, ["src/server.ts"], {
+          cwd: app,
+          env: {
+            PATH: process.env.PATH ?? "",
+            NODE_OPTIONS,
+            ...settings(),
+            PORT,
+            AI_PROVIDER: "anthropic",
+            ANTHROPIC_API_KEY: ANTHROPIC_KEY,
+          },
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        expect(result.status, PORT).toBe(1);
+        expect(result.stdout + result.stderr).not.toContain(ANTHROPIC_KEY);
+      }
+    } finally {
+      await new Promise((done) => taken.close(done));
+    }
   });
 
   it.each([

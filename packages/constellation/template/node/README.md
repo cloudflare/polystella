@@ -102,7 +102,7 @@ Recovery is separate from the first-admin setup and never reopens it. Don't dele
 
 ## Translate text
 
-`POST /api/v1/translate` is off until you name a provider in `.env` and restart. Calls are billed to your key.
+`POST /api/v1/translate` is off until you name a provider in `.env` (copy `env.example` if you have none yet) and restart. Calls are billed to your key.
 
 | `AI_PROVIDER` | Also needs                                                                         | Models and list prices    |
 | :------------ | :--------------------------------------------------------------------------------- | :------------------------ |

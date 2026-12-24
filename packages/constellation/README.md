@@ -312,7 +312,7 @@ createConstellation({
 });
 ```
 
-The [generated apps](#running-it) have this wired up: each app's README says which settings turn it on. `limits` holds the output token limit, the temperature and the timeouts for that call. `/ready` asks `translator` for every model and answers `503` while it throws, without calling a provider. The log gets only the error's class and the model id, never its message, which could hold a key, so print the name of a missing setting yourself. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
+The [generated apps](#running-it) have this wired up: each app's README says which settings turn it on. `limits` holds the output token limit, the temperature and the timeouts for that call. `/ready` asks `translator` for every model and answers `503` while it throws, without calling a provider. Anyone can ask `/ready`, so keep `translator` cheap and make no call in it. The log gets only the error's class and the model id, never its message, which could hold a key, so print the name of a missing setting yourself. Without a `translator`, the endpoint answers `501` and everything else works as before; a `translator` without `models` stops the app at startup. A translator you write yourself should stop when its `signal` fires: the request doesn't wait for it, but your provider may go on charging.
 
 ```sh
 curl https://glossary.example.com/api/v1/translate \
@@ -491,10 +491,10 @@ On Node, errors the host answers before the app sees the request (a body over th
 
 ### Health and readiness
 
-| Endpoint      | Says                                                                                                   |
-| :------------ | :----------------------------------------------------------------------------------------------------- |
-| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                              |
-| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database, the snapshot store or `admins` isn't there. |
+| Endpoint      | Says                                                                                                                           |
+| :------------ | :----------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                      |
+| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database, the snapshot store or `admins` isn't there, or `translator` throws. |
 
 `/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does.
 
