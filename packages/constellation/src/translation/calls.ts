@@ -78,13 +78,19 @@ export interface CallScope {
 }
 
 /** `reply`, but rejects as soon as `signal` aborts: a provider can ignore the signal and go on for minutes. */
-function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+async function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  let stop = (): void => {};
   const aborted = new Promise<never>((_, reject) => {
-    const stop = (): void => reject(signal?.reason as Error);
+    stop = () => reject(signal?.reason as Error);
     if (signal?.aborted) stop();
     signal?.addEventListener("abort", stop, { once: true });
   });
-  return Promise.race([reply, aborted]);
+  try {
+    return await Promise.race([reply, aborted]);
+  } finally {
+    // The signal lasts as long as the request, which can make many calls.
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 /**

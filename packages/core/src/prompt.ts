@@ -5,6 +5,8 @@ import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 
 const MARKER = "@@";
 const MARKER_LINE_RE = /^@@([^@\n]+?)@@\s*$/gm;
+/** The same line behind a list indent or quote mark too, which a model may leave out. */
+const MARKER_LIKE_LINE_RE = /^[ \t>]*@@([^@\n]+)@@\s*$/gm;
 
 if (MARKER !== "@@") {
   throw new Error(
@@ -196,29 +198,46 @@ export function buildScopedPrompt(input: BuildPromptInput, applicable?: Readonly
 }
 
 export function parseResponse(rawText: string, expectedIds: string[]): Map<string, string> {
+  return parseReply(
+    rawText,
+    expectedIds.map((id) => ({ id, text: "" })),
+  );
+}
+
+/** `parseResponse`, told each segment's source text, so the marker-like lines it has are kept. Not exported from the package. */
+export function parseReply(rawText: string, segments: readonly Pick<Segment, "id" | "text">[]): Map<string, string> {
+  const expectedIds = segments.map(({ id }) => id);
   assertUniqueSegmentIds(expectedIds);
   const cleaned = stripCodeFences(rawText.trim());
-  const parts = cleaned.split(MARKER_LINE_RE);
+  const markers = [...cleaned.matchAll(MARKER_LINE_RE)];
 
   // Models sometimes drop the only marker line; with one segment the whole reply is its translation.
   const [onlyId] = expectedIds;
-  if (parts.length < 3 && expectedIds.length === 1 && onlyId !== undefined && cleaned.length > 0 && !cleaned.includes(MARKER)) {
+  if (markers.length === 0 && expectedIds.length === 1 && onlyId !== undefined && cleaned.length > 0 && !cleaned.includes(MARKER)) {
     return new Map([[onlyId, cleaned]]);
   }
-  if (parts.length < 3) {
+  if (markers.length === 0) {
     throw new IncompleteReplyError(
       `[polystella] no segment markers in the model response. Expected ${expectedIds.length} markers of the form "${MARKER}<id>${MARKER}". Total length: ${rawText.length} chars.\nRaw response was:\n${truncateRaw(rawText)}`,
     );
   }
 
-  const expected = new Set(expectedIds);
+  // shortcut: a source line equal to one of the request's ids reads as that marker, so the reply fails as a repeat. Text
+  // is still lost when the first marker is missing or both texts are equal; match the prompt's marker order if it matters.
+  const sources = new Map(segments.map(({ id, text }) => [id, text]));
+  const answers = markers.flatMap((marker) => {
+    const id = (marker[1] ?? "").trim();
+    const source = sources.get(id);
+    return source === undefined ? [] : [{ id, source, start: marker.index, textStart: marker.index + marker[0].length }];
+  });
   const result = new Map<string, string>();
-  for (let index = 1; index + 1 < parts.length; index += 2) {
-    const id = (parts[index] ?? "").trim();
-    const value = (parts[index + 1] ?? "").trim();
-    if (id.length === 0 || !expected.has(id)) continue;
+  for (const [index, { id, source, textStart }] of answers.entries()) {
+    const value = ownText(cleaned.slice(textStart, answers[index + 1]?.start), id, source);
     if (value.length === 0) {
       throw new IncompleteReplyError(`[polystella] model returned an empty translation for segment "${id}"`);
+    }
+    if ((result.get(id) ?? value) !== value) {
+      throw new IncompleteReplyError(`[polystella] model answered segment "${id}" twice with different text`);
     }
     result.set(id, value);
   }
@@ -239,6 +258,28 @@ export function parseResponse(rawText: string, expectedIds: string[]): Map<strin
   }
 
   return result;
+}
+
+/**
+ * The part of a reply that answers `source`. Models invent whole segments, so a marker line ends the answer unless
+ * `source` has marker-like lines: then as many stay, wording aside, and one that only closes the answer goes.
+ */
+function ownText(value: string, id: string, source: string): string {
+  const sourceLines = [...source.matchAll(MARKER_LIKE_LINE_RE)].map((line) => line[1]);
+  if (sourceLines.length === 0) return (value.split(MARKER_LINE_RE)[0] ?? "").trim();
+  const lines = [...value.matchAll(MARKER_LIKE_LINE_RE)];
+  let end = value.length;
+  for (let last = lines.at(-1); last !== undefined; last = lines.at(-1)) {
+    // A closing marker is never indented, so an indented last line is a reworded one.
+    const closes = last[0].startsWith(MARKER) && value.slice(last.index + last[0].length, end).trim().length === 0;
+    if (!closes || (lines.length <= sourceLines.length && sourceLines.includes(last[1]))) break;
+    end = last.index;
+    lines.pop();
+  }
+  if (lines.length > sourceLines.length) {
+    throw new IncompleteReplyError(`[polystella] segment "${id}" came back with more marker-like lines than its source has`);
+  }
+  return value.slice(0, end).trim();
 }
 
 /** JSON leaves these line breaks as they are, and text after one could pose as a marker line or a heading. */

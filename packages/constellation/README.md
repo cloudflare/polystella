@@ -209,7 +209,7 @@ Behind Cloudflare Access, the generated apps let `/glossaries/*` and `/api/v1/*`
 5. Pass both applications' AUD tags to `access()` as `audience: [people, machines]` (in the generated apps, comma-separated in `ACCESS_AUD`).
 6. In the app, use **Link machine identity** on the service account with the service token's Client ID.
 
-The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. To keep every key request, log requests in front of the app. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
+The machine sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` and no `Authorization` header: when one is present, only its key counts. Access doesn't log the requests its Bypass policy lets through, and the app's activity and each key's last use aren't a log of every request either: activity records a bundle fetch only when it brings a newer release, and last use updates at most once a minute. For every request that reaches the app, keep its [request records](#request-ids-and-logs): they name the service account, not which key. Log requests in front of the app if you need more. To allow service tokens only, skip the second application: remove the public path overrides from the first one and add a **Service Auth** policy to it, so keys never get past Access.
 
 ## Service accounts
 
@@ -377,7 +377,7 @@ The answer's own `status` sums up all locales the same way.
 **The glossary.** One request uses one release for all its locales: the one the source is pinned to, or its latest. A publish that lands meanwhile changes nothing in it.
 
 - Preferred translations are written for one language. A text in another language than the content source's gets none of them; Do not translate entries and style rules still apply. `en-GB` and `en-US` count as one language.
-- Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again.
+- Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again. A new source without target locales gets its first release this way once the locale it is written in has rules.
 - A locale the release has nothing for, because the source has no release yet or its release is older than the locale (or, for the locales it is written in, older than this feature), is translated without a glossary and gets the warning `NO_GLOSSARY`.
 - A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them.
 
@@ -491,12 +491,12 @@ On Node, errors the host answers before the app sees the request (a body over th
 
 ### Health and readiness
 
-| Endpoint      | Says                                                                                                                           |
-| :------------ | :----------------------------------------------------------------------------------------------------------------------------- |
-| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                      |
-| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database, the snapshot store or `admins` isn't there, or `translator` throws. |
+| Endpoint      | Says                                                                                                                                       |
+| :------------ | :----------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                                  |
+| `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, `admins` is empty, or `translator` throws. |
 
-`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does.
+`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`.
 
 The app asks for no sign-in on either, but **a sign-in proxy in front may still block them**. If a load balancer or monitor can't sign in, let `/health` and `/ready` past the proxy (in Cloudflare Access, as public path overrides). Anyone who reaches them can then make `/ready` read storage, so rate-limit it on the open internet.
 

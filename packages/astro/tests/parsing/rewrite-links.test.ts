@@ -259,3 +259,107 @@ describe("rewriteInternalLinks", () => {
     expect(output).toBe("See [API docs](/api-docs) and [the blog](/pt-BR/blog).");
   });
 });
+
+describe.each(["satteri", "remark"] as const)("rewriteInternalLinks — finding the address (%s)", (markdownParser) => {
+  const parserOpts: RewriteInternalLinksOptions = { ...opts, targetLocale: "fr", locales: ["en", "fr"], markdownParser };
+
+  it.each([
+    ["an image as the text", "[![img](/i.png)](/docs/x)", "[![img](/i.png)](/fr/docs/x)"],
+    ["an image and words", "[![img](/i.png) words](/docs/x)", "[![img](/i.png) words](/fr/docs/x)"],
+    ["brackets in the text", "[a [b] c](/docs/x)", "[a [b] c](/fr/docs/x)"],
+    ["brackets in code in the text", "[a `[b]` c](/docs/x)", "[a `[b]` c](/fr/docs/x)"],
+    ["a link shape in code in the text", "[`](/no)`](/docs/x)", "[`](/no)`](/fr/docs/x)"],
+    ["a link shape in HTML in the text", '[<b title="](/no)">](/docs/x)', '[<b title="](/no)">](/fr/docs/x)'],
+    ["empty text", "[](/docs/x)", "[](/fr/docs/x)"],
+    ["emphasis and code", "[**a** _b_ `c`](/docs/x)", "[**a** _b_ `c`](/fr/docs/x)"],
+    ["angle brackets", "[g](</docs/a b>)", "[g](</fr/docs/a b>)"],
+    ["spaces and a title", "[g]( \t/docs/x  'a ](/no)' )", "[g]( \t/fr/docs/x  'a ](/no)' )"],
+    ["line breaks around the address", '[a\nb](\n/docs/x\n"t")', '[a\nb](\n/fr/docs/x\n"t")'],
+    ["a line break in a blockquote", "> > [a\r\n> > ](\r\n> > /docs/x)", "> > [a\r\n> > ](\r\n> > /fr/docs/x)"],
+    ["parentheses", '[a](/docs/x(1(2)) "t")', '[a](/fr/docs/x(1(2)) "t")'],
+    ["escapes", "[a\\]](/docs/x\\)y\\ )", "[a\\]](/fr/docs/x\\)y\\ )"],
+    [
+      "non-ASCII and emoji before links",
+      "😀😀 é [a](/docs/x) 日本 [![i](/i.png) w](/docs/y)",
+      "😀😀 é [a](/fr/docs/x) 日本 [![i](/i.png) w](/fr/docs/y)",
+    ],
+    ["a hard break and tabs", "[a  \nb](/docs/x) [c\\\nd](\t/docs/y\t)", "[a  \nb](/fr/docs/x) [c\\\nd](\t/fr/docs/y\t)"],
+    ["a reference image as the text", "[![a][r]](/docs/x)\n\n[r]: /i.png", "[![a][r]](/fr/docs/x)\n\n[r]: /i.png"],
+    ["entities in the address", "[a](/docs/x&amp;y)", "[a](/fr/docs/x&amp;y)"],
+    ["an image title and a link title", '[![a](/i.png "t")](/docs/x "u")', '[![a](/i.png "t")](/fr/docs/x "u")'],
+    [
+      "a CRLF table cell with an image as the text",
+      "| a |\r\n| - |\r\n| [![i](/i.png)](/x) |\r\n",
+      "| a |\r\n| - |\r\n| [![i](/i.png)](/fr/x) |\r\n",
+    ],
+    [
+      "table cells",
+      "| a | b |\n| - | - |\n|   [a \\| [b]](/x)   | [![i](/i.png)](/y)|\n",
+      "| a | b |\n| - | - |\n|   [a \\| [b]](/fr/x)   | [![i](/i.png)](/fr/y)|\n",
+    ],
+    [
+      "MDX content",
+      'import C from "./c.astro";\n\n<C>\n\n[![i](/i.png)](/docs/x)\n\n</C>\n\n[a [b]](/y) {props.z}\n',
+      'import C from "./c.astro";\n\n<C>\n\n[![i](/i.png)](/fr/docs/x)\n\n</C>\n\n[a [b]](/fr/y) {props.z}\n',
+    ],
+  ])("changes only the address: %s", (_name, input, expected) => {
+    const output = rewriteInternalLinks(input, parserOpts);
+    expect(output).toBe(expected);
+    expect(rewriteInternalLinks(output, parserOpts)).toBe(output);
+  });
+
+  it.each([
+    "![img](/i.png)",
+    "[![img](/i.png)][r]\n\n[r]: /docs/x",
+    "[![img](/i.png)](https://x.y/a)",
+    "[![img](/i.png)](#s)",
+    "[g](<https://x.y/a>)",
+    "[g](<>) [h]()",
+    '[g](<> "t")',
+    "`[a](/docs/x)` and\n\n    [a](/docs/y)",
+    "<https://x.y/a> www.x.y/(a) https://x.y/(a)",
+  ])("leaves %j unchanged", (input) => {
+    expect(rewriteInternalLinks(input, parserOpts)).toBe(input);
+  });
+
+  it("matches noPrefixUrls against the whole address", () => {
+    const input = "[a](/docs/x(1)) [b](</docs/a b>)";
+    expect(rewriteInternalLinks(input, { ...parserOpts, noPrefixUrls: ["/docs/x\\(1\\)", "/docs/a b"] })).toBe(input);
+  });
+});
+
+describe("rewriteInternalLinks — files with a byte order mark", () => {
+  // Parsers don't count the mark, so each link is read one character early. The URL still comes out whole.
+  const document = [
+    'import Card from "./card.astro";',
+    "",
+    "# [Heading](/h)",
+    "",
+    'See [docs](/docs) and [b](/b "t").',
+    "",
+    "| Link |",
+    "| ---- |",
+    "| [x](/x) |",
+    "",
+    "[![i](/i.png)](/image) [p](/docs/x(1)) [g](</docs/a b>)",
+    "",
+    "<Card>",
+    "",
+    "- [inside](/inside)",
+    "",
+    "</Card>",
+    "",
+  ].join("\n");
+
+  it.each(["satteri", "remark"] as const)("rewrites the same links as without the mark (%s)", (markdownParser) => {
+    const linkInFrontmatter = '---\ndescription: "[x](/x)"\n---\n[a](/a)\n';
+    expect(rewriteInternalLinks(`\uFEFF${linkInFrontmatter}`, { ...opts, markdownParser })).toContain('description: "[x](/x)"');
+    for (const source of [document, "[first](/first)", linkInFrontmatter]) {
+      const plain = rewriteInternalLinks(source, { ...opts, markdownParser });
+      const marked = rewriteInternalLinks(`\uFEFF${source}`, { ...opts, markdownParser });
+      expect(plain).not.toBe(source);
+      expect(marked).toBe(`\uFEFF${plain}`);
+      expect(rewriteInternalLinks(marked, { ...opts, markdownParser })).toBe(marked);
+    }
+  });
+});

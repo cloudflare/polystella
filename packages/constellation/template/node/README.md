@@ -142,7 +142,7 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 
 ## Monitor it
 
-`GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request is refused before it reaches the API: a body over the size cap, or a full URL as the target.
+`GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer. It doesn't notice missing snapshot files, such as after [restoring](#back-up) only the database. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request is refused before it reaches the API: a body over the size cap, or a full URL as the target.
 
 ## Connect a project
 

@@ -299,13 +299,19 @@ export function planReleases(before: Workspace, after: Workspace, changes: Chang
       );
       const dropped = previous.filter((l) => !current.includes(l));
       const existed = before.projects[project.id]?.sources.some((s) => s.id === source) === true;
+      // A new source without locales or rules has nothing to serve yet, so its bundle stays a 404.
+      const serves =
+        existed ||
+        Object.values(buildDefaultLocales(after, project.id, source, 0).locales).some(
+          (g) => g.styleRules.length > 0 || g.doNotTranslate.length > 0,
+        );
       const defaults = (ws: Workspace): string => {
         const { sourceLocale, locales } = buildDefaultLocales(ws, project.id, source, 0);
         // As for the bundle's locales, inflection rules count only where an entry uses them.
         const rules = Object.entries(locales).map(([locale, g]) => matchingRuleLines(ws, project.id, locale, source, g, ruled));
         return JSON.stringify([sourceLocale, locales, rules]);
       };
-      return locales.length > 0 || dropped.length > 0 || readmeChanged || (existed && defaults(before) !== defaults(after))
+      return locales.length > 0 || dropped.length > 0 || readmeChanged || (serves && defaults(before) !== defaults(after))
         ? [{ project: project.id, source, locales, dropped }]
         : [];
     }),

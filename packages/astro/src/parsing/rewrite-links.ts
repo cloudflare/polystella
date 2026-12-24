@@ -58,15 +58,17 @@ export function rewriteInternalLinks(text: string, options: RewriteInternalLinks
   visitLinks(ast, (link) => {
     const span = nodeSpan(link);
     if (!span) return;
-    const slice = text.slice(span.start, span.end);
-    const urlSpan = findUrlSpanInInlineLink(slice);
+    // Search after the link's text, which can hold `](` itself: an image, code, HTML.
+    const textEnd = nodeSpan(link.children.at(-1))?.end ?? span.start;
+    const tail = text.slice(textEnd, span.end);
+    const urlSpan = findUrlSpanInInlineLink(tail);
     if (!urlSpan) return;
-    const url = slice.slice(urlSpan.start, urlSpan.end);
+    const url = tail.slice(urlSpan.start, urlSpan.end);
     const newUrl = rewriteUrlIfInternal(url, options);
     if (newUrl === null) return;
     edits.push({
-      start: span.start + urlSpan.start,
-      end: span.start + urlSpan.end,
+      start: textEnd + urlSpan.start,
+      end: textEnd + urlSpan.end,
       replacement: newUrl,
     });
   });
@@ -157,22 +159,30 @@ function nodeSpan(node: unknown): { start: number; end: number } | undefined {
 }
 
 /**
- * Find the URL byte-range inside an inline link slice
- * (`[text](url)` or `[text](url "title")`). Returns `undefined` for
+ * Find the URL range in what follows an inline link's text
+ * (`](url)`, `](<url>)` or `](url "title")`). Returns `undefined` for
  * autolinks and reference-style links, which don't carry an inline
  * URL we'd want to rewrite.
- *
- * Markdown's inline-link grammar disallows unescaped `(`/`)` and
- * whitespace inside an unbracketed URL, which is what makes this
- * tractable with a regex.
  */
-function findUrlSpanInInlineLink(slice: string): { start: number; end: number } | undefined {
-  // Unanchored match: mdast positions on links sometimes include
-  // trailing whitespace (in table cells), so `^` would miss them.
-  const m = /\[(?:[^\]\\]|\\.)*\]\(([^\s)]+)/.exec(slice);
-  if (!m) return undefined;
-  const urlGroup = m[1];
-  if (urlGroup === undefined) return undefined;
-  const urlStart = m.index + m[0].length - urlGroup.length;
-  return { start: urlStart, end: urlStart + urlGroup.length };
+function findUrlSpanInInlineLink(tail: string): { start: number; end: number } | undefined {
+  // Unanchored: a parser can end the text a little early, or leave a blockquote's `>` before `]`.
+  // A `>` right after a line break is a blockquote marker too, not part of the URL.
+  const opening = /\]\([ \t]*(?:[\r\n]+[ \t>]*)?/.exec(tail);
+  if (!opening) return undefined;
+  const start = opening.index + opening[0].length;
+
+  const bracketed = /^<((?:\\.|[^\\<>\r\n])*)>/.exec(tail.slice(start))?.[1];
+  if (bracketed !== undefined) return { start: start + 1, end: start + 1 + bracketed.length };
+
+  // CommonMark: a bare URL ends at whitespace or at the first unbalanced `)`.
+  let depth = 0;
+  let end = start;
+  for (; end < tail.length; end++) {
+    const char = tail.charAt(end);
+    if (char <= " " || (char === ")" && depth === 0)) break;
+    if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (char === "\\" && tail.charAt(end + 1) > " ") end++;
+  }
+  return { start, end };
 }

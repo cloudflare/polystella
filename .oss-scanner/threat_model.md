@@ -423,12 +423,13 @@ Observed behaviour, not retention guarantees:
    - **Workers** ([template](../packages/constellation/template/workers/)):
      Cloudflare Access policy, the `/glossaries/*` and `/api/v1/*` bypasses
      (they cover the two-segment bundle paths) and the `DEV_EMAIL` localhost
-     rule. Only those two paths bypass Access, and the service account key is
-     their only guard; every other `/api/*` path stays behind Access. Access
-     doesn't log bypassed requests, and the app's activity (a bundle fetch only
-     when it brings a newer release) and each key's last use (at most once a
-     minute) aren't a log of every key request; a deployment that needs one
-     logs requests in front of the app.
+     rule. Only those two paths bypass Access for machines, and the service
+     account key is their only guard; every other `/api/*` path stays behind
+     Access. Access doesn't log bypassed requests, and the app's activity (a
+     bundle fetch only when it brings a newer release) and each key's last use
+     (at most once a minute) aren't a log of every key request. The app's
+     request record is one for each request that reaches it, naming the service
+     account but not the key; keeping those records is up to the deployment.
      To accept Access service tokens on those paths too, a second Access
      application covers them with a Service Auth policy listed above a Bypass
      policy, since Access checks those in order; `ACCESS_AUD` then lists both

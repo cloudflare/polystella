@@ -1244,6 +1244,50 @@ describe("runTranslationPass — URL rewriting", () => {
     expect(ptBody).toContain("heroImage: /images/hero.png");
     expect(ptBody).not.toContain("heroImage: /pt-BR/images/hero.png");
   });
+
+  it("stages a marked override with the mark kept and only its links and imports rewritten", async () => {
+    const override = ["---", "title: Manual", "heroImage: /a.png", "---", "", 'import A from "./a.js";', "", "See [docs](/docs).", ""].join(
+      "\n",
+    );
+    const fixture = await makeProjectFixture({
+      files: {
+        "content/docs/plain.mdx": "---\ntitle: Plain\n---\n\nBody.\n",
+        "content/docs/marked.mdx": "---\ntitle: Marked\n---\n\nBody.\n",
+        "i18n/overrides/pt-BR/docs/plain.mdx": override,
+        "i18n/overrides/pt-BR/docs/marked.mdx": `\uFEFF${override}`,
+      },
+    });
+    const resolved = resolveOptions(
+      { sourceDir: "./content", include: ["**/*.mdx"], markdown: { urls: { "docs/**": ["heroImage"] } } },
+      { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+    );
+    resolved.provider = {
+      kind: "workers-ai",
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/mark-1",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+
+    const result = await runTranslationPass({
+      resolved,
+      rootDir: fixture.rootDir,
+      stagingDir: fixture.stagingDir,
+      logger: NULL_LOGGER,
+      polystellaVersion: "0.2.0",
+      r2Override: makeInMemoryR2().client,
+      translatorOverrides: new Map([["pt-BR", makeStubTranslator("stub/mark-1")]]),
+    });
+
+    expect(result.entries.map((entry) => entry.outcome)).toEqual(["override", "override"]);
+    const staged = (name: string) => readFile(path.join(fixture.stagingDir, "pt-BR", `docs/${name}.mdx`), "utf8");
+    const plain = await staged("plain");
+    expect(plain).toContain("heroImage: /pt-BR/a.png");
+    expect(plain).toContain("](/pt-BR/docs)");
+    expect(plain).toContain("../../../../content/docs/a.js");
+    expect(await staged("marked")).toBe(`\uFEFF${plain}`);
+  });
 });
 
 describe("runTranslationPass — cancellation", () => {

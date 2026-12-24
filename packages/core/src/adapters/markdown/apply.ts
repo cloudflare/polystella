@@ -1,8 +1,11 @@
 import type { Root, Yaml } from "mdast";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { stringify as stringifyYaml } from "yaml";
 
+import { parseYaml } from "../../parse-yaml.js";
 import { collectMarkdownSegments } from "./extract.js";
+import { parseFrontmatterPath } from "./frontmatter-ids.js";
 import { restoreInlineMdxPlaceholders } from "./mdx-placeholders.js";
+import { byteOrderMark } from "./traverse.js";
 
 interface TextEdit {
   start: number;
@@ -66,9 +69,10 @@ export function applyTranslations(
   if (edits.length === 0) return source;
   assertNonOverlappingEdits(edits, options.sourcePath);
   edits.sort((a, b) => b.start - a.start);
-  let output = source;
+  const mark = byteOrderMark(source);
+  let output = source.slice(mark.length);
   for (const edit of edits) output = output.slice(0, edit.start) + edit.replacement + output.slice(edit.end);
-  return output;
+  return mark + output;
 }
 
 function assertNonOverlappingEdits(edits: readonly TextEdit[], sourcePath: string | undefined): void {
@@ -187,15 +191,11 @@ function collectFrontmatterTranslations(translations: ReadonlyMap<string, string
 }
 
 function applyFrontmatterTranslation(data: Record<string, unknown>, path: string, translation: string): void {
-  const arrayMatch = /^([^[]+)\[(\d+)\]$/.exec(path);
-  if (arrayMatch !== null) {
-    const key = arrayMatch[1];
-    const indexText = arrayMatch[2];
-    if (key === undefined || indexText === undefined) return;
+  const { key, index } = parseFrontmatterPath(path);
+  if (index !== undefined) {
     const value = data[key];
-    const index = Number(indexText);
     if (Array.isArray(value) && index < value.length) value[index] = translation;
     return;
   }
-  data[path] = translation;
+  data[key] = translation;
 }

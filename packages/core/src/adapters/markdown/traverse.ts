@@ -47,6 +47,11 @@ export function visitTranslatableBlocks(ast: Root, visitor: (visit: BlockVisit) 
   walk(ast);
 }
 
+/** The file's leading U+FEFF, if any. Parsers don't count it, so AST offsets start after it. */
+export function byteOrderMark(source: string): string {
+  return source.startsWith("\uFEFF") ? "\uFEFF" : "";
+}
+
 export function inlineSpan(block: TranslatableBlock): { start: number; end: number } | undefined {
   const first = block.children[0];
   const last = block.children.at(-1);
