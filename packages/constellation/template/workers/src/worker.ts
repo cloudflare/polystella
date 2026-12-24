@@ -71,8 +71,9 @@ export default {
         .filter(Boolean),
       formats: [...builtInFormats, plainTextDoNotTranslate],
       models: workersAIModels,
-      modelPrices: env.AI && { workersAI: { binding: env.AI }, waitUntil },
+      modelPrices: env.AI && { workersAI: { binding: env.AI } },
       translator: translator(env),
+      waitUntil,
     });
     return app.fetch(request);
   },

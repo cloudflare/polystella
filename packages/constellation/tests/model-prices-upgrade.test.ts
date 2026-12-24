@@ -67,6 +67,7 @@ function app(db: SqlDatabase, snapshots: SnapshotStore, extra: Partial<Constella
       },
     }),
     log: () => {},
+    waitUntil,
     ...extra,
   });
 }
@@ -161,7 +162,7 @@ describe("an installation from before the price tables", () => {
     const old = await oldInstallation(db);
     const kept = await old.rows();
 
-    const now = app(db, old.snapshots, { modelPrices: { workersAI: { binding }, waitUntil } });
+    const now = app(db, old.snapshots, { modelPrices: { workersAI: { binding } } });
     expect((await stateOf(now)).models?.available.map((m) => m.price)).toEqual([undefined, { inputPerMillion: 5, outputPerMillion: 5 }]);
     await Promise.all(refreshes.splice(0));
     const state = await stateOf(now);
@@ -196,7 +197,7 @@ describe("an installation from before the price tables", () => {
         return rows;
       },
     });
-    const prices = { workersAI: { binding }, waitUntil };
+    const prices = { workersAI: { binding } };
     const apps = [first, sqlite(path)].map((db) => app(slow(db), old.snapshots, { modelPrices: prices }));
 
     const states = await Promise.all(apps.map(stateOf));

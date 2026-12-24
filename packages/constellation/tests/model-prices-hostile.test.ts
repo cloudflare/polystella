@@ -36,7 +36,7 @@ describe("price sources that send what they shouldn't", () => {
 
   const binding = { models: async ({ search }: { search: string }) => catalog(search) };
   const waitUntil = (work: Promise<unknown>): void => void refreshes.push(work);
-  const both = () => ({ workersAI: { binding }, modelsDev: ["shop"], waitUntil });
+  const both = () => ({ workersAI: { binding }, modelsDev: ["shop"] });
   const build = (
     models = ["alpha", "beta", "gamma"],
     sources: Parameters<typeof createConstellation>[0]["modelPrices"] = both(),
@@ -48,6 +48,7 @@ describe("price sources that send what they shouldn't", () => {
       identity: async () => ({ email: ADMIN }),
       models: { available: models.map((id) => ({ id })) },
       modelPrices: sources,
+      waitUntil,
       log: () => {},
     });
   async function state(app: Constellation): Promise<{ prices: Record<string, ModelPrice | undefined>; text: string }> {
@@ -176,7 +177,7 @@ describe("price sources that send what they shouldn't", () => {
   it("gives an own __proto__ or constructor entry of the file its price, and a name it doesn't list none", async () => {
     modelsDev = () =>
       new Response(`{"shop":{"models":{"__proto__":${JSON.stringify(cost(1, 2))},"constructor":${JSON.stringify(cost(3, 4))}}}}`);
-    const app = build(["__proto__", "constructor", "toString", "hasOwnProperty"], { modelsDev: ["shop"], waitUntil });
+    const app = build(["__proto__", "constructor", "toString", "hasOwnProperty"], { modelsDev: ["shop"] });
     const { prices } = await refreshed(app);
     // Own values only: `prices.toString` would find the one every object has.
     const own = (model: string): unknown => Object.getOwnPropertyDescriptor(prices, model)?.value;
@@ -214,7 +215,7 @@ describe("price sources that send what they shouldn't", () => {
     ["the same model twice, the first without a price", [{ name: "alpha" }, entry("alpha", 1, 2)]],
   ];
   it.each(unusable)("keeps the old price, and reads the next model, when Workers AI sends %s", async (_name, sent) => {
-    const app = build(["alpha", "beta"], { workersAI: { binding }, waitUntil });
+    const app = build(["alpha", "beta"], { workersAI: { binding } });
     catalog = (search) => (search === "beta" ? [entry("beta", 3, 4)] : [entry("alpha", 7, 8)]);
     expect((await refreshed(app)).prices).toEqual({ alpha: usd(7, 8), beta: usd(3, 4) });
     catalog = (search) => (search === "beta" ? [entry("beta", 5, 6)] : sent);
@@ -226,7 +227,7 @@ describe("price sources that send what they shouldn't", () => {
   });
 
   it("takes the good entry among junk in a Workers AI list", async () => {
-    const app = build(["alpha"], { workersAI: { binding }, waitUntil });
+    const app = build(["alpha"], { workersAI: { binding } });
     catalog = () => [null, 5, MARKER, { name: null }, { name: "beta", properties: [null] }, entry("alpha", 9, 10), entry("alpha", 1, 1)];
     expect((await refreshed(app)).prices).toEqual({ alpha: usd(9, 10) });
   });
@@ -255,7 +256,7 @@ describe("price sources that send what they shouldn't", () => {
       },
     ],
   ])("tries again in an hour, saves the other model's price and shows nothing when Workers AI answers %s", async (_name, send) => {
-    const app = build(["alpha", "beta"], { workersAI: { binding }, waitUntil });
+    const app = build(["alpha", "beta"], { workersAI: { binding } });
     catalog = (search) => (search === "beta" ? [entry("beta", 3, 4)] : [entry("alpha", 7, 8)]);
     await refreshed(app);
     catalog = (search) => (search === "beta" ? [entry("beta", 5, 6)] : (send() as never));
@@ -278,7 +279,7 @@ describe("price sources that send what they shouldn't", () => {
     ];
     for (const send of fail) {
       modelsDev = send;
-      await refreshed(build(["alpha"], { workersAI: { accountId: "acct", apiToken: token }, waitUntil }));
+      await refreshed(build(["alpha"], { workersAI: { accountId: "acct", apiToken: token } }));
       await db.batch([{ sql: "DELETE FROM model_price_refreshes" }]);
     }
     expect(fetched).toHaveLength(fail.length);
@@ -303,7 +304,7 @@ describe("price sources that send what they shouldn't", () => {
       return seen;
     }
     const ids = (n: number) => Array.from({ length: n }, (_, i) => `model-${i}`);
-    const workersAI = () => ({ workersAI: { binding }, waitUntil });
+    const workersAI = () => ({ workersAI: { binding } });
     let warnings: Error[];
     const onWarning = (warning: Error): void => void warnings.push(warning);
     beforeEach(() => {

@@ -98,6 +98,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         identity: async () => user,
         models: { available: [{ id: "alpha" }, { id: "beta" }] },
         log: () => {},
+        waitUntil,
         ...options,
       });
     const settle = async (): Promise<void> => void (await Promise.all(refreshes));
@@ -123,11 +124,11 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
     const lines = (): string => printed.mock.calls.flat().join("\n");
 
     it("reads each price once a day, after the answer, and every app on the database gets it", async () => {
-      const app = build({ modelPrices: { workersAI: { binding }, waitUntil } });
+      const app = build({ modelPrices: { workersAI: { binding } } });
       expect(await pricesOf(app)).toEqual({ alpha: undefined, beta: undefined });
       await settle();
       expect(await pricesOf(app)).toEqual({ alpha: usd(1, 2), beta: usd(3, 4) });
-      expect(await refreshed(build({ modelPrices: { workersAI: { binding }, waitUntil } }))).toEqual({ alpha: usd(1, 2), beta: usd(3, 4) });
+      expect(await refreshed(build({ modelPrices: { workersAI: { binding } } }))).toEqual({ alpha: usd(1, 2), beta: usd(3, 4) });
       expect(searches.sort()).toEqual(["alpha", "beta"]);
       expect(await nextAfter()).toBe(24);
 
@@ -139,7 +140,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
     });
 
     it("lets one of several requests that find a refresh due do it", async () => {
-      const apps = [1, 2, 3].map(() => build({ modelPrices: { workersAI: { binding }, waitUntil } }));
+      const apps = [1, 2, 3].map(() => build({ modelPrices: { workersAI: { binding } } }));
       await Promise.all(apps.map(pricesOf));
       await settle();
       expect(refreshes).toHaveLength(3);
@@ -164,26 +165,26 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       const models = {
         available: [{ id: "coded", price: usd(7, 7) }, { id: "workers" }, { id: "both" }, { id: "last" }, { id: "nobody" }],
       };
-      const app = build({ models, modelPrices: { workersAI: { binding }, modelsDev: ["first", "second"], waitUntil } });
+      const app = build({ models, modelPrices: { workersAI: { binding }, modelsDev: ["first", "second"] } });
       const expected = { coded: usd(7, 7), workers: usd(2, 2), both: usd(3, 3, 0.3), last: usd(4, 4), nobody: undefined };
       expect(await refreshed(app)).toEqual(expected);
       expect(searches).not.toContain("coded");
       expect(downloads).toEqual(["https://models.dev/api.json"]);
 
       // A source the app no longer lists stops counting, though its prices are still stored.
-      const fewer = build({ models, modelPrices: { modelsDev: ["second"], waitUntil } });
+      const fewer = build({ models, modelPrices: { modelsDev: ["second"] } });
       expect(await pricesOf(fewer)).toMatchObject({ workers: usd(9, 9), both: usd(9, 9) });
       expect(await pricesOf(build({ models }))).toEqual({ ...expected, workers: undefined, both: undefined, last: undefined });
     });
 
     it("reads at once for a model added since, and leaves models.dev alone unless asked", async () => {
-      await refreshed(build({ models: { available: [{ id: "alpha" }] }, modelPrices: { workersAI: { binding }, waitUntil } }));
-      expect(await refreshed(build({ modelPrices: { workersAI: { binding }, waitUntil } }))).toEqual({ alpha: usd(1, 2), beta: usd(3, 4) });
+      await refreshed(build({ models: { available: [{ id: "alpha" }] }, modelPrices: { workersAI: { binding } } }));
+      expect(await refreshed(build({ modelPrices: { workersAI: { binding } } }))).toEqual({ alpha: usd(1, 2), beta: usd(3, 4) });
       expect(downloads).toEqual([]);
     });
 
     it("keeps the last prices when a source fails, saves the others', tries again after an hour and logs no word of it", async () => {
-      const app = build({ modelPrices: { workersAI: { binding }, modelsDev: ["shop"], waitUntil } });
+      const app = build({ modelPrices: { workersAI: { binding }, modelsDev: ["shop"] } });
       await refreshed(app);
       for (const [fail, kind] of [
         [() => new Response(SECRET, { status: 503, statusText: SECRET }), "http_503"],
@@ -222,18 +223,18 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       // The last two are on every object without being in the file.
       const ids = [...Object.keys(odd), "constructor", "__proto__"];
       modelsDev = () => Response.json(file({ shop: odd }));
-      const app = build({ models: { available: ids.map((id) => ({ id })) }, modelPrices: { modelsDev: ["shop", "typo"], waitUntil } });
+      const app = build({ models: { available: ids.map((id) => ({ id })) }, modelPrices: { modelsDev: ["shop", "typo"] } });
       const prices = await refreshed(app);
       expect(Object.entries(prices).filter(([, price]) => price !== undefined)).toEqual([["half", usd(0, 2)]]);
       expect(lines()).toContain('models.dev has no provider "typo"');
       expect(await nextAfter()).toBe(24);
 
       catalog = async () => [entry("alpha", 0, 0), entry("beta", 1, 10_001)];
-      expect(await refreshed(build({ modelPrices: { workersAI: { binding }, waitUntil } }))).toEqual({ alpha: undefined, beta: undefined });
+      expect(await refreshed(build({ modelPrices: { workersAI: { binding } } }))).toEqual({ alpha: undefined, beta: undefined });
     });
 
     it("answers and keeps its prices when a file is nested 100,000 levels deep, or cut off inside them", async () => {
-      const app = build({ modelPrices: { workersAI: { binding }, modelsDev: ["shop"], waitUntil } });
+      const app = build({ modelPrices: { workersAI: { binding }, modelsDev: ["shop"] } });
       modelsDev = () => Response.json(file({ shop: { alpha: { input: 1, output: 2 } } }));
       expect(await refreshed(app)).toMatchObject({ alpha: usd(1, 2) });
       for (const [body, hours] of [
@@ -254,7 +255,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       let sent = 0;
       const chunk = new Uint8Array(1_000_000).fill(32);
       modelsDev = () => new Response(new ReadableStream({ pull: (c) => (sent++ < 60 ? c.enqueue(chunk) : c.close()) }));
-      await refreshed(build({ modelPrices: { modelsDev: ["shop"], waitUntil } }));
+      await refreshed(build({ modelPrices: { modelsDev: ["shop"] } }));
       expect(lines()).toContain("from models.dev: other");
       expect(sent).toBeLessThan(25);
     });
@@ -270,7 +271,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         return [entry(search, 1, 2)];
       };
       const available = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}` }));
-      const prices = await refreshed(build({ models: { available }, modelPrices: { workersAI: { binding }, waitUntil } }));
+      const prices = await refreshed(build({ models: { available }, modelPrices: { workersAI: { binding } } }));
       expect(Object.keys(prices).filter((id) => !prices[id])).toEqual(["m3"]);
       expect(searches).toHaveLength(30);
       expect(most).toBe(5);
@@ -278,13 +279,13 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
 
     it("reads nothing when every model has a price in the code", async () => {
       const models = { available: [{ id: "alpha", price: usd(1, 1) }] };
-      await refreshed(build({ models, modelPrices: { workersAI: { binding }, modelsDev: ["shop"], waitUntil } }));
+      await refreshed(build({ models, modelPrices: { workersAI: { binding }, modelsDev: ["shop"] } }));
       expect([refreshes, searches, downloads]).toEqual([[], [], []]);
     });
 
     it("estimates a translation with the stored price of the model its request names, and reads prices after its answer", async () => {
       const app = build({
-        modelPrices: { workersAI: { binding }, waitUntil },
+        modelPrices: { workersAI: { binding } },
         translator: (modelId) => ({
           modelId,
           async translate(_system, prompt, _signal, onResponse) {
@@ -332,7 +333,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
 
     it("answers while a source hangs, and starts nothing for a caller it doesn't know", async () => {
       catalog = () => new Promise(() => {});
-      const app = build({ modelPrices: { workersAI: { binding }, waitUntil } });
+      const app = build({ modelPrices: { workersAI: { binding } } });
       user = null;
       expect((await app.fetch(new Request("https://constellation.test/api/state"))).status).toBe(401);
       await app.fetch(new Request("https://constellation.test/ready"));
@@ -351,18 +352,16 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       };
       const app = build({
         db: broken,
-        modelPrices: {
-          workersAI: { binding },
-          waitUntil: (work) => {
-            refreshes.push(work);
-            throw new Error("outside a request");
-          },
+        modelPrices: { workersAI: { binding } },
+        waitUntil: (work) => {
+          refreshes.push(work);
+          throw new Error("outside a request");
         },
       });
       expect(await refreshed(app)).toEqual({ alpha: undefined, beta: undefined });
       expect(lines()).toContain("Couldn't read the stored model prices");
       expect(lines()).toContain("Couldn't refresh the model prices");
-      expect(lines()).toContain("modelPrices.waitUntil failed");
+      expect(lines()).toContain("waitUntil failed");
     });
 
     it("stops the app at startup on an option that can't work", () => {
@@ -372,7 +371,8 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       expect(() => start({ workersAI: { accountId: "a", apiToken: " " } })).toThrow("workersAI needs");
       expect(() => start({ modelsDev: "anthropic" })).toThrow("modelsDev must list");
       expect(() => start({ modelsDev: [""] })).toThrow("modelsDev must list");
-      expect(() => start({ waitUntil: true })).toThrow("waitUntil must be a function");
+      expect(() => start({}, { waitUntil: true })).toThrow("waitUntil must be a function");
+      expect(() => start({ waitUntil })).toThrow("move waitUntil out of modelPrices, to the option waitUntil of createConstellation");
       expect(() => start({})).not.toThrow();
     });
   });

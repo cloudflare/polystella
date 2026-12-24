@@ -21,11 +21,8 @@ describe("a source that never answers", () => {
       const db = sqlite();
       await migrate(db);
       let work: Promise<unknown> = Promise.resolve();
-      const prices = modelPrices(db, modelCatalog({ available: [{ id: "alpha" }] }), {
-        workersAI: { binding: { models: () => new Promise(() => {}) } },
-        modelsDev: ["shop"],
-        waitUntil: (refresh) => (work = refresh),
-      });
+      const sources = { workersAI: { binding: { models: () => new Promise(() => {}) } }, modelsDev: ["shop"] };
+      const prices = modelPrices(db, modelCatalog({ available: [{ id: "alpha" }] }), sources, (refresh) => (work = refresh));
       prices.refreshWhenDue();
       await vi.waitFor(() => expect(timeout).toHaveBeenCalledWith(20_000));
       // Long enough for the other source, which answers at once.

@@ -159,6 +159,8 @@ export interface ConstellationOptions {
   translator?: TranslatorFactory | undefined;
   /** What one translation request may hold and how long it may take. Each limit left out keeps its default. */
   translationLimits?: Partial<TranslationLimits> | undefined;
+  /** On Workers, `waitUntil` from `cloudflare:workers`: work the app starts then goes on after its answer. Node needs none. */
+  waitUntil?: ((work: Promise<unknown>) => void) | undefined;
   /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
   log?: RequestLog | undefined;
 }
@@ -353,7 +355,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
   const requestLimits = translationLimits(options.translationLimits);
   if (options.modelPrices && !catalog) throw new Error("[constellation] modelPrices needs models, which lists the models to price");
-  const prices = catalog && options.modelPrices ? modelPrices(db, catalog, options.modelPrices) : undefined;
+  if (options.waitUntil !== undefined && typeof options.waitUntil !== "function")
+    throw new Error("[constellation] waitUntil must be a function");
+  /** Lets `work`, which never rejects, go on after the answer or once the caller has left. */
+  const keepRunning = (work: Promise<unknown>): void => {
+    try {
+      options.waitUntil?.(work);
+    } catch (error) {
+      console.error(`waitUntil failed: ${errorDetail(error)}`);
+    }
+  };
+  const prices = catalog && options.modelPrices ? modelPrices(db, catalog, options.modelPrices, keepRunning) : undefined;
   let migration: Promise<void> | undefined;
   const migrated = (): Promise<void> =>
     (migration ??= migrate(db).catch((error: unknown) => {
