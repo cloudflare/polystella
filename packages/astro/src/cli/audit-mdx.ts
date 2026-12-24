@@ -5,6 +5,7 @@ import { resolveOptions } from "../config/options.js";
 import { markdownAdapter } from "../parsing/adapters/markdown.js";
 import { auditMdxAst, type MdxAuditFinding } from "../parsing/mdx-audit.js";
 import { normalizeMdxRulesForSource } from "../parsing/mdx-rules.js";
+import { byteOrderMark } from "../parsing/parse.js";
 import { walkSources } from "../source/walk.js";
 import { loadAstroI18n, loadPolystellaConfig } from "./i18n-config.js";
 
@@ -91,7 +92,8 @@ export async function runAuditMdx(args: AuditMdxArgs, deps: AuditMdxDeps): Promi
   const findings: MdxAuditFinding[] = [];
   for (const source of sources) {
     if (!source.relativePath.toLowerCase().endsWith(".mdx")) continue;
-    const body = await readFile(source.absolutePath, "utf8");
+    const file = await readFile(source.absolutePath, "utf8");
+    const body = file.slice(byteOrderMark(file).length);
     const parsed = markdownAdapter.parse(body, source.relativePath, { markdownParser: resolved.markdown.parser });
     const mdxRules = normalizeMdxRulesForSource(resolved.markdown.mdx, source.relativePath);
     findings.push(...auditMdxAst(parsed, { sourcePath: source.relativePath, mdxRules, source: body }));

@@ -58,6 +58,11 @@ export function resolveMarkdownParser(parser: MarkdownParser = DEFAULT_MARKDOWN_
   return parser === "satteri" ? satteriMarkdownParser : remarkMarkdownParser;
 }
 
+/** The file's leading U+FEFF, if any. Parsers don't count it, so AST offsets start after it. */
+export function byteOrderMark(source: string): string {
+  return source.startsWith("\uFEFF") ? "\uFEFF" : "";
+}
+
 /** Pure: no I/O, no Astro coupling. */
 export function parseMarkdown(source: string, opts: MarkdownParseOptions = {}): Root {
   return resolveMarkdownParser(opts.parser).parseMarkdown(source);
