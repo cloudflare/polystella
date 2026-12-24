@@ -226,15 +226,18 @@ describe("nodeHandler", () => {
     let fourth: () => void = () => undefined;
     const full = new Promise<void>((done) => (fourth = done));
     const locales = ["cs-CZ", "da-DK", "el-GR", "fi-FI", "hu-HU", "sv-SE"];
+    let answers = false;
     const translation = await translationApp(locales, () => ({
       modelId: "alpha",
       translate: (_system, _prompt, signal) => {
+        if (answers) return Promise.resolve("@@1@@\nBonjour\n");
         signals.push(signal);
         if (signals.length === 4) fourth();
         return new Promise((_, fail) => signal?.addEventListener("abort", () => fail(signal.reason as Error)));
       },
     }));
     const { body, ...init } = translation.request({ content: "Hello", targetLocales: locales });
+    init.headers["idempotency-key"] = "order-1";
     const port = await listen({ app: translation.app });
     const req = request({ host: "127.0.0.1", port, path: "/api/v1/translate", ...init });
     req.on("error", () => undefined).end(body);
@@ -244,6 +247,11 @@ describe("nodeHandler", () => {
     await vi.waitFor(() => expect(translation.records).toMatchObject([{ status: "cancelled", usage: { calls: 4, complete: false } }]));
     await new Promise((done) => setTimeout(done, 50));
     expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true, true]);
+    // The key is free again, so a retry runs.
+    answers = true;
+    const retry = await call("/api/v1/translate", { ...init, body, port });
+    expect(JSON.parse(retry.body)).toMatchObject({ status: "success" });
+    expect(retry.body).not.toContain("replayOf");
   });
 
   it("keeps every Set-Cookie header, sees the configured origin, and hides internal errors", async () => {

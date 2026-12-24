@@ -14,8 +14,6 @@ export interface ModelPriceSources {
   workersAI?: WorkersAICatalogSource | undefined;
   /** models.dev provider ids, such as `["anthropic"]`: sellers price the same model differently, and the first that has it counts. */
   modelsDev?: string[] | undefined;
-  /** On Workers, `waitUntil` from `cloudflare:workers`: it keeps a refresh running after the answer. Node needs none. */
-  waitUntil?: ((work: Promise<unknown>) => void) | undefined;
 }
 
 export interface StoredPrice {
@@ -107,7 +105,8 @@ function errorKind(error: unknown): string {
 const aborted = (signal: AbortSignal): Promise<never> =>
   new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true }));
 
-function checkSources({ workersAI, modelsDev, waitUntil }: ModelPriceSources): void {
+function checkSources(sources: ModelPriceSources): void {
+  const { workersAI, modelsDev } = sources;
   const fail = (message: string): never => {
     throw new Error(`[constellation] modelPrices: ${message}`);
   };
@@ -119,7 +118,9 @@ function checkSources({ workersAI, modelsDev, waitUntil }: ModelPriceSources): v
   }
   if (modelsDev !== undefined && !(Array.isArray(modelsDev) && modelsDev.every(text)))
     fail('modelsDev must list models.dev provider ids, such as ["anthropic"]');
-  if (waitUntil !== undefined && typeof waitUntil !== "function") fail("waitUntil must be a function");
+  // An app in plain JavaScript would start, and its refreshes would quietly stop.
+  if (property(sources, "waitUntil") !== undefined)
+    fail("move waitUntil out of modelPrices, to the option waitUntil of createConstellation");
 }
 
 /** Where a model's price comes from. */
@@ -151,9 +152,14 @@ export interface ModelPrices {
 /**
  * Prices for `catalog`: the one entered on the Models screen, else its own, else those stored from `sources`, which are
  * read again once a day, or an hour after a failure. The database decides who refreshes, so all copies of an app share one
- * refresh and its result.
+ * refresh and its result. `keepRunning` lets a refresh go on after the answer, or after its caller has left.
  */
-export function modelPrices(db: SqlDatabase, catalog: ModelCatalog, sources: ModelPriceSources): ModelPrices {
+export function modelPrices(
+  db: SqlDatabase,
+  catalog: ModelCatalog,
+  sources: ModelPriceSources,
+  keepRunning: (work: Promise<unknown>) => void,
+): ModelPrices {
   checkSources(sources);
   const { workersAI, modelsDev = [] } = sources;
   const models = catalog.available.filter((m) => m.price === undefined).map((m) => m.id);
@@ -206,15 +212,6 @@ export function modelPrices(db: SqlDatabase, catalog: ModelCatalog, sources: Mod
     return [...failed.keys()];
   }
 
-  /** Lets `work` go on after the answer, or after its caller has left. */
-  function keepAlive(work: Promise<unknown>): void {
-    try {
-      sources.waitUntil?.(work);
-    } catch (error) {
-      console.error(`modelPrices.waitUntil failed: ${errorDetail(error)}`);
-    }
-  }
-
   return {
     refetchable: reads.length > 0,
     async priced({ strict } = { strict: false }) {
@@ -237,12 +234,12 @@ export function modelPrices(db: SqlDatabase, catalog: ModelCatalog, sources: Mod
     },
     refreshWhenDue() {
       if (reads.length === 0) return;
-      keepAlive(refresh().catch((error: unknown) => console.error(`Couldn't refresh the model prices: ${errorDetail(error)}`)));
+      keepRunning(refresh().catch((error: unknown) => console.error(`Couldn't refresh the model prices: ${errorDetail(error)}`)));
     },
     async refetch(also) {
       const work = refresh({ also });
-      // The caller gets this error, so the copy kept alive mustn't report it a second time.
-      keepAlive(work.catch(() => undefined));
+      // The caller gets this error, so the copy kept running mustn't report it a second time.
+      keepRunning(work.catch(() => undefined));
       const failed = await work;
       if (failed) return { failed };
       const last = await loadPriceRefresh(db, asked);

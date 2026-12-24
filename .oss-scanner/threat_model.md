@@ -343,9 +343,38 @@ no value.
   Keys in data have a limit too, because each is part of the path of every text
   below it, and so have these paths times the locales, because each locale's
   errors repeat them. The largest answer measured was 17 MB.
+- **Repeated requests:** with an `Idempotency-Key`, a request's answer is
+  stored and given again to the same service account for the same request. Of
+  several at once, one runs: one database statement decides. The account's
+  rights are checked before each repeat, on the project and source the first
+  request ran in, and glossary entries are left out again for an account
+  without `glossary:read`, by listing what it may see. A request that lost its
+  key, because it ran past its time limit and another took over, can't change
+  the other's answer. A crash or a failed save keeps the key locked until 10
+  seconds after the time limit; then one repeat runs and is paid for again.
+- **Stored text:** the answer holds translations, the parts of the content that
+  weren't translated, and the glossary entries that were missed. It is kept for
+  one hour by default (`translationLimits.replayMs`, up to 30 days) in the
+  database, not encrypted, so whoever can read the database can read it. After
+  that nobody gets it through the API, and later requests with a key that run a
+  translation delete it. Copies last longer: up to 30 days in D1's own history,
+  and possibly longer in the database file and the backups of a Node app. A
+  request without the header stores nothing.
+- **The key and the request** are stored only as SHA-256 hashes, and the
+  request's includes the key. With a random key, a leaked database can't
+  confirm a guess of a short text; with a guessable one, such as `order-1`, it
+  can. The key reaches neither the log nor an error.
+- **Stored answers can fill the database** (code only). One has at most 1.9 MB,
+  and a larger one, such as the 17 MB above, is not kept: only a mark that it
+  was too large. Nothing limits how many an account makes: about 5,200 of the
+  largest in one hour fill a D1 database of 10 GB, and about 260 one of 500 MB
+  on the free plan. They are cheap to make: a big file with one selected text
+  needs only one short model call per locale. Only accounts with `translate` can
+  do this, and disabling the account stops it.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
-[request checks](../packages/constellation/tests/translation.test.ts).
+[request checks](../packages/constellation/tests/translation.test.ts),
+[repeated requests](../packages/constellation/tests/translate-replay.test.ts).
 
 ### Identity and tokens (Constellation)
 

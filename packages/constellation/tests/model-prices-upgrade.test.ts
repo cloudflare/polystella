@@ -67,6 +67,7 @@ function app(db: SqlDatabase, snapshots: SnapshotStore, extra: Partial<Constella
       },
     }),
     log: () => {},
+    waitUntil,
     ...extra,
   });
 }
@@ -115,11 +116,12 @@ async function oldInstallation(db: SqlDatabase) {
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
   const { key } = (await post(before, "/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
   expect((await translate(before, key.secret)).status).toBe(200);
-  // What the version before this one had: no price tables, and a schema one behind.
+  // What the version before the price tables had: none of the tables that came with or after them.
   await db.batch([
     { sql: "DROP TABLE model_prices" },
     { sql: "DROP TABLE model_price_refreshes" },
-    { sql: "DELETE FROM schema_version WHERE version = 14" },
+    { sql: "DROP TABLE translation_replays" },
+    { sql: "DELETE FROM schema_version WHERE version >= 14" },
   ]);
   return { snapshots, key: key.secret, rows: () => rowsOf(db) };
 }
@@ -127,7 +129,7 @@ async function oldInstallation(db: SqlDatabase) {
 /** Every row of every table the old version had. */
 async function rowsOf(db: SqlDatabase): Promise<Record<string, unknown[]>> {
   const tables = await db.all(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_version' AND name NOT LIKE 'model_price%' ORDER BY name",
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_version' AND name NOT LIKE 'model_price%' AND name != 'translation_replays' ORDER BY name",
   );
   return Object.fromEntries(
     await Promise.all(tables.map(async ({ name }) => [String(name), await db.all(`SELECT * FROM "${String(name)}" ORDER BY rowid`)])),
@@ -153,7 +155,7 @@ describe("an installation from before the price tables", () => {
     expect(await tables(db)).toEqual(["model_price_refreshes", "model_prices"]);
     expect(await db.all("SELECT * FROM model_prices")).toEqual([]);
     expect(await db.all("SELECT * FROM model_price_refreshes")).toEqual([]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
   });
 
   it("upgrades with modelPrices, keeps every row and its settings, and prices alpha only after the first answer", async () => {
@@ -161,7 +163,7 @@ describe("an installation from before the price tables", () => {
     const old = await oldInstallation(db);
     const kept = await old.rows();
 
-    const now = app(db, old.snapshots, { modelPrices: { workersAI: { binding }, waitUntil } });
+    const now = app(db, old.snapshots, { modelPrices: { workersAI: { binding } } });
     expect((await stateOf(now)).models?.available.map((m) => m.price)).toEqual([undefined, { inputPerMillion: 5, outputPerMillion: 5 }]);
     await Promise.all(refreshes.splice(0));
     const state = await stateOf(now);
@@ -196,7 +198,7 @@ describe("an installation from before the price tables", () => {
         return rows;
       },
     });
-    const prices = { workersAI: { binding }, waitUntil };
+    const prices = { workersAI: { binding } };
     const apps = [first, sqlite(path)].map((db) => app(slow(db), old.snapshots, { modelPrices: prices }));
 
     const states = await Promise.all(apps.map(stateOf));
@@ -205,7 +207,7 @@ describe("an installation from before the price tables", () => {
     await Promise.all(refreshes.splice(0));
     expect(await old.rows()).toEqual(kept);
     expect((await Promise.all(apps.map((one) => translate(one, old.key)))).map((r) => r.status)).toEqual([200, 200]);
-    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
+    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
     expect(await tables(first)).toEqual(["model_price_refreshes", "model_prices"]);
     // One claim, one saved price, even though both asked.
     expect(await first.all("SELECT model, source FROM model_prices")).toEqual([{ model: "alpha", source: "workers-ai" }]);

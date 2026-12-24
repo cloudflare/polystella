@@ -398,3 +398,62 @@ export const finishPriceRefresh = ({ asked, next }: { asked: string; next: numbe
   sql: "UPDATE model_price_refreshes SET next_at = ? WHERE asked = ?",
   params: [new Date(next).toISOString(), asked],
 });
+
+/** A request that has an `Idempotency-Key`: until `expiresAt` it runs alone, and once it has an `answer`, retries get that. */
+export interface StoredReplay {
+  /** A hash of the service account, the operation and the key. */
+  id: string;
+  /** A hash of the key and what the request asked for. */
+  fingerprint: string;
+  requestId: string;
+  project: string;
+  source: string;
+  /** The whole `TranslationResult` as JSON; null while the request runs, and empty when it was too large to keep. */
+  answer: string | null;
+  expiresAt: number;
+}
+
+export async function loadReplay(db: SqlDatabase, id: string, now: number): Promise<StoredReplay | undefined> {
+  const [row] = await db.all("SELECT * FROM translation_replays WHERE id = ? AND expires_at > ?", [id, new Date(now).toISOString()]);
+  return (
+    row && {
+      id: text(row.id),
+      fingerprint: text(row.fingerprint),
+      requestId: text(row.request_id),
+      project: text(row.project),
+      source: text(row.source),
+      answer: textOrNull(row.answer),
+      expiresAt: Date.parse(text(row.expires_at)),
+    }
+  );
+}
+
+/** Whether this request gets the key: one statement, so of several at the same moment only one does. */
+export const claimReplay = async (db: SqlDatabase, r: Omit<StoredReplay, "answer">, now: number): Promise<boolean> =>
+  (
+    await db.all(
+      `INSERT INTO translation_replays (id, fingerprint, request_id, project, source, answer, expires_at) VALUES (?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, request_id = excluded.request_id, project = excluded.project,
+         source = excluded.source, answer = NULL, expires_at = excluded.expires_at
+       WHERE translation_replays.expires_at <= ? RETURNING id`,
+      [r.id, r.fingerprint, r.requestId, r.project, r.source, new Date(r.expiresAt).toISOString(), new Date(now).toISOString()],
+    )
+  ).length > 0;
+
+/** Does nothing once another request has taken the key over. */
+export const saveReplay = (id: string, requestId: string, answer: string, expiresAt: number): SqlStatement => ({
+  sql: "UPDATE translation_replays SET answer = ?, expires_at = ? WHERE id = ? AND request_id = ?",
+  params: [answer, new Date(expiresAt).toISOString(), id, requestId],
+});
+
+export const freeReplay = (id: string, requestId: string): SqlStatement => ({
+  sql: "DELETE FROM translation_replays WHERE id = ? AND request_id = ? AND answer IS NULL",
+  params: [id, requestId],
+});
+
+/** Deletes a few expired rows: more than one per write, so they can't pile up, and never many at once. */
+export const sweepReplays = (now: number): SqlStatement => ({
+  sql: `DELETE FROM translation_replays
+        WHERE id IN (SELECT id FROM translation_replays WHERE expires_at <= ? ORDER BY expires_at LIMIT 10)`,
+  params: [new Date(now).toISOString()],
+});

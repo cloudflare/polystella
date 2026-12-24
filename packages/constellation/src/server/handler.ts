@@ -165,6 +165,8 @@ export interface ConstellationOptions {
   translator?: TranslatorFactory | undefined;
   /** What one translation request may hold and how long it may take. Each limit left out keeps its default. */
   translationLimits?: Partial<TranslationLimits> | undefined;
+  /** On Workers, `waitUntil` from `cloudflare:workers`: work the app starts then goes on after its answer. Node needs none. */
+  waitUntil?: ((work: Promise<unknown>) => void) | undefined;
   /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
   log?: RequestLog | undefined;
 }
@@ -223,6 +225,9 @@ export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullabl
   REQUEST_TOO_LARGE: 413,
   SEGMENT_TOO_LARGE: 413,
   OUTPUT_TOO_LONG: 413,
+  REQUEST_IN_PROGRESS: 409,
+  IDEMPOTENCY_KEY_REUSED: 409,
+  ANSWER_NOT_KEPT: 409,
   CANCELLED: 499,
   MODEL_SETTINGS_INVALID: 500,
   GLOSSARY_UNAVAILABLE: 500,
@@ -364,7 +369,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
   const requestLimits = translationLimits(options.translationLimits);
   if (options.modelPrices && !catalog) throw new Error("[constellation] modelPrices needs models, which lists the models to price");
-  const prices = catalog ? modelPrices(db, catalog, options.modelPrices ?? {}) : undefined;
+  if (options.waitUntil !== undefined && typeof options.waitUntil !== "function")
+    throw new Error("[constellation] waitUntil must be a function");
+  /** Lets `work`, which never rejects, go on after the answer or once the caller has left. */
+  const keepRunning = (work: Promise<unknown>): void => {
+    try {
+      options.waitUntil?.(work);
+    } catch (error) {
+      console.error(`waitUntil failed: ${errorDetail(error)}`);
+    }
+  };
+  const prices = catalog ? modelPrices(db, catalog, options.modelPrices ?? {}, keepRunning) : undefined;
   let migration: Promise<void> | undefined;
   const migrated = (): Promise<void> =>
     (migration ??= migrate(db).catch((error: unknown) => {
@@ -1343,15 +1358,26 @@ export function createConstellation(options: ConstellationOptions): Constellatio
           limits: options.models?.limits ?? {},
           translator: options.translator,
           requestLimits,
+          keepRunning,
         },
-        { account, body, startedAt, signal: request.signal, log: (record) => (context.translation = record) },
+        {
+          account,
+          body,
+          idempotencyKey: request.headers.get("idempotency-key"),
+          requestId: context.requestId,
+          startedAt,
+          signal: request.signal,
+          log: (record) => (context.translation = record),
+        },
       );
       return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
     } catch (error) {
       if (!(error instanceof TranslationRequestError)) throw error;
       context.translation ??= { code: error.code };
       if (error.cause !== undefined) context.error = errorDetail(error.cause);
-      return json({ error: error.message, code: error.code }, TRANSLATION_STATUS[error.code]);
+      const { message, code, retryAfterSeconds } = error;
+      const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
+      return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
     }
   }
 
