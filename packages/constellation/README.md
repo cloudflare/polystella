@@ -662,7 +662,15 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in. Apart from these, [`/health` and `/ready`](#health-and-readiness) are for monitors and take neither.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in. Apart from these, [`/health` and `/ready`](#health-and-readiness) are for monitors and the [OpenAPI document](#openapi-document) is for tools; they take neither.
+
+### OpenAPI document
+
+`GET /api/v1/openapi.json` answers an OpenAPI 3.1 document of [translation requests](#translating-text), [bundles](#bundles), `/health` and `/ready`, to generate a client from or to read in an API tool. The `requests` endpoints and the web app's own endpoints aren't in it. The same document is in the repository as [`openapi.json`](./openapi.json).
+
+It needs no key, and anyone who can reach `/api/v1/*` can read it. It holds nothing about your installation: no projects, locales, models or hosts, and the limits it names are the defaults.
+
+Its `info.version` is the version of the API's description, not of this package. Version 1 is the `v1` in the URL: answers can gain fields and codes, so accept ones you don't know. Code fields are plain strings, with the known codes in their description and in `x-extensible-enum`.
 
 ### Request IDs and logs
 

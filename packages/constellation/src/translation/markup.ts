@@ -3,6 +3,7 @@ import { markdownAdapter } from "@cloudflare/polystella-core/adapters";
 import { describeTokenValidationIssue, validateTokenPreservation } from "@cloudflare/polystella-core/catalog/translate";
 import type { ReadContent } from "./content.js";
 import { markdownCost } from "./markdown-size.js";
+import type { TranslationProblemCode } from "./outcomes.js";
 import { countsOf, markersIn } from "./text.js";
 
 /** The parts of a Markdown tree this file reads. */
@@ -201,8 +202,8 @@ export function checkMarkup({ format, definitions }: Pick<ReadContent, "format" 
       const placeholders = issue ? describeTokenValidationIssue(issue) : [];
       const markup = markupProblems(segment.id, segment.text, translation);
       return [
-        { rule: "PLACEHOLDER_MISMATCH", problems: placeholders },
-        { rule: "MARKUP_MISMATCH", problems: markup },
+        { rule: "PLACEHOLDER_MISMATCH" satisfies TranslationProblemCode, problems: placeholders },
+        { rule: "MARKUP_MISMATCH" satisfies TranslationProblemCode, problems: markup },
       ].flatMap(({ rule, problems }) =>
         problems.length === 0 ? [] : [{ id: segment.id, severity: "blocking" as const, message: problems.join("; "), rule }],
       );

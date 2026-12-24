@@ -98,6 +98,7 @@ import {
   scope,
   string,
 } from "./parse.js";
+import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
 import { removalStatements } from "./removal.js";
@@ -237,6 +238,9 @@ export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullabl
   DEADLINE_EXCEEDED: 504,
   TRANSLATION_OFF: 501,
 };
+
+/** Built by the first request for it. It is the same for every installation. */
+let openapi: ReturnType<typeof openapiDocument> | undefined;
 
 const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
@@ -1381,7 +1385,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
   }
 
-  /** /api/v1/*: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
+  /** /api/v1/* but openapi.json: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
   async function machineRoute(request: Request, context: RequestContext, pathname: string): Promise<Response> {
     const caller = await machineCaller(request, context);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
@@ -1451,6 +1455,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         // Before migrating, so /health answers while storage is down.
         const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
         if (health) return health;
+        // Public, so ahead of the service account check, and needs no database.
+        const { pathname } = new URL(request.url);
+        if (pathname === "/api/v1/openapi.json" && (request.method === "GET" || request.method === "HEAD"))
+          return json((openapi ??= openapiDocument(TRANSLATION_STATUS)));
         await migrated();
         return route(request, context);
       });

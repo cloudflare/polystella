@@ -3,10 +3,14 @@ import { describe, expect, it } from "vitest";
 import { sqlite } from "../src/node/index.js";
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
 import { type TranslationResult, withoutGlossary } from "../src/translation/outcomes.js";
+import { conforming } from "./scenarios/conforming.js";
 import { defineTranslateReplayScenario } from "./scenarios/translate-replay.js";
 
 // tests/workerd/translate-replay.test.ts runs the same scenario on the built package with D1 and R2.
-defineTranslateReplayScenario({ createConstellation, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) }, "on Node");
+defineTranslateReplayScenario(
+  { createConstellation: conforming(createConstellation), storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) },
+  "on Node",
+);
 
 describe("a result without its glossary details", () => {
   it("keeps only the fields it names, so a new one stays hidden", () => {

@@ -57,6 +57,7 @@ async function main() {
         title: "Ola",
         translation: "Ola",
         constellation: 401,
+        openapi: "3.1.0",
       });
       console.log("Wrangler no-compat runtime passed.");
     } finally {

@@ -1,6 +1,6 @@
 // `import { z }` would keep all of zod in the Worker, three times the size of what this schema uses.
 import * as z from "zod";
-import { CONTENT_FORMATS, MESSAGE_SYNTAXES } from "../model.js";
+import { CONTENT_FORMATS, MAX_FIELDS, MESSAGE_SYNTAXES } from "../model.js";
 import { canonicalLocale } from "../server/parse.js";
 
 export type TranslationRequestErrorCode =
@@ -102,7 +102,7 @@ export const translationRequestSchema = z.strictObject({
     .array(z.string())
     .optional()
     .describe(
-      "The property paths to translate, such as products.*.name, or ** for every text; at most 50. They replace the content source's own for this request. " +
+      `The property paths to translate, such as products.*.name, or ** for every text; at most ${MAX_FIELDS}. They replace the content source's own for this request. ` +
         "json, yaml and toml need them from one of the two; in markdown and mdx they pick top-level front matter fields. " +
         "A path the content doesn't have is skipped, and so is a number, true, false or null. " +
         "In json, yaml and toml a path that ends in a name or a position and finds a list or an object is refused: add .** for every text in it. " +
@@ -114,7 +114,10 @@ export const translationRequestSchema = z.strictObject({
         .string()
         .max(MAX_DOCUMENT_CONTEXT)
         .optional()
-        .describe("A note about the whole content, such as what it is and who reads it. Never translated or returned."),
+        .describe(
+          "A note about the whole content, such as what it is and who reads it. Never translated or returned. " +
+            "The limit counts UTF-16 units, so an emoji takes two or more.",
+        ),
       hints: z
         .record(z.string(), z.string())
         .optional()
@@ -131,7 +134,7 @@ export const translationRequestSchema = z.strictObject({
     .optional()
     .describe(
       "How to translate this one request, such as: Use an informal tone. They win over the project's style rules, and never over " +
-        "placeholders, preferred translations or terms that must not be translated.",
+        "placeholders, preferred translations or terms that must not be translated. The limit counts UTF-16 units.",
     ),
   model: z
     .strictObject({
@@ -166,7 +169,10 @@ export const translationRequestSchema = z.strictObject({
   cache: z
     .enum(["default", "bypass"])
     .default("default")
-    .describe("bypass asks for a fresh translation and leaves the stored one as it is."),
+    .describe(
+      "bypass asks for a fresh translation and leaves the stored one as it is. Nothing is cached yet, so both translate afresh, " +
+        "except for a repeated Idempotency-Key.",
+    ),
 });
 
 export type TranslationRequest = z.infer<typeof translationRequestSchema>;
@@ -180,13 +186,15 @@ const issuePath = (path: PropertyKey[]): string =>
 
 const localeTag = (value: string, at: string): string => canonicalLocale(value) ?? invalid(`${at} must be a locale tag like pt-PT`);
 
+export const IDEMPOTENCY_KEY = /^[\x21-\x7E]{1,255}$/;
+
 /**
  * The request's `Idempotency-Key`, or undefined when it has none. An empty one is refused, because its sender counts on it, and
  * so is a space, which stands between two keys sent at once.
  */
 export function idempotencyKey(header: string | null): string | undefined {
   if (header === null) return undefined;
-  return /^[\x21-\x7E]{1,255}$/.test(header)
+  return IDEMPOTENCY_KEY.test(header)
     ? header
     : invalid("Idempotency-Key must be 1 to 255 ASCII letters, digits or punctuation marks, without spaces");
 }
