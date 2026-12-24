@@ -737,6 +737,22 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(calls).toHaveLength(paid);
     });
 
+    it("gives the key back when a rate limit used up the time, so that the same request can be tried later", async () => {
+      provider = () => Promise.reject(new Error("[polystella] Fake request failed: 429 Down"));
+      // Many calls, because a small request has used all of its own before the time is up.
+      const content = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`m${i}`, "word ".repeat(1500).trim()]));
+      const body = { ...HELLO, format: "catalog", content, targetLocales: ["fr-FR", "pt-PT"] };
+      const { done: limited } = await onFakeClock(() => send(body, "limited"));
+      expect(limited).toMatchObject({ status: 504, answer: { code: "DEADLINE_EXCEEDED" } });
+      expect(limited.answer.error).toContain("Try again later");
+      expect(await rows()).toEqual([]);
+
+      provider = (text, target) => `${target}: ${text}`;
+      const later = await send(body, "limited");
+      expect(later.answer.status).toBe("success");
+      expect(later.answer).not.toHaveProperty("replayOf");
+    });
+
     it.each([
       ["a cut-off answer", `{"status":"success","results":{"fr-FR":{"content":"STORED-WORDS`],
       ["null", "null"],
