@@ -211,7 +211,7 @@ describe("selectApplicableGlossary", () => {
   it("finds what the document context uses for every unit, in the same order, alone or for a whole document at once", () => {
     const rich: Glossary = {
       ...EMPTY_GLOSSARY,
-      doNotTranslate: [{ term: "Zebra", ignoreCase: true }, "Ledger", { term: "Ledger", inflections: true }, "Atlas"],
+      doNotTranslate: [{ term: "Zebra", ignoreCase: true }, "Ledger", { term: "Ledger", inflections: true }, "Atlas", "Atlas"],
       preferredTranslations: { draft: "rascunho", basket: { translation: "cesto", inflections: true }, account: "conta" },
       styleRules: [
         { category: "tone", instruction: "Use the informal you." },
@@ -255,6 +255,29 @@ describe("selectApplicableGlossary", () => {
       styleRules: rich.styleRules.slice(0, 2),
       notes: "Keep it short.",
     });
+  });
+
+  it("treats source terms named like object properties or numbers as ordinary ones, with and without a note", () => {
+    const odd: Glossary = {
+      ...EMPTY_GLOSSARY,
+      preferredTranslations: Object.fromEntries(
+        ["constructor", "__proto__", "toString", "10", "2"].map((source) => [source, `t-${source}`]),
+      ),
+    };
+    const units: Segment[][] = [
+      [{ id: "a", text: "The constructor and 10 items" }],
+      [{ id: "b", text: "A __proto__ then toString" }],
+      [{ id: "c", text: "Nothing here" }],
+    ];
+    for (const documentContext of [undefined, " ", "Pick 2 or the constructor"]) {
+      const bySegment = applicableBySegment(odd, units, { ...locales, documentContext });
+      for (const unit of units) {
+        const beside = documentContext?.trim() ? [...unit, { text: documentContext }] : unit;
+        const expected = JSON.stringify(selectApplicableGlossary(odd, beside, locales));
+        for (const { id } of unit) expect(JSON.stringify(bySegment.get(id)), `${id}: ${documentContext}`).toBe(expected);
+      }
+    }
+    expect(Object.keys(applicableBySegment(odd, units, locales).get("b")?.preferredTranslations ?? {})).toEqual(["__proto__", "toString"]);
   });
 
   it("matches a term within one segment, never across two", () => {

@@ -1892,6 +1892,28 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(broken).toMatchObject({ status: 500, answer: { code: "MODEL_SETTINGS_INVALID" } });
       expect((await translate({ ...request, model: { id: "gamma" } }, { on: fewer })).status).toBe(200);
       expect((await translate({ ...request, model: { fallback: false } }, { on: fewer })).status).toBe(200);
+      // fallback: false keeps only the first of the chain, so it fails when that one is gone.
+      const noFirst = build({ models: { available: [{ id: "beta" }, { id: "gamma" }] } });
+      expect((await translate({ ...request, model: { fallback: false } }, { on: noFirst })).answer.code).toBe("MODEL_SETTINGS_INVALID");
+      expect((await translate({ ...request, model: { id: "beta" } }, { on: noFirst })).status).toBe(200);
+
+      // Only models the installation dropped are allowed: a named model is refused, and the saved settings are the operator's to fix.
+      await db.batch([
+        {
+          sql: "UPDATE model_settings SET settings = ? WHERE project = 'choosy' AND source = 'all' AND locale = 'global'",
+          params: [JSON.stringify({ chain: ["alpha"], allowed: ["dropped"] })],
+        },
+      ]);
+      for (const [model, code] of [
+        [{ id: "alpha" }, "MODEL_NOT_AVAILABLE"],
+        [{ id: "alpha", fallback: true }, "MODEL_NOT_AVAILABLE"],
+        [{}, "MODEL_SETTINGS_INVALID"],
+        [{ fallback: false }, "MODEL_SETTINGS_INVALID"],
+      ] as const) {
+        calls = [];
+        expect((await translate({ ...request, model })).answer.code, JSON.stringify(model)).toBe(code);
+        expect(calls).toEqual([]);
+      }
     });
 
     it("replaces the stored limits for one request, up to exactly the installation's own", async () => {
@@ -2067,6 +2089,32 @@ STYLE RULES (apply these throughout):
       calls = [];
       await translate({ ...request, model: {}, instructions: " \n", context: { document: "\n " } });
       expect([calls[0]?.system, calls[0]?.prompt, calls[0]?.limits]).toEqual([before?.system, before?.prompt, before?.limits]);
+    });
+
+    it("makes as many calls with both texts as without when the model may write little", async () => {
+      // Each translation is twice its source, so a call at 256 tokens can run out of output and be split.
+      provider = (call) => {
+        const out = reply(call, (text) => `${text} ${text}`);
+        if (out.length / 4 > call.limits.maxTokens)
+          throw new OutputExhaustedError({ modelId: call.model, maxTokens: call.limits.maxTokens });
+        return out;
+      };
+      const texts = Array.from({ length: 30 }, (_, i) => `Short text ${i} ${"w".repeat((i * 7) % 90)}`);
+      const contents: [string, unknown][] = [
+        ["text", texts.join("\n\n")],
+        ["catalog", Object.fromEntries(texts.map((text, i) => [`k${i}`, text]))],
+      ];
+      for (const [format, content] of contents) {
+        const counts: number[] = [];
+        for (const notes of [{}, guided]) {
+          calls = [];
+          const { answer } = await translate({ content, format, ...notes, model: { maxTokens: 256 }, targetLocales: ["fr-FR"] });
+          expect(locale(answer, "fr-FR").errors, format).toEqual([]);
+          counts.push(calls.length);
+        }
+        expect(counts[0], format).toBeGreaterThan(1);
+        expect(counts[1], format).toBe(counts[0]);
+      }
     });
 
     it("lets instructions win over style rules only: the rules for placeholders and labels move, and every check stays", async () => {

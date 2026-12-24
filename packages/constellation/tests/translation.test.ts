@@ -107,6 +107,8 @@ describe("request shape", () => {
     ["a model id that isn't a string", request("Hello", { model: { id: 1 } })],
     ["a number as text", request("Hello", { model: { maxTokens: "4096" } })],
     ["null for a number other than the temperature", request("Hello", { model: { maxTokens: null } })],
+    ["a number that JSON reads as infinity", request("Hello", { model: { maxTokens: Infinity, temperature: -Infinity } })],
+    ["infinite timeouts", request("Hello", { model: { timeouts: { timeoutMs: Infinity } } })],
     ["instructions that aren't text", request("Hello", { instructions: [SECRET] })],
     ["instructions that are too long", request("Hello", { instructions: SECRET.padEnd(2001, "x") })],
     ["a document note that is too long", request("Hello", { context: { document: SECRET.padEnd(4001, "x") } })],
@@ -127,6 +129,12 @@ describe("request shape", () => {
     });
     const blank = plan(request("Hello", { instructions: " \n", context: { document: "\n\u2028 " } }));
     expect([blank.documentContext, blank.callerInstructions]).toEqual([undefined, undefined]);
+  });
+
+  it("counts characters, not UTF-16 units, so emoji don't use two", () => {
+    expect(plan(request("Hello", { instructions: "😀".repeat(2000), context: { document: "😀".repeat(4000) } }))).toBeTruthy();
+    expect(code(request("Hello", { instructions: "😀".repeat(2001) }))).toBe("INVALID_REQUEST");
+    expect(code(request("Hello", { context: { document: "😀".repeat(4001) } }))).toBe("INVALID_REQUEST");
   });
 
   it("names unknown options, also those planned for later and __proto__", () => {
