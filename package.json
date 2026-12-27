@@ -57,7 +57,7 @@
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "pkg-pr-new": "^0.0.95",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.174.0",
     "@cloudflare/polystella-constellation": "workspace:*"
