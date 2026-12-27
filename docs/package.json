@@ -38,6 +38,6 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "wrangler": "^4.174.0"
+    "wrangler": "^4.176.0"
   }
 }
