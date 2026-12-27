@@ -41,7 +41,7 @@ jobs:
       - run: pnpm check:baseline --skip-build
       - run: pnpm check:packages --skip-build
       - name: Create release PR or publish
-        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v1
         with:
           version: pnpm run release:version
           publish: pnpm run release:publish
