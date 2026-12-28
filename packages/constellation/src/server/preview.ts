@@ -97,10 +97,12 @@ export interface PreviewContext {
  * What a publish checks before it writes: that nobody published since the preview, and that these are the drafts it showed
  * and everything they remove. `sequence` comes first and in the open, so a publish can tell which of the two changed.
  * Entries change only in a publish, which takes a new number, so the glossary itself needs no second look.
+ * The discarded drafts count with their versions too: `impactKey` has only their ids and times, which a new text can keep.
  */
 export async function publishFingerprint(sequence: number, drafts: SeenDraft[], impact: RemovalImpact | null): Promise<string> {
-  const versions = drafts.map((d) => `${d.ref}\n${d.version}`).sort();
-  return `${sequence}.${await sha256(JSON.stringify([versions, impact && impactKey(impact)]))}`;
+  const versionsOf = (some: SeenDraft[]) => some.map((d) => `${d.ref}\n${d.version}`).sort();
+  const removes = impact && [impactKey(impact), versionsOf(impact.drafts)];
+  return `${sequence}.${await sha256(JSON.stringify([versionsOf(drafts), removes]))}`;
 }
 
 const projectOf = (e: Entity | null): Project | undefined => (e?.kind === "project" ? e.value : undefined);

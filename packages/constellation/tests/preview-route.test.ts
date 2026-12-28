@@ -533,8 +533,19 @@ describe("what a preview says", () => {
       change(null, word("mine", at("blog", "de-DE"), "cart", "Korb")),
       change(null, word("theirs", at("shop", "de-DE"), "cart", "Wagen")),
     );
+    const read: unknown[] = [];
+    const watched: SqlDatabase = {
+      ...db,
+      async all(sql, params) {
+        if (sql.includes("layer >= ? ||")) read.push(params?.[0]);
+        return db.all(sql, params);
+      },
+    };
+    const { body } = await signedIn(watched, EDITOR)<DraftsPreview>("/api/preview", { drafts: await drafts() });
+    // The answer is about the first part, so the project only the second one changes is neither read nor called unchanged.
+    expect(read).toEqual(["shared", "blog"]);
+    expect(body.unchanged).toEqual([]);
     const roberta = signedIn(db, EDITOR);
-    const { body } = await roberta<DraftsPreview>("/api/preview", { drafts: await drafts() });
     expect(body.publish?.drafts.map((d) => d.ref)).toEqual(["term:mine"]);
     expect(body.request).toMatchObject({ drafts: [{ ref: "term:theirs" }], removes: null, needs: ["Shop · de-DE"] });
     expect(body.sources.map((s) => s.project)).toEqual(["blog"]);
@@ -672,6 +683,12 @@ describe("publishing what a preview showed, after something changed", () => {
       "a draft in what it removes was stored again",
       [removal, late],
       ({ db }) => db.batch([saveDraft({ ...late, at: "2026-12-30" })]),
+      REMOVES,
+    ],
+    [
+      "a draft in what it removes got another text, with the same id and time",
+      [removal, late],
+      ({ db }) => db.batch([saveDraft({ ...late, after: word("late", at("blog", "ja-JP", "app"), "cart", "y") })]),
       REMOVES,
     ],
     [

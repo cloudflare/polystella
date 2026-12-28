@@ -36,10 +36,10 @@ export const loadDraftsIn = (db: SqlDatabase, removed: RemovedScope[]): Promise<
   return loadDrafts(db, `WHERE ${draftTouches}`, [scopes, scopes, scopes]);
 };
 
-export type RemovalImpact = DeletionImpact<Pick<Change, "ref" | "scope">>;
+export type RemovalImpact = DeletionImpact<Pick<Change, "ref" | "scope">, Draft>;
 
 /** What the parts in `removed` hold and who works on them: enough for what removing any of them does. */
-export interface RemovalState extends Omit<DeletionState, "workspace"> {
+export interface RemovalState extends Omit<DeletionState<Draft>, "workspace"> {
   entries: Pick<Change, "ref" | "scope">[];
 }
 

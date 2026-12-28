@@ -30,15 +30,15 @@ export const loadChanged = (
  * SHARED for their own flags. `changed` is what `loadChanged` gives.
  */
 export async function reachedProjects(db: SqlDatabase, changes: Change[], changed: Workspace): Promise<string[]> {
-  const named = changes.flatMap(changeScopes).map((s) => s.project);
-  const { projects, layered } = named.includes(SHARED)
-    ? await loadProjectIds(db)
-    : { projects: Object.keys(changed.projects), layered: [] };
+  const named = new Set(changes.flatMap(changeScopes).map((s) => s.project));
+  const { projects, layered } = named.has(SHARED) ? await loadProjectIds(db) : { projects: Object.keys(changed.projects), layered: [] };
   const added = Object.keys(applyChanges(changed, changes).projects);
   // Added ones come before what deleted projects left, because an added one may have the id of such leftovers.
   const ids = [...projects, ...added, ...layered, ...named];
+  // `changed` can hold more than these changes: a preview reads it once for all picked drafts.
+  const reached = named.has(SHARED) ? ids : ids.filter((id) => named.has(id));
   // In an object, like a workspace's projects, because that lists ids that are whole numbers first.
-  return Object.keys(Object.fromEntries(ids.map((id) => [id, true])));
+  return Object.keys(Object.fromEntries(reached.map((id) => [id, true])));
 }
 
 /** One project and the shared lists, before and after some changes. Nothing else is needed for its releases, flags and fingerprint. */
