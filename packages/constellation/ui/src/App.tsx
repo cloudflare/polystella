@@ -1,5 +1,5 @@
-import { Badge, Button, DropdownMenu, Empty, Popover, Select, Tabs } from "@cloudflare/kumo";
-import { CaretDownIcon, InfoIcon, LinkIcon, PlusIcon, SignOutIcon, SparkleIcon } from "@phosphor-icons/react";
+import { Badge, Banner, Button, DropdownMenu, Empty, Popover, Select, Tabs } from "@cloudflare/kumo";
+import { CaretDownIcon, InfoIcon, LinkIcon, PlusIcon, SignOutIcon, SparkleIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
