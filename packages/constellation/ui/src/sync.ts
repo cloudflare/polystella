@@ -308,6 +308,7 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
 
   const ask = async <T>(path: string, body: object, signal?: AbortSignal): Promise<T> => {
     await queue;
+    signal?.throwIfAborted();
     return call<T>(path, body, signal).catch((e: unknown) => {
       // Only a server older than this page doesn't know the route.
       throw e instanceof HttpError && e.message === "Not found" ? new HttpError(NEWER_PAGE, e.status) : e;

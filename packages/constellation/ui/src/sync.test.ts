@@ -577,7 +577,18 @@ describe("saving over the text someone saw", () => {
       expect(await asking).toMatchObject({ message: "No such request", status: 404 });
     });
 
-    it("stops a question that is waiting for its turn, or on its way, when the caller gives up", async () => {
+    it("never sends a question whose caller gave up while it waited for its turn", async () => {
+      const { server, sync } = await setup(published());
+      const stop = new AbortController();
+      void sync.save([{ after: text("Mine.") }]);
+      const asking = sync.ask("/api/preview", {}, stop.signal).catch((e: unknown) => e);
+      stop.abort();
+      await server.answer(answers(entries([draft("Mine.")])));
+      expect(await asking).toBeInstanceOf(DOMException);
+      expect(server.calls.at(-1)).toBe("POST /api/drafts");
+    });
+
+    it("stops a question that is on its way when the caller gives up", async () => {
       const { server, sync } = await setup(published());
       const stop = new AbortController();
       void sync.save([{ after: text("Mine.") }]);

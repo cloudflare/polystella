@@ -31,8 +31,9 @@ import type { Draft } from "../ui/src/ticks.js";
 import { requestsCanName } from "../ui/src/models.js";
 import type { PublishSummary, SourceRow } from "../ui/src/summary.js";
 
-// The referee for previews: how the app worked everything out while it held every entry and draft. Kept as it was, so what
-// the server says is compared with something it doesn't share. Don't make it faster, and don't use it in the app.
+// The referee for previews: how the app worked everything out while it held every entry and draft. It doesn't use the
+// server's own code for reading and summing up, but both build on the same core, such as `deletionImpact`: a mistake in there
+// needs a test of its own. Don't make it faster, and don't use it in the app.
 
 /** One kind of loss: a count people read first, then a few names behind an expander. */
 export interface ImpactLine {

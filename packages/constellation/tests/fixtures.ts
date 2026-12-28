@@ -197,7 +197,10 @@ export const previewing =
         if (request.method !== "POST" || new URL(request.url).pathname !== "/api/publish") return app.fetch(request);
         const { url, headers } = request;
         const body = (await request.json()) as { drafts?: unknown; fingerprint?: unknown } | null;
-        const sent = body && { ...body, fingerprint: body.fingerprint ?? (await fingerprintOf(app, body.drafts, request)) };
+        const sent = body && {
+          ...body,
+          fingerprint: body.fingerprint === undefined ? await fingerprintOf(app, body.drafts, request) : body.fingerprint,
+        };
         return app.fetch(new Request(url, { method: "POST", headers, body: JSON.stringify(sent) }));
       },
     };
