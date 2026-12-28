@@ -1,11 +1,11 @@
 import {
-  DEFAULT_INPUT_TOKEN_BUDGET,
   EMPTY_GLOSSARY,
   type StyleRule,
   type TranslateSegmentsOptions,
   type TranslationOutcome,
   type Translator,
   estimateInputTokens,
+  estimatePromptTokens,
   translateSegments,
 } from "@cloudflare/polystella-core";
 import {
@@ -26,23 +26,27 @@ import {
 } from "../models.js";
 import type { SnapshotStore } from "../server/ports.js";
 import type { SqlDatabase } from "../server/sql.js";
-import { loadModelSettings, loadProjects, loadRetiredSources } from "../server/store.js";
+import { type StoredReplay, loadModelSettings, loadProjects, loadRetiredSources } from "../server/store.js";
 import { type ProviderCall, type TranslationUsage, meteredTranslator, providerErrorsOf, usageOf } from "./calls.js";
 import type { ReadContent, SourceText } from "./content.js";
 import { createGate } from "./gate.js";
 import { type PublishedGlossary, type PublishedRelease, loadPublishedRelease } from "./glossary.js";
+import { type TranslationLimits, callTimes, checkLimit } from "./limits.js";
 import { checkMarkup } from "./markup.js";
 import {
   type LocaleTranslation,
+  type TranslationAnswer,
   type TranslationProblem,
   type TranslationResult,
   type TranslationStatus,
   failure,
   localeResult,
   overallStatus,
+  withoutGlossary,
 } from "./outcomes.js";
-import { type TranslationPlan, planTranslation } from "./plan.js";
-import { TranslationRequestError, cut, listed } from "./request.js";
+import { type TranslationPlan, allowedSource, planTranslation } from "./plan.js";
+import { keptResult, openReplayKey, stillRunning } from "./replay.js";
+import { TranslationRequestError, cut, idempotencyKey, listed, parseTranslationRequest } from "./request.js";
 
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
 export type TranslatorLimits = Omit<ResolvedModelSettings, "chain" | "maxTokens"> & { maxTokens: number };
@@ -60,12 +64,17 @@ export interface TranslationServices {
   /** Only the limits the deployment set itself; `catalog` fills the others with PolyStella's ceilings. */
   limits: Partial<ModelLimits>;
   translator: TranslatorFactory;
+  requestLimits: TranslationLimits;
+  /** Lets work that never rejects go on after the answer, or once the caller has left. */
+  keepRunning: (work: Promise<unknown>) => void;
 }
 
 /** One translation in the log. It holds no content, glossary text or provider message, only counts and fixed names. */
 export type TranslationRecord =
   /** Refused before any call. */
   | { code: string }
+  /** Answered with the result of this earlier request, whose record has the cost. */
+  | { replayOf: string }
   | {
       project: string;
       source: string;
@@ -97,6 +106,10 @@ export function makeTranslator(factory: TranslatorFactory, modelId: string, limi
 const MAX_CALLS_AT_ONCE = 4;
 const DEFAULT_MAX_TOKENS = 8192;
 const RETRY_BACKOFF_MS = 250;
+/** Estimated tokens of text in one call. Half of Core's default, so that slower models finish some calls before time runs out. */
+const BATCH_INPUT_TOKENS = 2_000;
+/** A translation can be longer than its source, so a batch fills at most half of what the model may write. */
+const batchTokens = (maxTokens: number): number => Math.min(BATCH_INPUT_TOKENS, maxTokens / 2);
 
 /** Core's instruction to keep placeholders, sent only with texts that have one. */
 const PLACEHOLDER_RULES = withTokenPreservationRule(EMPTY_GLOSSARY).styleRules.map((rule) => ({
@@ -250,16 +263,58 @@ function guidance(
 }
 
 /**
- * Checks and translates one request, with one published release for all its locales. Throws a `TranslationRequestError`
- * when the request is refused or cancelled; failed translations are in the result. `log` gets at most one record.
+ * Checks and translates one request, with one published release for all its locales, or answers with what an earlier request
+ * with its `Idempotency-Key` got. Throws a `TranslationRequestError` when the request is refused or cancelled; failed
+ * translations are in the result. `log` gets at most one record.
  */
 export async function translateContent(
   services: TranslationServices,
-  { account, body, signal, log }: { account: ServiceAccount; body: unknown; signal: AbortSignal; log: (record: TranslationRecord) => void },
-): Promise<TranslationResult> {
-  const { db, catalog } = services;
-  const [projects, retired, settings] = await Promise.all([loadProjects(db), loadRetiredSources(db), loadModelSettings(db)]);
-  const plan = planTranslation(body, { account, workspace: { projects }, retired, limits: catalog.limits });
+  {
+    account,
+    body,
+    idempotencyKey: header,
+    requestId,
+    startedAt,
+    signal,
+    log,
+  }: {
+    account: ServiceAccount;
+    body: unknown;
+    /** As it was sent; null when it wasn't. */
+    idempotencyKey: string | null;
+    requestId: string;
+    startedAt: number;
+    signal: AbortSignal;
+    log: (record: TranslationRecord) => void;
+  },
+): Promise<TranslationAnswer> {
+  const { db, catalog, requestLimits } = services;
+  const { lastCallAt, stopAt } = callTimes(startedAt, requestLimits);
+  const key = idempotencyKey(header);
+  const request = parseTranslationRequest(body);
+  const replayKey =
+    key === undefined ? undefined : await openReplayKey(services, { key, account: account.id, request, requestId, startedAt });
+  const [projects, retired, settings, holder] = await Promise.all([
+    loadProjects(db),
+    loadRetiredSources(db),
+    loadModelSettings(db),
+    replayKey?.holder(),
+  ]);
+  const workspace = { projects };
+  /** What the account may see of a result, by its rights now, whether the result is new or kept. */
+  const shown = (result: TranslationResult, { project, source }: { project: string; source: string }): TranslationResult =>
+    accountCan(account, "glossary:read", { project, source, locale: ALL_LOCALES }, retired) ? result : withoutGlossary(result);
+  const replay = (first: StoredReplay): TranslationAnswer => {
+    // Where the first request ran: one that names no project or source can mean another by now.
+    allowedSource(account, { ...request, project: first.project, source: first.source }, workspace, retired);
+    const result = keptResult(first);
+    log({ replayOf: first.requestId });
+    return { replayOf: first.requestId, ...shown(result, first) };
+  };
+  // Before the other checks: a setting that changed since then must not refuse a retry.
+  if (holder) return replay(holder);
+
+  const plan = planTranslation(request, { account, workspace, retired, limits: catalog.limits, requestLimits });
   const { content, sourceLocale, targetLocales } = plan;
   refuseUnavailableModel(catalog, settings, plan);
   const models = targetLocales.map((locale) => ({ locale, ...localeModels(services, settings, projects, plan, locale) }));
@@ -270,16 +325,13 @@ export async function translateContent(
     ...guidance(release, target.locale, plan),
     calls: [] as ProviderCall[],
   }));
-  for (const { locale } of targets) await refuseOversized(release, locale, plan);
+  let inputTokens = 0;
+  for (const target of targets) inputTokens += await inputTokensOf(release, target, plan);
+  checkLimit(requestLimits, "inputTokens", inputTokens, "input tokens in its prompts for all target locales, by estimate");
 
-  const mayReadGlossary = accountCan(
-    account,
-    "glossary:read",
-    { project: plan.project, source: plan.source, locale: ALL_LOCALES },
-    retired,
-  );
   // One gate per request, not one for the installation: on Workers a request whose caller left may never give its places back.
-  const enter = createGate(MAX_CALLS_AT_ONCE);
+  const enter = createGate(MAX_CALLS_AT_ONCE, lastCallAt);
+  const validator = checkMarkup(content);
   const record = (
     status: Extract<TranslationRecord, { status: string }>["status"],
     locales: Record<string, string[]> = {},
@@ -301,17 +353,27 @@ export async function translateContent(
     };
   };
 
-  // Ends every call of this request: when the caller leaves, or when one locale crashes. A time limit for the whole
-  // request belongs here too.
+  // Ends every call of this request: when the caller leaves, or when one locale crashes. Not when time runs out, which
+  // keeps what is finished: Core's `deadline` does that.
   const stop = new AbortController();
   const running = AbortSignal.any([signal, stop.signal]);
   let translated: (readonly [string, LocaleTranslation])[];
+  // After every check, so a refused request never takes the key.
+  if (replayKey && !(await replayKey.claim(plan))) {
+    const faster = await replayKey.holder();
+    // Already gone again when that request failed at once.
+    return faster ? replay(faster) : stillRunning(Date.now());
+  }
   try {
     // The first paid call comes after this line.
     running.throwIfAborted();
     translated = await Promise.all(
-      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, warnings, ...guide }) => {
-        const scope = { enter, calls, refused: new Map<string, Error>() };
+      targets.map(async ({ locale, first, fallbacks, maxTokens, calls, warnings, ...guide }, rank) => {
+        // One locale after another, so that short time leaves whole locales. Places the first can't use go to the next. A
+        // locale that has had timeouts and no reply yet goes last: its model may hang, and would use up everyone's time.
+        const hangs = (): boolean => calls.some(({ error }) => error === "timeout") && !calls.some(({ answered }) => answered);
+        const place = (waiting: AbortSignal | undefined) => enter(waiting, () => (hangs() ? targets.length : 0) + rank);
+        const scope = { enter: place, lastCallAt, calls, refused: new Map<string, Error>() };
         const outcomes = await translateTexts(content, {
           translator: meteredTranslator(first.translator, first.id, scope),
           fallbackTranslators: fallbacks.map(({ id, translator }) => meteredTranslator(translator, id, scope)),
@@ -322,16 +384,16 @@ export async function translateContent(
           // call only when an earlier one is unavailable.
           maxRetries: fallbacks.length > 1 ? 4 : 2,
           retryMinTimeoutMs: RETRY_BACKOFF_MS,
-          // A translation can be longer than its source, so a batch fills at most half of what the model may write.
-          inputTokenBudget: Math.min(DEFAULT_INPUT_TOKEN_BUDGET, maxTokens / 2),
-          validator: checkMarkup(content),
+          inputTokenBudget: batchTokens(maxTokens),
+          validator,
           signal: running,
+          deadline: stopAt,
         });
         const misses = plan.cache === "bypass" ? 0 : content.texts.length;
         return [
           locale,
           {
-            ...localeResult(content, outcomes, warnings, mayReadGlossary),
+            ...localeResult(content, outcomes, warnings),
             usage: usageOf(calls, catalog),
             cache: { hits: 0, misses, bypassed: content.texts.length - misses },
           },
@@ -344,26 +406,29 @@ export async function translateContent(
     // stays unknown: a Worker whose caller left can be stopped at any moment, and the record with it.
     stop.abort();
     log(record(cancelled ? "cancelled" : "crashed"));
+    const freed = replayKey?.free();
     if (cancelled) throw new TranslationRequestError("CANCELLED", "The caller cancelled the request");
+    await freed;
     throw error;
   }
   const locales = translated.map(([, result]) => result);
   const status = overallStatus(locales);
+  const calls = targets.flatMap((target) => target.calls);
   log(
     record(
       status,
       Object.fromEntries(translated.map(([locale, r]) => [locale, [...new Set([...r.errors, ...r.warnings].map(({ code }) => code))]])),
     ),
   );
-  return {
-    ...(status === "failed" ? failure(locales) : {}),
+  const result: TranslationResult = {
+    ...(status === "failed" ? failure(locales, calls) : {}),
     status,
     results: Object.fromEntries(translated),
-    usage: usageOf(
-      targets.flatMap((target) => target.calls),
-      catalog,
-    ),
+    usage: usageOf(calls, catalog),
   };
+  // Kept with every glossary detail, since the rights of whoever asks again can differ.
+  await (status === "failed" ? replayKey?.free() : replayKey?.save(result));
+  return shown(result, plan);
 }
 
 type CoreOptions = Pick<
@@ -379,10 +444,10 @@ type CoreOptions = Pick<
   | "targetLocale"
   | "maxRetries"
   | "retryMinTimeoutMs"
-  | "inputTokenBudget"
   | "validator"
   | "signal"
->;
+  | "deadline"
+> & { inputTokenBudget: number };
 
 /** Translates every text into one locale with Core, which has one way for catalogs and one for everything else. */
 async function translateTexts(content: ReadContent, options: CoreOptions): Promise<ReadonlyMap<string, TranslationOutcome>> {
@@ -392,7 +457,8 @@ async function translateTexts(content: ReadContent, options: CoreOptions): Promi
       segments: content.texts,
       ...(content.groups === undefined ? {} : { groups: content.groups }),
       partialResults: true,
-      concurrency: MAX_CALLS_AT_ONCE,
+      // Every batch waits at the gate from the start, or places would go to other locales between two of them.
+      concurrency: content.texts.length,
     });
     return outcomes ?? new Map();
   }
@@ -412,7 +478,7 @@ async function translateTexts(content: ReadContent, options: CoreOptions): Promi
 }
 
 /** Core's two limits for one call, on tokens and on messages, applied together: never more calls than Core would send. */
-function catalogBatches(texts: SourceText[], inputTokenBudget = DEFAULT_INPUT_TOKEN_BUDGET): SourceText[][] {
+function catalogBatches(texts: SourceText[], inputTokenBudget: number): SourceText[][] {
   const batches: SourceText[][] = [];
   let batch: SourceText[] = [];
   let tokens = 0;
@@ -429,37 +495,49 @@ function catalogBatches(texts: SourceText[], inputTokenBudget = DEFAULT_INPUT_TO
   return batches;
 }
 
-/** Only for `refuseOversized`: Core builds its prompts, and nothing is sent. */
-const SENDS_NOTHING: Translator = {
-  modelId: "none",
-  translate: () => Promise.reject(new Error("Nothing is sent while the sizes are checked")),
-};
-
-/** Refuses a text whose prompt Core wouldn't send, before anything is paid for the others. */
-async function refuseOversized(release: PublishedRelease, locale: string, plan: TranslationPlan): Promise<void> {
+/**
+ * The estimated size of all prompts for one locale, from Core building them with a translator that sends nothing. Refuses a
+ * text whose prompt Core wouldn't send, before anything is paid for the others.
+ */
+async function inputTokensOf(
+  release: PublishedRelease,
+  { locale, maxTokens }: { locale: string; maxTokens: number },
+  plan: TranslationPlan,
+): Promise<number> {
   const { content, sourceLocale, documentContext, callerInstructions } = plan;
-  const tooLong = async (sent: TranslationPlan): Promise<SourceText[]> => {
+  const measure = async (sent: TranslationPlan): Promise<{ tokens: number; tooLong: SourceText[] }> => {
+    let tokens = 0;
+    const sendsNothing: Translator = {
+      modelId: "none",
+      translate: (systemPrompt, userPrompt) => {
+        tokens += estimatePromptTokens({ systemPrompt, userPrompt });
+        return Promise.reject(new Error("Nothing is sent while the sizes are checked"));
+      },
+    };
     const { warnings: _unused, ...guide } = guidance(release, locale, sent);
     const outcomes = await translateTexts(content, {
       ...guide,
-      translator: SENDS_NOTHING,
+      translator: sendsNothing,
       sourceLocale,
       targetLocale: locale,
       maxRetries: 0,
+      inputTokenBudget: batchTokens(maxTokens),
     });
-    return content.texts.filter(({ id }) => {
+    const tooLong = content.texts.filter(({ id }) => {
       const outcome = outcomes.get(id);
       return outcome?.status === "failed" && outcome.codes.includes("SEGMENT_TOO_LARGE");
     });
+    return { tokens, tooLong };
   };
-  const oversized = await tooLong(plan);
-  if (oversized.length === 0) return;
+  const { tokens, tooLong: oversized } = await measure(plan);
+  if (oversized.length === 0) return tokens;
   const notes = [
     ...(callerInstructions === undefined ? [] : ["instructions"]),
     ...(documentContext === undefined ? [] : ["context.document"]),
   ];
   // A text that is too long without the notes comes first: shortening them wouldn't help it.
-  const alone = notes.length === 0 ? oversized : await tooLong({ ...plan, documentContext: undefined, callerInstructions: undefined });
+  const alone =
+    notes.length === 0 ? oversized : (await measure({ ...plan, documentContext: undefined, callerInstructions: undefined })).tooLong;
   const [named] = alone.length > 0 ? alone : oversized;
   const name = content.format === "text" ? `Paragraph ${named?.name}` : `The text "${cut(named?.name ?? "")}"`;
   const split = content.format === "text" ? "Split it with a blank line" : "Split it, or shorten its hint";

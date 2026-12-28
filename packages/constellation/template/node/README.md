@@ -119,6 +119,8 @@ While translation is off, the app offers no model settings. If you switch provid
 
 Everything lives in `data/` (or `DATA_DIR`): the database `constellation.sqlite`, and the `snapshots` folder with one bundle file per release. A backup needs both. The database records which snapshot file each release uses, and snapshot files are only ever added, never changed.
 
+**A backup can hold translated text.** The database keeps the answer of a translation request sent with an `Idempotency-Key` for an hour, or longer if you raised `replayMs`, to [repeat it](https://github.com/cloudflare/polystella/tree/main/packages/constellation#repeating-a-request). A backup made in that time keeps it for as long as you keep the backup, and deleted text can stay in the database file, and so in a copy of it, for longer. A request without that header stores nothing.
+
 The simplest complete backup stops the app for a moment:
 
 ```sh
@@ -144,7 +146,7 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 
 ## Monitor it
 
-`GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer. It doesn't notice missing snapshot files, such as after [restoring](#back-up) only the database. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request is refused before it reaches the API: a body over the size cap, or a full URL as the target.
+`GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer. It doesn't notice missing snapshot files, such as after [restoring](#back-up) only the database. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request has a full URL as its target, which never reaches the API.
 
 ## Connect a project
 

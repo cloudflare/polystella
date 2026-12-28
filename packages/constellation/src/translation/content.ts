@@ -10,6 +10,8 @@ import {
   yamlAdapter,
 } from "@cloudflare/polystella-core/adapters";
 import { type ContentFormat, type MessageSyntax, hasFrontMatter } from "../model.js";
+import { type TranslationLimits, checkLimit, checkSize } from "./limits.js";
+import { checkMarkdown } from "./markdown-size.js";
 import { TranslationRequestError, cut } from "./request.js";
 import { definitionsIn, withFullReferences } from "./markup.js";
 import { joinParagraphs, markersIn, splitParagraphs } from "./text.js";
@@ -74,6 +76,9 @@ export interface ReadSettings {
   messageSyntax: MessageSyntax;
   /** The caller's notes, by catalog key or path. */
   hints: Record<string, string>;
+  limits: TranslationLimits;
+  /** How many target locales the request has. */
+  locales: number;
 }
 
 /** Each format reads only the settings it has. */
@@ -81,6 +86,7 @@ export function readContent(format: ContentFormat, content: unknown, settings: R
   const read = readTexts(format, content, settings);
   const texts = read.texts.filter(({ text }) => !isBlank(text));
   if (texts.length === 0) throw new TranslationRequestError("NOTHING_TO_TRANSLATE", "The content has no text to translate");
+  checkLimit(settings.limits, "texts", texts.length, "texts to translate", "Split the content");
   // Core numbers the messages of each call itself.
   const ids = format === "catalog" ? texts.map((_, i) => `catalog:${i}`) : texts.map(({ id }) => id);
   refuseOwnMarkers(texts, new Set(ids));
@@ -108,7 +114,7 @@ type ReadTexts = Pick<ReadContent, "texts" | "groups" | "promptInstruction" | "d
 
 const NO_DEFINITIONS: ReadonlySet<string> = new Set();
 
-function readTexts(format: ContentFormat, content: unknown, { fields, hints }: ReadSettings): ReadTexts {
+function readTexts(format: ContentFormat, content: unknown, settings: ReadSettings): ReadTexts {
   if (format === "text") {
     const { paragraphs, gaps } = splitParagraphs(requireText(content, format));
     const texts = paragraphs.map((text, i): SourceText => ({ id: String(i + 1), name: String(i + 1), text }));
@@ -120,12 +126,11 @@ function readTexts(format: ContentFormat, content: unknown, { fields, hints }: R
   }
   if (format === "catalog") {
     if (!isObject(content)) return invalid("content must be an object of messages when the format is catalog");
-    return { texts: catalogMessages(content, hints), definitions: NO_DEFINITIONS, write: catalogWriter(content) };
+    checkData(content, settings.limits);
+    return { texts: catalogMessages(content, settings.hints), definitions: NO_DEFINITIONS, write: catalogWriter(content) };
   }
   try {
-    return format === "markdown" || format === "mdx"
-      ? readMarkdown(format, content, fields, hints)
-      : readData(format, content, fields, hints);
+    return format === "markdown" || format === "mdx" ? readMarkdown(format, content, settings) : readData(format, content, settings);
   } catch (error) {
     if (error instanceof TranslationRequestError) throw error;
     // Even a bug of ours becomes INVALID_CONTENT: passing an unknown error on could put content in the server log.
@@ -155,16 +160,18 @@ function catalogMessages(catalog: Record<string, unknown>, hints: Record<string,
   return [...messages.values()];
 }
 
-function readData(format: DataFormat, content: unknown, fields: string[], hints: Record<string, string>): ReadTexts {
+function readData(format: DataFormat, content: unknown, { fields, hints, limits }: ReadSettings): ReadTexts {
   if (format === "json" && (typeof content !== "object" || content === null)) {
     return invalid("content must be an object or a list when the format is json, not JSON written as text");
   }
   const adapter = DATA_ADAPTERS[format];
   const parsed = format === "json" ? content : adapter.parse(requireText(content, format).replace(/^\uFEFF/, ""));
-  // Only YAML can repeat a value. Reading a field walks every repeat, so a tiny request could run for ever.
-  if (format === "yaml") checkYaml(parsed, MAX_YAML_VALUES);
+  if (format === "yaml") checkYaml(parsed);
+  checkData(parsed, limits);
   const select = (data: unknown): SourceText[] => {
-    const paths = new Set([...new Set(fields)].flatMap((field) => concretePaths(field, data)));
+    let all: AnyPath[] | undefined;
+    const everyPath = (): AnyPath[] => (all ??= expandPath("**", data).map((path) => ({ path, segments: parsePath(path).segments })));
+    const paths = new Set([...new Set(fields)].flatMap((field) => concretePaths(field, data, everyPath)));
     return textsAt(
       data,
       [...paths].map((path) => ({ id: path, name: path })),
@@ -175,11 +182,12 @@ function readData(format: DataFormat, content: unknown, fields: string[], hints:
   return { texts, definitions: NO_DEFINITIONS, write: dataWriter(adapter, parsed, { texts, select, isJson: format === "json" }) };
 }
 
-function readMarkdown(format: "markdown" | "mdx", content: unknown, fields: string[], hints: Record<string, string>): ReadTexts {
+function readMarkdown(format: "markdown" | "mdx", content: unknown, { fields, hints, locales }: ReadSettings): ReadTexts {
   const source = requireText(content, format);
   // Core counts positions without a byte order mark.
   const mark = source.startsWith("\uFEFF") ? "\uFEFF" : "";
   const text = source.slice(mark.length);
+  checkMarkdown(text, format, locales);
   const sourcePath = `content.${format}`;
   const parsed = markdownAdapter.parse(text, sourcePath);
   const keys = [...new Set(fields.map((field) => String(parsePath(field).segments[0])))];
@@ -221,8 +229,8 @@ function readFrontMatter(block: string, keys: string[]): Record<string, unknown>
   const data = yamlAdapter.parse(block);
   if (!isObject(data)) return {};
   const values = keys.map((key) => (Object.hasOwn(data, key) ? data[key] : undefined));
-  // Core writes the whole block anew once one of its texts is translated. Aliases stay aliases, so any number of them will do.
-  if (values.some((value) => typeof value === "string" || Array.isArray(value))) checkYaml(data, Infinity);
+  // Core writes the whole block anew once one of its texts is translated.
+  if (values.some((value) => typeof value === "string" || Array.isArray(value))) checkYaml(data);
   for (const [i, value] of values.entries()) {
     if ((Array.isArray(value) ? value : [value]).some((item) => typeof item === "object" && item !== null))
       refuseField(`The front matter field ${cut(keys[i] ?? "")} holds nested values, and only a text or a list of texts can be translated`);
@@ -243,25 +251,42 @@ function unreadable(format: DocumentFormat, error: unknown): string {
   return `content can't be read as ${name}${lineNumber === undefined ? "" : ` (line ${lineNumber})`}. Check that it is valid and not nested too deeply${numbers}`;
 }
 
-// shortcut: a fixed number, until the limits for a whole request make it a setting.
-const MAX_YAML_VALUES = 100_000;
+/** A key is part of the path of every text below it, so one long key can fill the memory. */
+const MAX_PATH_CHARACTERS = 2_000_000;
+
+/** Refuses data that is nested too deeply or holds too much, before each field walks all of it. A loop, for the same reason. */
+function checkData(content: unknown, { depth, values }: TranslationLimits): void {
+  let count = 1;
+  let pathCharacters = 0;
+  const pending = [{ node: content, level: 1, path: 0 }];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { node, level, path } = next;
+    if (typeof node !== "object" || node === null || node instanceof Date) continue;
+    if (level > depth) invalid(`content is nested more than ${depth} levels deep`);
+    const children = Object.entries(node);
+    count += children.length;
+    checkSize(count, values, "values in its lists and objects, with YAML aliases written out");
+    for (const [key, child] of children) {
+      if (typeof child === "string") pathCharacters += path + key.length;
+      else pending.push({ node: child, level: level + 1, path: path + key.length });
+    }
+    checkSize(pathCharacters, MAX_PATH_CHARACTERS, "characters in its keys, which count again for every text below them");
+  }
+}
 
 const isInexact = (value: unknown): boolean => Number.isInteger(value) && !Number.isSafeInteger(value);
 
-/**
- * Refuses YAML that contains itself or grows too large with its aliases expanded, and values that would come back
- * changed. Visits each value once.
- */
-function checkYaml(data: unknown, maxValues: number): void {
+/** Refuses YAML that contains itself, and values that would come back changed. Visits each value once. */
+function checkYaml(data: unknown): void {
   const refuseNumber = (path: string): never =>
     invalid(`content has a whole number at ${at(path)} that is too large to be kept exactly. Put it in quotes`);
-  // How many values each list or object holds, itself included; 0 while its children are being counted.
-  const sizes = new Map<unknown, number>();
+  // The lists and objects seen so far; false while their children are being checked.
+  const checked = new Map<unknown, boolean>();
   const pending = [{ node: data, path: "" }];
   for (let next = pending.at(-1); next !== undefined; next = pending.at(-1)) {
     const { node, path } = next;
     if (isInexact(node)) refuseNumber(path);
-    if (typeof node !== "object" || node === null || sizes.get(node)) {
+    if (typeof node !== "object" || node === null || checked.get(node)) {
       pending.pop();
       continue;
     }
@@ -269,27 +294,18 @@ function checkYaml(data: unknown, maxValues: number): void {
       invalid(
         `content has a YAML value at ${at(path)} that can't be written back: a date in YAML 1.1, !!timestamp, !!binary, !!set or !!omap. Use a quoted text, a list or a mapping`,
       );
-    const children: [string, unknown][] = Object.entries(node);
-    if (!sizes.has(node)) {
-      sizes.set(node, 0);
-      for (const [key, child] of children) {
-        const below = Array.isArray(node) ? `${path}[${key}]` : path === "" ? key : `${path}.${key}`;
-        // A key that was a number reads as the text of that number, already rounded.
-        if (!Array.isArray(node) && isInexact(Number(key)) && String(Number(key)) === key) refuseNumber(below);
-        if (sizes.get(child) === 0) invalid("content has a YAML alias inside the value it stands for");
-        if (typeof child === "number" || typeof child === "object") pending.push({ node: child, path: below });
-      }
+    if (checked.has(node)) {
+      checked.set(node, true);
       continue;
     }
-    let size = 1;
-    for (const [, child] of children) {
-      size += sizes.get(child) ?? 1;
-      if (size > maxValues)
-        invalid(
-          `content has more than ${maxValues} values with its YAML aliases expanded: the aliases repeat too much, or there is too much content`,
-        );
+    checked.set(node, false);
+    for (const [key, child] of Object.entries(node) as [string, unknown][]) {
+      const below = Array.isArray(node) ? `${path}[${key}]` : path === "" ? key : `${path}.${key}`;
+      // A key that was a number reads as the text of that number, already rounded.
+      if (!Array.isArray(node) && isInexact(Number(key)) && String(Number(key)) === key) refuseNumber(below);
+      if (checked.get(child) === false) invalid("content has a YAML alias inside the value it stands for");
+      if (typeof child === "number" || typeof child === "object") pending.push({ node: child, path: below });
     }
-    sizes.set(node, size);
   }
 }
 
@@ -340,11 +356,17 @@ function addHints(data: unknown, texts: SourceText[], hints: Record<string, stri
   }
 }
 
+/** One of all the paths in the data. */
+interface AnyPath {
+  path: string;
+  segments: ReturnType<typeof parsePath>["segments"];
+}
+
 /**
  * The path of each field `field` selects. Core spells them without quotes unless the rule has quotes or `**`, so
  * `products.*.name` would read a key like "a.b" as two keys. This asks for the same fields in a form Core quotes.
  */
-function concretePaths(field: string, data: unknown): string[] {
+function concretePaths(field: string, data: unknown, everyPath: () => AnyPath[]): string[] {
   const { segments } = parsePath(field);
   let paths: string[];
   if (segments.length === 0 || segments.at(-1) === "**" || field.includes('["')) {
@@ -354,10 +376,9 @@ function concretePaths(field: string, data: unknown): string[] {
     paths = expandPath(parts.join(""), data);
   } else {
     // Without a name there is nothing to quote, so pick from every text by position.
-    paths = expandPath("**", data).filter((path) => {
-      const parts = parsePath(path).segments;
-      return parts.length === segments.length && segments.every((s, i) => s === "*" || s === parts[i]);
-    });
+    paths = everyPath()
+      .filter((any) => any.segments.length === segments.length && segments.every((s, i) => s === "*" || s === any.segments[i]))
+      .map(({ path }) => path);
   }
   refuseUnplanned(field, segments, data);
   return paths;

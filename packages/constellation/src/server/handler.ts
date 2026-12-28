@@ -77,6 +77,7 @@ import {
   releaseLabel,
   sourceLabel,
 } from "../releases.js";
+import { type TranslationLimits, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
 import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
@@ -97,6 +98,7 @@ import {
   scope,
   string,
 } from "./parse.js";
+import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
 import { removalStatements } from "./removal.js";
@@ -162,6 +164,10 @@ export interface ConstellationOptions {
   modelPrices?: ModelPriceSources | undefined;
   /** Makes the translator for one of `models`. It turns on `POST /api/v1/translate`; unset, only glossaries are served. */
   translator?: TranslatorFactory | undefined;
+  /** What one translation request may hold and how long it may take. Each limit left out keeps its default. */
+  translationLimits?: Partial<TranslationLimits> | undefined;
+  /** On Workers, `waitUntil` from `cloudflare:workers`: work the app starts then goes on after its answer. Node needs none. */
+  waitUntil?: ((work: Promise<unknown>) => void) | undefined;
   /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
   log?: RequestLog | undefined;
 }
@@ -202,7 +208,7 @@ export interface Constellation {
 }
 
 /** The HTTP status for each reason a translation request fails: 4xx when the caller has to change something. */
-const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<TranslationResult["code"]>, number> = {
+export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<TranslationResult["code"]>, number> = {
   INVALID_REQUEST: 400,
   UNKNOWN_OPTION: 400,
   SOURCE_LOCALE_REQUIRED: 400,
@@ -217,16 +223,24 @@ const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<Trans
   SOURCE_NOT_AVAILABLE: 403,
   TARGET_NOT_AVAILABLE: 403,
   MODEL_NOT_AVAILABLE: 403,
+  REQUEST_TOO_LARGE: 413,
   SEGMENT_TOO_LARGE: 413,
   OUTPUT_TOO_LONG: 413,
+  REQUEST_IN_PROGRESS: 409,
+  IDEMPOTENCY_KEY_REUSED: 409,
+  ANSWER_NOT_KEPT: 409,
   CANCELLED: 499,
   MODEL_SETTINGS_INVALID: 500,
   GLOSSARY_UNAVAILABLE: 500,
   // Not 502: Cloudflare can replace an origin's 502 or 504 body with its own error page, and the caller needs this one.
   // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504
   TRANSLATION_FAILED: 500,
+  DEADLINE_EXCEEDED: 504,
   TRANSLATION_OFF: 501,
 };
+
+/** Built by the first request for it. It is the same for every installation. */
+let openapi: ReturnType<typeof openapiDocument> | undefined;
 
 const EVERYWHERE: PublishGrant = { project: "*", source: "*", locale: "*" };
 
@@ -357,8 +371,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
   if (options.translator && !catalog)
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
+  const requestLimits = translationLimits(options.translationLimits);
   if (options.modelPrices && !catalog) throw new Error("[constellation] modelPrices needs models, which lists the models to price");
-  const prices = catalog ? modelPrices(db, catalog, options.modelPrices ?? {}) : undefined;
+  if (options.waitUntil !== undefined && typeof options.waitUntil !== "function")
+    throw new Error("[constellation] waitUntil must be a function");
+  /** Lets `work`, which never rejects, go on after the answer or once the caller has left. */
+  const keepRunning = (work: Promise<unknown>): void => {
+    try {
+      options.waitUntil?.(work);
+    } catch (error) {
+      console.error(`waitUntil failed: ${errorDetail(error)}`);
+    }
+  };
+  const prices = catalog ? modelPrices(db, catalog, options.modelPrices ?? {}, keepRunning) : undefined;
   let migration: Promise<void> | undefined;
   const migrated = (): Promise<void> =>
     (migration ??= migrate(db).catch((error: unknown) => {
@@ -1042,7 +1067,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (!canPublish(me.grants, target, retired))
       throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
     const current = rows.find((r) => scopeKey(r.scope) === scopeKey(target));
-    // A stored row stays resettable where nobody can save it, a shared locale no project translates into say.
+    // A stored row stays resettable where nobody can save it, a shared locale no project lists say.
     const missing =
       !settings && current
         ? null
@@ -1320,12 +1345,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function translateRoute({ account }: MachineCaller, request: Request, context: RequestContext): Promise<Response> {
+    const startedAt = Date.now();
     try {
       if (!catalog || !options.translator)
         throw new TranslationRequestError("TRANSLATION_OFF", "Translation is off: this installation has no model provider");
-      const body = await readJson(request).catch((error: unknown) => {
-        if (!(error instanceof HttpError) || error.status !== 400) throw error;
-        throw new TranslationRequestError("INVALID_REQUEST", error.message);
+      const body = await readJson(request, requestLimits.bytes).catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
+        if (error instanceof HttpError && error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
+        throw error;
       });
       const result = await translateContent(
         {
@@ -1334,19 +1361,31 @@ export function createConstellation(options: ConstellationOptions): Constellatio
           catalog: (await prices?.priced())?.catalog ?? catalog,
           limits: options.models?.limits ?? {},
           translator: options.translator,
+          requestLimits,
+          keepRunning,
         },
-        { account, body, signal: request.signal, log: (record) => (context.translation = record) },
+        {
+          account,
+          body,
+          idempotencyKey: request.headers.get("idempotency-key"),
+          requestId: context.requestId,
+          startedAt,
+          signal: request.signal,
+          log: (record) => (context.translation = record),
+        },
       );
       return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
     } catch (error) {
       if (!(error instanceof TranslationRequestError)) throw error;
       context.translation ??= { code: error.code };
       if (error.cause !== undefined) context.error = errorDetail(error.cause);
-      return json({ error: error.message, code: error.code }, TRANSLATION_STATUS[error.code]);
+      const { message, code, retryAfterSeconds } = error;
+      const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
+      return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
     }
   }
 
-  /** /api/v1/*: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
+  /** /api/v1/* but openapi.json: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
   async function machineRoute(request: Request, context: RequestContext, pathname: string): Promise<Response> {
     const caller = await machineCaller(request, context);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
@@ -1416,6 +1455,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         // Before migrating, so /health answers while storage is down.
         const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
         if (health) return health;
+        // Public, so ahead of the service account check, and needs no database.
+        const { pathname } = new URL(request.url);
+        if (pathname === "/api/v1/openapi.json" && (request.method === "GET" || request.method === "HEAD"))
+          return json((openapi ??= openapiDocument(TRANSLATION_STATUS)));
         await migrated();
         return route(request, context);
       });

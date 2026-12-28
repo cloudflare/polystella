@@ -1,6 +1,6 @@
 // `import { z }` would keep all of zod in the Worker, three times the size of what this schema uses.
 import * as z from "zod";
-import { CONTENT_FORMATS, MESSAGE_SYNTAXES } from "../model.js";
+import { CONTENT_FORMATS, MAX_FIELDS, MESSAGE_SYNTAXES } from "../model.js";
 import { canonicalLocale } from "../server/parse.js";
 
 export type TranslationRequestErrorCode =
@@ -18,10 +18,14 @@ export type TranslationRequestErrorCode =
   | "INVALID_HINTS"
   | "INVALID_CONTENT"
   | "NOTHING_TO_TRANSLATE"
+  | "REQUEST_TOO_LARGE"
   | "SEGMENT_TOO_LARGE"
   | "TRANSLATION_OFF"
   | "MODEL_SETTINGS_INVALID"
   | "GLOSSARY_UNAVAILABLE"
+  | "REQUEST_IN_PROGRESS"
+  | "IDEMPOTENCY_KEY_REUSED"
+  | "ANSWER_NOT_KEPT"
   | "CANCELLED";
 
 /**
@@ -29,13 +33,17 @@ export type TranslationRequestErrorCode =
  * for the operator's log only, and holds no content or glossary text either.
  */
 export class TranslationRequestError extends Error {
+  /** When the same request can be sent again, for one that only came too early. */
+  readonly retryAfterSeconds: number | undefined;
+
   constructor(
     readonly code: TranslationRequestErrorCode,
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { retryAfterSeconds?: number },
   ) {
     super(message, options);
     this.name = "TranslationRequestError";
+    this.retryAfterSeconds = options?.retryAfterSeconds;
   }
 }
 
@@ -94,7 +102,7 @@ export const translationRequestSchema = z.strictObject({
     .array(z.string())
     .optional()
     .describe(
-      "The property paths to translate, such as products.*.name, or ** for every text. They replace the content source's own for this request. " +
+      `The property paths to translate, such as products.*.name, or ** for every text; at most ${MAX_FIELDS}. They replace the content source's own for this request. ` +
         "json, yaml and toml need them from one of the two; in markdown and mdx they pick top-level front matter fields. " +
         "A path the content doesn't have is skipped, and so is a number, true, false or null. " +
         "In json, yaml and toml a path that ends in a name or a position and finds a list or an object is refused: add .** for every text in it. " +
@@ -106,7 +114,10 @@ export const translationRequestSchema = z.strictObject({
         .string()
         .max(MAX_DOCUMENT_CONTEXT)
         .optional()
-        .describe("A note about the whole content, such as what it is and who reads it. Never translated or returned."),
+        .describe(
+          "A note about the whole content, such as what it is and who reads it. Never translated or returned. " +
+            "The limit counts UTF-16 units, so an emoji takes two or more.",
+        ),
       hints: z
         .record(z.string(), z.string())
         .optional()
@@ -123,7 +134,7 @@ export const translationRequestSchema = z.strictObject({
     .optional()
     .describe(
       "How to translate this one request, such as: Use an informal tone. They win over the project's style rules, and never over " +
-        "placeholders, preferred translations or terms that must not be translated.",
+        "placeholders, preferred translations or terms that must not be translated. The limit counts UTF-16 units.",
     ),
   model: z
     .strictObject({
@@ -158,7 +169,10 @@ export const translationRequestSchema = z.strictObject({
   cache: z
     .enum(["default", "bypass"])
     .default("default")
-    .describe("bypass asks for a fresh translation and leaves the stored one as it is."),
+    .describe(
+      "bypass asks for a fresh translation and leaves the stored one as it is. Nothing is cached yet, so both translate afresh, " +
+        "except for a repeated Idempotency-Key.",
+    ),
 });
 
 export type TranslationRequest = z.infer<typeof translationRequestSchema>;
@@ -171,6 +185,19 @@ const issuePath = (path: PropertyKey[]): string =>
   path.map((part, i) => (typeof part === "number" ? `[${part}]` : `${i === 0 ? "" : "."}${cut(String(part))}`)).join("") || "request";
 
 const localeTag = (value: string, at: string): string => canonicalLocale(value) ?? invalid(`${at} must be a locale tag like pt-PT`);
+
+export const IDEMPOTENCY_KEY = /^[\x21-\x7E]{1,255}$/;
+
+/**
+ * The request's `Idempotency-Key`, or undefined when it has none. An empty one is refused, because its sender counts on it, and
+ * so is a space, which stands between two keys sent at once.
+ */
+export function idempotencyKey(header: string | null): string | undefined {
+  if (header === null) return undefined;
+  return IDEMPOTENCY_KEY.test(header)
+    ? header
+    : invalid("Idempotency-Key must be 1 to 255 ASCII letters, digits or punctuation marks, without spaces");
+}
 
 function checkShape(body: unknown) {
   try {

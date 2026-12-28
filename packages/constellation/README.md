@@ -117,6 +117,7 @@ Optionally, `models` lists the models people may choose for translation and thei
 ```ts
 import { access, d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
 import { type Constellation, createConstellation } from "@cloudflare/polystella-constellation/server";
+import { waitUntil } from "cloudflare:workers";
 
 interface Env {
   DB: D1Database;
@@ -132,11 +133,14 @@ export default {
       snapshots: r2(env.SNAPSHOTS),
       identity: access({ teamDomain: "example.cloudflareaccess.com", audience: "<Access application AUD tag>" }),
       admins: ["lead@example.com"],
+      waitUntil,
     });
     return app.fetch(request);
   },
 };
 ```
+
+<a id="wait-until"></a>**`waitUntil`** lets the app finish small jobs after its answer, or once the caller has left: reading [model prices](#model-prices), and giving back or saving under the [`Idempotency-Key`](#repeating-a-request) of a translation request. A Worker without it can stop them halfway. Node needs none. It used to be part of `modelPrices`: an app that still sets it there stops at startup, and the message names the new place.
 
 ```jsonc
 // wrangler.jsonc
@@ -334,7 +338,9 @@ curl https://glossary.example.com/api/v1/translate \
 | `context.document` | A note about the whole content, up to 4,000 characters: `"A checkout page for returning customers"`.                                                       |
 | `instructions`     | How to translate this one request, up to 2,000 characters: `"Use an informal tone"`. See [instructions](#instructions-and-model).                          |
 | `model`            | The model and its limits for this one request: `{ "id": "claude-sonnet-4-6", "maxTokens": 4096 }`. See [model](#instructions-and-model).                   |
-| `cache`            | `default` or `bypass`. Nothing is cached yet, so both translate afresh.                                                                                    |
+| `cache`            | `default` or `bypass`. Nothing is cached yet, so both translate afresh, except for a [repeated request](#repeating-a-request).                             |
+
+To be able to send the same request twice without paying twice, add an [`Idempotency-Key`](#repeating-a-request) header.
 
 ```json
 {
@@ -433,24 +439,153 @@ A number outside the deployment's [`limits`](#model-settings) is refused with th
 
 **Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × the [list price](#model-prices), and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request. **A low `model.maxTokens` means more calls,** because each holds fewer texts, and every call pays for `instructions` and `context.document` again: with 256, a large catalog can cost many times more.
 
-| Status | `code`                                                                                                                                                                                                                 | What to do                                                                                         |
-| :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
-| `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.                                    |
-| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                                             |
-| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`, `MODEL_NOT_AVAILABLE`                                                                                                                                                  | Use a source and locales the account may translate, and a model that is allowed there.             |
-| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names, or shorten what it says to. A paragraph splits at a blank line. |
-| `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                                                   |
-| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                          |
-| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                               |
-| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                                                       |
+| Status | `code`                                                                                                                                                                                                                 | What to do                                                                                               |
+| :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.                                          |
+| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                                                   |
+| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`, `MODEL_NOT_AVAILABLE`                                                                                                                                                  | Use a source and locales the account may translate, and a model that is allowed there.                   |
+| `409`  | `REQUEST_IN_PROGRESS`                                                                                                                                                                                                  | The first request [still runs](#repeating-a-request). Repeat this one after `Retry-After` seconds.       |
+| `409`  | `IDEMPOTENCY_KEY_REUSED`                                                                                                                                                                                               | Another request was sent with this key. Send this one with a new key.                                    |
+| `409`  | `ANSWER_NOT_KEPT`                                                                                                                                                                                                      | The first answer was paid for but [not kept](#repeating-a-request). A new key translates and pays again. |
+| `413`  | `REQUEST_TOO_LARGE`                                                                                                                                                                                                    | Send less at a time. `error` names the [limit](#limits-of-a-translation-request).                        |
+| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names, or shorten what it says to. A paragraph splits at a blank line.       |
+| `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                                                         |
+| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                                |
+| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                                     |
+| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                                                             |
+| `504`  | `DEADLINE_EXCEEDED`                                                                                                                                                                                                    | [Time ran out](#limits-of-a-translation-request) before any locale had usable text. Send less at a time. |
 
-**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause.
+**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again, unless `error` says to try again later: then only the provider's rate limit used up the time.
+
+**Behind Cloudflare, an app on Node can lose the body of a `504`.** Cloudflare may put [its own error page](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504/) in its place, so the caller sees the status but not why. The app's log still has the record with `DEADLINE_EXCEEDED`. A partial result is a normal `200` and isn't affected.
 
 PolyStella marks each text in its prompt with a line such as `@@1@@`. A text with a line that is one of the request's own markers is refused with `INVALID_CONTENT`. Other lines of that form, such as the diff header `@@ -1,3 +1,3 @@`, must come back as they were.
 
-**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`. A Worker hears about it from compatibility date `2026-11-17`, or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; `nodeHandler` doesn't pass it on yet, so there the calls run to their end.
+### Repeating a request
 
-**Not limited yet:** the size of the content beyond one model call per text, the number of requests or locales, spending, and the time for a whole request. Until then, give `translate` only to callers you trust with your provider's bill.
+When a connection breaks, you can't tell whether the translation was made. Send every request with an `Idempotency-Key` header, and you can simply send it again: the second one gets the first one's answer, and no model is called.
+
+```sh
+curl https://glossary.example.com/api/v1/translate \
+  -H "authorization: Bearer $KEY" -H "content-type: application/json" \
+  -H "idempotency-key: 8e03978e-40d5-43e8-bc93-6894a57f9324" \
+  -d '{ "project": "bookshop", "content": "Your basket is empty.", "targetLocales": ["fr-FR", "pt-PT"] }'
+```
+
+**Make a new random key, such as a UUID, for each new request**, and use it again only to repeat that request. It has 1 to 255 ASCII letters, digits or punctuation marks, without spaces.
+
+| The first request                                                            | The same request with the same key gets                                                                                                        |
+| :--------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- |
+| still runs                                                                   | `409` `REQUEST_IN_PROGRESS`. `Retry-After` says when to ask again: after 5 seconds or less.                                                    |
+| finished, and at least one locale has `content`                              | the same answer, with `replayOf`                                                                                                               |
+| finished, but its answer is over 1.9 MB, found no room or is unreadable      | `409` `ANSWER_NOT_KEPT`, without a `Retry-After`. It was paid for. Only a new key translates it, and pays, again.                              |
+| was refused, failed completely, or its caller left before a result was there | a new run                                                                                                                                      |
+| crashed, or its answer couldn't be saved                                     | `409` `REQUEST_IN_PROGRESS` until 10 seconds after its [time limit](#limits-of-a-translation-request), then **one repeat runs and pays again** |
+
+A different request with a key that is in use gets `409` `IDEMPOTENCY_KEY_REUSED`.
+
+**Can the same key pay twice?** Within the time an answer is kept, a finished translation is paid for twice only in the last row: the app crashed, or the database didn't take the answer. That is rare, and the first caller may even have got its answer. A request that failed completely or lost its caller had no result to keep, so its repeat starts over, and the calls it had made are paid for too.
+
+- **An answer is kept for one hour** after the request finished. The deployment can make that longer with [`replayMs`](#limits-of-a-translation-request).
+- **All kept answers share 100 MB,** or what the deployment sets with [`replayBytes`](#limits-of-a-translation-request). When an answer finds no room, its caller still gets the translation, but a repeat gets `ANSWER_NOT_KEPT`. **One account can use up the room of all the others.** Their new answers can't be repeated either, until older ones expire. Answers already kept can, and drafts and publishing go on. The app prints a line with the request ID for each answer that found no room.
+- **`replayOf`** is the `requestId` of the first request; the repeat has a `requestId` of its own. `usage` shows what the first one cost, not a new cost. In the [log](#request-ids-and-logs) a repeat has only `replayOf`, so adding up the records counts each cost once.
+- **A partial answer stays partial.** To get what is missing, send a new request with a **new key** and only the missing parts: the locales that failed, or the messages, paths or paragraphs that `errors` names. A Markdown or MDX page has to be sent whole, and is paid for again.
+- **What counts as the same request:** the order of the options, spaces in the JSON and `pt-pt` or `pt-PT` make no difference. The order inside `content` and `context.hints` does.
+- **The key belongs to the service account**, not to its API key, so a repeat also works after you change keys. Another account can use the same key for itself.
+- **Rights are checked again each time.** An account that may no longer translate there gets the usual `403`, and `details` of missed glossary entries follow `glossary:read` as it is now. Changed settings, limits or glossaries don't matter: a repeat gets the first answer, also with `cache: "bypass"`.
+
+**What is stored.** With a key, the app stores the whole answer in its database: the translations, and whatever `content` holds beside them, such as the original words of a text that failed or the parts of a document that aren't translated. It also holds the glossary entries that were missed. The request itself is not stored, only a fingerprint of it, and of the key only a hash. **Without the header, nothing is stored.**
+
+**The text can outlive the hour.** After it, nobody gets the answer through the API. Later requests with a key that run a translation delete old answers, up to ten at a time; without such requests they stay in the database. Deleted text can still be in copies: D1 keeps a [history of up to 30 days](https://developers.cloudflare.com/d1/reference/time-travel/), which can't be turned off, and on Node it can stay in the database file and in backups for longer. If a text must not be stored at all, leave the header out.
+
+**On Workers,** give the app [`waitUntil`](#wait-until). When a caller leaves, a Worker may stop before it can give the key back, and a repeat then waits until 10 seconds after the first request's time limit. The app also has to [hear that the caller left](#limits-of-a-translation-request). In one test on the open-source Workers runtime, with a small server in place of the database, the key was given back every time with `waitUntil`, and never without it. Production hasn't been tested.
+
+### Limits of a translation request
+
+The deployment sets them with `translationLimits`; one that is left out keeps its default, and a bad one stops the app at startup. A caller can't raise or lower them.
+
+```ts
+createConstellation({
+  // …
+  translationLimits: { timeMs: 110_000 },
+});
+```
+
+| Limit           | Default     | What it counts                                                                                                                                                                                               |
+| :-------------- | :---------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `texts`         | 1,000       | Texts to translate: paragraphs, messages or selected values.                                                                                                                                                 |
+| `translations`  | 1,000       | Texts × target locales.                                                                                                                                                                                      |
+| `documentBytes` | 50,000      | Bytes of the texts to translate × target locales, so a page with 25 KB of text into two locales. Code and markup around them don't count, and catalogs have no such limit.                                   |
+| `timeMs`        | 50,000      | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. From 10,000 to 86,400,000, one day.                                                     |
+| `locales`       | 30          | Target locales.                                                                                                                                                                                              |
+| `inputTokens`   | 250,000     | Estimated tokens of all prompts for all locales, before any retry. The glossary, `instructions` and `context.document` count again in every call. A safety net, mainly for catalogs with very long messages. |
+| `bytes`         | 250,000     | The body of the request. At most 16 MB.                                                                                                                                                                      |
+| `values`        | 25,000      | Everything in JSON, YAML, TOML or a catalog: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                                                   |
+| `depth`         | 32          | Lists and objects inside each other. Deeper content is refused with `INVALID_CONTENT`.                                                                                                                       |
+| `replayMs`      | 3,600,000   | Milliseconds an answer is kept to [repeat it](#repeating-a-request), from when the request finished. From 1 hour, the default, to 30 days (2,592,000,000).                                                   |
+| `replayBytes`   | 100,000,000 | Bytes of all kept answers together, for the whole installation. One that finds no room can't be [repeated](#repeating-a-request).                                                                            |
+
+**`replayBytes` keeps stored answers from filling the database,** which would also stop drafts and publishing. Expired answers don't count, but take space until later requests delete them, so the database can hold more for a while: about twice as much in a test.
+
+**On the Workers Free plan, many requests with a key can use up D1's [5 million rows read a day](https://developers.cloudflare.com/d1/platform/pricing/).** Each save reads one small row for every key in use. That alone takes about 450 requests an hour, all day, or about 3,000 in one day if answers are kept that long. D1 then refuses every query until the next day, also for drafts and publishing. The paid plan has no such daily limit.
+
+A request over one of the other limits is refused with `REQUEST_TOO_LARGE` before any call. `error` names the limit, what was sent and what is allowed. Send fewer locales, or split the content.
+
+Apart from `replayBytes`, these are limits of one request. How many requests an account sends, and what they cost together, isn't limited yet, so give `translate` only to callers you trust with your provider's bill.
+
+**A few fixed limits protect the app itself.** Some content is slow to read, whatever its size, so it is refused before it is read:
+
+| Content                                                   | Most allowed                                                                                                                                 |
+| :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| Markdown and MDX                                          | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together.     |
+| Markers of lists, quotes and footnotes                    | 32 at the start of one line                                                                                                                  |
+| Keys in JSON, YAML, TOML or a catalog                     | 2,000,000 characters. A key counts again for every text below it.                                                                            |
+| Names of the texts, such as a key with all keys above it  | 500,000 characters in all, counted once for each target locale, because each locale's errors repeat them. Only the texts to translate count. |
+| Fields saved for a content source, or sent with a request | 50                                                                                                                                           |
+
+Long to read are very long paragraphs, tables or HTML without an empty line, lists with thousands of items, and data or code in MDX, which is read again from its start at each `}`. Code blocks hardly count. Two kinds do: in Markdown, a block on the line of a list's marker or indented by four or more spaces, and in MDX, code below an `export` or a component over several lines, because only a JavaScript parser could tell where it ends. Of 1,568 real README files, changelogs and docs pages with up to 50 KB of text, two were refused, both generated API references of 76 and 128 KB. Splitting such a page helps, or an empty line between its blocks.
+
+**When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. A locale whose model only times out goes behind the others.
+
+**Why 50 seconds:** the answer comes in one piece at the end, so everything between the caller and the app has to wait longer than `timeMs`. The default stays below the shortest of these:
+
+| Between the caller and the app         | Gives up after                                                                             | Change it with                             |
+| :------------------------------------- | :----------------------------------------------------------------------------------------- | :----------------------------------------- |
+| NGINX                                  | [60 seconds](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout) | `proxy_read_timeout`                       |
+| Cloudflare in front of your own server | [125 seconds](https://developers.cloudflare.com/fundamentals/reference/connection-limits/) | The zone's settings, on an Enterprise plan |
+| The caller's HTTP client               | Its own timeout                                                                            | Its own settings                           |
+
+Raise `timeMs` only after raising those.
+
+**What fits in 50 seconds** depends on the model. The default sizes come from a test with real models on Workers AI on 24 December 2026, with real UI texts and documentation pages:
+
+| Request                       | Time                                                                                                   |
+| :---------------------------- | :----------------------------------------------------------------------------------------------------- |
+| 1,000 texts into one language | 26–27 s with DeepSeek V4.1 Flash (3 runs, measured inside a larger request)                            |
+| 500 translations              | 27 s with Llama 3.3 70B (1 run), so about 800 to 900 in the time limit (an estimate)                   |
+| 5,000 translations            | Not finished: about 1,650 came back in 50 s with DeepSeek V4.1 Flash (2 runs)                          |
+| A page of 20.8 KB             | 15–17 s into one language, 30–32 s into two (3 runs each), so 30–35 s for 50 KB into one (an estimate) |
+
+A slower model finishes less than the default sizes. New apps start with Llama 3.3 70B, where a request with the full 1,000 translations may come back partly done. At most four calls run at once, so at a steady speed 16 calls finish in the time limit when each takes 10 s, and 4 when it takes 30 s. Those were counted with **fake models that only wait** (`pnpm --filter @cloudflare/polystella-constellation bench`). Measure yours: `durationMs` and `usage.calls` in the [log](#request-ids-and-logs) show what fitted.
+
+**Your provider can have a lower limit of its own.** Workers AI allows [20 calls a minute](https://developers.cloudflare.com/workers-ai/platform/limits/#paid-models) for a model that needs the paid plan, such as DeepSeek, which is about 500 short texts, or 50 with prepaid AI Gateway credits. Other text models, such as Llama 3.3 70B, get 300. When a provider answers with a rate limit (`429`, or the Workers AI binding's own code for it), no new call of the request starts for about 1 second, whatever its locale or model, then for 2, 4 and at most 8 seconds while the limit lasts. A refused call still counts as one of the text's calls, so a small request fails after a few seconds and a large one keeps what is finished.
+
+**Sending a partly finished request again starts over and pays for the finished texts again,** or, with the same [`Idempotency-Key`](#repeating-a-request), gives the same partial answer. Send only the locales and texts that are missing.
+
+**A chain of models needs a short first-token timeout.** Each model is called twice before the next one takes over, all in the same time. When the first model hangs and the second needs 12 seconds (also run with fake models):
+
+| The first model is given up on after | What happens                                                                             |
+| :----------------------------------- | :--------------------------------------------------------------------------------------- |
+| 10 s                                 | It is called at 0 s and 10 s, the second model at 21 s, and the answer is there at 33 s. |
+| 20 s                                 | The second model is called at 41 s and cut off at 45 s: nothing.                         |
+| 60 s                                 | The first call is cut off at 45 s: nothing.                                              |
+
+Set the first-token timeout in the [model settings](#model-settings). It only works for models whose replies are streamed; for others, set the total timeout.
+
+**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`.
+
+- **On Node,** `nodeHandler` notices when the connection closes. If you call `toRequest` yourself, pass it a signal that you abort then. A proxy in front has to close its own connection too; NGINX does.
+- **On Workers,** the platform cancels the request and its calls. The app hears of it, and logs it, from compatibility date `2026-11-17` or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; without either there is no log record. This was tested once on the open-source Workers runtime (workerd), with a connection that was reset. There, a connection that was closed normally went unnoticed and the calls ran to their end. `wrangler dev` never passed either on, and production hasn't been tested.
 
 ## Model settings
 
@@ -482,14 +617,14 @@ createConstellation({
   modelPrices: {
     workersAI: { binding: env.AI }, // or { accountId, apiToken }
     modelsDev: ["anthropic"],
-    waitUntil, // Workers only
   },
+  waitUntil, // Workers only
 });
 ```
 
 - **`workersAI`** reads the Workers AI model catalog, and comes first.
 - **`modelsDev`** reads [models.dev](https://models.dev), a public list of model prices, for the provider ids you name. Sellers price the same model differently, so name the ones you pay; the first that has the model counts. It is off unless you set it. No key, text or setting is sent, but on Workers the request names your zone in its `CF-Worker` header, as every request from a Worker does.
-- **`waitUntil`** keeps a refresh running after the answer. Without it, a Worker can stop every refresh before it ends. Node needs none.
+- **[`waitUntil`](#wait-until)** keeps a refresh running after the answer. Without it, a Worker can stop every refresh before it ends.
 
 Prices are kept in the database, shared by every copy of the app, and read again once a day, or an hour after a failure. A refresh starts once the web app's data or a translation has been answered, so no answer waits for it, and the first ones after a new model or source have no estimate. When a source fails or drops a model, the last price stays, and each source that failed prints one line in the log. A price of 0 for both input and output counts as no price, because lists use it for models sold in a subscription.
 
@@ -508,7 +643,7 @@ Each of the six layers can set, on the **Models** screen or with `POST /api/mode
 
 The screen leads with the chain each language ends up with, such as “Português (Portugal): DeepSeek, then GPT”, with list prices; **Show details** adds which layer each value comes from.
 
-Changes apply at once, with no draft or approval, but need a person with a publish grant on that layer (service accounts can't change them), and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language (the ones content is written in included, since a request can translate into them) unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. Views already failing the same way, or left with no allowed model before and after, don't block a save, so a broken chain can be fixed one step at a time. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source, or removing a language from a project or source, deletes the settings stored for it; its preview lists them, and if they change before it's published it asks for confirmation again. Shared settings for a language no project uses any more stay stored, apply nowhere, and can only be reset. The Models screen lists stored settings its pickers can't select, with a Reset button.
+Changes apply at once, with no draft or approval, but need a person with a publish grant on that layer (service accounts can't change them), and every change shows up in activity. They aren't in bundles, so they cut no release. A save that would leave another project, source or language (the ones content is written in included, since a request can translate into them) unable to translate — a chain using a model it no longer allows, no model at all, or a temperature its model refuses — is refused with what would break and how to fix it; the screen shows the same preview before saving. Views already failing the same way, or left with no allowed model before and after, don't block a save, so a broken chain can be fixed one step at a time. A save also fails, asking you to reload, when someone changed the same layer since you loaded it, or when a model setting or publish landed at the same moment. A publish isn't blocked by model settings: if it brings an inherited chain and a narrower list together (a new language, say), that language shows as failing until someone fixes it. A publish deleting a project or source, or removing a language from a project or source, deletes the settings stored for it; its preview lists them, and if they change before it's published it asks for confirmation again. Shared settings for a language no project lists any more stay stored and can only be reset. They still apply to translation requests into that language while a project or content source is written in it, and otherwise apply nowhere. The Models screen lists stored settings its pickers can't select, with a Reset button.
 
 If the deployment later drops a model a chain names, requests for that chain fail with `MODEL_SETTINGS_INVALID`, and the log names the layer, until someone changes it. A stored value above a limit the deployment lowered later is ignored, the next layer's value applies, and the screen warns about it.
 
@@ -535,7 +670,15 @@ Imported entries go through the same validation as edits from the app.
 
 ## API
 
-There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in. Apart from these, [`/health` and `/ready`](#health-and-readiness) are for monitors and take neither.
+There are three groups of endpoints: the workspace endpoints in the first table, the sign-in endpoints in the second (only with `passkeys()`), and the machine endpoints in [Service accounts](#service-accounts) and [Bundles](#bundles), which take a service account credential instead of a sign-in. Apart from these, [`/health` and `/ready`](#health-and-readiness) are for monitors and the [OpenAPI document](#openapi-document) is for tools; they take neither.
+
+### OpenAPI document
+
+`GET /api/v1/openapi.json` answers an OpenAPI 3.1 document of [translation requests](#translating-text), [bundles](#bundles), `/health` and `/ready`, to generate a client from or to read in an API tool. The `requests` endpoints and the web app's own endpoints aren't in it. The same document is in the repository as [`openapi.json`](./openapi.json).
+
+It needs no key, and anyone who can reach `/api/v1/*` can read it. It holds nothing about your installation: no projects, locales, models or hosts, and the limits it names are the defaults.
+
+Its `info.version` is the version of the API's description, not of this package. Version 1 is the `v1` in the URL: answers can gain fields and codes, so accept ones you don't know. Code fields are plain strings, with the known codes in their description and in `x-extensible-enum`.
 
 ### Request IDs and logs
 
@@ -556,11 +699,11 @@ The app prints one JSON line per request, so the ID a caller got leads to one re
 
 `route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error and a failed readiness check add `error`: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
 
-A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, and a cancelled one what it had spent. A provider's own error text is never kept. Neither are `instructions`, `context.document` or the name of a model that was refused.
+A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, a [repeated](#repeating-a-request) one only `replayOf`, and a cancelled one what it had spent. An `Idempotency-Key` is never logged. A provider's own error text is never kept. Neither are `instructions`, `context.document` or the name of a model that was refused.
 
 The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
 
-On Node, errors the host answers before the app sees the request (a body over the size cap, or a full URL as the target) have no ID and no record.
+A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower cap as `maxBodyBytes`. It answers one kind of request itself, without an ID or a record: a full URL as the target, which never leads to one of the app's routes.
 
 ### Health and readiness
 

@@ -70,6 +70,42 @@ export const term = (id: string, scope: Scope, source: string, translation: stri
   ...extra,
 });
 
+/** 32 real locales: more than the most target locales a translation request takes by default. */
+export const WORLD_LOCALES = [
+  "de-DE",
+  "ja-JP",
+  "fr-FR",
+  "es-ES",
+  "it-IT",
+  "pt-PT",
+  "pt-BR",
+  "nl-NL",
+  "sv-SE",
+  "da-DK",
+  "fi-FI",
+  "pl-PL",
+  "cs-CZ",
+  "hu-HU",
+  "el-GR",
+  "ko-KR",
+  "zh-CN",
+  "ar-SA",
+  "tr-TR",
+  "ru-RU",
+  "uk-UA",
+  "ro-RO",
+  "bg-BG",
+  "hr-HR",
+  "sk-SK",
+  "lv-LV",
+  "lt-LT",
+  "et-EE",
+  "sl-SI",
+  "nb-NO",
+  "he-IL",
+  "th-TH",
+];
+
 export const project = (id: string, locales: string[], extra: Partial<Project> = {}): Project => ({
   id,
   name: id,

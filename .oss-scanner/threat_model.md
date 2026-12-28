@@ -34,18 +34,18 @@ Assets: AI, R2 and site credentials; published translations, the production
 cache and Constellation releases; unpublished drafts and source text; host
 policy; and AI spend.
 
-| Actor                                       | Intended scope                                                                                                                                                                                                                                                                                                                                                               |
-| :------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                                                                                                                                                  |
-| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                                                                                                                                              |
-| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                                                                                                                                              |
-| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                                                                                                                                                  |
-| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                                                                                                           |
-| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                                                                                                                  |
-| Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                                                                                                             |
-| Constellation operator                      | Trusted. Picks the identity, `admins`, `models` and `translator`, holds the provider's credentials, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                                         |
-| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles, translate text and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve, read the workspace or change model settings.                                                                         |
-| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account key or a linked machine identity, and its `/health` and `/ready` checks, which need nothing. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
+| Actor                                       | Intended scope                                                                                                                                                                                                                                                                                                                                                                                          |
+| :------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Site developer, CI, Astro and EmDash config | Trusted. Config files are executed as code.                                                                                                                                                                                                                                                                                                                                                             |
+| AI provider replies                         | Untrusted data. Checked for structure before use; never executed by PolyStella.                                                                                                                                                                                                                                                                                                                         |
+| Content and glossary authors                | Their text is sent to the model inside PolyStella's prompt. It can influence the reply; structural checks do not judge meaning.                                                                                                                                                                                                                                                                         |
+| EmDash users and tokens                     | Limited by the permission each plugin route declares. EmDash authenticates and enforces it.                                                                                                                                                                                                                                                                                                             |
+| EmDash MCP clients                          | A narrower surface than REST, because a model picks the arguments.                                                                                                                                                                                                                                                                                                                                      |
+| Constellation signed-in people              | Read state and edit the shared draft; publish and approve only where a grant (project, source, locale) covers every change.                                                                                                                                                                                                                                                                             |
+| Constellation admins                        | Named by the deployment; publish everywhere and manage grants and service accounts. With built-in sign-in, also invite people and remove access.                                                                                                                                                                                                                                                        |
+| Constellation operator                      | Trusted. Picks the identity, `admins`, `models` and `translator`, holds the provider's credentials, and holds the database, snapshots and server or Workers account.                                                                                                                                                                                                                                    |
+| Constellation service accounts              | Builds, CI and other machines. Prove themselves with an API key or a linked machine identity; download bundles, translate text and submit approval requests only where a grant (project, source, locale) lists that permission. Never publish, approve, read the workspace or change model settings.                                                                                                    |
+| Anonymous visitors                          | Intended to reach built pages, EmDash's public catalog overrides route (empty until enabled) and Constellation's `/glossaries/*` and `/api/v1/*` paths, which need a service account key or a linked machine identity, and its `/health` and `/ready` checks and `/api/v1/openapi.json`, which need nothing. With Constellation's built-in sign-in, also its sign-in, setup and sign-in link endpoints. |
 
 ## Tested guarantees
 
@@ -275,10 +275,15 @@ no value.
   texts, five with more than two models. A call the provider refused for
   good is not repeated. A request that is cancelled, or crashes in one locale,
   sends no more calls and is logged at once, with the running ones counted and
-  their cost unknown. The host has to report that the caller left (code only:
-  Node doesn't yet).
-- **Not limited yet (code only):** the size of the content, locales per request,
-  requests per account, spending, and the time a request may take. A
+  their cost unknown. The host has to report that the caller left: `nodeHandler`
+  does when the connection closes, and Workers do from compatibility date
+  2026-11-17 or with `enable_request_signal`.
+- **Time:** a request has one time limit (`translationLimits.timeMs`, 50 seconds
+  by default). Running calls are cut off 5 seconds before it, none starts in the
+  second before that, and a caller can't change it. It bounds waiting for
+  models, not the app's own work on the text, its reads from storage, or on Node
+  the upload before it, which ends with Node's own `requestTimeout`.
+- **Not limited yet (code only):** requests per account and spending. A
   `translate` key is a key to the provider's bill.
 - **Style rule patterns** are regular expressions that publishers write and
   that run on the caller's text without a time limit (code only). A slow
@@ -314,14 +319,75 @@ no value.
   locale. The refusal reads the same for a model that isn't allowed and one the
   installation doesn't have, and only the answer names it, never the log.
   `maxTokens`, temperature and timeouts stay within the deployment's limits.
-- **YAML** is refused when it contains itself, holds more than 100,000 values
-  with its aliases expanded, or has a value that can't be written back as it
-  was. A document is read once and then again for each locale, without a time
-  limit (code only): tables, long lists and runs of brackets take the Markdown
-  parser quadratic time.
+- **YAML** is refused when it contains itself, or has a value that can't be
+  written back as it was.
+- **Size:** the body, the texts, the texts and bytes times the locales, the
+  values, the nesting and the estimated input tokens have limits
+  (`translationLimits`), all checked before the first paid call. They hold for
+  one request; an account's total isn't limited.
+- **Slow content** is refused before it is parsed. The Markdown parser takes
+  time that grows with the square of a paragraph's length, and MDX reads code
+  again at every `}`, so
+  [`markdown-size.ts`](../packages/constellation/src/translation/markdown-size.ts)
+  estimates that time in one pass. Whatever it can't tell apart for sure counts
+  as one paragraph or as code. A document is read again for each locale, to
+  check its result, so the limit holds for all of that together. Each text is
+  also read alone, which isn't counted. A model's replies have a limit of the
+  same kind for what they cost beyond three times their sources, and outside
+  code blocks a document has at most 100,000 characters. This is an estimate,
+  not a proof: in a random search over about 120,000 documents, the slowest
+  accepted request (100 KB of MDX with `~~~&#!\\` over and over, into 30
+  locales) held up the app for 6.9 seconds in all, and the slowest invalid MDX
+  for 3.3 seconds before it was refused. Slower ones may exist. Only accounts
+  with `translate` can send them.
+  Keys in data have a limit too, because each is part of the path of every text
+  below it, and so have these paths times the locales, because each locale's
+  errors repeat them. The largest answer measured was 17 MB.
+- **Repeated requests:** with an `Idempotency-Key`, a request's answer is
+  stored and given again to the same service account for the same request. Of
+  several at once, one runs: one database statement decides. The account's
+  rights are checked before each repeat, on the project and source the first
+  request ran in, and glossary entries are left out again for an account
+  without `glossary:read`, by listing what it may see. A request that lost its
+  key, because it ran past its time limit and another took over, can't change
+  the other's answer. A crash or a failed save keeps the key locked until 10
+  seconds after the time limit; then one repeat runs and is paid for again.
+- **Stored text:** the answer holds translations, the parts of the content that
+  weren't translated, and the glossary entries that were missed. It is kept for
+  one hour by default (`translationLimits.replayMs`, up to 30 days) in the
+  database, not encrypted, so whoever can read the database can read it. After
+  that nobody gets it through the API, and later requests with a key that run a
+  translation delete it. Copies last longer: up to 30 days in D1's own history,
+  and possibly longer in the database file and the backups of a Node app. A
+  request without the header stores nothing.
+- **The key and the request** are stored only as SHA-256 hashes, and the
+  request's hash includes the key. With a random key, a leaked database can't
+  confirm a guess of a short text; with a guessable one, such as `order-1`, it
+  can. The key reaches neither the log nor an error.
+- **Stored answers have a limit together,** 100 MB for the whole installation
+  by default (`translationLimits.replayBytes`), so they can't fill the database,
+  which would stop drafts and publishing too. One has at most 1.9 MB. A larger
+  one, such as the 17 MB above, or one that finds no room is delivered but not
+  kept: only a mark, so that a repeat is refused and not paid for again without
+  anyone knowing. The statement that saves an answer also counts the others, so
+  saves at the same moment can't pass the limit together. Expired answers don't
+  count, but take space until later requests delete them.
+- **One account can use up that room** (code only). The new answers of all
+  others can't be repeated then, until older ones expire. About 50 of the
+  largest answers are enough, and they are cheap to make: a big file with one
+  selected text needs only one short model call per locale. A mark takes less
+  than 1 KB and isn't limited. An account can also find out how much room is
+  left, and so how much others store, but not what. Only accounts with
+  `translate` can do this, and disabling the account stops it.
+- **Requests with a key use up D1's daily reads** (code only). Each save reads
+  one small row for every key in use. On the Workers Free plan, about 450 such
+  requests an hour, all day, spend the 5 million rows a day on that alone. D1
+  then refuses every query until the next day, so drafts and publishing stop
+  too. The paid plan has no such daily limit.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
-[request checks](../packages/constellation/tests/translation.test.ts).
+[request checks](../packages/constellation/tests/translation.test.ts),
+[repeated requests](../packages/constellation/tests/translate-replay.test.ts).
 
 ### Identity and tokens (Constellation)
 
@@ -342,13 +408,18 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   ready or not; which check failed goes to the log.
   Neither is rate-limited (code only), and a sign-in proxy may still block
   both.
+- **Open API description:** `GET /api/v1/openapi.json` needs no credential
+  and reads no storage. It is built from code alone: no project, locale, model,
+  host or configured limit.
+  ([tests](../packages/constellation/tests/scenarios/openapi.ts))
 - **Request IDs and logs:** the server makes every request ID and ignores a
   caller's. Each request logs one record with the route's shape, never its
   path, and no body, query string, header, key or email address. An unexpected
   error adds its name, message, stack and cause, with addresses and long key-like
   strings masked in the message; that masking is a safety net, not a proof that a storage or
   host error's message holds no content (code only).
-- **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
+- **Service accounts** call `/glossaries/*` and `/api/v1/*` (all but the API
+  description) with a
   credential: an API key sent as `Authorization: Bearer`, or a machine
   identity the deployment's `identity` verified and an admin linked to the
   account. Those paths take no person's sign-in, and the workspace endpoints
