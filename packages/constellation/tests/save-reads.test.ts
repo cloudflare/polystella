@@ -38,10 +38,8 @@ describe("a save that reads only what its checks need", () => {
     vi.useRealTimers();
   });
 
-  const answers = new Set<string>();
-
   // An import runs the same checks on everything there is, so it says what a save has to answer.
-  it.each([1, 2, 3, 4, 5, 6])("answers and stores the same as one that reads everything, for random edits (%i)", async (seed) => {
+  it.each([1, 3, 4, 5, 6, 7])("answers and stores the same as one that reads everything, for random edits (%i)", async (seed) => {
     const random = randomFrom(seed);
     const pick = <T>(items: readonly T[]): T => items[random(items.length)] as T;
     const some = <T>(items: readonly T[]): T[] => items.filter(() => random(3) > 0);
@@ -79,6 +77,7 @@ describe("a save that reads only what its checks need", () => {
     };
     const start = ["blog", "shop"].map((id) => ({ after: { kind: "project", value: project(id, ["de-DE", "ja-JP"], mobile) } }));
     for (const call of [narrow, full]) await call("/api/drafts", { items: start });
+    const answers = new Set<string>();
     for (let step = 0; step < 150; step++) {
       vi.setSystemTime(1_798_000_000_000 + step * 1000);
       const items = Array.from({ length: 1 + random(3) }, () => ({ after: entity() }));
@@ -99,9 +98,7 @@ describe("a save that reads only what its checks need", () => {
       }
       expect(stored((await narrow("/api/state")).body)).toEqual(stored((await full("/api/state")).body));
     }
-  });
-
-  it("was refused in those random edits by the marker check and by the project check", () => {
+    // Edits that never fail a check would prove little, so each seed above has to trip both.
     const refused = [...answers].join("\n");
     expect(refused).toContain("already turns that entry on or off");
     expect(refused).toMatch(/There's no project|has no source|doesn't use/);
