@@ -11,7 +11,7 @@ const nimbusConfig = defineNimbusConfig({
   editPattern: "https://github.com/cloudflare/polystella/edit/main/docs/{path}",
   socialImageAlt: "PolyStella documentation preview",
   review: { enabled: false },
-  api: [{ collection: "api", spec: "../packages/constellation/openapi.json" }],
+  api: [{ collection: "api", spec: "../packages/constellation/openapi.json", schemaPages: true }],
   sidebar: {
     items: [
       {

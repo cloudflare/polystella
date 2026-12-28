@@ -468,6 +468,15 @@ const deprecationHtml = page.deprecated
     margin: 0.5rem 0 0;
     overflow-x: auto;
   }
+  /* Keeps names and numbers in cells whole: the table scrolls in its own box instead. */
+  .nb-md table {
+    display: block;
+    overflow-x: auto;
+    overflow-wrap: normal;
+  }
+  .nb-md :is(th, td) {
+    padding-inline-end: 0.75rem;
+  }
 
   /* Headings in a spec description sit inside the page's own structure: spaced,
      at body size. Inline code reads as a chip. */

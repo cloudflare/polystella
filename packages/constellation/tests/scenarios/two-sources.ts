@@ -1,5 +1,6 @@
 // Web APIs only: tests/two-sources.test.ts runs this scenario on the source with SQLite, and tests/workerd/two-sources.test.ts
-// on the built package with D1 and R2. Both drive Constellation through createConstellation and HTTP requests only.
+// on the built package with D1 and R2. Both drive Constellation through createConstellation and HTTP requests only, with a
+// fake model behind the translation API.
 import type { Glossary, GlossaryInflectionRules, translateSegments } from "@cloudflare/polystella-core";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -13,6 +14,7 @@ import type {
   SqlDatabase,
   createConstellation,
 } from "../../src/server/index.js";
+import { TRANSLATION_STATUS } from "../../src/server/handler.js";
 
 export interface LoadedBundle {
   glossaries: Map<string, Glossary>;
@@ -40,6 +42,22 @@ interface Bundle extends LoadedBundle {
   release: number;
 }
 
+interface Usage {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  complete: boolean;
+  estimatedCostUsd?: number;
+}
+
+interface Translated {
+  usage: Usage;
+  results: Record<
+    string,
+    { status: string; content?: unknown; modelsUsed: string[]; errors: { code: string }[]; warnings: unknown[]; usage: Usage }
+  >;
+}
+
 const ORIGIN = "https://constellation.test";
 const ADMIN: SignedInUser = { email: "inger@example.com", name: "Inger" };
 // Roberta has no grants, so everything she changes needs a publisher's approval.
@@ -47,7 +65,9 @@ const EDITOR: SignedInUser = { email: "roberta@example.com", name: "Roberta" };
 const MOBILE_EDITOR: SignedInUser = { email: "mia@example.com", name: "Mia" };
 
 const LOCALES = ["fr-FR", "pt-PT"];
-const MODELS = { available: [{ id: "model-a" }, { id: "model-b" }, { id: "model-c" }] };
+const MODELS = {
+  available: [{ id: "model-a", price: { inputPerMillion: 1, outputPerMillion: 2 } }, { id: "model-b" }, { id: "model-c" }],
+};
 const BOOKSHOP: Project = {
   id: "bookshop",
   name: "Bookshop",
@@ -82,6 +102,14 @@ const marker = (id: string, where: Scope, list: "rules" | "dnt", key: string, st
 });
 
 const BASKET_TEXT = "Add this to the Basket";
+/** The help center's wording of `BASKET_TEXT` in French, which mobile's override refuses. */
+const PANIER_REPLY = "Ajoutez ceci au Panier";
+/** A fake model's translation: the text, marked, with the preferred translations that its prompt asks for. */
+const follow = (text: string, system: string): string =>
+  [...system.matchAll(/^- (.+) -> (.+)$/gm)].reduce(
+    (out, [, source = "", translation = ""]) => out.replaceAll(source, translation),
+    `Traduit : ${text}`,
+  );
 const returnsRule = (instruction: string): Entity => rule("g-returns", "returns", SHARED(), "Returns", instruction);
 const shippingRule = (instruction: string): Entity => rule("g-shipping", "shipping", SHARED(), "Shipping", instruction);
 
@@ -100,6 +128,10 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
   let helpKey = "";
   let mobileAccount = "";
   let mobileKey = "";
+  let translateKey = "";
+  /** The calls of the last translation request. */
+  let sent: { model: string; system: string; prompt: string }[] = [];
+  let say = follow;
   /** What earlier steps saw, so later ones can say what stayed the same. */
   const seen: Record<string, Bundle> = {};
   /** The project as last saved, so an edit to one setting keeps the others. */
@@ -130,7 +162,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
   const state = async () => ok(await call(ADMIN, "GET", "/api/state"));
   const draft = async (by: SignedInUser, ...entities: Entity[]) => {
     const current = ok(await call(by, "POST", "/api/drafts", { items: entities.map((after) => ({ after })) }));
-    for (const entity of entities) if (entity.kind === "project") saved = entity.value;
+    for (const entity of entities) if (entity.kind === "project" && entity.value.id === BOOKSHOP.id) saved = entity.value;
     return current;
   };
   const removeDraft = async (by: SignedInUser, ref: string) => ok(await call(by, "POST", "/api/drafts", { items: [{ ref, after: null }] }));
@@ -192,8 +224,16 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
     return { prompt: prompts[0] ?? "", accepted: true };
   }
 
-  async function createAccount(name: string, source: string, permissions: string[]) {
-    const grants = [{ project: "bookshop", source, locale: "*", permissions }];
+  /** A request to the translation API. The fake model answers every text with `reply`, or else does what its prompt says. */
+  async function requestTranslation(body: object, reply?: string) {
+    sent = [];
+    say = reply === undefined ? follow : () => reply;
+    const { status, text } = await send(null, "POST", "/api/v1/translate", body, { authorization: `Bearer ${translateKey}` });
+    return { status, answer: JSON.parse(text) as Translated };
+  }
+
+  async function createAccount(name: string, source: string, permissions: string[], project = "bookshop") {
+    const grants = [{ project, source, locale: "*", permissions }];
     const created = await call(ADMIN, "POST", "/api/service-accounts", { name, grants, key: { name: "First key" } });
     expect(created.status, JSON.stringify(created.body)).toBe(200);
     const body = created.body as unknown as { id: string; key: { id: string; secret: string } };
@@ -202,7 +242,22 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
 
   beforeAll(async () => {
     const { db, snapshots } = host.storage();
-    app = host.createConstellation({ db, snapshots, identity: async () => signedIn, admins: [ADMIN.email], models: MODELS });
+    app = host.createConstellation({
+      db,
+      snapshots,
+      identity: async () => signedIn,
+      admins: [ADMIN.email],
+      models: MODELS,
+      translator: (model) => ({
+        modelId: model,
+        async translate(system, prompt, _signal, onResponse) {
+          sent.push({ model, system, prompt });
+          onResponse?.({ inputTokens: 100, outputTokens: 10 });
+          const parts = prompt.split(/^@@([^@\n]+)@@$/m).slice(1);
+          return parts.flatMap((id, i) => (i % 2 === 0 ? [`@@${id}@@\n${say((parts[i + 1] ?? "").trim(), system)}\n`] : [])).join("\n");
+        },
+      }),
+    });
   });
 
   describe(`one bookshop project with two content sources ${runtime}`, () => {
@@ -290,6 +345,25 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
       expect((await translate(help, "fr-FR", BASKET_TEXT, "Ajoutez ceci à Mon panier")).accepted).toBe(false);
     });
 
+    it("translates the same label with each source's wording over the API, and refuses the other source's", async () => {
+      translateKey = (await createAccount("Translation", "*", ["translate"], "*")).secret;
+      const label = { project: "bookshop", content: BASKET_TEXT, targetLocales: ["fr-FR"] };
+      for (const [source, wording, other, otherReply] of [
+        ["mobile", "Mon panier", "Panier", PANIER_REPLY],
+        ["default", "Panier", "Mon panier", "Ajoutez ceci à Mon panier"],
+      ] as const) {
+        const { status, answer } = await requestTranslation({ ...label, source });
+        expect(sent.map(({ system }) => system.includes(`- Basket -> ${wording}`))).toEqual([true]);
+        expect(sent[0]?.system).not.toContain(`- Basket -> ${other}`);
+        expect([status, answer.results["fr-FR"]?.content]).toEqual([200, `Traduit : Add this to the ${wording}`]);
+
+        const refused = await requestTranslation({ ...label, source }, otherReply);
+        expect(refused.status).toBe(TRANSLATION_STATUS.TRANSLATION_FAILED);
+        expect(refused.answer.results["fr-FR"]).toMatchObject({ status: "failed", errors: [{ code: "GLOSSARY_MISMATCH" }] });
+        expect(refused.answer.results["fr-FR"]).not.toHaveProperty("content");
+      }
+    });
+
     it("gives mobile “Panier” again, with the glossary it had before, once its override is removed", async () => {
       await removeDraft(ADMIN, "term:m-basket-fr");
       const current = await publishAll();
@@ -304,6 +378,19 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
       expect(host.fingerprint({ ...glossaryOf(after, "fr-FR"), version: "" })).toBe(
         host.fingerprint({ ...glossaryOf(before, "fr-FR"), version: "" }),
       );
+    });
+
+    it("translates the label alike for both sources once the override is gone, and takes the reply mobile refused", async () => {
+      const label = { project: "bookshop", content: BASKET_TEXT, targetLocales: ["fr-FR"] };
+      const heard: unknown[] = [];
+      for (const source of ["mobile", "default"]) {
+        const { status, answer } = await requestTranslation({ ...label, source });
+        heard.push([status, answer.results["fr-FR"]?.content, sent.map(({ system }) => system)]);
+      }
+      expect(heard[0]).toEqual([200, "Traduit : Add this to the Panier", [expect.stringContaining("- Basket -> Panier")]]);
+      expect(heard[1]).toEqual(heard[0]);
+      const taken = await requestTranslation({ ...label, source: "mobile" }, PANIER_REPLY);
+      expect(taken.answer.results["fr-FR"]).toMatchObject({ status: "success", content: PANIER_REPLY });
     });
 
     it("lets the narrowest style rule win: source + language, then source, then project + language, then project", async () => {
@@ -535,6 +622,96 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
       expect(releasesOf(current, "default")).toEqual(releasesOf(before, "default"));
       expect(glossaryOf(helpAfter, "pt-PT")).toEqual(glossaryOf(helpBefore, "pt-PT"));
       expect(fingerprintOf(helpAfter, "pt-PT")).toBe(fingerprintOf(helpBefore, "pt-PT"));
+    });
+
+    it("translates French back into the project's language, without turning a preferred translation around", async () => {
+      // "Panier" is what the French list writes for "Basket", and French calls trainers "baskets".
+      const request = {
+        project: "bookshop",
+        source: "default",
+        sourceLocale: "fr-FR",
+        content: "Rangez le Panier près des Basket chez Pagewise Pro.",
+        targetLocales: ["en-GB", "pt-PT"],
+      };
+      const { answer } = await requestTranslation(request, "Put the trolley beside the trainers at Pagewise Pro.");
+      expect(sent).toHaveLength(2);
+      for (const { system } of sent) {
+        expect(system).not.toMatch(/^- .+ -> /m);
+        expect(system).toContain("- Pagewise Pro");
+        expect(system).toContain("Be formal.");
+      }
+      for (const locale of request.targetLocales)
+        expect(answer.results[locale]).toMatchObject({ status: "success", errors: [], warnings: [] });
+
+      const renamed = await requestTranslation(
+        { ...request, targetLocales: ["en-GB"] },
+        "Put the trolley beside the trainers at Wise Page.",
+      );
+      expect(renamed.answer.results["en-GB"]).toMatchObject({ status: "failed", errors: [{ code: "GLOSSARY_MISMATCH" }] });
+    });
+
+    it("counts the usage of a model without a price, and estimates only what has one", async () => {
+      ok(await call(ADMIN, "POST", "/api/model-settings", { scope: HELP("pt-PT"), settings: { chain: ["model-b"] }, revision: 0 }));
+      // In both orders, so that neither the first nor the last model decides whether there is a total.
+      for (const targetLocales of [LOCALES, [...LOCALES].reverse()]) {
+        const request = { project: "bookshop", source: "default", content: BASKET_TEXT, targetLocales };
+        const { status, answer } = await requestTranslation(request);
+        expect(status).toBe(200);
+        expect(answer.results["fr-FR"]).toMatchObject({ modelsUsed: ["model-a"], usage: { estimatedCostUsd: 0.00012 } });
+        const unpriced = answer.results["pt-PT"];
+        expect(unpriced).toMatchObject({
+          status: "success",
+          modelsUsed: ["model-b"],
+          usage: { calls: 1, inputTokens: 100, outputTokens: 10, complete: true },
+        });
+        expect(unpriced?.usage).not.toHaveProperty("estimatedCostUsd");
+        expect(answer.usage).toMatchObject({ calls: 2, inputTokens: 200, outputTokens: 20, complete: true });
+        expect(answer.usage).not.toHaveProperty("estimatedCostUsd");
+      }
+    });
+
+    it("gives a second project its own preferred translation and style for the same text, and never the first's", async () => {
+      const bookclub: Project = { ...BOOKSHOP, id: "bookclub", name: "Book club", sources: [{ id: "default", name: "Website" }] };
+      await draft(
+        ADMIN,
+        { kind: "project", value: bookclub },
+        term("p-wishlist", PROJECT("fr-FR"), "Wishlist", "Liste de souhaits"),
+        term("c-wishlist", scope("bookclub", "fr-FR"), "Wishlist", "Liste d'envies"),
+        rule("c-tone", "tone", scope("bookclub"), "Tone", "Address the reader as tu."),
+      );
+      await publishAll();
+      for (const [project, wording, style, others] of [
+        ["bookshop", "Liste de souhaits", "Be formal in French.", ["Liste d'envies", "Address the reader as tu."]],
+        ["bookclub", "Liste d'envies", "Address the reader as tu.", ["Liste de souhaits", "Be formal"]],
+      ] as const) {
+        const request = { project, source: "default", content: "Open your Wishlist", targetLocales: ["fr-FR"] };
+        const { status, answer } = await requestTranslation(request);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?.system).toContain(`- Wishlist -> ${wording}`);
+        expect(sent[0]?.system).toContain(style);
+        for (const other of others) expect(sent[0]?.system).not.toContain(other);
+        expect([status, answer.results["fr-FR"]?.content]).toEqual([200, `Traduit : Open your ${wording}`]);
+      }
+    });
+
+    it("translates only the texts each source's saved settings select, and cuts no release for saving them", async () => {
+      const selected = { default: "title", mobile: "body" } as const;
+      const before = (await state()).releases;
+      const sources = saved.sources.map((source) => ({
+        ...source,
+        format: "json" as const,
+        fields: [selected[source.id as keyof typeof selected]],
+      }));
+      await draft(ADMIN, project({ sources }));
+      expect((await publishAll()).releases).toEqual(before);
+
+      const content = { title: "New arrivals", body: "Browse the shelves", note: "Staff only" };
+      for (const source of ["default", "mobile"] as const) {
+        const field = selected[source];
+        const { status, answer } = await requestTranslation({ project: "bookshop", source, content, targetLocales: ["fr-FR"] });
+        expect([status, answer.results["fr-FR"]?.content]).toEqual([200, { ...content, [field]: `Traduit : ${content[field]}` }]);
+        expect(Object.values(content).filter((value) => sent.some(({ prompt }) => prompt.includes(value)))).toEqual([content[field]]);
+      }
     });
   });
 }
