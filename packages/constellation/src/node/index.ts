@@ -22,7 +22,9 @@ export function sqlite(path = ":memory:"): SqlDatabase {
         for (const s of statements) db.prepare(s.sql).run(...(s.params ?? []));
         db.exec("COMMIT");
       } catch (error) {
-        db.exec("ROLLBACK");
+        // Some errors, such as a full disk, already ended the transaction; rolling back again would hide them.
+        // Node before 22.16 has no `isTransaction`, and there an open transaction must still be rolled back.
+        if (db.isTransaction !== false) db.exec("ROLLBACK");
         throw error;
       }
     },
