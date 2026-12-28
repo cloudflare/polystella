@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
 import { sqlite } from "../src/node/index.js";
+import { parseTranslationRequest } from "../src/translation/request.js";
+import openapi from "../openapi.json" with { type: "json" };
+import { problemsOf } from "./scenarios/conforming.js";
 
 async function served(): Promise<Record<string, unknown>> {
   const app = createConstellation({ db: sqlite(), snapshots: memorySnapshots(), admins: [], identity: async () => null, log: () => {} });
@@ -40,6 +43,31 @@ describe("the OpenAPI document", () => {
     expect(await validator.validate(await served())).toEqual({ valid: true });
     expect(validator.version).toBe("3.1");
     expect(() => validator.resolveRefs()).not.toThrow();
+  });
+
+  it("has an example request that the translate route takes", () => {
+    const { example } = openapi.paths["/api/v1/translate"].post.requestBody.content["application/json"];
+    expect(parseTranslationRequest(example)).toMatchObject(example);
+  });
+
+  it("has example answers that fit their schemas", async () => {
+    type Body = { content: { "application/json": { example?: object } } };
+    type Operation = { requestBody?: Body; responses: Record<string, Body | undefined> };
+    const { paths } = (await served()) as { paths: Record<string, Record<string, Operation | undefined> | undefined> };
+    for (const [method, template, path, status] of [
+      ["post", "/api/v1/translate", "/api/v1/translate", 200],
+      ["post", "/api/v1/translate", "/api/v1/translate", 504],
+      ["get", "/glossaries/{project}/{source}.json", "/glossaries/bookshop/default.json", 200],
+      ["get", "/glossaries/{project}/{source}@{release}.json", "/glossaries/bookshop/default@3.json", 200],
+    ] as const) {
+      const operation = paths[template]?.[method];
+      const example = operation?.responses[status]?.content["application/json"].example;
+      expect(example, `${path} ${status}`).toBeDefined();
+      const asked = operation?.requestBody?.content["application/json"].example;
+      const sent = new Request(`https://constellation.test${path}`, { method, body: asked ? JSON.stringify(asked) : null });
+      const headers = { "x-request-id": example && "requestId" in example ? String(example.requestId) : "any" };
+      expect(await problemsOf(sent, Response.json(example, { status, headers })), `${path} ${status}`).toEqual([]);
+    }
   });
 
   it("closes no list of codes, which would break clients on a new one", async () => {

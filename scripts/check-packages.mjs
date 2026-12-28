@@ -2,6 +2,7 @@
 // @ts-check
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -149,10 +150,13 @@ const packages = [
       "dist/cloudflare.js",
       "dist/node/index.js",
       "dist/ui/index.html",
+      "dist/ui/_headers",
+      "dist/ui/reference/index.html",
       "src/index.ts",
     ],
     // The UI is a Vite bundle of third-party code; its maps would point outside the package.
     prebuiltDirectory: "dist/ui/",
+    openapi: "openapi.json",
     executable: "dist/node/cli.js",
   },
 ];
@@ -236,6 +240,7 @@ async function main() {
       const packedManifest = JSON.parse(packedManifestFile.contents.toString("utf8"));
       assertManifest(packageInfo, packedManifest, files);
       assertTarball(packageInfo, files);
+      if (packageInfo.openapi !== undefined) await assertReferencePages(packageInfo, files);
       packedPackages.set(packageInfo.name, { manifest: packedManifest, tarballPath });
     }
 
@@ -381,6 +386,10 @@ async function checkConstellationNodeApp(directory) {
     const page = await fetch(`http://127.0.0.1:${port}/`);
     if (!page.ok || !/<div id="root">/.test(await page.text()))
       throw new Error(`Constellation Node app didn't serve the UI (${page.status})`);
+    const reference = await fetch(`http://127.0.0.1:${port}/reference/`);
+    if (!reference.ok || !(await reference.text()).includes("Constellation API")) {
+      throw new Error(`Constellation Node app didn't serve the API reference (${reference.status})`);
+    }
     const status = await fetch(`http://127.0.0.1:${port}/api/auth/status`);
     if (!status.ok || !status.headers.get("content-type")?.startsWith("application/json")) {
       throw new Error(`Constellation Node app /api/auth/status answered ${status.status}`);
@@ -665,6 +674,43 @@ function assertTarball(packageInfo, files) {
     if ((executable.mode & 0o111) === 0) throw new Error(`${packageInfo.name}: ${packageInfo.executable} is not executable`);
     if (!executable.contents.toString("utf8").startsWith("#!/usr/bin/env node\n")) {
       throw new Error(`${packageInfo.name}: ${packageInfo.executable} has no Node shebang`);
+    }
+  }
+}
+
+// The API reference is built apart from the package, so a new operation must not be left without its page.
+async function assertReferencePages(packageInfo, files) {
+  const openapi = JSON.parse(await readFile(path.join(packageInfo.directory, packageInfo.openapi), "utf8"));
+  const operations = Object.values(openapi.paths).flatMap((methods) => Object.values(methods).map(({ operationId }) => operationId));
+  for (const operationId of operations.filter(Boolean)) {
+    const page = `dist/ui/reference/${operationId}/index.html`;
+    if (!files.has(`package/${page}`)) throw new Error(`${packageInfo.name}: ${page} is missing`);
+  }
+  for (const [file, { contents }] of files) {
+    if (!file.startsWith("package/dist/ui/reference/") || !file.endsWith(".html")) continue;
+    const html = contents.toString("utf8");
+    if (!html.includes('<head><meta http-equiv="content-security-policy"')) {
+      throw new Error(`${packageInfo.name}: ${file.slice("package/".length)} has no security policy`);
+    }
+    assertPolicy(`${packageInfo.name}: ${file.slice("package/".length)}`, html);
+  }
+}
+
+// A typed key stays on the installation only while the policy allows nothing else, so any other change to it fails.
+// The browser blocks an inline script or style that changed after the policy was written, so each needs its hash.
+function assertPolicy(page, html) {
+  const expected =
+    "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
+  const policy = /<meta http-equiv="content-security-policy" content="([^"]*)"/.exec(html)?.[1] ?? "";
+  if (policy.replace(/ ('sha256-[^']*'|(?=;))/g, "") !== expected) {
+    throw new Error(`${page} has a security policy other than the expected one`);
+  }
+  for (const tag of ["script", "style"]) {
+    const directive = policy.split("; ").find((part) => part.startsWith(`${tag}-src `)) ?? "";
+    for (const [, body] of html.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "g"))) {
+      if (body && !directive.includes(`'sha256-${createHash("sha256").update(body).digest("base64")}'`)) {
+        throw new Error(`${page} has an inline ${tag} without its hash in the security policy`);
+      }
     }
   }
 }

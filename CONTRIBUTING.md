@@ -45,7 +45,7 @@ pnpm install
 
 Required:
 
-- Node 22.12+ (24 recommended). The docs site needs 22.23.4+.
+- Node 22.23.4+ (24 recommended).
 - pnpm 9+ (the lockfile is `pnpm-lock.yaml`).
 
 ## Commands
@@ -122,8 +122,9 @@ list the remaining cases instead.
   `noFallthroughCasesInSwitch`. Tooling configured in
   `tsconfig.base.json` and each package's local config.
 - **No `any`, no `!`.** Use `unknown` + type guards; use
-  destructure-and-check instead of non-null assertions. See
-  [`AGENTS.md`](./AGENTS.md) for the rationale.
+  destructure-and-check instead of non-null assertions. Exception: files
+  copied from the Nimbus component registry into `docs/src/components/ui/`
+  may keep their `!`. See [`AGENTS.md`](./AGENTS.md) for the rationale.
 - **`.describe()` every public schema field.** The docs site
   auto-generates the configuration reference; missing `.describe()`
   calls produce empty cells in the table.

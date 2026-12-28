@@ -46,7 +46,8 @@ export const localeSchema = z
       .optional()
       .describe(
         "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed.",
-      ),
+      )
+      .meta({ type: ["string", "object", "array"] }),
     modelsUsed: z.array(z.string()).describe("The models whose text is in content."),
     warnings: z.array(problemSchema),
     errors: z.array(problemSchema),

@@ -63,7 +63,7 @@ Edits go into a draft shared by the whole team. People publish the layers they h
 | `/server`     | `createConstellation()`: the HTTP API and bundle endpoint as a `fetch(request)` handler, plus portable ports and adapters. `passkeys()`: built-in sign-in. |
 | `/cloudflare` | D1 database, R2 snapshot store and Cloudflare Access sign-in adapters.                                                                                     |
 | `/node`       | SQLite (Node's built-in `node:sqlite`) and file snapshot adapters, and `nodeHandler()`, which serves the API and the app from `node:http`.                 |
-| `dist/ui`     | The prebuilt web app. Serve it as static files next to the handler.                                                                                        |
+| `dist/ui`     | The prebuilt web app and, under `reference/`, the [API reference](#api-reference). Serve it as static files next to the handler.                           |
 | `template/`   | The apps `polystella-constellation init` writes: `workers/` and `node/`, plus files both share in `common/`.                                               |
 
 The root, `/server` and `/cloudflare` run on Workers without `nodejs_compat`. They depend on `@cloudflare/polystella-core`'s root, `/adapters`, `/catalog/translate` and `/providers` entrypoints, which are also Web-API-only, for the matching flags, bundle shape and matcher, key path checks, message syntaxes, model setting types, list prices and which models take a temperature.
@@ -174,11 +174,11 @@ const app = createConstellation({
 createServer(nodeHandler({ app, origin })).listen(8787, "127.0.0.1");
 ```
 
-`nodeHandler` answers `/api/*`, `/glossaries/*`, [`/health` and `/ready`](#health-and-readiness) with the app, serves `dist/ui` for everything else, and builds request URLs from `origin`, not from the `Host` header. Put a server that handles HTTPS, such as Caddy, in front of it.
+`nodeHandler` answers `/api/*`, `/glossaries/*`, [`/health` and `/ready`](#health-and-readiness) with the app, serves `dist/ui` (the web app and the [API reference](#api-reference)) for everything else, and builds request URLs from `origin`, not from the `Host` header. Put a server that handles HTTPS, such as Caddy, in front of it.
 
 ### Elsewhere
 
-Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outside `/api/*`, `/glossaries/*`, `/health` and `/ready`, with `index.html` for unknown paths.
+Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outside `/api/*`, `/glossaries/*`, `/health` and `/ready`, with a folder's `index.html` under `/reference/` and `dist/ui/index.html` for unknown paths.
 
 ## Sign-in
 
@@ -677,6 +677,12 @@ There are three groups of endpoints: the workspace endpoints in the first table,
 It needs no key, and anyone who can reach `/api/v1/*` can read it. It holds nothing about your installation: no projects, locales, models or hosts, and the limits it names are the defaults.
 
 Its `info.version` is the version of the API's description, not of this package. Version 1 is the `v1` in the URL: answers can gain fields and codes, so accept ones you don't know. Code fields are plain strings, with the known codes in their description and in `x-extensible-enum`.
+
+### API reference
+
+Every installation shows the OpenAPI document as pages at `/reference/`, with **Try it** to send requests from the browser. A key typed there goes only to your installation. The browser keeps it only if you tick **Remember in this tab**; what you put in the other fields, including text to translate, stays in that tab until you close it. A duplicated tab starts with a copy of both, and signing out of the web app removes neither, so on a shared computer press **Clear** and close the tab.
+
+The reference is static pages, like the web app. Behind Cloudflare Access only people who can sign in see it; with passkey sign-in, anyone who can open the app can read it. To turn it off, pass `reference: false` to `nodeHandler`, or on Workers add `"/reference"` and `"/reference/*"` to `run_worker_first`. It then answers `404`.
 
 ### Request IDs and logs
 

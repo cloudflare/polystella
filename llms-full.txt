@@ -61,7 +61,7 @@ Hard contracts — link back to `ARCHITECTURE.md` whenever code touches one.
 6. **URL-rewrite idempotence** — both layers are safe to apply twice. [→ #url-rewriting](./ARCHITECTURE.md#url-rewriting)
 7. **Path separators** — R2 keys use `/`; local filesystem paths use `path.sep`.
 8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. Output exhaustion (`OutputExhaustedError`) is its own class: never resent as is, but split into smaller requests within the batch's one attempt budget. Sole exception: with a caller-supplied fallback chain and a later model left, an error about the current model alone (`ModelUnavailableError`, or one segment out of output tokens) moves the batch to the next model within the same budget. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
-9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`.
+9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`. Exception: files copied from the Nimbus component registry into `docs/src/components/ui/` may keep their `!`; our own code in the docs follows the rule.
 
 ## Boundaries & operational rules
 
@@ -325,7 +325,8 @@ are written there by hand. A test keeps the document equal to the committed
 adapts `node:sqlite`, the filesystem and `node:http`
 ([`node/http.ts`](./packages/constellation/src/node/http.ts)). The web UI lives in
 [`packages/constellation/ui/`](./packages/constellation/ui/) and ships prebuilt
-in `dist/ui`. Deployment-specific wiring and formats belong to the host, not
+in `dist/ui`, with the API reference that [`docs/installation/`](./docs/installation/)
+builds from `openapi.json` under `dist/ui/reference`. Deployment-specific wiring and formats belong to the host, not
 this package. The `polystella-constellation init` bin
 ([`node/init.ts`](./packages/constellation/src/node/init.ts)) copies
 [`template/`](./packages/constellation/template/): `common/` plus `workers/`
@@ -588,6 +589,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - **Translation requests**: [`src/translation/`](./src/translation/) checks and translates one request; [`handler.ts`](./src/server/handler.ts) only authenticates and maps codes to statuses, so this folder knows nothing about HTTP. [`request.ts`](./src/translation/request.ts) has the schema and error codes, [`plan.ts`](./src/translation/plan.ts) the order of the checks, [`content.ts`](./src/translation/content.ts) the readers and hints, [`write.ts`](./src/translation/write.ts) the writers and the proof that only the texts changed, [`markup.ts`](./src/translation/markup.ts) the check of each translation, [`translate.ts`](./src/translation/translate.ts) the whole run, [`outcomes.ts`](./src/translation/outcomes.ts) its result and error codes, [`glossary.ts`](./src/translation/glossary.ts) the release it uses, [`calls.ts`](./src/translation/calls.ts) the metered provider calls, [`gate.ts`](./src/translation/gate.ts) how many run at once, in which order, and the wait after a rate limit, [`limits.ts`](./src/translation/limits.ts) the deployment's limits with their defaults, [`replay.ts`](./src/translation/replay.ts) the life of an `Idempotency-Key`, and [`markdown-size.ts`](./src/translation/markdown-size.ts) the check that refuses Markdown and MDX the parser would be slow to read.
 - **Node** (`/node`, bin): SQLite, file snapshots, `node:http` bridge, `init` and `recover` in [`src/node/`](./src/node/).
 - **UI**: React app in [`ui/`](./ui/), built to `dist/ui`. It reuses `src/` logic so screens match the server.
+- **API reference**: [`docs/installation/`](../../docs/installation/) builds `openapi.json` into `dist/ui/reference` (`build:reference`, after `build:ui`, which empties `dist/ui`). The website's copy is [`docs/src/pages/api-reference/`](../../docs/src/pages/api-reference/).
 - **Templates**: apps written by `init`, in [`template/`](./template/) (`common/`, `workers/`, `node/`).
 - Policy (who may publish, token and sign-in rules) is in [`.oss-scanner/threat_model.md`](../../.oss-scanner/threat_model.md#identity-and-tokens-constellation); link it, don't restate it here.
 
@@ -941,7 +943,7 @@ adding new code that touches one.
 6. **URL-rewrite idempotence.** Both layers (`adapter.rewriteUrls` + `rewriteInternalLinks`) must be safe to apply twice. Overrides re-rewrite without doubling prefixes. See [#url-rewriting](#url-rewriting).
 7. **Path separator convention.** R2 keys use forward slashes (POSIX); local filesystem paths use `path.sep`. Sources are walked relative to project root, then joined per target.
 8. **Permanent vs retriable provider errors.** Only `PermanentProviderError` short-circuits `translateBatch`'s retry loop. Wrap 4xx (400/401/403/404/422); everything else retries with exponential backoff, except output exhaustion: `OutputExhaustedError` is never resent as is, but split into smaller requests within the batch's one attempt budget. One exception, only when the caller passes a fallback chain and a later model is left: an error about the current model alone (`ModelUnavailableError`, thrown or as the `cause`, or one segment that ran out of output tokens on its own) moves the batch to the next model at once, within the same budget, even when the error is permanent. See [#translator-contract](#translator-contract).
-9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`.
+9. **No `any`, no `!` outside tests.** Strict tsconfig flags are all on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). Use `unknown` + type guards; for optional properties accepting explicit `undefined` from callers, declare `foo?: T | undefined`. Exception: files copied from the Nimbus component registry into `docs/src/components/ui/` may keep their `!`; our own code in the docs follows the rule.
 
 ---
 
@@ -3269,7 +3271,7 @@ function foo(): number {
 
 ### Replacing `!` and `any`
 
-`!` and `any` are banned outside test code. Replace with:
+`!` and `any` are banned outside test code; only files copied from the Nimbus component registry into `docs/src/components/ui/` may keep their `!`. Replace with:
 
 ```ts
 // ❌

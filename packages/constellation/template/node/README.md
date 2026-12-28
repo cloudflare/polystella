@@ -115,6 +115,10 @@ Cost estimates use list prices. With `workers-ai` the app reads them from Cloudf
 
 While translation is off, the app offers no model settings. If you switch providers later, reset the chains you saved on the **Models** screen: the other provider can't run their models.
 
+## API reference
+
+The app serves a reference of its HTTP API at `/reference/`, with **Try it** to send requests from the browser. It's static pages, like the web app: with passkey sign-in, anyone who can open the app can read it without signing in. To turn it off, pass `reference: false` to `nodeHandler` in `src/server.ts`; it then answers `404`.
+
 ## Back up
 
 Everything lives in `data/` (or `DATA_DIR`): the database `constellation.sqlite`, and the `snapshots` folder with one bundle file per release. A backup needs both. The database records which snapshot file each release uses, and snapshot files are only ever added, never changed.

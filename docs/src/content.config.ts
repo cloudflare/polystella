@@ -1,6 +1,6 @@
 import { defineCollection } from "astro:content";
 import { z } from "astro/zod";
-import { docsCollection, partialsCollection } from "@cloudflare/nimbus-docs/content";
+import { apiCollection, docsCollection, partialsCollection } from "@cloudflare/nimbus-docs/content";
 
 export const collections = {
   docs: defineCollection(
@@ -12,4 +12,5 @@ export const collections = {
     }),
   ),
   partials: defineCollection(partialsCollection()),
+  api: defineCollection(apiCollection()),
 };
