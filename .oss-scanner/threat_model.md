@@ -364,14 +364,19 @@ no value.
   request's hash includes the key. With a random key, a leaked database can't
   confirm a guess of a short text; with a guessable one, such as `order-1`, it
   can. The key reaches neither the log nor an error.
-- **Stored answers can fill the database** (code only). One has at most 1.9 MB,
-  and a larger one, such as the 17 MB above, is not kept: only a mark that it
-  was too large. Nothing limits how many an account makes: about 5,200 of the
-  largest in one hour fill a D1 database of 10 GB, and about 260 one of 500 MB
-  on the free plan. A longer `replayMs` gives more time for that. A full
-  database takes no writes, so nobody could save drafts or publish either. They
-  are cheap to make: a big file with one selected text needs only one short
-  model call per locale. Only accounts with `translate` can do this, and
+- **Stored answers have a limit together,** 100 MB for the whole installation
+  by default (`translationLimits.replayBytes`), so they can't fill the database,
+  which would stop drafts and publishing too. One has at most 1.9 MB. A larger
+  one, such as the 17 MB above, or one that finds no room is delivered but not
+  kept: only a mark, so that a repeat is refused and not paid for again without
+  anyone knowing. The statement that saves an answer also counts the others, so
+  saves at the same moment can't pass the limit together. Expired answers don't
+  count, but take space until later requests delete them, the largest first.
+- **One account can use up that room** (code only). The new answers of all
+  others can't be repeated then, until older ones expire. About 50 of the
+  largest answers are enough, and they are cheap to make: a big file with one
+  selected text needs only one short model call per locale. A mark takes less
+  than 1 KB and isn't limited. Only accounts with `translate` can do this, and
   disabling the account stops it.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),

@@ -95,8 +95,9 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     };
 
     const db: SqlDatabase = {
-      all: (sql, params) => {
+      all: async (sql, params) => {
         statements.push(sql);
+        await beforeWrite(sql);
         return whileBusy(store.all(sql, params));
       },
       batch: async (batch) => {
@@ -489,17 +490,18 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(calls).toHaveLength(4);
 
       const old = Array.from({ length: 15 }, (_, i) => ({
-        sql: "INSERT INTO translation_replays VALUES (?, 'f', 'r', 'bookshop', 'default', '{}', ?)",
-        params: [`old-${i}`, new Date(Date.now() - (i + 1) * 1000).toISOString()],
+        sql: "INSERT INTO translation_replays VALUES (?, 'f', 'r', 'bookshop', 'default', '{}', ?, ?)",
+        params: [`old-${i}`, i, new Date(Date.now() - (15 - i) * 1000).toISOString()],
       }));
       await store.batch([{ sql: "DELETE FROM translation_replays" }, ...old]);
       await send(HELLO, "a");
+      // The largest go first, although they are the newest.
       expect((await rows()).map((r) => r.id).filter((id) => String(id).startsWith("old-"))).toEqual([
-        "old-4",
-        "old-3",
-        "old-2",
-        "old-1",
         "old-0",
+        "old-1",
+        "old-2",
+        "old-3",
+        "old-4",
       ]);
       await send(HELLO, "b");
       expect(await rows()).toHaveLength(2);
@@ -542,6 +544,50 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect((await repeat()).status).toBe(200);
       expect(calls).toHaveLength(4);
       expect(printedLines()).toBe("");
+    });
+
+    it("keeps answers while there is room for all of them, and only says so about the rest until some expire", async () => {
+      await send(HELLO, "first");
+      const [{ bytes, answer }] = (await rows()) as [Record<string, unknown>];
+      expect(bytes).toBe(new TextEncoder().encode(String(answer)).length);
+      const twoAnswers = 2 * Number(bytes);
+      expect((await send(HELLO, "second", { on: build({ translationLimits: { replayBytes: twoAnswers - 1 } }) })).status).toBe(200);
+      expect((await rows()).map((r) => r.bytes).sort()).toEqual([0, bytes]);
+      expect(printedLines()).toContain("Didn't keep the answer for request");
+      printed.mockClear();
+
+      const on = build({ translationLimits: { replayBytes: twoAnswers } });
+      expect((await send(HELLO, "third", { on })).status).toBe(200);
+      expect(printedLines()).toBe("");
+      // The room is shared, so the answers of one account can leave none for another.
+      const other = await createAccount(grant(["translate"]));
+      const over = await send(HELLO, "fourth", { on, as: other.secret });
+      expect(over).toMatchObject({ status: 200, answer: { status: "success", results: { "fr-FR": { content: "fr-FR: Hello" } } } });
+      expect(printedLines()).toBe(
+        `Didn't keep the answer for request ${over.answer.requestId}: all kept answers may have ${twoAnswers} bytes together (replayBytes)`,
+      );
+      const paid = calls.length;
+      const refused = await send(HELLO, "fourth", { on, as: other.secret });
+      expect(refused).toMatchObject({ status: 409, retryAfter: null, answer: { code: "ANSWER_NOT_KEPT" } });
+      expect(refused.answer.error).toContain(`${over.answer.requestId}, finished and was paid for`);
+      expect(refused.answer.error).toContain("too large to keep, or there was no room for it");
+      for (const key of ["first", "third"]) expect((await send(HELLO, key, { on })).answer).toHaveProperty("replayOf");
+      expect(calls).toHaveLength(paid);
+
+      await endAt(Date.now());
+      await send(HELLO, "fifth", { on });
+      expect((await send(HELLO, "fifth", { on })).answer).toHaveProperty("replayOf");
+      expect(calls).toHaveLength(paid + 1);
+    });
+
+    it("never keeps more than there is room for when several requests finish at once", async () => {
+      await send(HELLO, "size");
+      const bytes = Number((await rows())[0]?.bytes);
+      await endAt(Date.now());
+      const on = build({ translationLimits: { replayBytes: 3 * bytes } });
+      const all = await Promise.all(Array.from({ length: 8 }, (_, i) => send(HELLO, `at-once-${i}`, { on })));
+      expect(all.map(({ status }) => status)).toEqual(Array(8).fill(200));
+      expect((await rows()).map((r) => r.bytes).sort()).toEqual([...Array(5).fill(0), ...Array(3).fill(bytes)]);
     });
 
     it("belongs to the service account, not to the API key it was sent with", async () => {
@@ -760,6 +806,10 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       ["a list", `["STORED-WORDS"]`],
       ["a text", `"STORED-WORDS"`],
       ["results that aren't there", `{"status":"success","results":null,"note":"STORED-WORDS"}`],
+      ["a list of results", `{"status":"success","usage":{},"results":["STORED-WORDS"]}`],
+      ["a locale without a result", `{"status":"success","usage":{},"results":{"fr-FR":null},"note":"STORED-WORDS"}`],
+      ["a locale that lost its parts", `{"status":"success","usage":{},"results":{"fr-FR":{"content":"STORED-WORDS"}}}`],
+      ["results without a status", `{"usage":{},"results":{},"note":"STORED-WORDS"}`],
     ])("refuses clearly, without a half answer or a call, when the stored answer is %s", async (_what, stored) => {
       const { requestId } = (await send(HELLO, "k")).answer;
       for (const permissions of [["translate"], ["translate", "glossary:read"]] as Permission[][]) {
