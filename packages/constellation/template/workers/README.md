@@ -48,6 +48,8 @@ With the binding, `npm run dev` needs `npx wrangler login` too, and translating 
 
 `GET /health` says the Worker runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer, `ADMINS` is empty, or translation is half set up. The app asks for no sign-in on either, but Cloudflare Access still blocks them: to let a monitor in, add `/health` and `/ready` to the public path overrides. Every answer from the Worker has an `X-Request-Id` header that matches one line in its logs; the web app's own files are served without it.
 
+**A full database takes no more drafts or releases.** One D1 database holds 500 MB on the Workers Free plan and 10 GB on Workers Paid. The app starts with the first, as `maxDatabaseBytes` in `src/worker.ts`: **on Workers Paid, change it to `10_000_000_000`**, or the warning comes too early. Admins see the size at the bottom of **Projects & releases**, and a warning from 80% on. See [When the database fills up](https://github.com/cloudflare/polystella/tree/main/packages/constellation#when-the-database-fills-up) for how to make room.
+
 ## Connect a project
 
 In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:

@@ -110,7 +110,7 @@ To wire it up yourself, `createConstellation` needs four things:
 - `identity`: who sent a request: an external sign-in, or `passkeys()` (see [Sign-in](#sign-in)). Constellation stores people and their publish grants itself.
 - `admins`: emails that can publish everywhere and manage people and service accounts.
 
-Optionally, `models` lists the models people may choose for translation and their limits (see [Model settings](#model-settings)), and `translator` turns on [translating text](#translating-text) with them.
+Optionally, `models` lists the models people may choose for translation and their limits (see [Model settings](#model-settings)), and `translator` turns on [translating text](#translating-text) with them. `maxDatabaseBytes` turns on a warning [before the database is full](#when-the-database-fills-up).
 
 ### On Cloudflare Workers
 
@@ -134,6 +134,7 @@ export default {
       identity: access({ teamDomain: "example.cloudflareaccess.com", audience: "<Access application AUD tag>" }),
       admins: ["lead@example.com"],
       waitUntil,
+      maxDatabaseBytes: 500_000_000, // Workers Free. On Workers Paid: 10_000_000_000
     });
     return app.fetch(request);
   },
@@ -179,6 +180,66 @@ createServer(nodeHandler({ app, origin })).listen(8787, "127.0.0.1");
 ### Elsewhere
 
 Any host that speaks `Request`/`Response` works. Serve `dist/ui` for paths outside `/api/*`, `/glossaries/*`, `/health` and `/ready`, with `index.html` for unknown paths.
+
+### When the database fills up
+
+A full database takes no more writes: people can't save drafts or publish. Tell the app how much yours holds, and it warns before that:
+
+```ts
+createConstellation({
+  // …
+  maxDatabaseBytes: 500_000_000,
+});
+```
+
+| Where                 | What to set                                                                                                                                                                                     |
+| :-------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1, Workers Free plan | `500_000_000`, which new Workers apps start with                                                                                                                                                |
+| D1, Workers Paid plan | `10_000_000_000`. [D1 can't hold more](https://developers.cloudflare.com/d1/platform/limits/).                                                                                                  |
+| SQLite on Node        | What you want to give it. SQLite has no limit you would reach, so the disk is what fills up. Leave room for the release files, for backups, and for SQLite's own temporary file during a write. |
+
+It is a number of bytes, at least 1,000,000, and a bad one stops the app at startup. It only sets the warning, and doesn't stop the database from growing.
+
+- **Admins** see the size at the bottom of **Projects & releases**, and from 80% on a warning on every screen. Nobody else sees either.
+- **The log** gets one line, `The database is almost full: …`, at most once a day for each running copy of the app. Workers runs several copies and restarts them often, so there it can appear more often.
+- **`/ready`** stays `200`, because it only checks that reading works.
+
+**Without `maxDatabaseBytes`** admins see only the size, and nobody is warned. With a `db` of your own, add `usedBytes()` to it, or there is no size either.
+
+The size leaves out the release files (R2, or the `snapshots` folder), backups and D1's own history. It also doesn't know about the 5 GB that all D1 databases of an account on the Free plan share.
+
+**Once it is full,** a save or publish answers `507`, the web app says that there is no room left, and the log has the database's own error. Small edits can still work for a while, because they fit into space that is left between older rows. Service accounts get the usual `500`.
+
+**Builds can fail too.** Downloading a glossary also saves when its key was last used and which release was fetched. Without room for that, the download answers `500`. So can the first visit of someone new. Make room soon.
+
+**A full disk on Node** does the same. With no space left at all, SQLite can't even create its temporary file, and may say `unable to open database file`. That error has other causes as well, so people then see "Something went wrong".
+
+**This wasn't tested with a full D1 database in production,** only with a full SQLite database and a full disk. For D1, the app looks for these texts at the start of the error, from [Cloudflare's list](https://developers.cloudflare.com/d1/observability/debug-d1/#list-of-d1_errors) and from SQLite. If D1 says something else, people see "Something went wrong" and the log still has the error:
+
+- `Exceeded maximum DB size`
+- `Your account has exceeded D1's maximum account storage limit`
+- `database or disk is full`
+
+#### Making room
+
+1. **Discard drafts nobody needs,** in the web app. This also works once the database has reached its limit. On a full disk, free some space outside the app first: deleting needs a little room too, here and in step 3.
+2. **Raise the limit:** the Workers Paid plan, or a larger disk. Then raise `maxDatabaseBytes`.
+3. **Delete old requests and activity.** The app never deletes them itself, and a request keeps every entry it asked to change.
+
+**Make a backup before the third step, because it can't be undone. It removes the record of who changed and approved what.** On Node, see "Back up" in your app's README. On D1:
+
+```sh
+npx wrangler d1 export <database name> --remote --output backup.sql
+```
+
+Then delete what is older than a date of your choice. This deletes only requests that are closed, and activity. Requests still waiting for approval, published entries, releases and bundles stay:
+
+```sql
+DELETE FROM requests WHERE status <> 'pending' AND settled_at < '2026-07-01';
+DELETE FROM events WHERE at < '2026-07-01';
+```
+
+Run each with `npx wrangler d1 execute <database name> --remote --command "…"`, or on Node with `sqlite3 data/constellation.sqlite "…"`. D1 stops a statement that deletes too much at once, so start with an early date there and move it forward. On Node the file keeps its size, and new data uses the free space in it.
 
 ## Sign-in
 
@@ -702,7 +763,7 @@ A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower ca
 | `GET /health` | `200` `{ "status": "ok" }` while the process runs. It touches no storage.                                                                  |
 | `GET /ready`  | `200` `{ "status": "ready" }`, or `503` when the database or the snapshot store doesn't answer, `admins` is empty, or `translator` throws. |
 
-`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`.
+`/ready` reads from the database and the snapshot store and makes no model call, so an installation that only serves glossaries is ready. The answer never says what is wrong; the log record's `error` does. It doesn't look for release files: a store that answers but has lost them, such as a Node `snapshots` folder left out of a restore, is still ready while bundle downloads answer `404`. A database that is [almost or completely full](#when-the-database-fills-up) is ready too.
 
 The app asks for no sign-in on either, but **a sign-in proxy in front may still block them**. If a load balancer or monitor can't sign in, let `/health` and `/ready` past the proxy (in Cloudflare Access, as public path overrides). Anyone who reaches them can then make `/ready` read storage, so rate-limit it on the open internet.
 
@@ -736,6 +797,8 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/model-prices`                                          | Set one model's price (`{ model, price }`, in US dollars per million tokens), or remove it with `price: null`. People only, with a publish grant on Shared · all locales.                                                            |
 | `POST /api/model-prices/refresh`                                  | Read the price sources now; answers `{ failed }`, the sources that couldn't be read. Same grant; 429 with `retry-after` within a minute of the last read.                                                                            |
 | `GET /api/export`, `POST /api/import`                             | Run a format.                                                                                                                                                                                                                        |
+
+For admins, `GET /api/state` also has `database`, the [size of the database](#when-the-database-fills-up); for everyone else, and when the size isn't known, it is `null`. Any `POST` here answers `507` when [there is no room left](#when-the-database-fills-up).
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 

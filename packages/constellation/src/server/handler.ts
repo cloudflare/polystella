@@ -81,6 +81,7 @@ import { type TranslationLimits, translationLimits } from "../translation/limits
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
 import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
+import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { healthRoute } from "./health.js";
 import { json, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -167,6 +168,8 @@ export interface ConstellationOptions {
   translationLimits?: Partial<TranslationLimits> | undefined;
   /** On Workers, `waitUntil` from `cloudflare:workers`: work the app starts then goes on after its answer. Node needs none. */
   waitUntil?: ((work: Promise<unknown>) => void) | undefined;
+  /** The most bytes `db` can hold: D1's limit on your plan, or your own on Node. From 80% on, admins see a warning. Unset, nobody does. */
+  maxDatabaseBytes?: number | undefined;
   /** Receives one record per request, which holds no content, and isn't awaited. Defaults to printing it as one JSON line. */
   log?: RequestLog | undefined;
 }
@@ -199,6 +202,8 @@ export interface ConstellationState {
   /** Where each price in `models` comes from, and whether there are sources to read again. */
   modelPrices: { from: PriceOrigin[]; refetchable: boolean };
   modelSettings: LayerModelSettings[];
+  /** For admins only; null for everyone else, and when `db` can't tell its size. */
+  database: DatabaseSize | null;
 }
 
 export interface Constellation {
@@ -368,6 +373,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   if (options.translator && !catalog)
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
   const requestLimits = translationLimits(options.translationLimits);
+  const size = databaseSize(db, options.maxDatabaseBytes);
   if (options.modelPrices && !catalog) throw new Error("[constellation] modelPrices needs models, which lists the models to price");
   if (options.waitUntil !== undefined && typeof options.waitUntil !== "function")
     throw new Error("[constellation] waitUntil must be a function");
@@ -473,6 +479,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       models: priced?.catalog ?? null,
       modelPrices: { from: priced?.from ?? [], refetchable: prices?.refetchable ?? false },
       modelSettings: modelSettingRows,
+      database: admins.has(me.email) ? size.read() : null,
     };
   }
 
@@ -1392,7 +1399,25 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json({ error: "Not found" }, 404);
   }
 
-  async function route(request: Request, context: RequestContext): Promise<Response> {
+  /** People who save something learn that there is no room left. A failed read, a service account or signed-out caller gets the 500 of any other error. */
+  async function routeWithRoom(request: Request, context: RequestContext): Promise<Response> {
+    const caller = { isPerson: false };
+    try {
+      return await route(request, context, async (from) => {
+        const me = await signedIn(from);
+        caller.isPerson = true;
+        return me;
+      });
+    } catch (error) {
+      if (!caller.isPerson || request.method === "GET" || !isOutOfRoom(error)) throw error;
+      context.error = errorDetail(error);
+      throw new HttpError(507, NO_ROOM_LEFT);
+    } finally {
+      size.warn();
+    }
+  }
+
+  async function route(request: Request, context: RequestContext, signedIn: (request: Request) => Promise<Person>): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
     const bundle = BUNDLE_PATH.exec(pathname);
@@ -1452,7 +1477,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
         if (health) return health;
         await migrated();
-        return route(request, context);
+        return routeWithRoom(request, context);
       });
       // Only once the answer is ready, so reading prices can't slow it down, and only for callers who proved who they are.
       if (response.status === 200 && SHOWS_PRICES.has(new URL(request.url).pathname)) prices?.refreshWhenDue();

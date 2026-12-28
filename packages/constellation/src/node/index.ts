@@ -7,6 +7,10 @@ import type { SqlDatabase, SqlRow } from "../server/sql.js";
 
 export { type NodeHandlerOptions, nodeHandler, send, toRequest } from "./http.js";
 
+// The file keeps the pages of deleted rows and uses them again, so those don't count.
+const USED_BYTES =
+  "SELECT (page_count - freelist_count) * page_size AS bytes FROM pragma_page_count, pragma_freelist_count, pragma_page_size";
+
 /** A SQLite file (or ":memory:") through Node's built-in driver. */
 export function sqlite(path = ":memory:"): SqlDatabase {
   // Waits for another process's write (such as the recover command beside a running app) instead of failing at once.
@@ -28,6 +32,7 @@ export function sqlite(path = ":memory:"): SqlDatabase {
         throw error;
       }
     },
+    usedBytes: () => Number(db.prepare(USED_BYTES).get()?.bytes),
   };
 }
 

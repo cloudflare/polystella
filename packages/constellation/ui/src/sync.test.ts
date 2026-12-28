@@ -30,6 +30,7 @@ const state = (...drafts: string[]): ConstellationState => ({
   formats: [],
   models: null,
   modelPrices: { from: [], refetchable: false },
+  database: null,
   modelSettings: [],
   signIn: "external",
 });

@@ -148,6 +148,8 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 
 `GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer. It doesn't notice missing snapshot files, such as after [restoring](#back-up) only the database. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request has a full URL as its target, which never reaches the API.
 
+**A full disk takes no more drafts or releases.** Admins see the size of the database at the bottom of **Projects & releases**. To warn them in time, add how large it may get to `createConstellation` in `src/server.ts`, such as `maxDatabaseBytes: 5_000_000_000` for 5 GB, and leave room on the disk for the `snapshots` folder and backups. The warning comes at 80%. The app doesn't look at the disk itself, so watch that too. See [When the database fills up](https://github.com/cloudflare/polystella/tree/main/packages/constellation#when-the-database-fills-up) for how to make room.
+
 ## Connect a project
 
 In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:
