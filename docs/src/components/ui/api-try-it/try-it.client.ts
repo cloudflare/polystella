@@ -11,6 +11,8 @@ mount("[data-nb-tryit-open]", (button) => {
   let panel: Panel | null = null;
   let loading = false;
   let gone = false;
+  // Read once: after a failed load the button holds the error text.
+  const label = button.textContent;
   // A press starts the load, so the click that follows waits less.
   let code: Promise<typeof import("./panel")> | null = null;
   // A load that failed (offline) is forgotten, so the next press or key tries again.
@@ -25,7 +27,6 @@ mount("[data-nb-tryit-open]", (button) => {
     if (loading) return;
     loading = true;
     button.setAttribute("aria-busy", "true");
-    const label = button.textContent;
     try {
       const { createPanel } = await load();
       const created = await createPanel(button);
