@@ -48,7 +48,7 @@ export async function loadProjects(db: SqlDatabase): Promise<Record<string, Proj
   return toWorkspace(rows.map((r) => json<Entity>(r.entity))).projects;
 }
 
-/** A draft with the version `saveDraft` gave it: another one means the draft was stored again. */
+/** A draft with the version the database gave it: another one means the draft was stored again. */
 export interface Draft extends Change {
   version: string;
 }
@@ -75,25 +75,25 @@ export const loadDrafts = async (db: SqlDatabase, ref?: string): Promise<Draft[]
   ).map(toDraft);
 
 export const saveDraft = (c: Change): SqlStatement => ({
-  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at, version) VALUES (?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(8))))
-        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after,
-          by = excluded.by, at = excluded.at, version = excluded.version`,
+  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
 
-/** What the database's message names when `takeDrafts` fails; no other write leaves this column empty. */
-export const DRAFTS_CHANGED = "drafts.version";
+/** The database's message when `takeDrafts` fails; no other write leaves this column empty. */
+export const DRAFTS_CHANGED = "NOT NULL constraint failed: drafts.version";
 
 /**
  * Deletes the drafts someone saw. The whole batch fails when one of them was stored again since, or, unless `mayBeGone`,
  * is no longer there.
  */
 export function takeDrafts(seen: SeenDraft[], { mayBeGone }: { mayBeGone: boolean }): SqlStatement[] {
+  // shortcut: one JSON parameter, so past about 30,000 drafts it could pass D1's 2 MB; batch it then.
   const versions = JSON.stringify(seen.map(({ ref, version }) => [ref, version]));
   return [
     {
       // A draft without a version breaks NOT NULL, which stops the batch.
-      sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '', '', '', NULL WHERE EXISTS (
+      sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '{}', '', '', NULL WHERE EXISTS (
               SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)
               WHERE drafts.version IS NOT (seen.value ->> 1))`,
       params: [versions],

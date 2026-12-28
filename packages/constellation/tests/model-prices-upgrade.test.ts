@@ -121,6 +121,8 @@ async function oldInstallation(db: SqlDatabase) {
     { sql: "DROP TABLE model_prices" },
     { sql: "DROP TABLE model_price_refreshes" },
     { sql: "ALTER TABLE requests DROP COLUMN summary" },
+    { sql: "DROP TRIGGER drafts_version_new" },
+    { sql: "DROP TRIGGER drafts_version_changed" },
     { sql: "ALTER TABLE drafts DROP COLUMN version" },
     { sql: "DROP TABLE translation_replays" },
     { sql: "DELETE FROM schema_version WHERE version >= 14" },
