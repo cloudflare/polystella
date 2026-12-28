@@ -528,14 +528,14 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         email = ADMIN;
         const before = await stored();
         const theirs = await draftOf("tone");
-        expect(await send({ ...textItem("Be kind."), base: seen("Be warm.") })).toEqual({
+        expect(await send({ ...textItem("Be kind."), base: seen("Be warm.") })).toMatchObject({
           status: 409,
           body: { error: CHANGED, drafts: [theirs], gone: [], requestId: expect.any(String) as string },
         });
         expect(await stored()).toEqual(before);
         const { status, body } = await send({ ...textItem("Be kind."), base: theirs.after });
         expect(status).toBe(200);
-        expect(body).toEqual({ drafts: [await draftOf("tone")], gone: [] });
+        expect(body).toMatchObject({ drafts: [await draftOf("tone")], gone: [] });
         expect(textOf(body.drafts[0]?.after)).toBe("Be kind.");
       });
 
@@ -601,7 +601,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" });
         await save("tone", "Be brief.");
         const published = seen("Be warm.");
-        expect((await send({ after: published, base: seen("Be brief.") })).body).toEqual({
+        expect((await send({ after: published, base: seen("Be brief.") })).body).toMatchObject({
           drafts: [],
           gone: [{ ref: "rule:tone", published }],
         });

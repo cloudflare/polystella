@@ -22,6 +22,7 @@ import type { ConstellationOverview } from "../src/server/handler.js";
 import type { LayerGlossary } from "../src/server/overview.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
+import { entriesIn } from "../ui/src/sources.js";
 import { GLOBAL, asSeenNow, at, change, dnt, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
@@ -216,7 +217,7 @@ describe("the overview and one glossary at a time", LONG, () => {
     let counted = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
       const { state, overview } = await load(seed);
-      const { workspace, drafts, draftCounts, ...rest } = overview;
+      const { workspace, drafts, layers, publish, sourcesWithEntries, ...rest } = overview;
       const { workspace: full, drafts: every, ...stateRest } = state;
       expect({ ...rest, database: null }).toEqual({ ...stateRest, database: null });
       // As text, because the order of projects and inflection rules matters.
@@ -226,7 +227,14 @@ describe("the overview and one glossary at a time", LONG, () => {
       expect(withoutStored(drafts)).toEqual(every.filter((d) => /^(project|inflection):/.test(d.ref)));
       const counts: Record<string, number> = {};
       for (const d of every) counts[scopeKey(d.scope)] = (counts[scopeKey(d.scope)] ?? 0) + 1;
-      expect(draftCounts).toEqual(counts);
+      const drafted = Object.entries(layers).filter(([, l]) => l.drafts > 0);
+      expect(Object.fromEntries(drafted.map(([layer, l]) => [layer, l.drafts]))).toEqual(counts);
+      expect(publish).toBe(0);
+      const draft = applyChanges(full, every);
+      const filled = Object.values(draft.projects).flatMap((p) =>
+        p.sources.filter((s) => entriesIn(draft, p.id, s.id) > 0).map((s) => `${p.id}:${s.id}`),
+      );
+      expect(sourcesWithEntries.toSorted(), `seed ${seed}`).toEqual(filled.toSorted());
       counted += every.length;
     }
     expect(counted).toBeGreaterThan(SEEDS);
@@ -333,7 +341,9 @@ describe("what a glossary sends", () => {
     const { get } = await setUp();
     const answer = await get<LayerGlossary>(glossaryPath(["gone:all:de-DE"]));
     expect(answer.status).toBe(200);
-    expect(answer.text).toBe(`{"entries":[{"position":5,"entity":${left}}],"drafts":[]}`);
+    expect(answer.text).toBe(
+      `{"publish":0,"layers":{"gone:all:de-DE":{"drafts":0,"mark":"0:0"}},"entries":[{"position":5,"entity":${left}}],"drafts":[]}`,
+    );
     const overview = await get<ConstellationOverview>("/api/overview");
     expect(Object.keys(overview.body.workspace.projects)).toEqual(["blog"]);
   });
