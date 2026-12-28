@@ -2,13 +2,16 @@ import type { Identity, SnapshotStore } from "./server/ports.js";
 import type { SqlDatabase, SqlRow } from "./server/sql.js";
 
 // Structural types, so the package doesn't depend on @cloudflare/workers-types.
+interface D1Answer {
+  meta?: { size_after?: number };
+}
 interface D1Statement {
   bind(...values: unknown[]): D1Statement;
-  all(): Promise<{ results: unknown[] }>;
+  all(): Promise<D1Answer & { results: unknown[] }>;
 }
 interface D1Like {
   prepare(sql: string): D1Statement;
-  batch(statements: D1Statement[]): Promise<unknown>;
+  batch(statements: D1Statement[]): Promise<D1Answer[]>;
 }
 interface R2Like {
   put(key: string, value: string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
@@ -16,19 +19,29 @@ interface R2Like {
 }
 
 /** A D1 binding. D1 runs a batch as one transaction. */
-export const d1 = (db: D1Like): SqlDatabase => ({
-  async all(sql, params = []) {
-    return (
-      await db
+export function d1(db: D1Like): SqlDatabase {
+  // D1 sends the size with every answer and refuses the PRAGMAs that would tell it.
+  let usedBytes: number | undefined;
+  const keepSize = (answer: D1Answer | undefined): void => {
+    usedBytes = answer?.meta?.size_after ?? usedBytes;
+  };
+  return {
+    async all(sql, params = []) {
+      const answer = await db
         .prepare(sql)
         .bind(...params)
-        .all()
-    ).results as SqlRow[];
-  },
-  async batch(statements) {
-    if (statements.length > 0) await db.batch(statements.map((s) => db.prepare(s.sql).bind(...(s.params ?? []))));
-  },
-});
+        .all();
+      keepSize(answer);
+      return answer.results as SqlRow[];
+    },
+    async batch(statements) {
+      if (statements.length === 0) return;
+      const answers = await db.batch(statements.map((s) => db.prepare(s.sql).bind(...(s.params ?? []))));
+      keepSize(answers.at(-1));
+    },
+    usedBytes: () => usedBytes,
+  };
+}
 
 /** An R2 bucket binding. */
 export const r2 = (bucket: R2Like): SnapshotStore => ({

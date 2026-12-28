@@ -8,7 +8,7 @@ sidebar:
 
 `POST /api/v1/translate` returns translations for all requested locales in the same response. It runs on your [Constellation installation](/constellation/), a private package. The operator must [enable a provider](/constellation/models/).
 
-For the exact request and response schemas, import `GET /api/v1/openapi.json` from your installation into an API tool, or browse the [OpenAPI 3.1 document in the repository](https://github.com/cloudflare/polystella/blob/main/packages/constellation/openapi.json). The document also covers glossary bundles, health and readiness checks.
+Browse the [Constellation API reference](/api-reference/) for request and response schemas, glossary bundles, health and readiness checks. To use the OpenAPI 3.1 document in your own tools, fetch `GET /api/v1/openapi.json` from your installation.
 
 ## Translate a checkout message
 

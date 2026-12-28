@@ -11,6 +11,8 @@ export interface SqlDatabase {
   all(sql: string, params?: SqlValue[]): Promise<SqlRow[]>;
   /** Runs every statement or none, in order. */
   batch(statements: SqlStatement[]): Promise<void>;
+  /** Bytes in use, without free space, as cheaply as the database can tell and with no query of its own to a remote one. Undefined while unknown. */
+  usedBytes?(): number | undefined;
 }
 
 /** The error message the database raises when a request was already settled. */

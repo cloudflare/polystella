@@ -11,6 +11,7 @@ const nimbusConfig = defineNimbusConfig({
   editPattern: "https://github.com/cloudflare/polystella/edit/main/docs/{path}",
   socialImageAlt: "PolyStella documentation preview",
   review: { enabled: false },
+  api: [{ collection: "api", spec: "../packages/constellation/openapi.json" }],
   sidebar: {
     items: [
       {
@@ -102,7 +103,14 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: "Translation API",
-        items: ["api", "api/translate", "api/limits", "api/errors", "api/idempotency"],
+        items: [
+          "api",
+          "api/translate",
+          "api/limits",
+          "api/errors",
+          "api/idempotency",
+          { label: "Constellation API reference", link: "/api-reference/" },
+        ],
       },
       {
         label: "Reference",

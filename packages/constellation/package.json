@@ -58,9 +58,10 @@
     "bench": "node bench/translate.mjs",
     "openapi": "vitest run tests/openapi-document.test.ts -u",
     "typecheck": "tsc --noEmit && tsc --noEmit -p ui/tsconfig.json",
-    "build": "pnpm build:lib && pnpm build:ui",
+    "build": "pnpm build:lib && pnpm build:ui && pnpm build:reference",
     "build:lib": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/node/cli.js', 0o755)\"",
-    "build:ui": "vite build --config ui/vite.config.ts"
+    "build:ui": "vite build --config ui/vite.config.ts",
+    "build:reference": "pnpm --filter polystella-docs build:installation-reference"
   },
   "devDependencies": {
     "@cloudflare/kumo": "2.21.0",

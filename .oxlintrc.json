@@ -18,6 +18,13 @@
       "rules": {
         "typescript/no-non-null-assertion": "off"
       }
+    },
+    {
+      // Copied from the Nimbus component registry, and kept close to it so upgrades stay simple.
+      "files": ["docs/src/components/ui/**"],
+      "rules": {
+        "typescript/no-non-null-assertion": "off"
+      }
     }
   ]
 }

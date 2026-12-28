@@ -146,28 +146,14 @@ const hasPagination = Astro.slots.has("pagination");
                   const content = sidebar.querySelector("[data-nb-sidebar]");
                   if (!content) return;
 
-                  function setGroupOpen(group, open) {
-                    group.setAttribute("data-nb-default-open", open ? "true" : "false");
-                    const trigger = group.querySelector("[data-nb-collapsible-trigger]");
-                    const panel = group.querySelector("[data-nb-collapsible-content]");
-                    const state = open ? "open" : "closed";
-                    if (trigger) {
-                      trigger.setAttribute("data-nb-state", state);
-                      trigger.setAttribute("aria-expanded", String(open));
-                    }
-                    if (panel) panel.setAttribute("data-nb-state", state);
-                  }
-
                   const raw = sessionStorage.getItem("sidebar-state");
                   let state;
                   if (raw) {
                     state = JSON.parse(raw);
                     if (state && content.dataset.nbSidebarHash === state.hash) {
-                      const groups = content.querySelectorAll("[data-nb-sidebar-group]");
+                      const groups = content.querySelectorAll("details");
                       for (let i = 0; i < groups.length; i++) {
-                        if (typeof state.open[i] === "boolean") {
-                          setGroupOpen(groups[i], state.open[i]);
-                        }
+                        if (typeof state.open[i] === "boolean") groups[i].open = state.open[i];
                       }
                     }
                   }
@@ -175,10 +161,10 @@ const hasPagination = Astro.slots.has("pagination");
                   // Active page's group must always be open, regardless of stored state
                   const active = sidebar.querySelector("[aria-current='page']");
                   if (active) {
-                    let d = active.closest("[data-nb-sidebar-group]");
+                    let d = active.closest("details");
                     while (d) {
-                      setGroupOpen(d, true);
-                      d = d.parentElement && d.parentElement.closest("[data-nb-sidebar-group]");
+                      d.open = true;
+                      d = d.parentElement && d.parentElement.closest("details");
                     }
                   }
 
@@ -199,7 +185,7 @@ const hasPagination = Astro.slots.has("pagination");
             <div class="mx-auto max-w-(--nb-content-max) px-4 lg:px-6 pt-6 pb-12">
               {versionStatus?.isDeprecated && (
                 <Banner
-                  type="caution"
+                  variant="caution"
                   content={
                     currentSiblingUrl
                       ? `This is the <strong>${versionStatus.version}</strong> version of the docs and is no longer maintained. The latest version of this page is at <a href="${currentSiblingUrl}">${currentSiblingUrl}</a>.`
@@ -207,7 +193,7 @@ const hasPagination = Astro.slots.has("pagination");
                   }
                 />
               )}
-              {banner && <Banner content={banner.content} type={banner.type} dismissible={banner.dismissible} />}
+              {banner && <Banner content={banner.content} variant={banner.type} dismissible={banner.dismissible} />}
               <Breadcrumbs items={breadcrumbs} class="pb-2" />
               <div {...pagefindAttrs}>
                 {hasPageTitle ? (

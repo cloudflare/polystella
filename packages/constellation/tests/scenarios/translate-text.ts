@@ -288,6 +288,28 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       await setModels(at("bookshop"), null);
     });
 
+    it("translates on a full database, where the key's last use can't be saved", async () => {
+      const unused = await createKey("translate");
+      let full = false;
+      const on = build({
+        db: {
+          all: (sql, params) => db.all(sql, params),
+          batch: (statements) => (full ? Promise.reject(new Error("D1_ERROR: Exceeded maximum DB size.")) : db.batch(statements)),
+        },
+      });
+      // Its first request sets up the tables.
+      await on.fetch(new Request(`${ORIGIN}/ready`));
+      full = true;
+      const { status, answer, record } = await translate({ content: "Hello", targetLocales: ["fr-FR"] }, { as: unused, on });
+      expect(status).toBe(200);
+      expect(locale(answer, "fr-FR").content).toBe("fr-FR: Hello");
+      expect(record.error).toContain("Exceeded maximum DB size");
+      // The checks still run, before any paid call.
+      calls = [];
+      expect((await translate({ content: "Hello", targetLocales: ["fr-FR"] }, { as: `cst_${"A".repeat(43)}`, on })).status).toBe(401);
+      expect(calls).toEqual([]);
+    });
+
     it("translates every locale and keeps the whitespace between and around paragraphs", async () => {
       const content = "  Hello\nthere\n \n\n\tSecond one\r\n\r\nThird \n";
       const { status, answer, record } = await translate({ content, targetLocales: ["fr-fr", "pt-PT"] });
