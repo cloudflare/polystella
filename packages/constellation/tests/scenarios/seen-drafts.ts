@@ -217,5 +217,67 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       await db.batch([{ sql: "UPDATE drafts SET version = ''" }]);
       expect((await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" })).status).toBe(200);
     });
+
+    describe("when a draft is stored between the reads and the write of", () => {
+      const ask = async (text: string) => {
+        await save("tone", text);
+        await call(REQUEST, { drafts: [await draftOf("tone")], note: "" });
+        return `${REQUEST}/${await pendingId()}`;
+      };
+      const texts = async () => {
+        const { before, after } = await draftOf("tone");
+        return [textOf(before), textOf(after)];
+      };
+
+      it.each(["withdraw", "return"])("%s, it stays on top of what comes back", async (action) => {
+        const request = await ask("Be warm.");
+        beforeWrite = () => save("tone", "Be brief.");
+        expect((await call(`${request}/${action}`, { comment: "" })).status).toBe(200);
+        expect(await texts()).toEqual([undefined, "Be brief."]);
+        expect((await state()).requests.map((r) => r.status)).not.toContain("pending");
+      });
+
+      it("approve, it stays and now replaces what was approved", async () => {
+        const request = await ask("Be warm.");
+        beforeWrite = () => save("tone", "Be brief.");
+        expect((await call(`${request}/approve`, {})).body.workspace.rules.map((r) => r.instruction)).toEqual(["Be warm."]);
+        expect(await texts()).toEqual(["Be warm.", "Be brief."]);
+      });
+
+      it("approve, and another publish lands too, both are kept", async () => {
+        const request = await ask("Be warm.");
+        await save("dates", "Write dates in full.");
+        const dates = [await draftOf("dates")];
+        beforeWrite = () => call(PUBLISH, { drafts: dates, note: "" });
+        expect((await call(`${request}/approve`, {})).status).toBe(200);
+        expect((await state()).workspace.rules.map((r) => r.instruction)).toEqual(["Write dates in full.", "Be warm."]);
+      });
+
+      it("a save, and it's published meanwhile, the save replaces the published text", async () => {
+        beforeWrite = async () => {
+          await save("tone", "Be warm.");
+          await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" });
+        };
+        await save("tone", "Be brief.");
+        expect(await texts()).toEqual(["Be warm.", "Be brief."]);
+      });
+
+      it.each(["save", "withdraw", "return", "approve"])("%s three times in a row, it writes nothing", async (action) => {
+        const request = await ask("Be warm.");
+        let edits = 0;
+        const again = async () => {
+          await save("tone", `Edit ${++edits}.`);
+          beforeWrite = again;
+        };
+        beforeWrite = again;
+        const item = { after: { kind: "rule", value: rule("tone", "tone", GLOBAL, "Mine.") } };
+        const answer = action === "save" ? await call("/api/drafts", { items: [item] }) : await call(`${request}/${action}`, {});
+        beforeWrite = undefined;
+        expect(answer).toMatchObject({ status: 409, body: { error: expect.stringMatching(/^Others keep changing this/) as string } });
+        expect(edits).toBe(3);
+        expect(await texts()).toEqual([undefined, "Edit 3."]);
+        expect(await state()).toMatchObject({ workspace: { rules: [] }, requests: [{ status: "pending" }] });
+      });
+    });
   });
 }

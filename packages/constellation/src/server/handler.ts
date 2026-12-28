@@ -116,6 +116,7 @@ import {
   type StoredRelease,
   clearReview,
   deleteModelPrice,
+  draftsAsRead,
   deleteModelSettings,
   draftBytes,
   insertCredential,
@@ -290,9 +291,30 @@ const pinKey = ({ project, source }: { project: string; source: string }): strin
 
 /** Why a draft or request save failed when a publish landed between its reads and its write. */
 const RACED_SAVE = "Someone published while this was being saved. Reload and try again.";
+/** Why a save, withdrawal or approval gave up. */
+const KEEPS_CHANGING = "Others keep changing this at the same moment. Try again in a minute.";
 /** Why nothing was published, requested or discarded when a draft isn't the version someone saw. */
 const UNSEEN_DRAFTS =
   "This didn't go through, because some of these drafts changed or are gone since you opened them. Check what they say now, then try again.";
+/** A write that failed because something it had read changed meanwhile. */
+class Raced extends HttpError {
+  constructor(message: string) {
+    super(409, message);
+  }
+}
+
+/** Runs `attempt`, which must read everything it writes over, again when that changed before its write. */
+async function retryRaced<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let left = 2; ; left--) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof Raced)) throw error;
+      if (left === 0) throw new HttpError(409, KEEPS_CHANGING);
+    }
+  }
+}
+
 const NO_ROOM_TO_RETURN =
   "This request stays pending. The changes would go back to the drafts, and there is no room for them. Publish or discard drafts first.";
 
@@ -549,8 +571,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         const taken = mb(await draftBytes(db));
         throw new HttpError(413, `${noRoom} All drafts together can take ${mb(MAX_DRAFT_BYTES)}, and take ${taken} now.`);
       }
-      if (message.includes(DRAFTS_CHANGED)) throw new HttpError(409, UNSEEN_DRAFTS);
-      if (message.includes("UNIQUE")) throw new HttpError(409, raced);
+      if (message.includes(DRAFTS_CHANGED)) throw new Raced(UNSEEN_DRAFTS);
+      if (message.includes("UNIQUE")) throw new Raced(raced);
       throw error;
     }
   }
@@ -784,7 +806,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   interface Save {
     items: DraftItem[];
     published: Workspace;
-    drafts: Change[];
+    drafts: Draft[];
     retired: RetiredSource[];
   }
 
@@ -801,16 +823,21 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return { items, ...related, retired };
   }
 
-  /** Adds the edits `read` returns to the shared draft. */
-  async function draft(me: Person, read: () => Promise<Save>): Promise<void> {
-    // Read first, so a publish landing before this write, one removing a locale say, makes it fail.
-    const sequence = await lastPublish(db);
-    const { items, published, drafts, retired } = await read();
-    if (items.length === 0) return;
-    const pending = recordItems(published, retired, drafts, me.email, items);
-    const refs = new Set(items.map((i) => i.ref));
-    await commit([...writeDrafts([...refs].map((ref) => [ref, pending.find((d) => d.ref === ref)])), noPublishSince(sequence)], RACED_SAVE);
-  }
+  /** Adds the edits `read` returns to the shared draft. Reads again when a publish or another save lands before the write. */
+  const draft = (me: Person, read: () => Promise<Save>): Promise<void> =>
+    retryRaced(async () => {
+      // Read first, so a publish landing before this write, one removing a locale say, makes it fail.
+      const sequence = await lastPublish(db);
+      const { items, published, drafts, retired } = await read();
+      if (items.length === 0) return;
+      const pending = recordItems(published, retired, drafts, me.email, items);
+      const refs = [...new Set(items.map((i) => i.ref))];
+      await commit([
+        draftsAsRead(refs, drafts),
+        ...writeDrafts(refs.map((ref) => [ref, pending.find((d) => d.ref === ref)])),
+        noPublishSince(sequence),
+      ]);
+    });
 
   async function saveDraftRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     const items = itemsOf(body);
@@ -985,12 +1012,18 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   /** Sends a request's changes back to the draft, keeping any newer edit to the same entry on top. */
   async function returnToDraft(request: ApprovalRequest): Promise<SqlStatement[]> {
     const drafts = await loadDrafts(db);
-    return writeDrafts(
-      request.changes.map((returned) => {
-        const newer = drafts.find((d) => d.ref === returned.ref);
-        return [returned.ref, newer ? recordChange([returned], newer)[0] : returned];
-      }),
-    );
+    return [
+      draftsAsRead(
+        request.changes.map((c) => c.ref),
+        drafts,
+      ),
+      ...writeDrafts(
+        request.changes.map((returned) => {
+          const newer = drafts.find((d) => d.ref === returned.ref);
+          return [returned.ref, newer ? recordChange([returned], newer)[0] : returned];
+        }),
+      ),
+    ];
   }
 
   async function pendingRequest(requestId: string): Promise<ApprovalRequest> {
@@ -1000,27 +1033,27 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return request;
   }
 
-  async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Response> {
+  async function settle(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<void> {
     const request = await pendingRequest(requestId);
     const requester = await nameOf(request.by);
-    const settle = (status: ApprovalRequest["status"], comment = ""): SqlStatement =>
+    const settled = (status: ApprovalRequest["status"], comment = ""): SqlStatement =>
       saveRequest({ ...request, status, settledBy: me.email, settledAt: now(), comment });
 
     if (action === "withdraw") {
       if (request.by !== me.email) throw new HttpError(403, "Only the person who asked can withdraw a request");
       await commit(
-        [settle("withdrawn"), ...(await returnToDraft(request)), event(me, "request", `${me.name} withdrew a request`, "", request.id)],
+        [settled("withdrawn"), ...(await returnToDraft(request)), event(me, "request", `${me.name} withdrew a request`, "", request.id)],
         undefined,
         NO_ROOM_TO_RETURN,
       );
-      return json(await state(me));
+      return;
     }
     assertCanPublish(me, request.changes, await loadRetiredSources(db));
     if (action === "return") {
       const comment = noteOf(body, "comment");
       await commit(
         [
-          settle("changes", comment),
+          settled("changes", comment),
           // A service account's changes never enter the shared draft; it submits again instead.
           ...(isServiceAccount(request.by) ? [] : await returnToDraft(request)),
           event(me, "request", `${me.name} asked ${requester} for changes`, comment, request.id),
@@ -1028,7 +1061,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         undefined,
         NO_ROOM_TO_RETURN,
       );
-      return json(await state(me));
+      return;
     }
     const note = noteOf(body) || request.note;
     const confirmed = confirmOf(body);
@@ -1050,7 +1083,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       note,
       await movePinsOf(me, body),
       (names) => [
-        settle("approved"),
+        settled("approved"),
+        draftsAsRead(
+          request.changes.map((c) => c.ref),
+          drafts,
+        ),
         ...rebased,
         event(
           me,
@@ -1062,6 +1099,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ],
       { requested: request.preview, confirmed, requestId: request.id },
     );
+  }
+
+  async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Response> {
+    await retryRaced(() => settle(me, requestId, action, body));
     return json(await state(me));
   }
 

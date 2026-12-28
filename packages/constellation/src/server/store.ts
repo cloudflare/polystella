@@ -103,25 +103,31 @@ export const saveDraft = (c: Change): SqlStatement => ({
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
 
-/** What the database's message names when `takeDrafts` fails; no other write leaves this column empty. */
+/** What the database's message names when `sameVersions` fails; no other write leaves this column empty. */
 export const DRAFTS_CHANGED = "drafts.version";
 
 /**
- * Deletes the drafts someone saw. The whole batch fails when one of them was stored again since, or, unless `mayBeGone`,
- * is no longer there.
+ * Fails the whole batch when one of `seen` was stored again since, or, unless `mayBeGone`, is no longer there.
+ * A null version says there was no draft, so one that is there now fails it too.
  */
-export function takeDrafts(seen: SeenDraft[], { mayBeGone }: { mayBeGone: boolean }): SqlStatement[] {
-  const versions = JSON.stringify(seen.map(({ ref, version }) => [ref, version]));
-  return [
-    {
-      // A draft without a version breaks NOT NULL, which stops the batch. Its scope is JSON, because `layer` is worked out first.
-      sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '{}', '', '', NULL WHERE EXISTS (
-              SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)
-              WHERE drafts.version IS NOT (seen.value ->> 1))`,
-      params: [versions],
-    },
-    { sql: "DELETE FROM drafts WHERE ref IN (SELECT value ->> 0 FROM json_each(?))", params: [versions] },
-  ];
+const sameVersions = (seen: { ref: string; version: string | null }[], mayBeGone = false): SqlStatement => ({
+  // A draft without a version breaks NOT NULL, which stops the batch. Its scope is JSON, because `layer` is worked out first.
+  sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '{}', '', '', NULL WHERE EXISTS (
+          SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)
+          WHERE drafts.version IS NOT (seen.value ->> 1))`,
+  params: [JSON.stringify(seen.map(({ ref, version }) => [ref, version]))],
+});
+
+/** Deletes the drafts someone saw, or fails the whole batch as `sameVersions` does. */
+export const takeDrafts = (seen: SeenDraft[], { mayBeGone }: { mayBeGone: boolean }): SqlStatement[] => [
+  sameVersions(seen, mayBeGone),
+  { sql: "DELETE FROM drafts WHERE ref IN (SELECT value FROM json_each(?))", params: [JSON.stringify(seen.map((s) => s.ref))] },
+];
+
+/** Fails the whole batch unless each of `refs` still has the draft it has in `drafts`, or still has none. */
+export function draftsAsRead(refs: Iterable<string>, drafts: Draft[]): SqlStatement {
+  const versions = new Map(drafts.map((d) => [d.ref, d.version]));
+  return sameVersions([...refs].map((ref) => ({ ref, version: versions.get(ref) ?? null })));
 }
 
 /** How much all drafts together may take, not counting versions. The state loads them all, and a Worker has 128 MB for everything. */
