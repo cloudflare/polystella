@@ -13,7 +13,7 @@ const nimbusConfig = defineNimbusConfig({
   socialImageAlt: "PolyStella documentation preview",
   versions: { current: polystellaPackage.version, others: [] },
   review: { enabled: false },
-  api: [{ collection: "api", spec: "../packages/constellation/openapi.json" }],
+  api: [{ collection: "api", spec: "../packages/constellation/openapi.json", schemaPages: true }],
   sidebar: {
     items: [
       {

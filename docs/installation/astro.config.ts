@@ -25,6 +25,7 @@ export default defineConfig({
             collection: "api",
             spec: "../../packages/constellation/openapi.json",
             publishSpec: false,
+            schemaPages: true,
             publishCoordinates: false,
             // A translation can outlast Try it's 30 seconds, and a call cut off there is still paid for.
             tryIt: { proxy: false, credentials: "include", limits: { timeout: 300 } },
