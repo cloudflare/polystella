@@ -504,7 +504,7 @@ function foo(): number {
 
 ### Replacing `!` and `any`
 
-`!` and `any` are banned outside test code. Replace with:
+`!` and `any` are banned outside test code; only files copied from the Nimbus component registry into `docs/src/components/ui/` may keep their `!`. Replace with:
 
 ```ts
 // ❌
