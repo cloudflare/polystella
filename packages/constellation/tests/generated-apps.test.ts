@@ -21,6 +21,8 @@ const ADMIN = "you@example.com";
 const ANTHROPIC_KEY = "anthropic-test-key";
 const CLOUDFLARE_TOKEN = "cloudflare-test-token";
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
+// `init` writes today's date, which the installed runtime may not know yet.
+const COMPATIBILITY_DATE = "2026-08-28";
 
 const scratch = mkdtempSync(join(tmpdir(), "constellation-apps-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
@@ -452,23 +454,22 @@ export default { fetch: () => new Response() };
 
 describe("the generated Workers app, in workerd", () => {
   let app: string;
-  /** The config as `init` wrote it, but for the web app's files, which only a full build has. */
+  /** The config as `init` wrote it, but for the date and the web app's files, which only a full build has. */
   let generated: string;
 
   beforeAll(() => {
     app = generate("workers");
     mkdirSync(join(app, "assets"));
     writeFileSync(join(app, "assets/index.html"), "<p>Constellation</p>");
-    generated = readFileSync(join(app, "wrangler.jsonc"), "utf8").replace(
-      "node_modules/@cloudflare/polystella-constellation/dist/ui",
-      "assets",
-    );
+    generated = readFileSync(join(app, "wrangler.jsonc"), "utf8")
+      .replace("node_modules/@cloudflare/polystella-constellation/dist/ui", "assets")
+      .replace(/"compatibility_date": "[\d-]+"/, `"compatibility_date": "${COMPATIBILITY_DATE}"`);
     writeFileSync(join(app, ".dev.vars"), `DEV_EMAIL=${ADMIN}\n`);
     mkdirSync(join(app, "fake-ai"));
     writeFileSync(join(app, "fake-ai/index.js"), FAKE_AI);
     writeFileSync(
       join(app, "fake-ai/wrangler.jsonc"),
-      JSON.stringify({ name: "fake-ai", main: "index.js", compatibility_date: "2026-08-28" }),
+      JSON.stringify({ name: "fake-ai", main: "index.js", compatibility_date: COMPATIBILITY_DATE }),
     );
   });
 
