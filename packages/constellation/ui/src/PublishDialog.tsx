@@ -1,143 +1,184 @@
-import { Badge, Banner, Button, Checkbox, Dialog, Input, Loader } from "@cloudflare/kumo";
+import { Banner, Button, Checkbox, Dialog, Input } from "@cloudflare/kumo";
 import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { releaseLabel, sourceLabel } from "../../src/index.js";
+import type { DraftList } from "../../src/server/drafts.js";
 import type { DraftsPreview } from "../../src/server/preview.js";
-import { describeChange } from "./describe";
-import { NOTHING, pinWarnings, publishShown } from "./preview";
+import { DraftLines, LoadError, Loading } from "./DraftLines";
+import { NOTHING, actionText, noteFor, pinWarnings, publishShown } from "./preview";
 import { RemovalImpact } from "./RemovalImpact";
 import { Expander, PreviewArea, SourceSummary, WORKING_IT_OUT } from "./SourceSummary";
-import { personName, useStore } from "./state";
+import { useStore } from "./state";
 import { summaryOf } from "./summary";
-import { UNSAVED } from "./sync";
-import { type Draft, followDrafts } from "./ticks";
-import { DialogError, Diff, ScopeBadge, WaitButton, plural } from "./ui";
+import { type Seen, countsText, draftsOf, followDrafts, lineOrder, openGlossary, startTicks, without } from "./ticks";
+import { DialogError, WaitButton, plural } from "./ui";
+import { useDraftList } from "./useDraftList";
 import { usePreview } from "./usePreview";
 
 export function PublishDialog() {
-  const { server, publishOpen, setPublishOpen } = useStore();
-  // A draft has a version to publish only once its save is answered.
-  const saving = server.drafts.some((d) => d.version === UNSAVED);
+  const { publishOpen, setPublishOpen } = useStore();
   const close = () => setPublishOpen(false);
   return (
     <Dialog.Root open={publishOpen} onOpenChange={(open) => !open && close()}>
       <Dialog size="xl" className="max-h-[90vh] overflow-y-auto p-0">
-        {publishOpen && saving ? (
-          <div className="grid place-items-center gap-3 p-8">
-            <Dialog.Title className="text-lg font-semibold">Saving your last edit…</Dialog.Title>
-            <Loader />
-          </div>
-        ) : publishOpen ? (
-          <PublishBody onClose={close} />
-        ) : null}
+        {publishOpen ? <PublishBody onClose={close} /> : null}
       </Dialog>
     </Dialog.Root>
   );
 }
 
-const NOTE_LIMIT = 2000;
+interface Done {
+  title: string;
+  /** How many changes are left in the draft, or null when that couldn't be loaded. */
+  left: number | null;
+}
 
-const listed = (titles: string[]): string =>
-  titles.length > 5 ? `${titles.slice(0, 5).join(", ")} and ${titles.length - 5} more` : titles.join(", ");
-
-/** What tells the server which drafts someone saw. */
-const seen = (drafts: Draft[]) => drafts.map(({ ref, version }) => ({ ref, version }));
+const countOf = (list: DraftList) => list.layers.reduce((n, l) => n + l.drafts.length, 0);
 
 function PublishBody({ onClose }: { onClose: () => void }) {
-  const { server, draft, act, ask, reload, setTab, setError } = useStore();
+  const { list, error, load } = useDraftList();
+  const [done, setDone] = useState<Done | null>(null);
+  if (done) return <Finished {...done} onClose={onClose} />;
+  const glossaries = list?.layers.length ?? 0;
+  return (
+    <>
+      <div className="flex items-start gap-3 p-5 pb-3">
+        <div className="flex-1">
+          <Dialog.Title className="text-lg font-semibold">Review &amp; publish</Dialog.Title>
+          <Dialog.Description className="text-sm text-kumo-subtle">
+            {list
+              ? `${plural(countOf(list), "change")} in ${glossaries} ${glossaries === 1 ? "glossary" : "glossaries"}. `
+              : "Everything that isn't published yet. "}
+            Unticked changes stay in the draft.
+          </Dialog.Description>
+        </div>
+        <Dialog.Close render={<Button variant="ghost" shape="square" size="sm" icon={<XIcon />} aria-label="Close" />} />
+      </div>
+      {list ? (
+        <Review list={list} listError={error} load={load} onDone={setDone} onClose={onClose} />
+      ) : (
+        <div className="border-t border-kumo-hairline px-5 py-3">
+          {error ? (
+            <LoadError title="Couldn't load the changes" error={error} retry={() => void load()} />
+          ) : (
+            <Loading what="Loading the changes…" />
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function Finished({ title, left, onClose }: Done & { onClose: () => void }) {
+  const { setTab } = useStore();
+  return (
+    <div className="p-8 text-center">
+      <CheckCircleIcon size={40} weight="fill" className="mx-auto text-kumo-success" />
+      <Dialog.Title className="mt-3 text-lg font-semibold">{title}</Dialog.Title>
+      <Dialog.Description className="mt-1 text-sm text-kumo-subtle">
+        {left === null ? "" : left > 0 ? `${plural(left, "change")} still in the draft. ` : "The draft is empty. "}See Activity for details.
+      </Dialog.Description>
+      <div className="mt-5 flex justify-center gap-2">
+        <Button
+          onClick={() => {
+            onClose();
+            setTab("activity");
+          }}
+        >
+          Open Activity
+        </Button>
+        <Button variant="primary" onClick={onClose}>
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+const NOTE_LIMIT = 2000;
+/** These stay above the buttons, where a narrow window needs the room for the list. */
+const READ_OUT_WHEN_NARROW = "max-sm:sr-only";
+
+/** What tells the server which drafts someone saw. */
+const seen = (drafts: Seen[]) => drafts.map(({ ref, version }) => ({ ref, version }));
+
+interface ReviewProps {
+  list: DraftList;
+  listError: string | null;
+  load: () => Promise<DraftList | null>;
+  onDone: (done: Done) => void;
+  onClose: () => void;
+}
+
+function Review({ list, listError, load, onDone, onClose }: ReviewProps) {
+  const { server, draft, label, tab, view, act, ask, reload, setError } = useStore();
   const published = server.workspace;
-  const [opened] = useState(server.drafts);
-  const [ticks, setTicks] = useState(() => new Map(server.drafts.map((c) => [c.ref, c])));
-  const [openDiff, setOpenDiff] = useState<string | null>(null);
+  const [open] = useState(() => openGlossary(tab, view));
+  const [opened] = useState(() => list.layers.flatMap(draftsOf));
+  const [ticks, setTicks] = useState(() => startTicks(list.layers, open));
   const [moveSources, setMoveSources] = useState<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
   /** What was published before the request for the rest was refused. */
   const [partDone, setPartDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const summaries = useMemo(() => new Map(server.drafts.map((c) => [c.ref, describeChange(c, draft)])), [server.drafts, draft]);
-  const { ticked, changed, gone } = useMemo(() => followDrafts(server.drafts, opened, ticks), [server.drafts, opened, ticks]);
-  const body = ticked.size === 0 ? null : JSON.stringify({ drafts: seen(server.drafts.filter((c) => ticked.has(c.ref))) });
+  const drafts = useMemo(() => list.layers.flatMap(draftsOf), [list]);
+  const lines = useMemo(() => lineOrder(list.layers, open, draft.projects), [list, open, draft.projects]);
+  const { ticked, changed, added, gone } = useMemo(() => followDrafts(drafts, opened, ticks), [drafts, opened, ticks]);
+  const body = ticked.size === 0 ? null : JSON.stringify({ drafts: seen(drafts.filter((d) => ticked.has(d.ref))) });
   // While it publishes, the window keeps showing what the person confirmed.
-  const preview = usePreview<DraftsPreview>(busy ? null : body);
-  const { publish, request, ...shown } = (body === null && !busy ? null : preview.last) ?? NOTHING;
+  const preview = usePreview<DraftsPreview>(busy ? null : body, { list: { now: list, load } });
+  const answer = (body === null && !busy ? null : preview.last) ?? NOTHING;
+  const { publish, request, ...shown } = answer;
   const discarded = useMemo(() => new Map(shown.discarded.flatMap(({ why, refs }) => refs.map((ref) => [ref, why]))), [shown.discarded]);
-  const needsApproval = new Set(request?.drafts.map((d) => d.ref));
-  const chosen = server.drafts.filter((c) => ticked.has(c.ref) && !discarded.has(c.ref));
-  const conflicts = server.drafts.filter((c) => shown.conflicts.includes(c.ref));
+  const needsApproval = useMemo(() => new Set(request?.drafts.map((d) => d.ref)), [request]);
+  const marks = useMemo(() => ({ ticked, changed, added, needsApproval, discarded }), [ticked, changed, added, needsApproval, discarded]);
+  const chosen = drafts.filter((d) => ticked.has(d.ref) && !discarded.has(d.ref)).length;
+  const conflicts = useMemo(() => new Set(shown.conflicts), [shown.conflicts]);
+  const conflicting = drafts.filter((d) => conflicts.has(d.ref));
   const summary = useMemo(() => summaryOf(shown, published.projects), [shown.sources, shown.lines, shown.unchanged, published.projects]);
   const releases = shown.sources.flatMap(({ project, source, release }) => (release ? [{ project, source, number: release.number }] : []));
   const pinned = useMemo(() => pinWarnings(shown.sources, server), [shown.sources, server]);
   const blocked = (publish?.removes?.blockedBy.length ?? 0) > 0;
-  const titlesOf = (changes: Draft[]) => changes.map((c) => (summaries.get(c.ref) ?? describeChange(c, draft)).title);
-  const action =
-    chosen.length === 0
-      ? "Nothing ticked"
-      : blocked
-        ? "Blocked by a pending request"
-        : request
-          ? publish
-            ? `Publish ${publish.drafts.length}, request ${request.drafts.length}`
-            : "Request approval"
-          : releases.length > 0
-            ? `Publish ${plural(releases.length, "release")}`
-            : "Publish";
-  const defaultNote = listed(titlesOf(chosen));
-  const toCheck = server.drafts.filter((c) => changed.has(c.ref) && !ticked.has(c.ref) && !discarded.has(c.ref));
-  const releaseNote = note ?? defaultNote.slice(0, NOTE_LIMIT);
-  const authors = [...new Set(server.drafts.map((c) => personName(server, c.by)))].join(" and ");
+  const action = chosen === 0 ? "Nothing ticked" : actionText(answer);
+  const toCheck = drafts.filter((d) => changed.has(d.ref) && !ticked.has(d.ref) && !discarded.has(d.ref));
+  const releaseNote = note ?? noteFor(answer).slice(0, NOTE_LIMIT);
   const keyOf = (p: { project: string; source: string }) => `${p.project}/${p.source}`;
   const nameOf = (p: { project: string; source: string }) => {
     const project = draft.projects[p.project] ?? published.projects[p.project];
     return project ? sourceLabel(project, p.source) : keyOf(p);
   };
 
-  if (done) {
-    return (
-      <div className="p-8 text-center">
-        <CheckCircleIcon size={40} weight="fill" className="mx-auto text-kumo-success" />
-        <Dialog.Title className="mt-3 text-lg font-semibold">{done}</Dialog.Title>
-        <Dialog.Description className="mt-1 text-sm text-kumo-subtle">
-          {server.drafts.length > 0 ? `${plural(server.drafts.length, "change")} still in the draft.` : "The draft is empty."} See Activity
-          for details.
-        </Dialog.Description>
-        <div className="mt-5 flex justify-center gap-2">
-          <Button
-            onClick={() => {
-              onClose();
-              setTab("activity");
-            }}
-          >
-            Open Activity
-          </Button>
-          <Button variant="primary" onClick={onClose}>
-            Done
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
-  const untick = (drafts: Pick<Draft, "ref">[]) => {
-    const refs = new Set(drafts.map((d) => d.ref));
-    setTicks((prev) => new Map([...prev].filter(([ref]) => !refs.has(ref))));
+  const onBehind = useCallback(() => void load(), [load]);
+  const discard = async (d: Seen) => {
+    setBusy(true);
+    setError(null);
+    if (await act("/api/drafts/discard", { drafts: seen([d]) })) {
+      setTicks((prev) => without(prev, new Set([d.ref])));
+    }
+    await load();
+    setBusy(false);
   };
+  const onDiscard = useCallback((d: Seen) => void discard(d), [act, load]);
 
   const submit = async () => {
-    const answer = preview.current;
-    if (!answer || body === null) return;
+    const confirmed = preview.current;
+    if (!confirmed || body === null) return;
+    /** After a refusal the list may be behind. */
+    const stop = () => {
+      void load();
+      setBusy(false);
+    };
     setBusy(true);
     setError(null);
     const outcomes = partDone === null ? [] : [partDone];
-    if (answer.publish) {
+    let left: DraftList | null = null;
+    if (confirmed.publish) {
       const movePins = releases.filter((r) => moveSources.includes(keyOf(r))).map(({ project, source }) => ({ project, source }));
-      const left = new Set<string>();
       const send = async ({ publish: part }: DraftsPreview) => {
         let refused: unknown = null;
         const told = { drafts: part?.drafts, fingerprint: part?.fingerprint, note: releaseNote, movePins };
-        const after = await act("/api/publish", told, (_message, error) => (refused = error));
-        for (const { ref } of after?.drafts ?? []) left.add(ref);
+        await act("/api/publish", told, (_message, error) => (refused = error));
         return refused;
       };
       const lookAgain = async () => {
@@ -145,46 +186,33 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         const again = now && (await ask<DraftsPreview>("/api/preview", JSON.parse(body) as object).catch(() => null));
         return again && { answer: again, pins: pinWarnings(again.sources, now) };
       };
-      const refused = await publishShown({ answer, pins: pinned }, send, lookAgain);
+      const refused = await publishShown({ answer: confirmed, pins: pinned }, send, lookAgain);
       if (refused !== null) {
         setError(refused);
-        return setBusy(false);
+        return stop();
       }
       const names = releases.map((r) => releaseLabel(draft, r)).join(" and ");
       outcomes.push(names ? `Published ${names}` : "Published");
+      left = await load();
       // What a removal discarded went with it. The rest is still a draft, and still ticked.
-      untick([...answer.publish.drafts, ...[...discarded.keys()].filter((ref) => !left.has(ref)).map((ref) => ({ ref }))]);
+      const still = new Set(left?.layers.flatMap((l) => l.drafts.map(([ref]) => ref)));
+      const went = [...confirmed.publish.drafts.map((d) => d.ref), ...[...discarded.keys()].filter((ref) => !still.has(ref))];
+      setTicks((prev) => without(prev, new Set(went)));
       setPartDone(outcomes.join(". "));
     }
-    if (answer.request) {
-      if (!(await act("/api/requests", { drafts: answer.request.drafts, note: releaseNote }))) return setBusy(false);
+    if (confirmed.request) {
+      if (!(await act("/api/requests", { drafts: confirmed.request.drafts, note: releaseNote }))) return stop();
+      left = await load();
       outcomes.push("Request sent to a publisher");
     }
     setBusy(false);
-    setDone(outcomes.join(". "));
-  };
-
-  const discard = async (c: Draft) => {
-    setBusy(true);
-    setError(null);
-    if (await act("/api/drafts/discard", { drafts: seen([c]) })) untick([c]);
-    setBusy(false);
+    onDone({ title: outcomes.join(". "), left: left && countOf(left) });
   };
 
   return (
     <>
-      <div className="flex items-start gap-3 p-5 pb-3">
-        <div className="flex-1">
-          <Dialog.Title className="text-lg font-semibold">Review &amp; publish</Dialog.Title>
-          <Dialog.Description className="text-sm text-kumo-subtle">
-            {plural(server.drafts.length, "change")} by {authors}. Unticked changes stay in the draft.
-          </Dialog.Description>
-        </div>
-        <Dialog.Close render={<Button variant="ghost" shape="square" size="sm" icon={<XIcon />} aria-label="Close" />} />
-      </div>
-
       <PreviewArea preview={preview} result={action}>
-        <Section title={publish ? "What this publishes" : "What this publishes once approved"}>
+        <Section title={request && !publish ? "What this publishes once approved" : "What this publishes"}>
           <SourceSummary summary={summary} />
           {pinned.length > 0 ? (
             <Expander
@@ -231,54 +259,21 @@ function PublishBody({ onClose }: { onClose: () => void }) {
       </PreviewArea>
 
       <Section title="Changes">
-        {conflicts.length > 0 ? (
+        {conflicting.length > 0 ? (
           <Banner
             className="mb-2"
             size="sm"
             variant="alert"
             icon={<WarningCircleIcon />}
             title="Someone published over some of these"
-            description={`${conflicts.map((c) => summaries.get(c.ref)?.title).join(", ")} changed since ${conflicts.length === 1 ? "it was" : "they were"} drafted. Publishing fails until you discard and redo ${conflicts.length === 1 ? "it" : "them"}.`}
+            description={`${countsText(
+              conflicting.map((d) => d.scope),
+              label,
+            )} changed since ${conflicting.length === 1 ? "it was" : "they were"} drafted. Publishing fails until you discard and redo ${conflicting.length === 1 ? "it" : "them"}.`}
           />
         ) : null}
-        {server.drafts.map((c) => {
-          const summary = summaries.get(c.ref);
-          const discardedBy = discarded.get(c.ref);
-          const included = ticked.has(c.ref) && !discardedBy;
-          const isChanged = changed.has(c.ref);
-          return (
-            <div key={c.ref} className="flex items-start gap-3 border-t border-kumo-hairline py-2 first:border-t-0">
-              <Checkbox
-                aria-label={`Include ${summary?.title ?? c.ref}`}
-                checked={included}
-                disabled={discardedBy !== undefined}
-                onCheckedChange={(on) => (on ? setTicks((prev) => new Map(prev).set(c.ref, c)) : untick([c]))}
-              />
-              <div className={`min-w-0 flex-1 ${included || isChanged ? "" : "opacity-50"}`}>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-medium">{summary?.title}</span>
-                  <Badge variant="neutral">{summary?.kind}</Badge>
-                  <ScopeBadge scope={c.scope} />
-                  {needsApproval.has(c.ref) ? <Badge variant="purple">Needs a publisher</Badge> : null}
-                  {isChanged ? <Badge variant="warning">Changed since you opened this</Badge> : null}
-                  {discardedBy ? <Badge variant="warning">{discardedBy}</Badge> : null}
-                  {conflicts.includes(c) ? <Badge variant="warning">Published over</Badge> : null}
-                  <span className="flex-1" />
-                  <span className="text-xs text-kumo-subtle">{personName(server, c.by)}</span>
-                  {isChanged ? null : (
-                    <Button size="xs" variant="ghost" onClick={() => setOpenDiff(openDiff === c.ref ? null : c.ref)}>
-                      {openDiff === c.ref ? "Hide diff" : "Diff"}
-                    </Button>
-                  )}
-                  <Button size="xs" variant="ghost" disabled={busy} onClick={() => void discard(c)}>
-                    Discard
-                  </Button>
-                </div>
-                {(isChanged || openDiff === c.ref) && summary ? <Diff lines={summary.diff} /> : null}
-              </div>
-            </div>
-          );
-        })}
+        {listError ? <LoadError title="Couldn't load the changes again" error={listError} retry={onBehind} /> : null}
+        <DraftLines lines={lines} open={open} marks={marks} busy={busy} setTicks={setTicks} onDiscard={onDiscard} onBehind={onBehind} />
       </Section>
 
       <Section title="Release note">
@@ -324,11 +319,16 @@ function PublishBody({ onClose }: { onClose: () => void }) {
             variant="alert"
             role="alert"
             icon={<WarningCircleIcon />}
-            title={`Changed since you opened this: ${listed(titlesOf(toCheck))}`}
+            title={`Changed since you opened this: ${countsText(
+              toCheck.map((d) => d.scope),
+              label,
+            )}`}
             description={
-              toCheck.length === 1
-                ? "It's unticked. Check what it says now, and tick it to include it."
-                : "They're unticked. Check what they say now, and tick them to include them."
+              <span className={READ_OUT_WHEN_NARROW}>
+                {toCheck.length === 1
+                  ? "It's unticked. Check what it says now, and tick it to include it."
+                  : "They're unticked. Check what they say now, and tick them to include them."}
+              </span>
             }
           />
         ) : null}
@@ -339,25 +339,34 @@ function PublishBody({ onClose }: { onClose: () => void }) {
             variant="alert"
             role="alert"
             icon={<WarningCircleIcon />}
-            title={`No longer in the draft: ${listed(titlesOf(gone))}`}
-            description={`Someone else published, discarded or sent ${gone.length === 1 ? "it" : "them"} for approval. Activity says what was published or sent.`}
+            title={`No longer in the draft: ${countsText(
+              gone.map((d) => d.scope),
+              label,
+            )}`}
+            description={
+              <span className={READ_OUT_WHEN_NARROW}>
+                Someone else published, discarded or sent {gone.length === 1 ? "it" : "them"} for approval. Activity says what was published
+                or sent.
+              </span>
+            }
           />
         ) : null}
         <DialogError />
         <div className="flex flex-wrap items-center gap-2 pt-3">
           <span className="text-sm text-kumo-subtle">
-            {chosen.length} of {server.drafts.length} changes ticked
+            {chosen.toLocaleString("en")} of {drafts.length.toLocaleString("en")} changes ticked
           </span>
-          <span className="flex-1" />
-          <Button onClick={onClose}>Cancel</Button>
-          <WaitButton
-            variant="primary"
-            disabled={chosen.length === 0 || blocked || preview.error !== null}
-            waiting={busy || preview.waiting}
-            onClick={() => void submit()}
-          >
-            {preview.waiting ? WORKING_IT_OUT : action}
-          </WaitButton>
+          <span className="ml-auto flex gap-2">
+            <Button onClick={onClose}>Cancel</Button>
+            <WaitButton
+              variant="primary"
+              disabled={chosen === 0 || blocked || preview.error !== null}
+              waiting={busy || preview.waiting}
+              onClick={() => void submit()}
+            >
+              {preview.waiting ? WORKING_IT_OUT : action}
+            </WaitButton>
+          </span>
         </div>
       </div>
     </>

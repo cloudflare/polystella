@@ -11,6 +11,7 @@ import {
   followDrafts,
   lineBox,
   lineOrder,
+  namesText,
   openGlossary,
   rowOrder,
   startTicks,
@@ -241,6 +242,16 @@ describe("the order of rows and lines", () => {
     ];
     expect(order(null)).toEqual(all);
     expect(order(BLOG_DE)).toEqual([BLOG_DE, ...all.filter((s) => s !== BLOG_DE)]);
+  });
+
+  it("names up to three people, or two and how many more", () => {
+    expect([[], ["Mina"], ["Mina", "Yusuf"], ["Mina", "Yusuf", "Lee, Ann"], ["Mina", "Yusuf", "Ann", "Bo"]].map(namesText)).toEqual([
+      "",
+      "Mina",
+      "Mina and Yusuf",
+      "Mina, Yusuf and Lee, Ann",
+      "Mina, Yusuf and 2 more",
+    ]);
   });
 
   it("counts drafts by glossary, and names at most five", () => {

@@ -111,6 +111,14 @@ export function lineOrder(lines: Line[], open: Scope | null, projects: Record<st
   });
 }
 
+/** "Jonas, Mina and 4 more". */
+export function namesText(names: string[]): string {
+  const [first = "", ...rest] = names;
+  if (rest.length === 0) return first;
+  const named = names.length > 3 ? names.slice(0, 2) : names.slice(0, -1);
+  return `${named.join(", ")} and ${names.length > 3 ? `${names.length - 2} more` : rest.at(-1)}`;
+}
+
 const GLOSSARIES_NAMED = 5;
 
 /** "2 in Shop · ja-JP, 1 in Global": how many drafts of which glossaries, without their titles. */
