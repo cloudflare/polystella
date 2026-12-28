@@ -200,7 +200,8 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   which need a publisher, have no limit.
 - A pending request's changes open for everyone signed in, with or without
   grants, the same people who see the drafts. Service accounts and signed-out
-  callers get the same 401 whether or not the request exists (tested).
+  callers get the same 401 whether or not the request exists (tested). The same
+  holds for the routes that give the publish window the drafts (tested).
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),
