@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { Agent, type IncomingHttpHeaders, type Server, createServer, request } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -22,9 +22,16 @@ writeFileSync(join(ui, "index.html"), "<!doctype html><title>Constellation</titl
 writeFileSync(join(ui, "assets", "app.js"), "console.log('app');");
 mkdirSync(join(ui, "reference", "translate"), { recursive: true });
 mkdirSync(join(ui, "reference", "_astro"));
+mkdirSync(join(ui, "reference", "empty"));
+// A web app folder from before the reference existed.
+const bare = join(web, "bare");
+mkdirSync(bare);
+writeFileSync(join(bare, "index.html"), "<!doctype html><title>Bare</title>");
 writeFileSync(join(ui, "reference", "index.html"), "<!doctype html><title>Reference</title>");
 writeFileSync(join(ui, "reference", "translate", "index.html"), "<!doctype html><title>Translate</title>");
 writeFileSync(join(ui, "reference", "_astro", "page.js"), "console.log('page');");
+// Another name for the same folder, as Windows gives it a short one.
+symlinkSync(join(ui, "reference"), join(ui, "REFERE~1"), "junction");
 
 const app = createConstellation({
   db: sqlite(),
@@ -132,6 +139,8 @@ describe("nodeHandler", () => {
       "/REFERENCE/index.html",
       "/reference%2findex.html",
       "/assets/..%2freference/",
+      "/REFERE~1/",
+      "/REFERE~1/_astro/page.js",
     ]) {
       const res = await call(path, { port });
       expect(res.status, path).toBe(404);
@@ -139,6 +148,54 @@ describe("nodeHandler", () => {
     }
     for (const path of ["/", "/references", "/some/reference"]) {
       expect((await call(path, { port })).body, path).toContain("<title>Constellation</title>");
+    }
+  });
+
+  it("answers HEAD on reference paths with the headers of GET and no body", async () => {
+    for (const path of ["/reference/translate/", "/reference/_astro/page.js"]) {
+      const get = await call(path);
+      const head = await call(path, { method: "HEAD" });
+      expect(head.status, path).toBe(200);
+      expect(head.body, path).toBe("");
+      for (const name of ["content-type", "content-length", "cache-control", "x-frame-options"]) {
+        expect(head.headers[name], `${path} ${name}`).toBe(get.headers[name]);
+      }
+    }
+    const redirect = await call("/reference", { method: "HEAD" });
+    expect([redirect.status, redirect.headers.location]).toEqual([307, "/reference/"]);
+    const off = await call("/reference/translate/", { method: "HEAD", port: await listen({ reference: false }) });
+    expect(off.status).toBe(404);
+  });
+
+  it("falls back to the app for a reference folder without index.html, but not in a folder of hashed files", async () => {
+    expect((await call("/reference/empty/")).body).toContain("<title>Constellation</title>");
+    for (const path of ["/reference/_astro/", "/reference/_nimbus/"]) {
+      expect((await call(path)).status, path).toBe(404);
+    }
+  });
+
+  it("serves a web app folder without a reference as the app, or 404s it when the reference is off", async () => {
+    const on = await listen({ ui: bare });
+    const off = await listen({ ui: bare, reference: false });
+    for (const path of ["/reference/", "/reference/translate/"]) {
+      expect((await call(path, { port: on })).body, path).toContain("<title>Bare</title>");
+      expect((await call(path, { port: off })).status, path).toBe(404);
+    }
+    for (const port of [on, off]) {
+      expect((await call("/reference", { port })).status).toBe(port === on ? 307 : 404);
+      expect((await call("/reference/_astro/page.js", { port })).status).toBe(404);
+      expect((await call("/", { port })).body).toContain("<title>Bare</title>");
+    }
+  });
+
+  it("404s other methods on reference paths, without redirecting", async () => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+      for (const path of ["/reference", "/reference/", "/reference/translate/", "/reference/_astro/page.js"]) {
+        const res = await call(path, { method });
+        expect(res.status, `${method} ${path}`).toBe(404);
+        expect(res.headers.location, `${method} ${path}`).toBeUndefined();
+        expect(res.body, `${method} ${path}`).not.toContain("<title>");
+      }
     }
   });
 

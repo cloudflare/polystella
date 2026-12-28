@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,7 +120,9 @@ export function nodeHandler({
   maxBodyBytes,
 }: NodeHandlerOptions): (req: IncomingMessage, res: ServerResponse) => void {
   const root = resolve(ui);
-  const referenceRoot = join(root, "reference").toLowerCase();
+  const referenceRoot = join(root, "reference");
+  // Lower case, since a case-insensitive disk serves /Reference/ from the same folder.
+  const within = (path: string, folder: string) => `${path.toLowerCase()}${sep}`.startsWith(`${folder.toLowerCase()}${sep}`);
 
   /** Where a URL path points inside the web app's folder, or undefined when it points outside. */
   function pathAt(pathname: string): string | undefined {
@@ -153,8 +155,7 @@ export function nodeHandler({
     }
     if (req.method !== "GET" && req.method !== "HEAD") return sendError(res, 404, "Not found");
     const path = pathAt(pathname);
-    // Lower case, since a case-insensitive disk serves /Reference/ from the same folder.
-    if (!reference && path !== undefined && `${path.toLowerCase()}${sep}`.startsWith(`${referenceRoot}${sep}`)) {
+    if (!reference && path !== undefined && within(path, referenceRoot)) {
       return sendError(res, 404, "Not found");
     }
     if (pathname === "/reference") {
@@ -166,6 +167,10 @@ export function nodeHandler({
     const asset = hashed || pathname.startsWith("/reference/_nimbus/");
     const file = (path === undefined ? undefined : await fileAt(path)) ?? (asset ? undefined : await fileAt(join(root, "index.html")));
     if (file === undefined) return sendError(res, 404, "Not found");
+    // A folder can have other names, such as a short one on Windows, so ask the disk where the file really is.
+    if (!reference && within(await realpath(file), await realpath(referenceRoot).catch(() => referenceRoot))) {
+      return sendError(res, 404, "Not found");
+    }
     const html = extname(file) === ".html";
     const body = await readFile(file);
     res.writeHead(200, {
