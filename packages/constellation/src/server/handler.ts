@@ -66,7 +66,6 @@ import {
   shownBreaks,
 } from "../models.js";
 import { sameEntry } from "../merge.js";
-import { previewDigest } from "../preview.js";
 import {
   type Release,
   buildBundle,
@@ -103,7 +102,8 @@ import {
 import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
-import { removalStatements } from "./removal.js";
+import { digestOfParts, loadChanged, projectParts } from "./project-parts.js";
+import { loadDraftsIn, removalStatements } from "./removal.js";
 import { type RequestContext, type RequestLog, answerLogged, errorDetail } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
@@ -130,6 +130,7 @@ import {
   loadCaller,
   loadCredentials,
   loadDrafts,
+  loadDraftsOf,
   loadEvents,
   loadModelSettings,
   loadPeople,
@@ -137,6 +138,7 @@ import {
   loadProject,
   loadRelated,
   loadReleases,
+  loadRemoved,
   loadRequest,
   loadRequests,
   loadRetiredSources,
@@ -147,7 +149,7 @@ import {
   loadSourceDelivery,
   loadWorkspace,
   noPublishSince,
-  publishEntity,
+  publishEntities,
   raiseReview,
   retireSource,
   revokeCredential,
@@ -159,6 +161,7 @@ import {
   takeDrafts,
   touchCredential,
   updateServiceAccount,
+  workspaceOf,
   writeDrafts,
 } from "./store.js";
 
@@ -313,6 +316,11 @@ class Conflict extends HttpError {
 }
 
 const sameText = (a: Entity | null, b: Entity | null): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** A Worker opens at most six connections at once, and waiting for the uploads one project after another took 3 times as long. */
+const UPLOADS_AT_ONCE = 6;
+
+type RemovalImpact = DeletionImpact<Pick<Change, "ref" | "scope">>;
 
 /** A write that failed because something it had read changed meanwhile. */
 class Raced extends HttpError {
@@ -618,11 +626,16 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (denied.length > 0) throw new HttpError(403, `You can't publish to ${denied.join(", ")}. Request approval instead.`);
   }
 
-  /** What publishing `changes` removes, or null; it only loads drafts, requests and grants for a removal. */
-  async function impactOf(published: Workspace, changes: Change[], approving?: string): Promise<DeletionImpact | null> {
-    if (removedScopes(published, applyChanges(published, changes)).length === 0) return null;
-    const [drafts, requests, reviews, sourceDelivery, people, serviceAccounts, modelSettingRows] = await Promise.all([
-      loadDrafts(db),
+  /**
+   * What publishing `changes` removes, or null. `published` needs only the changed entries and their projects. It loads
+   * drafts, requests and grants for a removal alone.
+   */
+  async function impactOf(published: Workspace, changes: Change[], approving?: string): Promise<RemovalImpact | null> {
+    const removed = removedScopes(published, applyChanges(published, changes));
+    if (removed.length === 0) return null;
+    const [entries, drafts, requests, reviews, sourceDelivery, people, serviceAccounts, modelSettingRows] = await Promise.all([
+      loadRemoved(db, removed),
+      loadDraftsIn(db, removed),
       loadRequests(db),
       loadReviews(db),
       loadSourceDelivery(db),
@@ -644,6 +657,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       },
       changes,
       approving,
+      entries,
     );
   }
 
@@ -671,9 +685,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     extra: (titles: string) => SqlStatement[],
     check: { confirmed: string | undefined; requested?: string | undefined; requestId?: string | undefined },
   ) {
-    // Read before the state, so any publish that lands in between takes this number first and this one fails.
+    // Read before everything else, so any publish that lands between two reads takes this number first and this one fails.
     const sequence = await lastPublish(db);
-    const [published, releases, retired] = await Promise.all([loadWorkspace(db), loadReleases(db), loadRetiredSources(db)]);
+    const [changed, retired] = await Promise.all([loadChanged(db, changes), loadRetiredSources(db)]);
+    const published = workspaceOf(changed);
     assertCanPublish(me, changes, retired);
     const edited = applyChanges(published, changes);
     const publishedRefs = new Set(toEntities(published).map(entityRef));
@@ -701,9 +716,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       assertCovers(me, impact.requires, retired);
       if (impact.blocks.length > 0) throw new HttpError(409, await blockedBy(impact.blocks));
     }
+    const parts = await projectParts(db, changes, changed);
     if (check.requested !== undefined || impact) {
       // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
-      const current = await previewDigest(published, changes, impact);
+      const current = await digestOfParts(parts, impact);
       const confirmed = check.confirmed ?? check.requested;
       if (current !== confirmed)
         throw new HttpError(
@@ -716,39 +732,56 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         );
     }
     const removed = removedSources(published, edited);
-    const cleanup = toEntities(edited)
-      .filter((e) => e.kind !== "project" && impact !== null && inRemoved(impact.removed, entityScope(e)))
-      .map((e): Change => ({
-        id: crypto.randomUUID(),
-        ref: entityRef(e),
-        scope: entityScope(e),
-        before: e,
-        after: null,
-        by: me.email,
-        at: now(),
+    const at = now();
+    const stored: StoredRelease[] = [];
+    const names: string[] = [];
+    // By ref, because a shared entry's flag comes up again with every project.
+    const raised = new Map<string, ReviewFlag>();
+    // Running uploads, and failed ones, which end the publish at the next file or after the last project.
+    const uploads = new Set<Promise<void>>();
+    let failed = false;
+    const store = async (key: string, file: object): Promise<void> => {
+      while (failed || uploads.size >= UPLOADS_AT_ONCE) await Promise.race(uploads);
+      const upload = snapshots.put(key, JSON.stringify(file)).then(() => void uploads.delete(upload));
+      uploads.add(upload);
+      upload.catch(() => (failed = true));
+    };
+    for (const id of parts.projects) {
+      const { before, after: edited } = await parts.read(id);
+      const cleanup = toEntities(edited)
+        .filter((e) => e.kind !== "project" && impact !== null && inRemoved(impact.removed, entityScope(e)))
+        .map((e): Change => ({
+          id: crypto.randomUUID(),
+          ref: entityRef(e),
+          scope: entityScope(e),
+          before: e,
+          after: null,
+          by: me.email,
+          at,
+        }));
+      const after = applyChanges(edited, cleanup);
+      const plans = planReleases(before, after, [...changes, ...cleanup]);
+      const earlier = (await Promise.all(plans.map((p) => loadReleases(db, p)))).flat();
+      const created = nextReleases(earlier, plans, { note, by: me.email, at }).map((r): StoredRelease => ({
+        ...r,
+        // A fresh key per release: a publish that loses the race below can't overwrite the winner's snapshot, and
+        // sources whose ids differ only in case can't share a file on a case-insensitive disk.
+        snapshot: `bundles/${r.project}/${r.source}/${r.number}-${crypto.randomUUID()}.json`,
       }));
-    const written = [...changes, ...cleanup];
-    const after = applyChanges(edited, cleanup);
-    const created = nextReleases(releases, planReleases(published, after, written), { note, by: me.email, at: now() });
-    const allReleases = [...releases, ...created];
-    // A fresh key per release: a publish that loses the race below can't overwrite the winner's snapshot, and
-    // sources whose ids differ only in case can't share a file on a case-insensitive disk.
-    const stored: StoredRelease[] = created.map((r) => ({
-      ...r,
-      snapshot: `bundles/${r.project}/${r.source}/${r.number}-${crypto.randomUUID()}.json`,
-    }));
-    await Promise.all(
-      stored.flatMap((r) => [
-        snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, allReleases, r.project, r.source, r.number))),
-        snapshots.put(defaultLocalesKey(r.snapshot), JSON.stringify(buildDefaultLocales(after, r.project, r.source, r.number))),
-      ]),
-    );
-    const names = stored.length > 0 ? stored.map((r) => releaseLabel(after, r)).join(", ") : plural(changes.length, "change");
+      for (const r of created) {
+        await store(r.snapshot, buildBundle(after, [...earlier, ...created], r.project, r.source, r.number));
+        await store(defaultLocalesKey(r.snapshot), buildDefaultLocales(after, r.project, r.source, r.number));
+      }
+      stored.push(...created);
+      names.push(...created.map((r) => releaseLabel(after, r)));
+      for (const flag of raisedReviews(before, after)) raised.set(flag.ref, { ...flag, at });
+    }
+    await Promise.all(uploads);
+    const title = names.length > 0 ? names.join(", ") : plural(changes.length, "change");
     // A deleted project's pins and fetch records go with it, and its id is retired with all its sources so grants for it cover nothing.
     const deletedProjects = changes
       .filter((c) => c.after === null && c.before?.kind === "project")
       .map((c) => c.ref.slice("project:".length));
-    const at = now();
     const authors = await authorsOf(impact?.closes ?? []);
     const removal = impact && {
       removed: impact.removed,
@@ -776,10 +809,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     await commit([
       insertPublish(sequence + 1),
       // The removed scope's own entries are deleted by `removalStatements`, in one statement however many there are.
-      ...changes.map(publishEntity),
+      ...publishEntities(changes, sequence + 1),
       // Publishing an edit or reset of a flagged entry settles its review; entries whose parent changed get one.
       ...changes.map((c) => clearReview(c.ref)),
-      ...raisedReviews(published, after).map((r) => raiseReview({ ...r, at })),
+      ...[...raised.values()].map(raiseReview),
       ...removed.map(retireSource),
       ...deletedProjects.flatMap((project) =>
         (published.projects[project]?.sources ?? []).map((s) => retireSource({ project, source: s.id })),
@@ -793,7 +826,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         })),
       ...removed.map((r) => ({ sql: "DELETE FROM source_delivery WHERE project = ? AND source = ?", params: [r.project, r.source] })),
       ...deletedProjects.map((project) => ({ sql: "DELETE FROM source_delivery WHERE project = ?", params: [project] })),
-      ...extra(names),
+      ...extra(title),
       ...(removal ? removalStatements(removal) : []),
     ]);
   }
@@ -900,7 +933,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         if (unseen.length > 0) throw new Conflict(entriesNow(unseen, save.published, save.drafts));
         return save;
       });
-      const stored = await loadDrafts(db, "WHERE ref IN (SELECT value FROM json_each(?))", [JSON.stringify(refs)]);
+      const stored = await loadDraftsOf(db, refs);
       const versions = new Map(stored.map((d) => [JSON.stringify([d.ref, d.before, d.after]), d.version]));
       // Someone may have stored another text since. This answers what this save stored, with a version no draft has, so the
       // next save or publish from here is still told about theirs.
@@ -977,11 +1010,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   /** The changes in the drafts someone saw. `takeDrafts` checks them again in the write. */
   async function pickDrafts(seen: SeenDraft[]): Promise<Change[]> {
     if (seen.length === 0) throw new HttpError(400, "Pick at least one pending change");
-    const drafts = await loadDrafts(db);
+    const drafts = await loadDraftsOf(
+      db,
+      seen.map((s) => s.ref),
+    );
     const versions = new Map(drafts.map((d) => [d.ref, d.version]));
     if (seen.some((s) => versions.get(s.ref) !== s.version)) throw new HttpError(409, UNSEEN_DRAFTS);
-    const refs = new Set(seen.map((s) => s.ref));
-    return drafts.filter((d) => refs.has(d.ref)).map(({ version: _version, ...change }) => change);
+    return drafts.map(({ version: _version, ...change }) => change);
   }
 
   /** `movePins` lists the pinned sources whose pin should follow the release this publish cuts for them. */
@@ -1013,11 +1048,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Stores a pending request for `changes` with what it would publish now. Returns its id. */
-  async function submitRequest(by: Actor, published: Workspace, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
+  async function submitRequest(by: Actor, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
     if (new TextEncoder().encode(JSON.stringify([changes, summarizeChanges(changes)])).length > 1_900_000) {
       throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
     }
+    const changed = await loadChanged(db, changes);
+    const impact = await impactOf(workspaceOf(changed), changes);
     const request: ApprovalRequest = {
       id: crypto.randomUUID(),
       by: by.email,
@@ -1028,7 +1065,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       settledBy: null,
       settledAt: null,
       comment: "",
-      preview: await previewDigest(published, changes, await impactOf(published, changes)),
+      preview: await digestOfParts(await projectParts(db, changes, changed), impact),
     };
     await commit(
       [
@@ -1044,8 +1081,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     const seen = seenDrafts(body);
     const sequence = await lastPublish(db);
-    const [changes, published] = await Promise.all([pickDrafts(seen), loadWorkspace(db)]);
-    await submitRequest(me, published, changes, noteOf(body), [...takeDrafts(seen, { mayBeGone: false }), noPublishSince(sequence)]);
+    await submitRequest(me, await pickDrafts(seen), noteOf(body), [...takeDrafts(seen, { mayBeGone: false }), noPublishSince(sequence)]);
     return json(await state(me));
   }
 
@@ -1055,7 +1091,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const items = itemsOf(body);
     const note = noteOf(body);
     const sequence = await lastPublish(db);
-    const [published, retired] = await Promise.all([loadWorkspace(db), loadRetiredSources(db)]);
+    const [changed, retired] = await Promise.all([loadChanged(db, items), loadRetiredSources(db)]);
+    const published = workspaceOf(changed);
     const actor = actorOf(caller);
     const changes = recordItems(published, retired, [], actor.email, items, (ref, change) => {
       // Missing entries and layers outside the grants get the same answer.
@@ -1064,7 +1101,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       }
     });
     if (changes.length === 0) throw new HttpError(400, "Nothing to request: every item matches what's published");
-    const id = await submitRequest(actor, published, changes, note, [noPublishSince(sequence)]);
+    const id = await submitRequest(actor, changes, note, [noPublishSince(sequence)]);
     return json({ id, status: "pending" });
   }
 
@@ -1085,12 +1122,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /** Sends a request's changes back to the draft, keeping any newer edit to the same entry on top. */
   async function returnToDraft(request: ApprovalRequest): Promise<SqlStatement[]> {
-    const drafts = await loadDrafts(db);
+    const refs = request.changes.map((c) => c.ref);
+    const drafts = await loadDraftsOf(db, refs);
     return [
-      draftsAsRead(
-        request.changes.map((c) => c.ref),
-        drafts,
-      ),
+      draftsAsRead(refs, drafts),
       ...writeDrafts(
         request.changes.map((returned) => {
           const newer = drafts.find((d) => d.ref === returned.ref);
@@ -1141,7 +1176,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const confirmed = confirmOf(body);
     // Drafts made while the request waited were based on the old published entry; rebase them onto what this publishes.
     // A person's request took its drafts out, but a service account's left older ones, which must conflict instead.
-    const drafts = await loadDrafts(db);
+    const refs = request.changes.map((c) => c.ref);
+    const drafts = await loadDraftsOf(db, refs);
     const waited = (d: Change): boolean => !isServiceAccount(request.by) || d.at > request.at;
     const rebased = request.changes.flatMap((change) => {
       const newer = drafts.find((d) => d.ref === change.ref);
@@ -1158,10 +1194,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       await movePinsOf(me, body),
       (names) => [
         settled("approved"),
-        draftsAsRead(
-          request.changes.map((c) => c.ref),
-          drafts,
-        ),
+        draftsAsRead(refs, drafts),
         ...rebased,
         event(
           me,

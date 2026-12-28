@@ -4,17 +4,8 @@ import { type Change, type Entity, entityRef, toWorkspace } from "../src/index.j
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { migrate } from "../src/server/sql.js";
-import { loadDrafts, loadWorkspace, publishEntity, saveDraft } from "../src/server/store.js";
-import { GLOBAL, asSeenNow, at, change, marker, project, rule, term } from "./fixtures.js";
-
-/** The same numbers on every run, so a failure can be run again. */
-function randomFrom(seed: number): (below: number) => number {
-  let state = seed;
-  return (below) => {
-    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
-    return Math.floor((state / 2 ** 32) * below);
-  };
-}
+import { loadDrafts, loadWorkspace, publishEntities, saveDraft } from "../src/server/store.js";
+import { GLOBAL, asSeenNow, at, change, marker, project, randomFrom, rule, term } from "./fixtures.js";
 
 function appOn(db: SqlDatabase) {
   const app = createConstellation({
@@ -134,7 +125,7 @@ describe("the order of entries and drafts", () => {
       const removed = random(3) === 0;
       const draft: Change = { ...change(null, edited), at: `2026-12-28T10:00:00.00${random(4)}Z` };
       await db.batch([
-        publishEntity(removed ? change(edited, null) : change(null, edited)),
+        ...publishEntities([removed ? change(edited, null) : change(null, edited)], step + 1),
         random(3) === 0 ? { sql: "DELETE FROM drafts WHERE ref = ?", params: [draft.ref] } : saveDraft(draft),
       ]);
     }

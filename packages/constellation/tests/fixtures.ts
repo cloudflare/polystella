@@ -24,6 +24,15 @@ import {
 import { type RequestSummary, summarizeChanges } from "../src/requests.js";
 import type { ConstellationState } from "../src/server/index.js";
 
+/** The same numbers on every run, so a failure can be run again. */
+export function randomFrom(seed: number): (below: number) => number {
+  let state = seed;
+  return (below) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((state / 2 ** 32) * below);
+  };
+}
+
 export const GLOBAL: Scope = { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES };
 export const SHARED_DE: Scope = { project: SHARED, source: ALL_SOURCES, locale: "de-DE" };
 export const BLOG: Scope = { project: "blog", source: ALL_SOURCES, locale: ALL_LOCALES };
