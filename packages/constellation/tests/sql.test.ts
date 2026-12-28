@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ApprovalRequest } from "../src/changes.js";
+import { type ApprovalRequest, type Entity, entityRef, entityScope } from "../src/changes.js";
+import { scopeKey } from "../src/model.js";
 import { sqlite } from "../src/node/index.js";
 import { TOO_MANY_REQUESTS, migrate } from "../src/server/sql.js";
 import {
@@ -13,7 +14,7 @@ import {
   saveModelSettings,
   saveRequest,
 } from "../src/server/store.js";
-import { summaryOf } from "./fixtures.js";
+import { BLOG_DE, GLOBAL, at, dnt, inflection, marker, project, rule, summaryOf, term } from "./fixtures.js";
 
 /** `tables` as they read after the upgrade: releases gain an empty `dropped` and requests no `summary`, since nothing older recorded them. */
 const upgraded = (tables: Record<string, unknown>[][]) =>
@@ -21,11 +22,20 @@ const upgraded = (tables: Record<string, unknown>[][]) =>
     rows.map((row) => ("snapshot" in row ? { ...row, dropped: "[]" } : "changes" in row ? { ...row, summary: null } : row)),
   );
 
+/** The first migration's tables that a later one changes, for schemas built by hand. */
+const ENTRY_TABLES = [
+  { sql: "CREATE TABLE entities (ref TEXT PRIMARY KEY, position INTEGER NOT NULL, entity TEXT NOT NULL)" },
+  {
+    sql: "CREATE TABLE drafts (ref TEXT PRIMARY KEY, id TEXT NOT NULL, scope TEXT NOT NULL, before TEXT, after TEXT, by TEXT NOT NULL, at TEXT NOT NULL)",
+  },
+];
+
 describe("migrate", () => {
   it("renames the columns of a pre-rename schema", async () => {
     const db = sqlite();
     await db.batch([
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
+      ...ENTRY_TABLES,
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE events (id TEXT PRIMARY KEY)" },
@@ -42,13 +52,14 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, source, number FROM releases")).toEqual([{ project: "blog", source: "default", number: 1 }]);
     expect(await db.all("SELECT project, source, pin FROM source_delivery")).toEqual([{ project: "blog", source: "default", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("gives existing releases, pins and fetches to the default source and drops project tokens", async () => {
     const db = sqlite();
     await db.batch([
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
+      ...ENTRY_TABLES,
       ...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
       { sql: "CREATE TABLE events (id TEXT PRIMARY KEY)" },
@@ -124,7 +135,7 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
     expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(upgraded(before));
     expect(await loadRequests(db)).toEqual([summaryOf(request)]);
     expect(await loadRequest(db, "r1")).toEqual(request);
@@ -178,7 +189,7 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
     expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(upgraded(before));
     await expect(db.all("SELECT token_hash FROM service_accounts")).rejects.toThrow(/token_hash/);
     expect(await db.all("SELECT * FROM credentials")).toEqual([]);
@@ -213,6 +224,50 @@ describe("migrate", () => {
       [1, ["de-DE"], []],
       [2, [], ["ja-JP"]],
     ]);
+  });
+
+  it("gives every stored entry and draft its layer, and the version before still writes both", async () => {
+    const db = sqlite();
+    const behind: typeof db = {
+      all: (sql, params) => db.all(sql, params),
+      batch: (statements) =>
+        statements.some((s) => s.sql.includes("ADD COLUMN layer")) ? Promise.reject(new Error("not yet")) : db.batch(statements),
+    };
+    await expect(migrate(behind)).rejects.toThrow("not yet");
+    const entities: Entity[] = [
+      { kind: "project", value: project("blog", ["de-DE"]) },
+      { kind: "rule", value: rule("r", "voice", GLOBAL, "Be warm.") },
+      { kind: "dnt", value: dnt("d", at("blog", "global", "mobile"), "Acme") },
+      { kind: "term", value: term("t", BLOG_DE, "Cart", "Warenkorb") },
+      { kind: "readme", value: { scope: at("shared", "de-DE"), body: "Hi" } },
+      { kind: "marker", value: marker("m", BLOG_DE, "terms", "Cart", "off") },
+      { kind: "inflection", value: inflection("de", { suffixes: [["", "s"]] }) },
+    ];
+    // Exactly as the version before writes them, so on the upgraded database too.
+    const store = (prefix: string) =>
+      entities.flatMap((e, i) => [
+        {
+          sql: "INSERT INTO entities (ref, position, entity) VALUES (?, ?, ?)",
+          params: [`${prefix}${entityRef(e)}`, i, JSON.stringify(e)],
+        },
+        {
+          sql: "INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, 'id', ?, ?, NULL, 'inger', 't')",
+          params: [`${prefix}${entityRef(e)}`, JSON.stringify(entityScope(e)), JSON.stringify(e)],
+        },
+      ]);
+    await db.batch(store("old "));
+
+    await migrate(db);
+    await db.batch(store("new "));
+
+    for (const table of ["entities", "drafts"]) {
+      const layers = await db.all(`SELECT ref, layer FROM ${table}`);
+      expect(new Map(layers.map((r) => [r.ref, r.layer]))).toEqual(
+        new Map(["old ", "new "].flatMap((prefix) => entities.map((e) => [`${prefix}${entityRef(e)}`, scopeKey(entityScope(e))]))),
+      );
+      const [plan] = await db.all(`EXPLAIN QUERY PLAN SELECT ref FROM ${table} WHERE layer = 'blog:all:de-DE' AND ref GLOB 'marker:*'`);
+      expect(plan?.detail).toMatch(/^SEARCH .*\(layer=\? AND ref>\? AND ref<\?\)$/);
+    }
   });
 
   it("creates project columns on a fresh database and can run twice", async () => {
@@ -252,6 +307,7 @@ describe("migrate", () => {
     const db = sqlite();
     await db.batch([
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
+      ...ENTRY_TABLES,
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE events (id TEXT PRIMARY KEY)" },
@@ -276,13 +332,14 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("keeps releases as they are when another isolate already moved them to sources", async () => {
     const db = sqlite();
     await db.batch([
       { sql: "CREATE TABLE schema_version (version INTEGER NOT NULL)" },
+      ...ENTRY_TABLES,
       ...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       {
         sql: "CREATE TABLE releases (project TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, number))",
@@ -313,7 +370,7 @@ describe("migrate", () => {
       { project: "blog", source: "default", number: 1 },
       { project: "blog", source: "mobile", number: 1 },
     ]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("keeps the winner's service accounts when another isolate already dropped project tokens", async () => {
@@ -342,7 +399,7 @@ describe("migrate", () => {
 
     expect(raced).toBe(true);
     expect(await db.all("SELECT id, name FROM service_accounts")).toEqual([{ id: "a", name: "CI" }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {

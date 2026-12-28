@@ -45,7 +45,8 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
 
     /** What the drafts take, counted here rather than by the database. */
     async function taken(): Promise<number> {
-      const rows = await db.all("SELECT * FROM drafts");
+      // Not layer, which the database works out and doesn't store.
+      const rows = await db.all('SELECT ref, id, scope, before, after, "by", at FROM drafts');
       return rows
         .flatMap((row) => Object.values(row))
         .reduce<number>((sum, v) => sum + new TextEncoder().encode(String(v ?? "")).length, 0);
