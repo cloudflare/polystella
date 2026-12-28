@@ -23,6 +23,7 @@ import {
 } from "../src/index.js";
 import { type RequestSummary, summarizeChanges } from "../src/requests.js";
 import type { ConstellationState } from "../src/server/index.js";
+import type { DraftsPreview } from "../src/server/preview.js";
 
 /** The same numbers on every run, so a failure can be run again. */
 export function randomFrom(seed: number): (below: number) => number {
@@ -174,3 +175,30 @@ export async function asSeenNow(body: unknown, state: () => Promise<Partial<Cons
   const drafts = (await state()).drafts ?? [];
   return { ...rest, drafts: (refs as string[]).map((ref) => drafts.find((d) => d.ref === ref) ?? { ref, version: "no draft" }) };
 }
+
+type Fetches = { fetch(request: Request): Promise<Response> };
+const AS_JSON = { url: "https://constellation.test", headers: { "content-type": "application/json" } };
+
+/** The fingerprint a preview gives for publishing `drafts`. `like` is the request to sign in as. */
+export async function fingerprintOf(app: Fetches, drafts: unknown, like: { url: string; headers: HeadersInit } = AS_JSON): Promise<string> {
+  const init = { method: "POST", headers: like.headers, body: JSON.stringify({ drafts }) };
+  const response = await app.fetch(new Request(new URL("/api/preview", like.url), init));
+  return ((await response.json()) as Partial<DraftsPreview>).publish?.fingerprint ?? "nothing to publish";
+}
+
+/** `create`, whose apps preview each publish that has no fingerprint first and send the preview's, as the app does. */
+export const previewing =
+  <Options, App extends Fetches>(create: (options: Options) => App) =>
+  (options: Options): App => {
+    const app = create(options);
+    return {
+      ...app,
+      async fetch(request: Request) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/api/publish") return app.fetch(request);
+        const { url, headers } = request;
+        const body = (await request.json()) as { drafts?: unknown; fingerprint?: unknown } | null;
+        const sent = body && { ...body, fingerprint: body.fingerprint ?? (await fingerprintOf(app, body.drafts, request)) };
+        return app.fetch(new Request(url, { method: "POST", headers, body: JSON.stringify(sent) }));
+      },
+    };
+  };

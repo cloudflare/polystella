@@ -159,9 +159,9 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   empty. A request stores a fingerprint of what it would publish, including
   what it removes. Approval recomputes it against the current state, and if
   inherited entries or what it removes changed, it writes nothing until the
-  approver confirms the new fingerprint; a direct publish that removes
-  anything needs that confirmation too, and a confirmation must match the
-  current one. A preview shows what a publish would do to anyone signed in,
+  approver confirms the new fingerprint. A direct publish is refused without
+  the fingerprint of its preview.
+  A preview shows what a publish would do to anyone signed in,
   who can read all of it already, and writes nothing. The publish never relies
   on it: it checks grants, conflicts and blocking requests itself, and refuses
   the preview's fingerprint once someone published, a draft changed or a

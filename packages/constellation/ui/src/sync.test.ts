@@ -50,10 +50,12 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 function stubServer() {
   const calls: string[] = [];
   const bodies: unknown[] = [];
+  const signals: (AbortSignal | null | undefined)[] = [];
   const open: ((answer: Response | Error) => void)[] = [];
   const fetch = (path: string, init?: RequestInit) => {
     calls.push(`${init?.method ?? "GET"} ${path}`);
     bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+    signals.push(init?.signal);
     return new Promise<Response>((resolve, reject) => open.push((a) => (a instanceof Error ? reject(a) : resolve(a))));
   };
   const answer = async (a: Response | Error) => {
@@ -63,7 +65,7 @@ function stubServer() {
     settle(a);
     await flush();
   };
-  return { calls, bodies, fetch, answer };
+  return { calls, bodies, signals, fetch, answer };
 }
 
 async function setup(initial = state()) {
@@ -83,7 +85,7 @@ async function setup(initial = state()) {
     const last = shown.at(-1);
     return last && applyChanges(last.workspace, last.drafts).rules.map((r) => r.instruction);
   };
-  return { server, sync, errors, asked, shownDrafts, shownVersions, shownTexts };
+  return { server, sync, errors, asked, shown, shownDrafts, shownVersions, shownTexts };
 }
 
 describe("sync", () => {
@@ -519,5 +521,190 @@ describe("saving over the text someone saw", () => {
     await next;
     expect(server.bodies.slice(1).map(seenIn)).toEqual([[text("Published.")], [text("Mine.")]]);
     expect(shownTexts()).toEqual(["Mine too."]);
+  });
+
+  describe("asking and reloading next to saves", () => {
+    const preview = () => new Response(JSON.stringify({ sources: [] }));
+
+    it("holds a question behind a choice between two texts, and sends it once the save went through", async () => {
+      const { server, sync, asked } = await setup(published());
+      const save = sync.save([{ after: text("Mine.") }]);
+      await server.answer(conflict([draft("Theirs.", BOB)]));
+      const asking = sync.ask("/api/preview", {});
+      await flush();
+      expect(server.calls.slice(1)).toEqual(["POST /api/drafts"]);
+      asked[0]?.choose(true);
+      await server.answer(answers(entries([draft("Mine.")])));
+      expect(await save).toBe(true);
+      expect(server.calls.slice(1)).toEqual(["POST /api/drafts", "POST /api/drafts", "POST /api/preview"]);
+      await server.answer(preview());
+      expect(await asking).toEqual({ sources: [] });
+    });
+
+    it("sends a question after a save the server refused", async () => {
+      const { server, sync } = await setup(published());
+      const refused = sync.save([{ after: text("Mine.") }]);
+      const asking = sync.ask("/api/preview", {});
+      await flush();
+      expect(server.calls.slice(1)).toEqual(["POST /api/drafts"]);
+      await server.answer(failure(400, "rule.instruction is too long"));
+      expect(await refused).toBe(false);
+      await flush();
+      // The refusal also reloads the state; the question goes out beside it.
+      const rest = server.calls.slice(2);
+      expect(rest.sort()).toEqual(["GET /api/state", "POST /api/preview"]);
+      for (const call of server.calls.slice(2)) await server.answer(call === "GET /api/state" ? ok(published()) : preview());
+      expect(await asking).toEqual({ sources: [] });
+    });
+
+    it("sends a question after a save whose person kept the other text", async () => {
+      const { server, sync, asked } = await setup(published());
+      const kept = sync.save([{ after: text("Mine.") }]);
+      await server.answer(conflict([draft("Theirs.", BOB)]));
+      const asking = sync.ask("/api/preview", {});
+      asked[0]?.choose(false);
+      expect(await kept).toBe(false);
+      await flush();
+      expect(server.calls.slice(1)).toEqual(["POST /api/drafts", "POST /api/preview"]);
+      await server.answer(preview());
+      expect(await asking).toEqual({ sources: [] });
+    });
+
+    it("tells the server's own 404 from one that means the page is old", async () => {
+      const { server, sync } = await setup();
+      const asking = sync.ask("/api/preview", {}).catch((e: unknown) => e);
+      await server.answer(failure(404, "No such request"));
+      expect(await asking).toMatchObject({ message: "No such request", status: 404 });
+    });
+
+    it("stops a question that is waiting for its turn, or on its way, when the caller gives up", async () => {
+      const { server, sync } = await setup(published());
+      const stop = new AbortController();
+      void sync.save([{ after: text("Mine.") }]);
+      const asking = sync.ask("/api/preview", {}, stop.signal).catch((e: unknown) => e);
+      await server.answer(answers(entries([draft("Mine.")])));
+      const signal = server.signals.at(-1);
+      expect([server.calls.at(-1), signal?.aborted]).toEqual(["POST /api/preview", false]);
+      stop.abort();
+      expect(signal?.aborted).toBe(true);
+      await server.answer(new DOMException("aborted", "AbortError"));
+      expect(await asking).toBeInstanceOf(DOMException);
+    });
+
+    it("gives back the state it already had when the text is the same again, however the screen got away from it", async () => {
+      const { server, sync, asked, shown } = await setup(published());
+      const first = shown[0];
+      // A write answered another state, and a failed save merged what its conflict said.
+      const writing = sync.write("/api/publish", {});
+      await server.answer(ok({ ...published(), drafts: [draft("Theirs.", BOB)] }));
+      await writing;
+      expect(shown.at(-1)).not.toBe(first);
+      const reloading = sync.reload();
+      await server.answer(ok(published()));
+      expect(await reloading).toBe(first);
+      expect(shown.at(-1)).toBe(first);
+      const save = sync.save([{ after: text("Mine.") }]);
+      await server.answer(conflict([draft("Theirs.", BOB)]));
+      asked[0]?.choose(false);
+      await save;
+      expect(shown.at(-1)?.drafts.map((d) => d.after)).toEqual([text("Theirs.")]);
+      const again = sync.reload();
+      await server.answer(ok(published()));
+      expect(await again).toBe(first);
+      expect(shown.at(-1)).toBe(first);
+    });
+
+    it("gives the new state, not an older one, when the text matches what was loaded before an edit that has since been saved", async () => {
+      const { server, sync, shown } = await setup(published());
+      const first = shown[0];
+      const save = sync.save([{ after: text("Mine.") }]);
+      await server.answer(answers(entries([draft("Mine.")])));
+      await save;
+      const withMine = { ...published(), drafts: [draft("Mine.")] };
+      const loading = sync.reload();
+      await server.answer(ok(withMine));
+      const now = await loading;
+      expect(now).not.toBe(first);
+      expect(now?.drafts.map((d) => d.after)).toEqual([text("Mine.")]);
+      expect(shown.at(-1)).toBe(now);
+    });
+
+    it("shares a reload that waits in line behind a save, and still gives the state that came after the save", async () => {
+      const { server, sync, shown } = await setup(published());
+      void sync.save([{ after: text("Mine.") }]);
+      const loading = sync.load();
+      const reloading = sync.reload();
+      const another = sync.reload();
+      await server.answer(answers(entries([draft("Mine.")])));
+      await server.answer(ok({ ...published(), drafts: [draft("Mine.")] }));
+      const [one, two] = [await reloading, await another];
+      expect(await loading).toBe(true);
+      expect(server.calls.filter((c) => c === "GET /api/state")).toHaveLength(2);
+      expect(one).toBe(two);
+      expect(one?.drafts.map((d) => d.after)).toEqual([text("Mine.")]);
+      expect(shown.at(-1)).toBe(one);
+    });
+  });
+});
+
+describe("asking a question", () => {
+  it("waits for the edits made before it, and holds up none made after it", async () => {
+    const { server, sync } = await setup();
+    const before = sync.save(saveRule("a"));
+    const asking = sync.ask("/api/preview", { drafts: [] });
+    await flush();
+    expect(server.calls.slice(1)).toEqual(["POST /api/drafts"]);
+    await server.answer(saved("a"));
+    await before;
+    const after = sync.save(saveRule("b"));
+    await flush();
+    expect(server.calls.slice(1)).toEqual(["POST /api/drafts", "POST /api/preview", "POST /api/drafts"]);
+    await server.answer(new Response(JSON.stringify({ sources: [] })));
+    expect(await asking).toEqual({ sources: [] });
+    await server.answer(saved("b"));
+    expect(await after).toBe(true);
+  });
+
+  it("throws the server's error with its code, and shows nothing itself", async () => {
+    const { server, sync, errors } = await setup();
+    const asking = sync.ask("/api/preview", {}).catch((e: unknown) => e);
+    await server.answer(new Response(JSON.stringify({ error: "Someone published", code: "PUBLISHED_SINCE" }), { status: 409 }));
+    expect(await asking).toMatchObject({ message: "Someone published", status: 409, code: "PUBLISHED_SINCE" });
+    expect(errors).toEqual([]);
+  });
+
+  it("asks to reload the page when the server doesn't know the question yet", async () => {
+    const { server, sync } = await setup();
+    const asking = sync.ask("/api/preview", {}).catch((e: unknown) => e);
+    await server.answer(failure(404, "Not found"));
+    expect(await asking).toMatchObject({ message: expect.stringContaining("Reload this page") as string, status: 404 });
+  });
+});
+
+describe("reloading", () => {
+  it("gives the very same state when nothing is new, so nothing is worked out again", async () => {
+    const { server, sync, shown } = await setup(state("a"));
+    const again = sync.reload();
+    await server.answer(ok(state("a")));
+    expect(await again).toBe(shown[0]);
+    expect(shown.at(-1)).toBe(shown[0]);
+  });
+
+  it("gives the new state, also when it says what an earlier one did before an edit", async () => {
+    const { server, sync, shown } = await setup(state());
+    const save = sync.save(saveRule("a"));
+    await server.answer(saved("a"));
+    await save;
+    const again = sync.reload();
+    await server.answer(ok(state()));
+    expect((await again)?.drafts).toEqual([]);
+    expect(shown.at(-1)?.drafts).toEqual([]);
+  });
+
+  it("gives null when it fails, and shows no error", async () => {
+    const { server, sync, errors } = await setup();
+    const again = sync.reload();
+    await server.answer(failure(500, "The database is down"));
+    expect([await again, errors]).toEqual([null, []]);
   });
 });

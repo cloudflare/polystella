@@ -128,7 +128,7 @@ export async function wholeImpact(
   );
 }
 
-/** The fingerprint a request for `changes` gets, and the one a publish of them has to confirm. */
+/** The fingerprint a request for `changes` gets, and the one an approval of them has to confirm. */
 export async function wholeDigest(db: SqlDatabase, admins: string[], changes: Change[], approving?: string): Promise<string> {
   const published = await loadWorkspace(db);
   return previewDigest(published, changes, await wholeImpact(db, admins, published, changes, approving));
@@ -149,14 +149,14 @@ export async function namesOf(db: SqlDatabase): Promise<(by: string) => string> 
   };
 }
 
-/** What publishing `changes` does to everything stored, or a `Refused`. It writes nothing. */
+/** What publishing `changes` does to everything stored, or a `Refused`. It writes nothing. `asPreviewed`: the fingerprint sent fits. */
 export async function wholePublish(
   db: SqlDatabase,
   admins: string[],
   me: Person,
   changes: Change[],
   note: string,
-  check: { confirmed?: string | undefined; requested?: string | undefined; requestId?: string | undefined },
+  check: { asPreviewed: boolean } | { confirmed: string | undefined; requested: string; requestId: string },
 ): Promise<Published> {
   const [published, releases, retired] = await Promise.all([loadWorkspace(db), loadReleases(db), loadRetiredSources(db)]);
   const assertCovers = (scopes: Scope[]): void => {
@@ -182,24 +182,22 @@ export async function wholePublish(
   if (changes.some((c) => c.after?.kind === "marker" && duplicateMarker(edited, c.after.value))) {
     throw new Refused(409, "Another entry already turns that entry on or off in the same layer. Reset one of them first.");
   }
-  const impact = await wholeImpact(db, admins, published, changes, check.requestId);
+  const impact = await wholeImpact(db, admins, published, changes, "requestId" in check ? check.requestId : undefined);
   if (impact) {
     assertCovers(impact.requires);
     if (impact.blocks.length > 0) throw new Refused(409, await blockedBy(db, impact.blocks));
   }
-  if (check.requested !== undefined || impact) {
-    const current = await previewDigest(published, changes, impact);
-    const confirmed = check.confirmed ?? check.requested;
-    if (current !== confirmed)
-      throw new Refused(
-        409,
-        confirmed === undefined
-          ? "This removes things, so it needs a confirmation of its preview first. Review what this removes and confirm it."
-          : impact
-            ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
-            : "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
-      );
-  }
+  const asSeen =
+    "asPreviewed" in check ? check.asPreviewed : (await previewDigest(published, changes, impact)) === (check.confirmed ?? check.requested);
+  if (!asSeen)
+    throw new Refused(
+      409,
+      impact
+        ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
+        : "asPreviewed" in check
+          ? "This isn't what the preview showed. Check the new preview, then try again."
+          : "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
+    );
   const cleanup = toEntities(edited)
     .filter((e) => e.kind !== "project" && impact !== null && inRemoved(impact.removed, entityScope(e)))
     .map((e): Change => ({ id: "", ref: entityRef(e), scope: entityScope(e), before: e, after: null, by: me.email, at: "" }));

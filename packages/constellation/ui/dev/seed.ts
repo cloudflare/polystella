@@ -19,6 +19,11 @@ async function save(app: Constellation, entities: Entity[]): Promise<{ drafts: u
   return post(app, "/api/drafts", { items: entities.map((after) => ({ after, base: now.get(entityRef(after)) ?? null })) });
 }
 
+async function publish(app: Constellation, drafts: unknown[], note: string): Promise<void> {
+  const preview = await post<{ publish: object | null }>(app, "/api/preview", { drafts });
+  await post(app, "/api/publish", { ...preview.publish, note });
+}
+
 /** Publishes the sample data into an empty database and leaves a few drafts. `as` signs in as the given email. */
 export async function seed(as: (email: string) => Constellation): Promise<void> {
   const admin = as(ADMIN);
@@ -29,8 +34,8 @@ export async function seed(as: (email: string) => Constellation): Promise<void> 
   if (Object.keys(state.workspace.projects).length > 0 || state.releases.length > 0) return;
   for (const person of PEOPLE) await post(admin, "/api/people", person);
   const { drafts } = await save(admin, PUBLISHED);
-  await post(admin, "/api/publish", { drafts, note: "Sample data" });
+  await publish(admin, drafts, "Sample data");
   const later = await save(admin, LATER);
-  await post(admin, "/api/publish", { drafts: later.drafts, note: "Reworded the Bookshop tone and returns rules" });
+  await publish(admin, later.drafts, "Reworded the Bookshop tone and returns rules");
   for (const { by, after } of DRAFTS) await save(as(by), [after]);
 }

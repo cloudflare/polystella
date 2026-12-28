@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Change, type Entity, type Rule, entityRef } from "../../src/index.js";
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { MAX_DRAFT_BYTES, saveDraft } from "../../src/server/store.js";
-import { asSeenNow } from "../fixtures.js";
+import { asSeenNow, previewing } from "../fixtures.js";
 
 export interface DraftLimitHost {
   createConstellation: typeof createConstellation;
@@ -135,7 +135,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
     beforeAll(async () => {
       const { db: database, snapshots } = host.storage();
       db = database;
-      app = host.createConstellation({
+      app = previewing(host.createConstellation)({
         db,
         snapshots,
         admins: [ADMIN],

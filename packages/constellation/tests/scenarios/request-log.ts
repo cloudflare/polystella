@@ -2,7 +2,6 @@
 // built package with D1 and R2.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { deletionImpact, previewDigest } from "../../src/index.js";
 import type {
   Constellation,
   ConstellationOptions,
@@ -142,7 +141,8 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
           { after: { kind: "dnt", value: { id: "d1", scope, term: "Bookshop", action: "add" } }, base: null },
         ],
       });
-      await send("/api/publish", { drafts: state.drafts, note: "" });
+      const preview = await send("/api/preview", { drafts: state.drafts });
+      await send("/api/publish", preview.publish as object);
       const grants = [{ project: "bookshop", source: "default", locale: "*", permissions: ["glossary:read"] }];
       const account = await send("/api/service-accounts", { name: "Build", grants, key: { name: "CI" } });
       accountId = String(account.id);
@@ -351,9 +351,8 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
         const read = async () => (await call("/api/state")).body as unknown as ConstellationState;
         await post("/api/drafts", (await asSeenNow({ items: [{ after: { kind: "project", value } }] }, read)) as object);
         const state = await read();
-        // A removal is published with the digest of its preview, as the publish dialog does.
-        const confirm = await previewDigest(state.workspace, state.drafts, deletionImpact(state, state.drafts));
-        expect((await post("/api/publish", { drafts: state.drafts, note: "", confirm })).status).toBe(200);
+        const preview = await post("/api/preview", { drafts: state.drafts });
+        expect((await post("/api/publish", preview.body.publish)).status).toBe(200);
       };
       await publish(cafe);
       const grants = [{ project: "cafe", source: "old", locale: "*", permissions: ["glossary:read"] }];

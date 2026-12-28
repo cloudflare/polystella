@@ -24,7 +24,7 @@ import {
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term, fingerprintOf, previewing } from "./fixtures.js";
 import { migrate } from "../src/server/sql.js";
 import { loadModelSettings, saveModelSettings } from "../src/server/store.js";
 
@@ -51,7 +51,7 @@ let db: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
 
 const start = (database: SqlDatabase = db, models: DeploymentModels | null = MODELS) => {
-  app = createConstellation({
+  app = previewing(createConstellation)({
     db: database,
     snapshots: memorySnapshots(),
     identity: async () => user,
@@ -80,15 +80,15 @@ async function call(method: string, path: string, body?: unknown) {
 
 const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
 const draft = (after: Entity) => call("POST", "/api/drafts", { items: [{ after }] });
-/** What the publish dialog shows for every draft, and the digest it sends to confirm what that removes. */
+/** What publishing every draft removes, and the fingerprint of its preview. */
 async function preview() {
   const state = await stateOf();
   const impact = deletionImpact(state, state.drafts);
-  return { refs: state.drafts.map((d) => d.ref), impact, confirm: await previewDigest(state.workspace, state.drafts, impact) };
+  return { refs: state.drafts.map((d) => d.ref), impact, fingerprint: await fingerprintOf(app, state.drafts) };
 }
-const publishAll = async (confirm?: string) => {
-  const seen = await preview();
-  return call("POST", "/api/publish", { refs: seen.refs, note: "", confirm: confirm ?? seen.confirm });
+const publishAll = async (fingerprint?: string) => {
+  const { refs, fingerprint: now } = await preview();
+  return call("POST", "/api/publish", { refs, note: "", fingerprint: fingerprint ?? now });
 };
 const revisionAt = async (scope: Scope) =>
   (await stateOf()).modelSettings.find((r) => JSON.stringify(r.scope) === JSON.stringify(scope))?.revision ?? 0;
@@ -508,7 +508,7 @@ describe("model settings routes", () => {
     ];
     for (const [scope, settings] of edits) {
       expect((await setModels(scope, settings)).status).toBe(200);
-      const stale = await publishAll(seen.confirm);
+      const stale = await publishAll(seen.fingerprint);
       expect(stale.status).toBe(409);
       expect(stale.body.error).toMatch(/What this removes changed/);
     }
@@ -521,7 +521,7 @@ describe("model settings routes", () => {
     await seed();
     await setModels(MOBILE_DE, { maxTokens: 1024 });
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!] }) });
-    const { confirm } = await preview();
+    const { fingerprint } = await preview();
     const { drafts } = await stateOf();
     // The settings change lands after the publish read the settings, before it writes.
     let raced = false;
@@ -539,7 +539,7 @@ describe("model settings routes", () => {
       batch: (statements) => db.batch(statements),
     };
     start(racing);
-    const refused = await call("POST", "/api/publish", { drafts, note: "", confirm });
+    const refused = await call("POST", "/api/publish", { drafts, note: "", fingerprint });
     expect(raced).toBe(true);
     expect(refused.status).toBe(409);
     expect(refused.body.error).toMatch(/changed while this was being published/);
@@ -734,14 +734,14 @@ describe("model settings in a removal", () => {
     await seed();
     await setModels(MOBILE_DE, { maxTokens: 1024 });
     await dropMobileDe();
-    const { impact, confirm, refs } = await preview();
+    const { impact, fingerprint, refs } = await preview();
     expect(impact?.entries).toEqual([]);
     expect(impact?.requires).toEqual([MOBILE_DE]);
 
     // Enough for the project's own settings, but not for Mobile app's de-DE layer.
     await setGrants([{ project: "blog", source: "*", locale: "global" }]);
     user = EDITOR;
-    const refused = await call("POST", "/api/publish", { refs, note: "", confirm });
+    const refused = await call("POST", "/api/publish", { refs, note: "", fingerprint });
     expect(refused.status).toBe(403);
     expect(refused.body.error).toMatch(/blog:mobile:de-DE/);
     user = ADMIN;
@@ -751,11 +751,11 @@ describe("model settings in a removal", () => {
       { project: "blog", source: "*", locale: "global" },
       { project: "blog", source: "mobile", locale: "de-DE" },
     ]);
-    // The grant now lies inside the removal, so the preview lists it and its digest moves.
+    // The grant now lies inside the removal, so the preview lists it and its fingerprint moves.
     const regranted = await preview();
-    expect(regranted.confirm).not.toBe(confirm);
+    expect(regranted.fingerprint).not.toBe(fingerprint);
     user = EDITOR;
-    expect((await call("POST", "/api/publish", { refs, note: "", confirm: regranted.confirm })).status).toBe(200);
+    expect((await call("POST", "/api/publish", { refs, note: "", fingerprint: regranted.fingerprint })).status).toBe(200);
     user = ADMIN;
     expect((await stateOf()).modelSettings).toEqual([]);
   });

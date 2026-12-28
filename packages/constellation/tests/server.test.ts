@@ -25,7 +25,22 @@ import {
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, asSeenNow, at, dnt, inflection, marker, rule, project, term } from "./fixtures.js";
+import {
+  BLOG,
+  BLOG_DE,
+  GLOBAL,
+  SHARED_DE,
+  asSeenNow,
+  at,
+  dnt,
+  inflection,
+  marker,
+  rule,
+  project,
+  term,
+  fingerprintOf,
+  previewing,
+} from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -161,7 +176,12 @@ describe("service account keys and machine identities", () => {
       },
       batch: (statements) => db.batch(statements),
     };
-    app = createConstellation({ db: counting, snapshots: memorySnapshots(), identity: async () => user, admins: [ADMIN.email] });
+    app = previewing(createConstellation)({
+      db: counting,
+      snapshots: memorySnapshots(),
+      identity: async () => user,
+      admins: [ADMIN.email],
+    });
     for (const value of [ci.key.slice(4), hash, `cst_${hash}`, `${ci.key}=`, ci.key.replace("cst_", "CST_")]) {
       expect((await fetchBundle("/glossaries/blog/default.json", value)).status, value).toBe(401);
     }
@@ -423,7 +443,7 @@ const brokenFormats: GlossaryFormat[] = [
 beforeEach(() => {
   user = ADMIN;
   db = sqlite();
-  app = createConstellation({
+  app = previewing(createConstellation)({
     db,
     snapshots: memorySnapshots(),
     identity: async () => user,
@@ -434,22 +454,6 @@ beforeEach(() => {
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
   body = await asSeenNow(body, async () => (await send("GET", "/api/state")).body as unknown as ConstellationState);
-  // Publishes confirm what they remove the way the publish dialog does; tests/removal.test.ts checks confirming itself.
-  if (
-    path === "/api/publish" &&
-    typeof body === "object" &&
-    body !== null &&
-    !("confirm" in body) &&
-    Array.isArray(Reflect.get(body, "drafts"))
-  ) {
-    const refs = (Reflect.get(body, "drafts") as { ref: string }[]).map((d) => d.ref);
-    const answer = await send("GET", "/api/state");
-    if (answer.status === 200) {
-      const state = answer.body as unknown as ConstellationState;
-      const changes = state.drafts.filter((d) => refs.includes(d.ref));
-      body = { ...body, confirm: await previewDigest(state.workspace, changes, deletionImpact(state, changes)) };
-    }
-  }
   return send(method, path, body, headers);
 }
 
@@ -846,7 +850,7 @@ describe("server", () => {
     const competing = {
       sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES ('blog', 'default', 2, '[]', '', '', '', 'x')",
     };
-    app = createConstellation({
+    app = previewing(createConstellation)({
       db,
       identity: async () => user,
       admins: [ADMIN.email],
@@ -900,7 +904,7 @@ describe("server", () => {
   });
 
   it("checks what import plugins return", async () => {
-    app = createConstellation({
+    app = previewing(createConstellation)({
       db,
       snapshots: memorySnapshots(),
       identity: async () => user,
@@ -1523,10 +1527,11 @@ describe("content sources", () => {
       },
       batch: (statements) => db.batch(statements),
     };
+    const { drafts } = await stateOf();
+    const fingerprint = await fingerprintOf(app, drafts);
     app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
-    const raced = await publishAll();
-    expect(raced.status).toBe(409);
-    expect(raced.body.error).toMatch(/changed while this was being published/);
+    const raced = await call("POST", "/api/publish", { drafts, fingerprint });
+    expect([raced.status, raced.body.code]).toEqual([409, "PUBLISHED_SINCE"]);
     const state = await stateOf();
     expect(state.workspace.projects.blog?.sources).toEqual([DEFAULT, MOBILE]);
     expect(state.retiredSources).toEqual([]);
@@ -3513,7 +3518,7 @@ describe("one bundle per content source", () => {
 
   it("stores each source's snapshot under its own key", async () => {
     const snapshots = memorySnapshots();
-    app = createConstellation({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    app = previewing(createConstellation)({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     await setup("blog", "www");
     expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}/, "")).sort()).toEqual(
       ["blog/default", "blog/mobile", "www/default", "www/mobile"].flatMap((s) => [`bundles/${s}/1.default.json`, `bundles/${s}/1.json`]),
@@ -3522,7 +3527,7 @@ describe("one bundle per content source", () => {
 
   it("gives sources whose ids differ only in case snapshot keys that differ even in lower case", async () => {
     const snapshots = memorySnapshots();
-    app = createConstellation({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    app = previewing(createConstellation)({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     const sources = [DEFAULT, { id: "Mobile", name: "Mobile" }, { id: "mobile", name: "mobile" }];
     await draft({ kind: "project", value: project("blog", ["de-DE"], { sources }) });
     expect((await publishAll()).status).toBe(200);
@@ -3751,7 +3756,7 @@ describe("one bundle per content source", () => {
       },
       batch: (statements) => db.batch(statements),
     };
-    app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    app = previewing(createConstellation)({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
     const { blog } = await setup("blog");
     const events = (await stateOf()).events.length;
     deleting = true;

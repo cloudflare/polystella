@@ -8,21 +8,21 @@ import {
   type RequestStatus,
   SERVICE_ACCOUNT_PREFIX,
   canPublish,
-  deletionImpact,
-  findConflicts,
-  previewDigest,
 } from "../../../src/index.js";
 import { REQUEST_CLOSED } from "../../../src/requests.js";
 import type { ConstellationState } from "../../../src/server/index.js";
-import { requestLabel, uncoveredLayers } from "../impact";
+import type { RequestPreview } from "../../../src/server/preview.js";
+import { requestLabel } from "../../../src/server/removal-text.js";
 import { RemovalImpact } from "../RemovalImpact";
 import { describeChange, formatTime } from "../describe";
-import { Expander, SourceSummary } from "../SourceSummary";
+import { pinWarnings } from "../preview";
+import { Expander, PreviewArea, SourceSummary } from "../SourceSummary";
 import { credentialNote } from "../sources";
 import { personName, useStore } from "../state";
-import { summarizeSources } from "../summary";
+import { summaryOf } from "../summary";
 import { messageOf } from "../sync";
-import { Avatar, Card, Diff, ScopeBadge, SectionHeader, plural } from "../ui";
+import { Avatar, Card, Diff, ScopeBadge, SectionHeader, WaitButton, plural } from "../ui";
+import { usePreview } from "../usePreview";
 
 const TYPE_LABEL: Record<ActivityType, [string, "purple" | "green" | "blue" | "neutral"]> = {
   request: ["Approval", "purple"],
@@ -146,6 +146,8 @@ export function Activity() {
   );
 }
 
+const MOVED = "This now publishes something else";
+
 /** Starts closed: its changes load the first time it's opened. `onClosed` runs when someone else had settled it by then. */
 function RequestCard({ request, onClosed }: { request: ConstellationState["requests"][number]; onClosed: () => void }) {
   const { server, draft, act, read, setError, label } = useStore();
@@ -165,19 +167,21 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
   const mine = request.by === me.email;
   const retired = server.retiredSources;
   const canApprove = !mine && request.scopes.every((s) => canPublish(me.grants, s, retired));
-  // What approving removes, as the server will see it: this request never blocks or is closed by itself.
-  const impact = useMemo(() => changes && deletionImpact(server, changes, request.id), [server, changes, request.id]);
-  const uncovered = impact ? uncoveredLayers(server, me.grants, impact.requires) : [];
+  // Worked out against what's published now: inherited entries may have moved since the request was made.
+  const preview = usePreview<RequestPreview>(changes && !busy ? JSON.stringify({ request: request.id }) : null, (message) => {
+    if (message === REQUEST_CLOSED) onClosed();
+  });
+  const shown = preview.last;
+  const removes = shown?.removes ?? null;
   const cantApprove =
-    impact && impact.blocks.length > 0
-      ? `Approving it would remove part of ${impact.blocks.map((r) => requestLabel(server, r)).join(", ")}. Withdraw or send back ${impact.blocks.length === 1 ? "that request" : "those requests"} first.`
-      : uncovered.length > 0
-        ? `You can't publish ${uncovered.join(", ")}, which approving this removes.`
+    removes && removes.blockedBy.length > 0
+      ? `Approving it would remove part of ${removes.blockedBy.join(", ")}. Withdraw or send back ${removes.blockedBy.length === 1 ? "that request" : "those requests"} first.`
+      : removes && removes.needs.length > 0
+        ? `You can't publish ${removes.needs.join(", ")}, which approving this removes.`
         : null;
   const blocked = [...new Set(request.scopes.filter((s) => !canPublish(author?.grants ?? [], s, retired)).map(label))];
-  const conflicts = changes ? findConflicts(server.workspace, changes) : [];
-  // Recomputed against what's published now: inherited entries may have moved since the request was made.
-  const summary = useMemo(() => changes && summarizeSources(server.workspace, changes, server.releases), [server, changes]);
+  const conflicts = (changes ?? []).filter((c) => shown?.conflicts.includes(c.ref));
+  const summary = useMemo(() => shown && summaryOf(shown, server.workspace.projects), [shown, server.workspace.projects]);
   // Kept between renders: a request can hold thousands of changes, and typing a comment shouldn't redraw them all.
   const changeList = useMemo(
     () =>
@@ -200,27 +204,8 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
       ),
     [changes, draft],
   );
-  const pinOf = (project: string, source: string) =>
-    server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
-  const pinned = summary?.rows.filter((row) => row.release && pinOf(row.project, row.source) !== null) ?? [];
-  const [preview, setPreview] = useState<string | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!changes) return;
-    let current = true;
-    previewDigest(server.workspace, changes, impact).then(
-      (digest) => {
-        if (!current) return;
-        setPreview(digest);
-        setPreviewError(null);
-      },
-      (error: unknown) => current && setPreviewError(error instanceof Error ? error.message : String(error)),
-    );
-    return () => {
-      current = false;
-    };
-  }, [server.workspace, changes, impact]);
-  const moved = preview !== null && preview !== request.preview;
+  const pinned = shown ? pinWarnings(shown.sources, server) : [];
+  const moved = shown?.moved ?? false;
   const settle = async (action: string, body: object = {}) => {
     setBusy(true);
     await act(`/api/requests/${request.id}/${action}`, body, (message) => (message === REQUEST_CLOSED ? onClosed() : setError(message)));
@@ -298,49 +283,51 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
             }
           />
         ) : null}
-        {changes && summary ? (
+        {changes ? (
           <>
-            {moved ? (
-              <Banner
-                className="mt-2"
-                size="sm"
-                variant="alert"
-                icon={<WarningCircleIcon />}
-                title="This now publishes something else"
-                description={
-                  impact
-                    ? `What this removes changed since ${mine ? "you" : authorName} asked. The edits are the same; check what approving it now removes below.`
-                    : `Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`
-                }
-              />
-            ) : null}
-            <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">
-              {/* Remounted for every recomputed preview, so a moved diff shows open and confirming means having seen it. */}
-              <SourceSummary key={preview ?? "checking"} summary={summary} open={moved} />
-              {impact ? (
-                <div className="mt-2 border-t border-kumo-hairline pt-2">
-                  <RemovalImpact changes={changes} impact={impact} />
+            <PreviewArea
+              preview={preview}
+              result={moved ? MOVED : `Publishes ${plural((shown?.sources ?? []).filter((s) => s.release).length, "release")}`}
+            >
+              {moved ? (
+                <Banner
+                  className="mt-2"
+                  size="sm"
+                  variant="alert"
+                  icon={<WarningCircleIcon />}
+                  title={MOVED}
+                  description={
+                    removes
+                      ? `What this removes changed since ${mine ? "you" : authorName} asked. The edits are the same; check what approving it now removes below.`
+                      : `Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`
+                  }
+                />
+              ) : null}
+              {summary ? (
+                <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">
+                  {/* Remounted for every recomputed preview, so a moved diff shows open and confirming means having seen it. */}
+                  <SourceSummary key={shown?.confirm} summary={summary} open={moved} />
+                  {removes ? (
+                    <div className="mt-2 border-t border-kumo-hairline pt-2">
+                      <RemovalImpact removes={removes} />
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
-            </div>
-            {previewError ? (
-              <p className="mt-2 text-xs text-kumo-danger">
-                Couldn't check this request's preview: {previewError}
-                {globalThis.isSecureContext ? "" : " Open Constellation over https or on localhost to approve it."}
-              </p>
-            ) : null}
-            {pinned.length > 0 ? (
-              <Expander
-                label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
-              >
-                {pinned.map((row) => (
-                  <p key={`${row.project}/${row.source}`} className="flex items-start gap-2 py-1 text-sm">
-                    <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
-                    {row.name} is pinned to {pinOf(row.project, row.source)}, so it won't get release {row.release?.number} on its own.
-                  </p>
-                ))}
-              </Expander>
-            ) : null}
+              {pinned.length > 0 ? (
+                <Expander
+                  label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
+                >
+                  {pinned.map((p) => (
+                    <p key={`${p.project}/${p.source}`} className="flex items-start gap-2 py-1 text-sm">
+                      <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
+                      {summary?.rows.find((r) => r.project === p.project && r.source === p.source)?.name} is pinned to {p.pin}, so it won't
+                      get release {p.next} on its own.
+                    </p>
+                  ))}
+                </Expander>
+              ) : null}
+            </PreviewArea>
             {changeList}
             {conflicts.length > 0 ? (
               <Banner
@@ -396,15 +383,15 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
                 Ask for changes
               </Button>
               {changes ? (
-                <Button
+                <WaitButton
                   size="sm"
                   variant="primary"
-                  disabled={busy || conflicts.length > 0 || preview === null || cantApprove !== null}
-                  loading={busy}
-                  onClick={() => void settle("approve", moved ? { confirm: preview } : {})}
+                  disabled={conflicts.length > 0 || preview.error !== null || cantApprove !== null}
+                  waiting={busy || preview.waiting}
+                  onClick={() => preview.current && void settle("approve", { confirm: preview.current.confirm })}
                 >
                   {moved ? "Approve the new preview" : "Approve & publish"}
-                </Button>
+                </WaitButton>
               ) : null}
             </>
           ) : null}

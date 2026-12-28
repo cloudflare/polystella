@@ -658,9 +658,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
    * Writes `changes`, cuts one release per affected content source and stores their bundles, all or nothing.
    * Removing a project, source or locale also deletes its entries and drafts and closes the requests inside it in the
    * same write ([`deletionImpact`](../deletions.ts)); a deleted source's id is retired.
-   * `check.confirmed` is the preview digest the publisher saw: needed for a removal, and winning over an approved
-   * request's own (`requested`). `requestId` is the request being approved. `check.previewed` is what a preview said about
-   * these drafts, and replaces the digest.
+   * `check` is what the person saw. A publish has the fingerprint of its preview. An approval has the digest the request was
+   * made with (`requested`), or the newer one the approver `confirmed`.
    */
   async function publish(
     me: Person,
@@ -668,18 +667,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     note: string,
     movePins: Set<string>,
     extra: (titles: string) => SqlStatement[],
-    check: {
-      confirmed: string | undefined;
-      requested?: string | undefined;
-      requestId?: string | undefined;
-      previewed?: { fingerprint: string; drafts: SeenDraft[] } | undefined;
-    },
+    check: { fingerprint: string; drafts: SeenDraft[] } | { requestId: string; requested: string; confirmed: string | undefined },
   ) {
     // Read before everything else, so any publish that lands between two reads takes this number first and this one fails.
     const sequence = await lastPublish(db);
-    const { previewed } = check;
     // One without a number, or with a later one, isn't from a preview: the comparison below refuses it.
-    if (previewed && Number(/^(\d+)\./.exec(previewed.fingerprint)?.[1]) < sequence) throw new PublishedSince();
+    if ("fingerprint" in check && Number(/^(\d+)\./.exec(check.fingerprint)?.[1]) < sequence) throw new PublishedSince();
     const [changed, retired] = await Promise.all([loadChanged(db, changes), loadRetiredSources(db)]);
     const published = workspaceOf(changed);
     assertCanPublish(me, changes, retired);
@@ -703,35 +696,27 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (changes.some((c) => c.after?.kind === "marker" && duplicateMarker(edited, c.after.value))) {
       throw new HttpError(409, "Another entry already turns that entry on or off in the same layer. Reset one of them first.");
     }
-    const impact = await impactOf(published, changes, check.requestId);
+    const impact = await impactOf(published, changes, "requestId" in check ? check.requestId : undefined);
     if (impact) {
       // The removed entries, and the requests it closes: closing one is like sending it back, which needs grants for it too.
       assertCovers(me, impact.requires, retired);
       if (impact.blocks.length > 0) throw new HttpError(409, await blockedBy(impact.blocks));
     }
     const parts = await projectParts(db, changes, changed);
-    if (previewed) {
-      if ((await publishFingerprint(sequence, previewed.drafts, impact)) !== previewed.fingerprint)
-        throw new HttpError(
-          409,
-          impact
-            ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
-            : "This isn't what the preview showed. Check the new preview, then try again.",
-        );
-    } else if (check.requested !== undefined || impact) {
-      // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
-      const current = await digestOfParts(parts, impact);
-      const confirmed = check.confirmed ?? check.requested;
-      if (current !== confirmed)
-        throw new HttpError(
-          409,
-          confirmed === undefined
-            ? "This removes things, so it needs a confirmation of its preview first. Review what this removes and confirm it."
-            : impact
-              ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
-              : "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
-        );
-    }
+    // Compared with the state this publish writes over; a publish landing after this read fails on `sequence`.
+    const asSeen =
+      "fingerprint" in check
+        ? (await publishFingerprint(sequence, check.drafts, impact)) === check.fingerprint
+        : (await digestOfParts(parts, impact)) === (check.confirmed ?? check.requested);
+    if (!asSeen)
+      throw new HttpError(
+        409,
+        impact
+          ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
+          : "fingerprint" in check
+            ? "This isn't what the preview showed. Check the new preview, then try again."
+            : "Inherited entries or inflection rules changed since this request was made, so it now publishes something else. Review the new preview and approve again.",
+      );
     const removed = removedSources(published, edited);
     const at = now();
     const stored: StoredRelease[] = [];
@@ -820,7 +805,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ...(removal ? removalStatements(removal) : []),
     ]);
     await written.catch(async (error: unknown) => {
-      if (previewed && error instanceof Raced && (await lastPublish(db)) !== sequence) throw new PublishedSince();
+      if ("fingerprint" in check && error instanceof Raced && (await lastPublish(db)) !== sequence) throw new PublishedSince();
       throw error;
     });
   }
@@ -1027,17 +1012,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    // A tab from before previews has none, and can't say what its user saw.
+    if (body.fingerprint === undefined) throw new HttpError(400, OLD_PAGE);
     const seen = seenDrafts(body);
     const changes = await pickDrafts(seen);
     const note = noteOf(body);
-    const fingerprint = body.fingerprint === undefined ? undefined : string(body.fingerprint, "fingerprint", 100);
+    const fingerprint = string(body.fingerprint, "fingerprint", 100);
     await publish(
       me,
       changes,
       note,
       await movePinsOf(me, body),
       (names) => [...takeDrafts(seen, { mayBeGone: false }), event(me, "publish", `${me.name} published ${names}`, note)],
-      { confirmed: confirmOf(body), previewed: fingerprint === undefined ? undefined : { fingerprint, drafts: seen } },
+      { fingerprint, drafts: seen },
     );
     return json(await state(me));
   }

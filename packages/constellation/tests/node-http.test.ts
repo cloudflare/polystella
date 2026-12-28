@@ -9,7 +9,7 @@ import { type NodeHandlerOptions, nodeHandler, sqlite } from "../src/node/index.
 import { type Constellation, createConstellation, devIdentity, memorySnapshots, passkeys } from "../src/server/index.js";
 import { TRANSLATION_STATUS } from "../src/server/handler.js";
 import openapi from "../openapi.json" with { type: "json" };
-import { GLOBAL } from "./fixtures.js";
+import { GLOBAL, previewing } from "./fixtures.js";
 import { problemsOf } from "./scenarios/conforming.js";
 import { translationApp } from "./translate-app.js";
 
@@ -34,7 +34,7 @@ writeFileSync(join(ui, "reference", "_astro", "page.js"), "console.log('page');"
 // Another name for the same folder, as Windows gives it a short one.
 symlinkSync(join(ui, "reference"), join(ui, "REFERE~1"), "junction");
 
-const app = createConstellation({
+const app = previewing(createConstellation)({
   db: sqlite(),
   snapshots: memorySnapshots(),
   identity: devIdentity({ email: "a@example.com" }),
@@ -250,7 +250,7 @@ describe("nodeHandler", () => {
 
   it("refuses a body over the cap like any other request, whether or not its length is known", async () => {
     const statuses: number[] = [];
-    const logging = createConstellation({
+    const logging = previewing(createConstellation)({
       db: sqlite(),
       snapshots: memorySnapshots(),
       identity: devIdentity({ email: "a@example.com" }),
@@ -486,7 +486,7 @@ describe("nodeHandler", () => {
   });
 
   it("passes a passkey app's session cookie through to the browser", async () => {
-    const real = createConstellation({
+    const real = previewing(createConstellation)({
       db: sqlite(),
       snapshots: memorySnapshots(),
       identity: passkeys({ origin: ORIGIN }),

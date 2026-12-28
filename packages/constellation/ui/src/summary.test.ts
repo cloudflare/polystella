@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Release, entityRef, entityScope } from "../../src/index.js";
+import { summarizeSources } from "../../tests/app-calculation.js";
 import { BLOG_DE, GLOBAL, at, inflection, project, rule, term, workspace } from "../../tests/fixtures.js";
 import { glossaryDiff, glossaryLineText } from "./describe";
 import { deadGrant, grantSources } from "./sources";
-import { outcome, releaseLanguages, summarizeSources } from "./summary";
+import { outcome, releaseLanguages } from "./summary";
 
 const SOURCES = [
   { id: "default", name: "Help center" },

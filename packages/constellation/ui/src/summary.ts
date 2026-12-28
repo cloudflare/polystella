@@ -1,14 +1,5 @@
-import {
-  type Change,
-  type Release,
-  type SourceLocaleDiff,
-  type Workspace,
-  applyChanges,
-  latestRelease,
-  localeVersion,
-  planReleases,
-  previewChanges,
-} from "../../src/index.js";
+import { type Project, type Release, type SourceLocaleDiff, localeVersion } from "../../src/index.js";
+import type { SourcesPreview } from "../../src/server/preview.js";
 
 /** What publishing does to one content source. */
 export interface SourceRow {
@@ -32,48 +23,24 @@ export interface PublishSummary {
   unchanged: string[];
 }
 
-/** One row per content source of every project the changes reach, so a publisher sees each source's outcome first. */
-export function summarizeSources(published: Workspace, changes: Change[], releases: Release[]): PublishSummary {
-  const after = applyChanges(published, changes);
-  const diffs = previewChanges(published, changes);
-  const plans = planReleases(published, after, changes);
-  const projects = [...new Set([...Object.keys(published.projects), ...Object.keys(after.projects)])];
-  const rows: SourceRow[] = [];
-  const unchanged: string[] = [];
-  for (const id of projects) {
-    const now = after.projects[id];
-    const before = published.projects[id];
-    const config = now ?? before;
-    if (!config) continue;
-    // A source can come, go or change its settings without changing any glossary line, but its row still matters.
-    const sameSources = JSON.stringify(now?.sources) === JSON.stringify(before?.sources);
-    if (!plans.some((p) => p.project === id) && !diffs.some((d) => d.project === id) && now && sameSources) {
-      unchanged.push(now.name);
-      continue;
-    }
-    const sources = [...(now?.sources ?? []), ...(before?.sources ?? []).filter((s) => !now?.sources.some((n) => n.id === s.id))];
-    for (const source of sources) {
-      const old = before?.sources.find((s) => s.id === source.id);
-      const plan = plans.find((p) => p.project === id && p.source === source.id);
-      rows.push({
-        project: id,
-        source: source.id,
-        name: sources.length > 1 ? `${config.name} · ${source.name}` : config.name,
-        diffs: diffs.filter((d) => d.project === id && d.source === source.id),
-        release:
-          plan && now
-            ? {
-                number: latestRelease(releases, id, source.id) + 1,
-                locales: plan.locales,
-                dropped: plan.dropped,
-              }
-            : null,
-        deleted: !now?.sources.some((s) => s.id === source.id),
-        settings: old !== undefined && JSON.stringify(old) !== JSON.stringify(source),
-      });
-    }
-  }
-  return { rows, unchanged };
+/** The server's preview as rows. It names only projects the changes could reach, so the others come from `projects`. */
+export function summaryOf({ sources, lines, unchanged }: SourcesPreview, projects: Record<string, Project>): PublishSummary {
+  const linesAt = (places: number[]) => places.flatMap((place) => lines[place] ?? []);
+  const reached = new Set(sources.map((s) => s.project));
+  const names = new Map(unchanged.map((p) => [p.project, p.name]));
+  return {
+    rows: sources.map((s) => ({
+      ...s,
+      diffs: s.diffs.map((d) => ({
+        project: s.project,
+        source: s.source,
+        locale: d.locale,
+        removed: linesAt(d.removed),
+        added: linesAt(d.added),
+      })),
+    })),
+    unchanged: Object.values(projects).flatMap((p) => (reached.has(p.id) ? [] : [names.get(p.id) ?? p.name])),
+  };
 }
 
 /**

@@ -100,7 +100,8 @@ describe("previewing and publishing a removal on D1", () => {
     }
     const [mine, theirs] = seen((await call("/api/state")).body.drafts);
     const preview = (await call<DraftsPreview>("/api/preview", { drafts: [mine] })).body;
-    expect((await call("/api/publish", { drafts: [theirs] })).status).toBe(200);
+    const other = (await call<DraftsPreview>("/api/preview", { drafts: [theirs] })).body;
+    expect((await call("/api/publish", other.publish)).status).toBe(200);
     const before = [await count("entities"), await count("drafts")];
     const refused = await call("/api/publish", { drafts: [mine], fingerprint: preview.publish?.fingerprint });
     expect([refused.status, refused.body.code]).toEqual([409, "PUBLISHED_SINCE"]);

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type ApprovalRequest,
   type Change,
+  type DeletionImpact,
   type Entity,
   type GlossaryBundle,
   type Person,
@@ -27,6 +28,7 @@ import {
   migrate,
   parseEntity,
 } from "../src/server/index.js";
+import type { DraftsPreview } from "../src/server/preview.js";
 import {
   insertCredential,
   insertPublish,
@@ -48,7 +50,7 @@ import {
 } from "../src/server/store.js";
 import { loadChanged, reachedProjects } from "../src/server/project-parts.js";
 import { sha256 } from "../src/sha256.js";
-import { at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
+import { at, change, dnt, inflection, marker, project, randomFrom, rule, term, fingerprintOf, previewing } from "./fixtures.js";
 import { Refused, namesOf, wholeDigest, wholePublish, wholeRecord } from "./whole-publish.js";
 
 const ADMIN = "inger@example.com";
@@ -58,7 +60,7 @@ const LOCALES = ["de-DE", "ja-JP", "fr-FR"];
 /** Ids whose layers sort in another order than the ids do, and ones an object lists before all others. */
 const PROJECTS = ["blog", "a", "a-b", "a_b", "2024", "7", "20", "A"];
 /** `SEEDS=2000 vitest run tests/publish-reads.test.ts` looks further than CI does. */
-const SEEDS = Number(process.env.SEEDS ?? 100);
+const SEEDS = Number(process.env.SEEDS ?? 200);
 
 type Random = ReturnType<typeof randomFrom>;
 
@@ -186,7 +188,7 @@ const MET: Record<string, RegExp> = {
   "refused for a conflict": /^refused: Someone published over/,
   "refused for a second marker": /^refused: Another entry already turns/,
   "refused for a request in its way": /^refused: This would remove part of/,
-  "refused without a confirmation": /^refused: This removes things, so it needs a confirmation/,
+  "refused, not what the preview showed": /^refused: This isn't what the preview showed/,
   "refused for another removal": /^refused: What this removes changed/,
   "refused for inherited changes": /^refused: Inherited entries or inflection rules changed/,
   "service account refused for its rights": /^service account: .*can't draft/,
@@ -336,19 +338,31 @@ async function runSteps(seed: number, seen: Map<string, number>): Promise<void> 
     }
 
     const approving = roll < 7 && pending ? await loadRequest(db, String(pending.id)) : null;
-    const changes = approving?.changes ?? chosen.map(({ version: _version, ...c }) => c);
-    if (changes.length === 0) continue;
-    const right = await wholeDigest(db, [ADMIN], changes, approving?.id);
-    const confirm = random(5) > 0 ? right : pick([undefined, "stale"]);
+    if (!approving && chosen.length === 0) continue;
+    const { publish } = approving ? {} : ((await call("/api/preview", { drafts: naming })).body as Partial<DraftsPreview>);
+    // Like the app, it publishes what the preview lists. Now and then everything chosen, which has to be refused when that's more.
+    const listed = random(4) > 0 ? publish?.drafts.map((d) => d.ref) : undefined;
+    const sent = chosen.filter((d) => listed?.includes(d.ref) ?? true);
+    const changes = approving?.changes ?? sent.map(({ version: _version, ...c }) => c);
+    const fits = random(5) > 0;
+    const confirm = fits ? await wholeDigest(db, [ADMIN], changes, approving?.id) : pick([undefined, "stale"]);
+    const fingerprint = fits ? publish?.fingerprint : publish?.fingerprint.replace(/\..*/, ".stale");
     const movePins = email === ADMIN ? some(PROJECTS).flatMap((p) => ["default", "mobile"].map((source) => ({ project: p, source }))) : [];
     const note = `Step ${step}`;
-    const check = { confirmed: confirm, ...(approving ? { requested: approving.preview, requestId: approving.id } : {}) };
+    const check = approving
+      ? { confirmed: confirm, requested: approving.preview, requestId: approving.id }
+      : { asPreviewed: fits && publish?.drafts.length === sent.length };
     const expected = await wholePublish(db, [ADMIN], me, changes, note, check).catch((error: unknown) => error);
     const before = await everything(db);
     const retiredBefore = await loadRetiredSources(db);
     const answer = approving
       ? await call(`/api/requests/${approving.id}/approve`, { note, confirm, movePins })
-      : await call("/api/publish", { drafts: naming, note, confirm, movePins });
+      : await call("/api/publish", {
+          drafts: sent.map(({ ref, version }) => ({ ref, version })),
+          note,
+          fingerprint: fingerprint ?? "nothing to publish",
+          movePins,
+        });
     const where = `seed ${seed}, step ${step}`;
     if (expected instanceof Refused) {
       count(`refused: ${expected.message}`);
@@ -405,7 +419,7 @@ async function runSteps(seed: number, seen: Map<string, number>): Promise<void> 
 
     const removed = result.impact?.removed ?? [];
     const waiting = drafts.flatMap((d): Change[] => {
-      if (!approving) return chosen.includes(d) ? [] : [d];
+      if (!approving) return sent.includes(d) ? [] : [d];
       const asked = changes.find((c) => c.ref === d.ref);
       const late = !approving.by.startsWith("service-account:") || d.at > approving.at;
       return asked && late && scopeKey(d.scope) === scopeKey(asked.scope) ? recordChange<Change>([], rebaseOnto(d, asked)) : [d];
@@ -446,6 +460,15 @@ describe("publishing, compared with a calculation that reads everything", () => 
   });
 });
 
+/** The fingerprint for publishing each of `drafts` on its own. */
+async function fingerprintsOf(db: SqlDatabase, drafts: { ref: string }[]): Promise<Map<string, string>> {
+  const identity = async () => ({ email: ADMIN });
+  const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
+  const found = new Map<string, string>();
+  for (const draft of drafts) found.set(draft.ref, await fingerprintOf(app, [draft]));
+  return found;
+}
+
 describe("what publishing takes from other projects", () => {
   async function open(...entities: Entity[]) {
     const db = sqlite();
@@ -457,7 +480,13 @@ describe("what publishing takes from other projects", () => {
         params: [JSON.stringify(entities.map((entity) => ({ ref: entityRef(entity), entity })))],
       },
     ]);
-    const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+    const app = previewing(createConstellation)({
+      db,
+      snapshots,
+      admins: [ADMIN],
+      identity: async () => ({ email: ADMIN }),
+      log: () => {},
+    });
     return {
       db,
       async publish(before: Entity | null, after: Entity | null) {
@@ -574,10 +603,18 @@ describe("what publishing takes from other projects", () => {
         ]);
         const drafts = await loadDrafts(raw);
         const snapshots = memorySnapshots();
-        const send = (db: SqlDatabase, path: string, ref: string) => {
-          const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+        const { "rule:s": fingerprint } = Object.fromEntries(await fingerprintsOf(raw, drafts));
+        const send = (db: SqlDatabase, path: string, ref: string, fingerprint?: string) => {
+          const app = previewing(createConstellation)({
+            db,
+            snapshots,
+            admins: [ADMIN],
+            identity: async () => ({ email: ADMIN }),
+            log: () => {},
+          });
           const picked = drafts.filter((d) => d.ref === ref).map((d) => ({ ref: d.ref, version: d.version }));
-          const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts: picked }) };
+          const body = JSON.stringify({ drafts: picked, fingerprint });
+          const init = { method: "POST", headers: { "content-type": "application/json" }, body };
           return app.fetch(new Request(`https://constellation.test/api/${path}`, init));
         };
         const edit = drafts.filter((d) => d.ref === "rule:s");
@@ -590,7 +627,7 @@ describe("what publishing takes from other projects", () => {
             return raw.all(sql, params);
           },
         };
-        const { status } = await send(interrupted, route, "rule:s");
+        const { status } = await send(interrupted, route, "rule:s", fingerprint);
         if (left >= 0) break;
         answers.push(status);
         if (route === "requests") {
@@ -607,8 +644,8 @@ describe("what publishing takes from other projects", () => {
           expect(file.locales["de-DE"]?.styleRules.map((r) => r.instruction)).toEqual([status === 200 ? "Kind" : "Warm", "Brief"]);
         }
       }
-      // Before it reads the publish number, in between, and after its write.
-      expect(answers.join(" ")).toMatch(/^(200 )+(409 ){5,}(200 ?)+$/);
+      // Before it reads the publish number (too late for a publish, which has the number of its preview), in between, and after its write.
+      expect(answers.join(" ")).toMatch(route === "publish" ? /^(409 ){6,}(200 ?)+$/ : /^(200 )+(409 ){5,}(200 ?)+$/);
     },
   );
 
@@ -619,11 +656,13 @@ describe("what publishing takes from other projects", () => {
       const off = (id: string): Entity => ({ kind: "marker", value: marker(id, at("blog", "global"), "dnt", "Shared", "off") });
       await raw.batch([saveDraft(change(null, off("ours"))), saveDraft(change(null, off("theirs")))]);
       const drafts = await loadDrafts(raw);
+      const fingerprints = await fingerprintsOf(raw, drafts);
       const send = (db: SqlDatabase, ref: string) => {
         const identity = async () => ({ email: ADMIN });
         const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
         const picked = drafts.filter((d) => d.ref === ref).map((d) => ({ ref: d.ref, version: d.version }));
-        const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts: picked }) };
+        const body = JSON.stringify({ drafts: picked, fingerprint: fingerprints.get(ref) });
+        const init = { method: "POST", headers: { "content-type": "application/json" }, body };
         return app.fetch(new Request("https://constellation.test/api/publish", init));
       };
       let left = read;
@@ -653,7 +692,7 @@ describe("what publishing takes from other projects", () => {
       saveDraft(change(named("blog", ["de-DE", "ja-JP"]), null)),
     ]);
     const identity = async () => ({ email: EDITOR });
-    const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
+    const app = previewing(createConstellation)({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
     const drafts = (await loadDrafts(db)).map(({ ref, version }) => ({ ref, version }));
     const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts }) };
     const response = await app.fetch(new Request("https://constellation.test/api/publish", init));
@@ -704,26 +743,34 @@ describe("cases the random workspaces rarely reach, against the same calculation
       return { status: response.status, body: (await response.json()) as { error?: string; id?: string } };
     };
 
-    /** Publishes (or approves) `changes` through the route, and checks what it leaves against the calculation that reads everything. */
+    /**
+     * Publishes what a preview of `asked` lists (or approves `asked`) through the route, and checks what it leaves against the
+     * calculation that reads everything. With `all`, it publishes also what the preview left out.
+     */
     async function agree(
-      changes: Change[],
+      asked: Change[],
       {
         approving,
+        all = false,
         confirm = true,
         movePins = [],
-      }: { approving?: ApprovalRequest; confirm?: boolean; movePins?: { project: string; source: string }[] } = {},
+      }: { approving?: ApprovalRequest; all?: boolean; confirm?: boolean; movePins?: { project: string; source: string }[] } = {},
     ) {
-      if (!approving) await db.batch(changes.map(saveDraft));
-      const naming = (await loadDrafts(db))
-        .filter((d) => changes.some((c) => c.ref === d.ref))
-        .map(({ ref, version }) => ({ ref, version }));
+      if (!approving) await db.batch(asked.map(saveDraft));
+      const naming = (await loadDrafts(db)).filter((d) => asked.some((c) => c.ref === d.ref)).map(({ ref, version }) => ({ ref, version }));
+      const { publish } = approving ? {} : ((await call("/api/preview", { drafts: naming })).body as Partial<DraftsPreview>);
+      const sent = all ? naming : (publish?.drafts ?? naming);
+      const changes = approving ? asked : asked.filter((c) => sent.some((d) => d.ref === c.ref));
       const confirmed = confirm ? await wholeDigest(db, [ADMIN], changes, approving?.id) : undefined;
-      const check = { confirmed, ...(approving ? { requested: approving.preview, requestId: approving.id } : {}) };
+      const check = approving
+        ? { confirmed, requested: approving.preview, requestId: approving.id }
+        : { asPreviewed: publish?.drafts.length === sent.length };
       const expected = await wholePublish(db, [ADMIN], admin, changes, "note", check).catch((error: unknown) => error);
       const before = await everything(db);
       const retiredBefore = await loadRetiredSources(db);
-      const body = { drafts: naming, note: "note", confirm: confirmed, movePins };
-      const answer = approving ? await call(`/api/requests/${approving.id}/approve`, body) : await call("/api/publish", body);
+      const answer = approving
+        ? await call(`/api/requests/${approving.id}/approve`, { note: "note", confirm: confirmed, movePins })
+        : await call("/api/publish", { drafts: sent, note: "note", fingerprint: publish?.fingerprint ?? "nothing to publish", movePins });
       if (expected instanceof Refused) {
         expect([answer.status, answer.body.error]).toEqual([expected.status, expected.message]);
         expect(await everything(db)).toEqual(before);
@@ -853,8 +900,8 @@ describe("cases the random workspaces rarely reach, against the same calculation
     ]);
   });
 
-  it.each<[string, (blog: Entity, without: Entity) => Change[], boolean]>([
-    ["only the source", (blog, without) => [change(blog, without)], false],
+  it.each<[string, (blog: Entity, without: Entity) => Change[], number]>([
+    ["only the source", (blog, without) => [change(blog, without)], 0],
     [
       "with the entries in it deleted and another edited",
       (blog, without) => [
@@ -862,7 +909,7 @@ describe("cases the random workspaces rarely reach, against the same calculation
         change(ruled("m", at("blog", "de-DE", "mobile"), "Warm"), null),
         change(ruled("d", global("blog"), "Brief"), ruled("d", global("blog"), "Long")),
       ],
-      false,
+      1,
     ],
     [
       "with an entry in it edited",
@@ -870,25 +917,32 @@ describe("cases the random workspaces rarely reach, against the same calculation
         change(blog, without),
         change(ruled("m", at("blog", "de-DE", "mobile"), "Warm"), ruled("m", at("blog", "de-DE", "mobile"), "Cold")),
       ],
-      true,
+      1,
     ],
     [
       "with an entry added to it",
       (blog, without) => [change(blog, without), change(null, ruled("n", at("blog", "de-DE", "mobile"), "New"))],
-      true,
+      1,
     ],
-  ])("removes a source %s", async (_what, build, refused) => {
+  ])("removes a source %s", async (_what, build, discards) => {
     const sources = [
       { id: "default", name: "Default" },
       { id: "mobile", name: "Mobile" },
     ];
     const blog = proj("blog", { sources });
-    const { agree } = await world(
-      [blog, ruled("m", at("blog", "de-DE", "mobile"), "Warm"), ruled("d", global("blog"), "Brief")],
-      [{ sql: "INSERT INTO source_delivery (project, source, pin) VALUES ('blog', 'mobile', 1)", params: [] }],
-    );
-    const result = await agree(build(blog, proj("blog", { sources: sources.slice(0, 1) })));
-    expect(result instanceof Refused).toBe(refused);
+    const make = () =>
+      world(
+        [blog, ruled("m", at("blog", "de-DE", "mobile"), "Warm"), ruled("d", global("blog"), "Brief")],
+        [{ sql: "INSERT INTO source_delivery (project, source, pin) VALUES ('blog', 'mobile', 1)", params: [] }],
+      );
+    const changes = build(blog, proj("blog", { sources: sources.slice(0, 1) }));
+    const { db, agree } = await make();
+    const result = await agree(changes);
+    expect(result).not.toBeInstanceOf(Refused);
+    expect((result as { impact: DeletionImpact }).impact.drafts).toHaveLength(discards);
+    expect(await loadDrafts(db)).toEqual([]);
+    // The preview left out what the removal takes anyway, so its fingerprint isn't for all of them.
+    expect((await (await make()).agree(changes, { all: true })) instanceof Refused).toBe(discards > 0);
   });
 
   it.each<[string, (legacy: Entity) => Change[], boolean]>([
@@ -960,7 +1014,9 @@ describe("cases the random workspaces rarely reach, against the same calculation
     const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
     await raw.batch([saveDraft(change(shared, ruled("s", at("shared", "global"), "Kind")))]);
     const drafts = (await loadDrafts(raw)).map(({ ref, version }) => ({ ref, version }));
-    const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts }) };
+    const fingerprint = await fingerprintOf(app, drafts);
+    log.length = 0;
+    const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts, fingerprint }) };
     expect((await app.fetch(new Request("https://constellation.test/api/publish", init))).status).toBe(200);
     // Only the answer, which shows everything, reads it all; the publish itself is over by then.
     expect(log.indexOf("read everything")).toBeGreaterThan(log.lastIndexOf("write 2024"));
@@ -1002,7 +1058,8 @@ describe("storing the files of many projects", () => {
     };
     const snapshots = { ...memorySnapshots(), put: () => put(++uploads) };
     const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
-    const body = JSON.stringify({ drafts });
+    const fingerprint = (await fingerprintsOf(raw, drafts)).get("rule:s");
+    const body = JSON.stringify({ drafts, fingerprint });
     const headers = { "content-type": "application/json" };
     await app.fetch(new Request("https://constellation.test/api/state"));
     const before = await everything(raw);

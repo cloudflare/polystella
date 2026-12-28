@@ -5,10 +5,10 @@ import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { migrate } from "../src/server/sql.js";
 import { loadDrafts, loadWorkspace, publishEntities, saveDraft } from "../src/server/store.js";
-import { GLOBAL, asSeenNow, at, change, marker, project, randomFrom, rule, term } from "./fixtures.js";
+import { GLOBAL, asSeenNow, at, change, marker, project, randomFrom, rule, term, previewing } from "./fixtures.js";
 
 function appOn(db: SqlDatabase) {
-  const app = createConstellation({
+  const app = previewing(createConstellation)({
     db,
     snapshots: memorySnapshots(),
     admins: ["inger@example.com"],
