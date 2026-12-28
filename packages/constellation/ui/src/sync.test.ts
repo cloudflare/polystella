@@ -221,6 +221,18 @@ describe("sync", () => {
     expect(errors).toEqual([]);
   });
 
+  it("takes back the drafts of a refused save even when its error goes to its own handler", async () => {
+    const { server, sync, errors, shownDrafts } = await setup();
+    const own: string[] = [];
+    const saved = sync.write("/api/drafts", {}, saveRule("a"), (message) => own.push(message));
+    expect(shownDrafts()).toEqual(["rule:a"]);
+    await server.answer(failure(413, "There is no room for this in the drafts."));
+    expect(await saved).toBeNull();
+    expect(shownDrafts()).toEqual([]);
+    expect(own).toEqual(["There is no room for this in the drafts."]);
+    expect(errors).toEqual([]);
+  });
+
   it("doesn't count a request beside the line as unsaved work, and lets an edit go at once", async () => {
     const { server, sync } = await setup();
     const refetch = sync.aside("/api/model-prices/refresh", {});

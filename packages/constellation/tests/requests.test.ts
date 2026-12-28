@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  ALL_LOCALES,
   type ApprovalRequest,
   type Change,
   type ContentSource,
@@ -12,6 +13,7 @@ import {
   entityScope,
   inRemoved,
   previewDigest,
+  INFLECTION_SCOPE,
   scopeKey,
   touchesRemoved,
 } from "../src/index.js";
@@ -25,8 +27,9 @@ import {
   memorySnapshots,
   passkeys,
 } from "../src/server/index.js";
-import { saveRequest } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, at, change, project, rule } from "./fixtures.js";
+import { summarizeChanges } from "../src/requests.js";
+import { MAX_DRAFT_BYTES, draftBytes, loadRequests, saveDraft, saveRequest } from "../src/server/store.js";
+import { GLOBAL, SHARED_DE, at, change, inflection, project, rule } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -34,15 +37,20 @@ const NO_GRANTS = { email: "bob@example.com", name: "Bob" };
 
 let user: SignedInUser | MachineIdentity | null;
 let db: SqlDatabase;
+let realDb: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
 /** Reads of a full request: how many, how many at the same moment at most, and the size of the largest result of any query. */
 let reads: { full: number; together: number; largest: number };
+/** Runs once, just before the next batch is written: what someone else does between a route's reads and its write. */
+let beforeBatch: (() => Promise<void>) | undefined;
 
 beforeEach(() => {
   user = ADMIN;
+  beforeBatch = undefined;
   reads = { full: 0, together: 0, largest: 0 };
   let open = 0;
   const real = sqlite();
+  realDb = real;
   db = {
     async all(sql, params) {
       const full = sql.includes("* FROM requests");
@@ -57,7 +65,12 @@ beforeEach(() => {
       if (full) open--;
       return rows;
     },
-    batch: (statements) => real.batch(statements),
+    async batch(statements) {
+      const interfere = beforeBatch;
+      beforeBatch = undefined;
+      await interfere?.();
+      return real.batch(statements);
+    },
   };
   app = createConstellation({ db, snapshots: memorySnapshots(), identity: async () => user, admins: [ADMIN.email] });
 });
@@ -190,6 +203,11 @@ describe("a pending request's changes", () => {
     expect(reads.largest).toBeLessThan(2_500_000);
   });
 
+  it("don't open through the routes that settle them", async () => {
+    for (const action of ["approve", "return", "withdraw"]) expect((await call("GET", `${path}/${action}`)).status, action).toBe(404);
+    expect((await stateOf()).requests).toMatchObject([{ id: "r-1", status: "pending" }]);
+  });
+
   it("aren't read for a request settled before summaries were stored", async () => {
     await forgetSummaries();
     await db.batch([{ sql: "UPDATE requests SET status = 'approved'" }]);
@@ -286,5 +304,119 @@ describe("what a removal does to pending requests", () => {
       const closed = (await stateOf()).requests.filter((r) => r.status === "closed").map((r) => r.id);
       expect(closed).toEqual(expected.closes.map((r) => r.id));
     });
+  });
+});
+
+describe("a request's summary", () => {
+  const moved: Change = {
+    ...addRule("moved", at("shop", "de-DE", "mobile")),
+    before: { kind: "rule", value: rule("moved", "moved", at("shop", "de-DE"), "x") },
+  };
+  const renamed = change({ kind: "project", value: shop() }, { kind: "project", value: shop({ name: "Store" }) });
+  const inflected = change(null, { kind: "inflection", value: inflection("de", { words: [["child", "children"]] }) });
+
+  it("lists each layer once, in the order its changes first write it, whichever side of a change holds it", () => {
+    expect(summarizeChanges([])).toEqual({ changeCount: 0, scopes: [] });
+    expect(summarizeChanges([addRule("a", GLOBAL), moved, renamed, inflected, addRule("b", GLOBAL), moved])).toEqual({
+      changeCount: 6,
+      scopes: [GLOBAL, at("shop", "de-DE", "mobile"), at("shop", "de-DE"), at("shop", ALL_LOCALES)],
+    });
+  });
+
+  it("is what the state shows for a project change and for inflection rules, and for a request without a summary", async () => {
+    await seed();
+    user = EDITOR;
+    const items = [
+      { after: { kind: "project", value: shop({ name: "Store" }) } },
+      { after: { kind: "inflection", value: inflection("de", { words: [["child", "children"]] }) } },
+    ];
+    const saved = await call("POST", "/api/drafts", { items });
+    expect(saved, saved.body.error).toMatchObject({ status: 200 });
+    const asked = await call("POST", "/api/requests", { refs: ["project:shop", "inflection:de"] });
+    expect(asked.status).toBe(200);
+    const expected = [{ changeCount: 2, scopes: [at("shop", ALL_LOCALES), INFLECTION_SCOPE] }];
+    expect((asked.body as unknown as ConstellationState).requests).toMatchObject(expected);
+    await forgetSummaries();
+    expect((await stateOf()).requests).toMatchObject(expected);
+  });
+
+  it("is read in full for a request an older version wrote after the upgrade, which then settles like any other", async () => {
+    await seed();
+    const old = pendingRequest("old-1", 0, [addRule("a", at("shop", "de-DE")), addRule("b", GLOBAL)]);
+    // What the version before summaries inserts: no `summary` column.
+    await db.batch([
+      {
+        sql: "INSERT INTO requests (id, by, at, note, changes, status, comment, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        params: [old.id, old.by, old.at, old.note, JSON.stringify(old.changes), old.status, old.comment, old.preview],
+      },
+    ]);
+    expect((await db.all("SELECT summary FROM requests"))[0]?.summary).toBeNull();
+    expect((await stateOf()).requests).toMatchObject([{ id: "old-1", changeCount: 2, scopes: [at("shop", "de-DE"), GLOBAL] }]);
+    expect(((await call("GET", "/api/requests/old-1")).body as unknown as ApprovalRequest).changes).toEqual(old.changes);
+    const confirm = await previewDigest((await stateOf()).workspace, old.changes, null);
+    expect((await call("POST", "/api/requests/old-1/approve", { confirm })).status).toBe(200);
+    // Settled, it is no longer read, so it has none to show.
+    expect((await stateOf()).requests).toMatchObject([{ id: "old-1", status: "approved", changeCount: 0, scopes: [] }]);
+    expect((await stateOf()).workspace.rules.map((r) => r.id).sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("with all the drafts taking the limit", () => {
+  const request = pendingRequest("r-1", 0, [addRule("asked", GLOBAL, "x".repeat(1_000))]);
+  const drafts = Array.from({ length: 21 }, (_, i) => addRule(`big-${i}`, GLOBAL, "x".repeat(500_000)));
+  const paths = ["/api/drafts", "/api/requests/r-1/withdraw", "/api/requests/r-1/return"];
+
+  beforeEach(async () => {
+    await seed();
+    await db.batch([saveRequest(request), ...drafts.map(saveDraft)]);
+    expect(await draftBytes(db)).toBeGreaterThan(MAX_DRAFT_BYTES);
+  });
+
+  it("refuses service accounts and callers who aren't signed in before anything about the room", async () => {
+    const grants = [{ project: "*", source: "*", locale: "*", permissions: ["glossary:read", "glossary:draft"] }];
+    const { body } = await call("POST", "/api/service-accounts", { name: "CI", grants, key: { name: "Key" } });
+    const key = { authorization: `Bearer ${(body.key as { secret: string }).secret}` };
+    const machine: MachineIdentity = { machine: "e367826f93b8d71185e03fe518aff3b4.access" };
+    expect(
+      (await call("POST", `/api/service-accounts/${String(body.id)}/identities`, { name: "Deploy", subject: machine.machine })).status,
+    ).toBe(200);
+    const bytes = await draftBytes(db);
+    for (const [who, as, headers] of [
+      ["signed out", null, {}],
+      ["key", null, key],
+      ["machine identity", machine, {}],
+    ] as const) {
+      user = as;
+      for (const path of paths) {
+        const items = [{ after: { kind: "rule", value: rule("new", "new", GLOBAL, "x") } }];
+        expect(await call("POST", path, { items, comment: "No" }, headers), `${who} ${path}`).toEqual({
+          status: 401,
+          body: { error: "Sign in to use Constellation" },
+        });
+      }
+    }
+    expect(await draftBytes(db)).toBe(bytes);
+    expect((await loadRequests(db)).map((r) => r.status)).toEqual(["pending"]);
+  });
+
+  it.each(["withdraw", "return"])("answers 409, not 413, when someone settled the request after it was read: %s", async (action) => {
+    user = action === "withdraw" ? EDITOR : ADMIN;
+    const bytes = await draftBytes(db);
+    beforeBatch = () =>
+      realDb.batch([{ sql: "UPDATE requests SET status = 'approved', settled_by = 'x', settled_at = 't' WHERE id = 'r-1'" }]);
+    expect(await call("POST", `/api/requests/r-1/${action}`, { comment: "No" })).toEqual({
+      status: 409,
+      body: { error: "This request is already closed" },
+    });
+    expect(await draftBytes(db)).toBe(bytes);
+    expect((await loadRequests(db)).map((r) => r.status)).toEqual(["approved"]);
+  });
+
+  it("writes nothing for a save when a publish landed meanwhile", async () => {
+    const bytes = await draftBytes(db);
+    beforeBatch = () => realDb.batch([{ sql: "INSERT INTO publishes (number) SELECT COALESCE(MAX(number), 0) + 1 FROM publishes" }]);
+    const items = [{ after: { kind: "rule", value: rule("new", "new", GLOBAL, "x".repeat(1_000)) } }];
+    expect([409, 413]).toContain((await call("POST", "/api/drafts", { items })).status);
+    expect(await draftBytes(db)).toBe(bytes);
   });
 });

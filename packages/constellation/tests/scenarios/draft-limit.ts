@@ -13,6 +13,7 @@ export interface DraftLimitHost {
 
 const ADMIN = "inger@example.com";
 const EDITOR = "roberta@example.com";
+const OUTSIDER = "bob@example.com";
 const LONGEST = 50_000;
 const SCOPE = { project: "shared", source: "all", locale: "global" };
 const FULL =
@@ -51,8 +52,10 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
 
     /** Fills the drafts until exactly `free` bytes are left. */
     async function fill(free: number): Promise<void> {
+      const start = await taken();
       await call("/api/drafts", save(rule("last", "x")));
-      const each = (await taken()) + LONGEST;
+      // What one filler takes, whatever drafts were there before.
+      const each = (await taken()) - start + LONGEST;
       const count = Math.floor((MAX_DRAFT_BYTES - free - each) / each);
       for (let i = 0; i < count; i += 100) {
         const some = Array.from({ length: Math.min(100, count - i) }, (_, j) =>
@@ -78,6 +81,48 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       expect(await taken()).toBe(before);
     }
 
+    const reset = () => db.batch([{ sql: "DELETE FROM drafts" }, { sql: "DELETE FROM requests" }]);
+    /** Text with every width of character, and a lone surrogate, which JSON writes as six escaped bytes. */
+    const wide = (repeats: number) => "x😀é語\ud800".repeat(repeats);
+
+    /** The editor asks for approval of `entities`, which leaves the drafts. Resolves to the request's id. */
+    async function ask(...entities: Entity[]): Promise<string> {
+      email = EDITOR;
+      await call("/api/drafts", save(...entities));
+      const asked = await call("/api/requests", { refs: entities.map(entityRef) });
+      expect(asked, asked.body.error).toMatchObject({ status: 200 });
+      email = ADMIN;
+      return pendingId();
+    }
+
+    /**
+     * Runs `act` after `prepare` three times: with room for it, with a byte less than it adds (refused, nothing written),
+     * and with exactly as much (it fits, and the drafts take the limit to the byte).
+     */
+    async function exactly(prepare: () => Promise<void>, act: () => Promise<{ status: number }>, stays?: () => Promise<void>) {
+      await reset();
+      await prepare();
+      const start = await taken();
+      expect((await act()).status).toBe(200);
+      const added = (await taken()) - start;
+      expect(added).toBeGreaterThan(0);
+      for (const free of [added - 1, added]) {
+        await reset();
+        await prepare();
+        await fill(free);
+        const before = await taken();
+        const answer = await act();
+        if (free < added) {
+          expect(answer.status, `${free} free`).toBe(413);
+          expect(await taken()).toBe(before);
+          await stays?.();
+        } else {
+          expect(answer.status, `${free} free`).toBe(200);
+          expect(await taken()).toBe(MAX_DRAFT_BYTES);
+        }
+      }
+    }
+
     const pendingId = async () => (await call("/api/state")).body.requests.find((r) => r.status === "pending")?.id ?? "none";
 
     beforeAll(async () => {
@@ -93,6 +138,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       });
       await call("/api/drafts", save(rule("published", "x".repeat(1_000))));
       expect((await call("/api/publish", { refs: ["rule:published"] })).status).toBe(200);
+      for (const person of [EDITOR, OUTSIDER]) await call("/api/people", { email: person, name: person, grants: [] });
     });
 
     beforeEach(async () => {
@@ -196,6 +242,113 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       email = ADMIN;
       expect((await call(`/api/requests/${id}/approve`, {})).status).toBe(200);
       expect(await taken()).toBeGreaterThan(MAX_DRAFT_BYTES);
+    });
+
+    it("counts a mixed save to the byte: dropped, replaced and new drafts, one entry twice, an edit back to what's published", async () => {
+      const prepare = async () => {
+        await call(
+          "/api/drafts",
+          save(rule("published", "y".repeat(3_000)), rule("shrinks", "x".repeat(8_000)), rule("goes", "x".repeat(4_000))),
+        );
+      };
+      const mixed = () =>
+        call("/api/drafts", {
+          items: [
+            { after: rule("published", "x".repeat(1_000)) },
+            { after: rule("shrinks", wide(1_500)) },
+            { ref: "rule:goes", after: null },
+            { after: rule("twice", "x".repeat(5_000)) },
+            { after: rule("twice", wide(750)) },
+            { after: rule("fresh", wide(1_000)) },
+          ],
+        });
+      await exactly(prepare, mixed);
+      const refs = (await call("/api/state")).body.drafts.map((d) => d.ref).filter((ref) => !/^rule:(f\d|g\d|last)/.test(ref));
+      expect(refs.sort()).toEqual(["rule:fresh", "rule:shrinks", "rule:twice"]);
+    });
+
+    it.each(["withdraw", "return"] as const)(
+      "puts a request back exactly when it fits, with a newer draft of its entries or without: %s",
+      async (action) => {
+        for (const newer of [false, true]) {
+          let id = "";
+          const prepare = async () => {
+            id = await ask(rule("a", wide(1_000)), rule("b", "x".repeat(15_000)), rule("published", "y".repeat(20_000)));
+            if (newer) await call("/api/drafts", save(rule("published", "z".repeat(30_000)), rule("a", "w")));
+          };
+          const act = () => {
+            email = action === "withdraw" ? EDITOR : ADMIN;
+            return call(`/api/requests/${id}/${action}`, { comment: "Again" });
+          };
+          await exactly(prepare, act, async () => expect(await pendingId()).toBe(id));
+          const { drafts, requests } = (await call("/api/state")).body;
+          expect(requests.find((r) => r.id === id)?.status).toBe(action === "withdraw" ? "withdrawn" : "changes");
+          expect(drafts.map((d) => d.ref)).toEqual(expect.arrayContaining(["rule:a", "rule:b", "rule:published"]));
+          // A newer draft stays on top of what comes back, keeping the first `before`.
+          const published = drafts.find((d) => d.ref === "rule:published");
+          expect((published?.after as { value: Rule }).value.instruction).toHaveLength(newer ? 30_000 : 20_000);
+          expect((published?.before as { value: Rule }).value.instruction).toHaveLength(1_000);
+        }
+      },
+    );
+
+    it("puts thousands of changes back, one request of about 1.9 MB", async () => {
+      const count = 4_600;
+      const rules = Array.from({ length: count }, (_, i) => rule(`m${String(i).padStart(4, "0")}`, "x"));
+      let id = "";
+      const prepare = async () => {
+        email = EDITOR;
+        const imported = await call("/api/import", { format: "entities", scope: SCOPE, content: JSON.stringify(rules) });
+        expect(imported).toMatchObject({ status: 200 });
+        const asked = await call("/api/requests", { refs: rules.map(entityRef) });
+        expect(asked.status).toBe(200);
+        email = ADMIN;
+        id = await pendingId();
+      };
+      await exactly(prepare, () => {
+        email = EDITOR;
+        return call(`/api/requests/${id}/withdraw`, {});
+      });
+      expect((await call("/api/state")).body.drafts.filter((d) => d.ref.startsWith("rule:m"))).toHaveLength(count);
+      // Asking for changes writes them all as well.
+      await reset();
+      await prepare();
+      expect((await call(`/api/requests/${id}/return`, { comment: "Again" })).status).toBe(200);
+      expect((await call("/api/state")).body.drafts.filter((d) => d.ref.startsWith("rule:m"))).toHaveLength(count);
+    });
+
+    it("lets a withdrawal and a save at the same moment through only when both fit", async () => {
+      const id = await ask(rule("wanted", "x".repeat(30_000)));
+      await fill(35_000);
+      email = EDITOR;
+      const [withdrawn, saved] = await Promise.all([
+        call(`/api/requests/${id}/withdraw`, {}),
+        call("/api/drafts", save(rule("other", "x".repeat(30_000)))),
+      ]);
+      expect([withdrawn.status, saved.status].sort()).toEqual([200, 413]);
+      expect(await taken()).toBeLessThanOrEqual(MAX_DRAFT_BYTES);
+      const stillPending = (await call("/api/state")).body.requests.some((r) => r.id === id && r.status === "pending");
+      expect(stillPending).toBe(withdrawn.status === 413);
+    });
+
+    it("answers who may settle a request, and whether it's still open, before saying there's no room", async () => {
+      const id = await ask(rule("wanted", "x".repeat(20_000)));
+      await fill(0);
+      const before = await taken();
+      const answer = async (who: string, path: string) => {
+        email = who;
+        return (await call(path, { comment: "No" })).status;
+      };
+      expect(await answer(OUTSIDER, `/api/requests/${id}/withdraw`)).toBe(403);
+      expect(await answer(OUTSIDER, `/api/requests/${id}/return`)).toBe(403);
+      expect(await answer(EDITOR, `/api/requests/${id}/return`)).toBe(403);
+      expect(await answer(ADMIN, `/api/requests/${id}/withdraw`)).toBe(403);
+      for (const action of ["withdraw", "return"]) expect(await answer(ADMIN, `/api/requests/unknown/${action}`), action).toBe(404);
+      expect(await taken()).toBe(before);
+
+      expect(await answer(ADMIN, `/api/requests/${id}/approve`)).toBe(200);
+      expect(await answer(EDITOR, `/api/requests/${id}/withdraw`)).toBe(409);
+      expect(await answer(ADMIN, `/api/requests/${id}/return`)).toBe(409);
     });
 
     it("doesn't touch service accounts, whose changes never are drafts", async () => {
