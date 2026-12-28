@@ -419,7 +419,10 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   so with a `507` and no numbers, since anyone signed in can save drafts. Service accounts and
   signed-out callers get the same 500 as for any other unexpected error. The
   database's own error goes to the log. The warning in the log holds only the
-  two numbers.
+  two numbers. On a full database, requests go on without the records of when a
+  key was last used, which release was fetched and who visited first; every
+  check of keys, accounts and grants still runs, and the request's log record
+  has the error.
 - **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
   credential: an API key sent as `Authorization: Bearer`, or a machine
   identity the deployment's `identity` verified and an admin linked to the

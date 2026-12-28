@@ -202,7 +202,7 @@ It is a number of bytes, at least 1,000,000, and a bad one stops the app at star
 
 - **Admins** see the size at the bottom of **Projects & releases**, and from 80% on a warning on every screen. Nobody else sees either.
 - **The log** gets one line, `The database is almost full: …`, at most once a day for each running copy of the app. Workers runs several copies and restarts them often, so there it can appear more often.
-- **`/ready`** stays `200`, because it only checks that reading works.
+- **`/ready`** stays `200`, because the app still shows and serves everything it has.
 
 **Without `maxDatabaseBytes`** admins see only the size, and nobody is warned. With a `db` of your own, add `usedBytes()` to it, or there is no size either.
 
@@ -210,9 +210,9 @@ The size leaves out the release files (R2, or the `snapshots` folder), backups a
 
 **Once it is full,** a save or publish answers `507`, the web app says that there is no room left, and the log has the database's own error. Small edits can still work for a while, because they fit into space that is left between older rows. Service accounts get the usual `500`.
 
-**Builds can fail too.** Downloading a glossary also saves when its key was last used and which release was fetched. Without room for that, the download answers `500`. So can the first visit of someone new. Make room soon.
+**Builds go on.** Glossary downloads and translation requests still work, with the same checks of keys and permissions, and new people can still open the app. Only the records of it are missing until there is room again: when a key was last used, which release was fetched, and a new person's entry in the list of people. The log record of each such request has the database's error.
 
-**A full disk on Node** does the same. With no space left at all, SQLite can't even create its temporary file, and may say `unable to open database file`. That error has other causes as well, so people then see "Something went wrong".
+**A full disk on Node** does the same. With no space left at all, SQLite can't even create its temporary file, and may say `unable to open database file`. That error has other causes as well, so the app doesn't treat it as a full disk: people see "Something went wrong", and downloads, translations and first visits can fail too.
 
 **This wasn't tested with a full D1 database in production,** only with a full SQLite database and a full disk. For D1, the app looks for these texts at the start of the error, from [Cloudflare's list](https://developers.cloudflare.com/d1/observability/debug-d1/#list-of-d1_errors) and from SQLite. If D1 says something else, people see "Something went wrong" and the log still has the error:
 
@@ -748,7 +748,7 @@ The app prints one JSON line per request, so the ID a caller got leads to one re
 }
 ```
 
-`route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error and a failed readiness check add `error`: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
+`route` is the route's shape, never the path that was called (`other` when no route matches), and `serviceAccountId` is there once a service account has proved itself. An unexpected error, a failed readiness check and a [full database](#when-the-database-fills-up) add `error`, the last one also to requests that succeed: the error's name, message and stack, then those of its `cause`. Email addresses and long key-like strings are masked in the message, and a `SyntaxError` keeps no message, which would quote the text it couldn't read.
 
 A [translation](#translating-text) adds `translation`: the project, source and release, the text's language and size, each locale's error and warning codes, the models called, `usage` and how often each kind of provider error happened (such as `{ "http_503": 2 }`). A refused request adds only its `code`, a [repeated](#repeating-a-request) one only `replayOf`, and a cancelled one what it had spent. An `Idempotency-Key` is never logged. A provider's own error text is never kept. Neither are `instructions`, `context.document` or the name of a model that was refused.
 

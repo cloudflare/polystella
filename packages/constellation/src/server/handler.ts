@@ -400,7 +400,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     for (const { id } of catalog.available) makeTranslator(translator, id, limits);
   };
 
-  async function signedIn(request: Request): Promise<Person> {
+  /** Waits for a write that only records a visit or a use. Without room for it, the request goes on and its log record has the error. */
+  async function recorded(context: RequestContext, write: Promise<void>): Promise<void> {
+    try {
+      await write;
+    } catch (error) {
+      if (!isOutOfRoom(error)) throw error;
+      context.error = errorDetail(error);
+    }
+  }
+
+  async function signedIn(request: Request, context: RequestContext): Promise<Person> {
     const user = await identity(request);
     // A machine acts only as its service account, on the machine paths. A person named like a service account could
     // withdraw its requests and sign its activity.
@@ -411,9 +421,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       // Recorded on first visit, so admins can find people to grant and the feed can show their names.
       person = { email, name: user.name ?? email, grants: [] };
       // DO NOTHING: an admin may have saved this person's grants a moment ago.
-      await db.batch([
-        { sql: "INSERT INTO people (email, name, grants) VALUES (?, ?, '[]') ON CONFLICT(email) DO NOTHING", params: [email, person.name] },
-      ]);
+      await recorded(
+        context,
+        db.batch([
+          {
+            sql: "INSERT INTO people (email, name, grants) VALUES (?, ?, '[]') ON CONFLICT(email) DO NOTHING",
+            params: [email, person.name],
+          },
+        ]),
+      );
     }
     return admins.has(email) ? { ...person, grants: [EVERYWHERE] } : person;
   }
@@ -1287,7 +1303,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     context.serviceAccountId = caller.account.id;
     const { lastUsedAt } = caller.credential;
     if (lastUsedAt === null || Date.parse(at) - Date.parse(lastUsedAt) >= LAST_USED_EVERY_MS) {
-      await db.batch([touchCredential(caller.credential.id, at, new Date(Date.parse(at) - LAST_USED_EVERY_MS).toISOString())]);
+      const before = new Date(Date.parse(at) - LAST_USED_EVERY_MS).toISOString();
+      await recorded(context, db.batch([touchCredential(caller.credential.id, at, before)]));
     }
     return caller;
   }
@@ -1317,7 +1334,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const actor = actorOf(caller);
     // Activity only hears about a release higher than any fetched before, so builds switching between a pin and
     // latest stay quiet. The event goes first: the upsert below raises `highest_release`.
-    await commit([
+    const delivery = commit([
       insertEvent(
         {
           id: crypto.randomUUID(),
@@ -1344,6 +1361,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         params: [project, source, now(), release.number, release.number, project, source],
       },
     ]);
+    await recorded(context, delivery);
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
 
@@ -1404,7 +1422,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const caller = { isPerson: false };
     try {
       return await route(request, context, async (from) => {
-        const me = await signedIn(from);
+        const me = await signedIn(from, context);
         caller.isPerson = true;
         return me;
       });

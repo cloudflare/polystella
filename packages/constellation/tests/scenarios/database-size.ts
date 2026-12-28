@@ -306,6 +306,110 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       expect(await call(signedOut, "/api/drafts", { items: [ruleItem("shared")] })).toEqual(generic);
     });
 
+    describe("records of use without room", () => {
+      const FULL = new Error("D1_ERROR: Exceeded maximum DB size.");
+      const BUNDLE = "/glossaries/bookshop/default.json";
+      const stateOf = async (on: Constellation) => {
+        email = ADMIN;
+        return (await call(on, "/api/state")).body as unknown as ConstellationState;
+      };
+      /** What a download leaves behind. */
+      const traces = async (on: Constellation) => {
+        const { credentials, sourceDelivery, events } = await stateOf(on);
+        return { credentials, sourceDelivery, events };
+      };
+
+      it.each([
+        ["the latest release", BUNDLE],
+        ["a pinned release", "/glossaries/bookshop/default@1.json"],
+      ])("serves %s without them, and records again once there is room", async (_name, path) => {
+        const { state, app } = failing();
+        const key = await serviceAccount(app);
+        const before = await traces(app);
+        state.fail = FULL;
+        const full = await call(app, path, undefined, key);
+        expect(full.status).toBe(200);
+        expect(records.at(-1)).toMatchObject({ status: 200, error: expect.stringContaining("Exceeded maximum DB size") as string });
+        expect(warnings).toEqual([]);
+        expect(await traces(app)).toEqual(before);
+
+        state.fail = null;
+        expect(await call(app, path, undefined, key)).toEqual(full);
+        expect(records.at(-1)?.error).toBeUndefined();
+        const after = await traces(app);
+        expect(after.credentials).not.toEqual(before.credentials);
+        expect(after.sourceDelivery).not.toEqual(before.sourceDelivery);
+      });
+
+      it("lets someone new in, tells them when a save finds no room, and lists them once there is", async () => {
+        const { state, app } = failing();
+        await sizeFor(ADMIN, app);
+        const visitor = `visitor-${crypto.randomUUID()}@example.com`;
+        const listed = async () => (await stateOf(app)).people.some((p) => p.email === visitor);
+        state.fail = FULL;
+        expect(await sizeFor(visitor, app)).toBeNull();
+        expect(records.at(-1)).toMatchObject({ status: 200, error: expect.stringContaining("Exceeded maximum DB size") as string });
+        // Being new gives no rights, and a save still says why it failed.
+        expect((await call(app, "/api/people", { email: visitor, name: "V", grants: [] })).status).toBe(403);
+        expect((await call(app, "/api/drafts", { items: [ruleItem("shared")] })).status).toBe(507);
+        expect(await listed()).toBe(false);
+        state.fail = null;
+        await sizeFor(visitor, app);
+        expect(await listed()).toBe(true);
+      });
+
+      it("refuses everyone it refuses with room, with the same answer", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const { state, app } = failing();
+        const good = await serviceAccount(app);
+        const create = async (permissions: string[], key: object = { name: "CI" }) => {
+          const grants = [{ project: "bookshop", source: "*", locale: "*", permissions }];
+          const { body } = await call(app, "/api/service-accounts", { name: "Refused", grants, key });
+          const { id, key: created } = body as { id: string; key: { id: string; secret: string } };
+          return { path: `/api/service-accounts/${id}`, keyId: created.id, grants, headers: { authorization: `Bearer ${created.secret}` } };
+        };
+        const expired = await create(["glossary:read"], { name: "CI", expiresAt: new Date(Date.now() + DAY_MS).toISOString() });
+        const revoked = await create(["glossary:read"]);
+        const disabled = await create(["glossary:read"]);
+        const unentitled = await create(["glossary:draft"]);
+        const settled = [
+          await call(app, `${revoked.path}/credentials/${revoked.keyId}/revoke`, {}),
+          await call(app, disabled.path, { name: "Refused", grants: disabled.grants, disabled: true }),
+        ];
+        expect(settled.map(({ status }) => status)).toEqual([200, 200]);
+        vi.setSystemTime(Date.now() + 2 * DAY_MS);
+        email = null;
+
+        const refusals: [name: string, status: number, path: string, headers: Record<string, string>][] = [
+          ["a wrong key", 401, BUNDLE, { authorization: `Bearer cst_${"A".repeat(43)}` }],
+          ["no key", 401, BUNDLE, {}],
+          ["an expired key", 401, BUNDLE, expired.headers],
+          ["a revoked key", 401, BUNDLE, revoked.headers],
+          ["a disabled account", 401, BUNDLE, disabled.headers],
+          ["missing rights", 404, BUNDLE, unentitled.headers],
+          ["a project that doesn't exist", 404, "/glossaries/nowhere/default.json", good],
+          ["an unknown person", 401, "/api/state", {}],
+        ];
+        for (const [name, status, path, headers] of refusals) {
+          state.fail = FULL;
+          const full = await call(app, path, undefined, headers);
+          state.fail = null;
+          const roomy = await call(app, path, undefined, headers);
+          expect(full.status, name).toBe(status);
+          expect({ ...full.body, requestId: "" }, name).toEqual({ ...roomy.body, requestId: "" });
+        }
+      });
+
+      it("still fails a download and a first visit on any other error", async () => {
+        const { state, app } = failing();
+        const key = await serviceAccount(app);
+        state.fail = new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+        expect((await call(app, BUNDLE, undefined, key)).status).toBe(500);
+        email = `visitor-${crypto.randomUUID()}@example.com`;
+        expect((await call(app, "/api/state")).status).toBe(500);
+      });
+    });
+
     it("tells a publisher when a release's file finds no room, and publishes nothing", async () => {
       email = ADMIN;
       const app = build({ snapshots: { get: (key) => snapshots.get(key), put: () => Promise.reject(DISK_FULL) } });

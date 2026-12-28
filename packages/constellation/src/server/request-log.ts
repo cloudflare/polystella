@@ -13,7 +13,7 @@ export interface RequestRecord {
   serviceAccountId?: string | undefined;
   /** What a translation request did and cost, or why it was refused. */
   translation?: TranslationRecord | undefined;
-  /** Why an unexpected error, or a failed readiness check, happened. */
+  /** Why an unexpected error, or a failed readiness check, happened. With a normal answer: what a full database couldn't record. */
   error?: string | undefined;
 }
 
