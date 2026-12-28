@@ -101,7 +101,7 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
       const state = await post("/api/drafts", { items: entities.map((after) => ({ after })) });
       // A removal is published with the digest of its preview, as the publish dialog does.
       const confirm = await previewDigest(state.workspace, state.drafts, deletionImpact(state, state.drafts));
-      await post("/api/publish", { refs: state.drafts.map((d) => d.ref), note: "", confirm });
+      await post("/api/publish", { drafts: state.drafts, note: "", confirm });
     };
     const account = async (name: string, permission: string) => {
       const grants = [{ project: "bookshop", source: "*", locale: "*", permissions: [permission] }];

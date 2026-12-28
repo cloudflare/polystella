@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Change } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { GLOBAL, rule, workspace } from "../../tests/fixtures.js";
-import { type DraftItem, createSync } from "./sync";
+import { type DraftItem, UNSAVED, createSync } from "./sync";
 
-const draftOf = (id: string): Change => ({
+const draftOf = (id: string): ConstellationState["drafts"][number] => ({
   id,
   ref: `rule:${id}`,
   scope: GLOBAL,
@@ -12,6 +11,7 @@ const draftOf = (id: string): Change => ({
   after: { kind: "rule", value: rule(id, id, GLOBAL, id) },
   by: "inger@example.com",
   at: "",
+  version: `of ${id}`,
 });
 
 const state = (...drafts: string[]): ConstellationState => ({
@@ -67,7 +67,8 @@ async function setup() {
   await server.answer(ok(state()));
   await loaded;
   const shownDrafts = () => shown.at(-1)?.drafts.map((d) => d.ref);
-  return { server, sync, errors, shownDrafts };
+  const shownVersions = () => shown.at(-1)?.drafts.map((d) => d.version);
+  return { server, sync, errors, shownDrafts, shownVersions };
 }
 
 describe("sync", () => {
@@ -85,6 +86,15 @@ describe("sync", () => {
     expect(await first).toMatchObject({ drafts: [{ ref: "rule:a" }] });
     expect(await second).toMatchObject({ drafts: [{ ref: "rule:a" }, { ref: "rule:b" }] });
     expect(shownDrafts()).toEqual(["rule:a", "rule:b"]);
+  });
+
+  it("gives an edit no version until its save is answered, so nobody can publish it before", async () => {
+    const { server, sync, shownVersions } = await setup();
+    const saved = sync.write("/api/drafts", {}, saveRule("a"));
+    expect(shownVersions()).toEqual([UNSAVED]);
+    await server.answer(ok(state("a")));
+    await saved;
+    expect(shownVersions()).toEqual(["of a"]);
   });
 
   it("puts back the drafts from before a failed save, even when the reload after it fails too", async () => {

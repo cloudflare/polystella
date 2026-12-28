@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Project, type PublishGrant, deletionImpact, entityRef, entityScope } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { SHARED_DE, at, project, summaryOf, term, workspace } from "../../tests/fixtures.js";
-import { discardedBy, impactLines, proposedRemoval, publishPlan, removalTitle, whoCanPublish } from "./impact";
+import { type Draft, discardedBy, followDrafts, impactLines, proposedRemoval, publishPlan, removalTitle, whoCanPublish } from "./impact";
 
 const DEFAULT = { id: "default", name: "Help center" };
 const MOBILE = { id: "mobile", name: "Mobile app" };
@@ -24,7 +24,7 @@ const ROBERTA = {
 };
 const ADA = { email: "ada@example.com", name: "Ada", grants: [{ project: "shop", source: "*", locale: "*" }], admin: false };
 
-const draftOf = (before: Entity | null, after: Entity | null, extra: Partial<Change> = {}): Change => {
+const draftOf = (before: Entity | null, after: Entity | null, extra: Partial<Draft> = {}): Draft => {
   const subject = after ?? before;
   if (!subject) throw new Error("no subject");
   return {
@@ -35,6 +35,7 @@ const draftOf = (before: Entity | null, after: Entity | null, extra: Partial<Cha
     after,
     by: ROBERTA.email,
     at: "1",
+    version: "v1",
     ...extra,
   };
 };
@@ -76,6 +77,47 @@ const state = (extra: Partial<ConstellationState> = {}): ConstellationState => (
   database: null,
   modelSettings: [],
   ...extra,
+});
+
+describe("followDrafts", () => {
+  const refs = (drafts: Draft[]) => drafts.map((d) => d.ref);
+  const ticksOf = (...drafts: Draft[]) => new Map(drafts.map((d) => [d.ref, d]));
+  const edited = { ...elsewhere, version: "v2" };
+
+  it("keeps every tick while nothing changes", () => {
+    const opened = [inMobile, elsewhere];
+    const { ticked, changed, gone } = followDrafts(opened, opened, ticksOf(inMobile));
+    expect([[...ticked], [...changed], gone]).toEqual([[inMobile.ref], [], []]);
+  });
+
+  it("unticks only the draft that changed, and takes a new tick for what it says now", () => {
+    const opened = [inMobile, elsewhere];
+    const now = [inMobile, edited];
+    const before = followDrafts(now, opened, ticksOf(...opened));
+    expect([[...before.ticked], [...before.changed]]).toEqual([[inMobile.ref], [elsewhere.ref]]);
+    const after = followDrafts(now, opened, ticksOf(inMobile, edited));
+    expect([...after.ticked]).toEqual(refs(now));
+    const again = followDrafts([inMobile, { ...edited, version: "v3" }], opened, ticksOf(inMobile, edited));
+    expect([[...again.ticked], [...again.changed]]).toEqual([[inMobile.ref], [elsewhere.ref]]);
+  });
+
+  it("marks a draft that arrived later, was ticked and then changed", () => {
+    const { ticked, changed } = followDrafts([edited], [], ticksOf(elsewhere));
+    expect([[...ticked], [...changed]]).toEqual([[], [elsewhere.ref]]);
+    expect([...followDrafts([edited], [], ticksOf()).changed]).toEqual([]);
+  });
+
+  it("calls a ticked draft someone else discarded and saved again changed, not gone; a new one ticked at its own version stays ticked", () => {
+    const again = followDrafts([edited, inMobile], [inMobile, elsewhere], ticksOf(elsewhere, inMobile));
+    expect([[...again.ticked], [...again.changed], again.gone]).toEqual([[inMobile.ref], [elsewhere.ref], []]);
+    const arrived = followDrafts([inMobile, elsewhere], [inMobile], ticksOf(elsewhere));
+    expect([[...arrived.ticked], [...arrived.changed], arrived.gone]).toEqual([[elsewhere.ref], [], []]);
+  });
+
+  it("names ticked drafts that are gone, and no others", () => {
+    const { ticked, changed, gone } = followDrafts([], [inMobile, elsewhere], ticksOf(elsewhere));
+    expect([[...ticked], [...changed], gone]).toEqual([[], [], [elsewhere]]);
+  });
 });
 
 describe("publishPlan", () => {

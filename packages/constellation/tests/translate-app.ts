@@ -38,11 +38,11 @@ export async function translationApp(
   const json = { "content-type": "application/json" };
   const post = async (path: string, body: unknown) => {
     const response = await app.fetch(new Request(`${ORIGIN}${path}`, { method: "POST", headers: json, body: JSON.stringify(body) }));
-    return (await response.json()) as { drafts: { ref: string }[]; key: { secret: string } };
+    return (await response.json()) as { drafts: unknown[]; key: { secret: string } };
   };
   const blog: Entity = { kind: "project", value: project("blog", locales) };
   const { drafts } = await post("/api/drafts", { items: [{ after: blog }] });
-  await post("/api/publish", { refs: drafts.map((d) => d.ref), note: "" });
+  await post("/api/publish", { drafts, note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
   const { key } = await post("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } });
   const request = (body: object) => ({

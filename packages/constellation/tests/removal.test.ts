@@ -14,7 +14,7 @@ import {
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft, saveRequest, withinRemoved } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, at, inflection, project, rule, term } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -47,6 +47,7 @@ beforeEach(() => {
 type Answer = { status: number; body: Record<string, unknown> & { error?: string } };
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+  body = await asSeenNow(body, stateOf);
   const response = await app.fetch(
     new Request(`https://constellation.test${path}`, {
       method,
@@ -458,7 +459,7 @@ describe("a removal that changes under its preview", () => {
         batch: (statements) => db.batch(statements),
       };
       app = appOn(racing);
-      const raced = await publish(["project:shop"], confirm);
+      const raced = await call("POST", "/api/publish", { drafts: before.drafts, confirm });
       expect(raced.status, arrival.sql).toBe(409);
       expect(raced.body.error).toMatch(/changed while this was being published/);
       app = appOn(db);

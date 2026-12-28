@@ -126,7 +126,12 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   and the row is skipped.
 - **Constellation:** everyone shares one draft. A publish that includes any
   change outside the publisher's grants writes nothing; a lost release race
-  writes nothing. Approving needs the same coverage; asking for changes needs
+  writes nothing. Publishing, asking for approval and discarding name each
+  draft with the version the person saw, checked inside the write: if one was
+  stored again since, or is gone (which only discarding accepts), nothing is
+  written (tested). So a publish holds only the versions the person's window
+  showed.
+  Approving needs the same coverage; asking for changes needs
   coverage of the requested changes. Coverage counts every layer a change
   writes, including its earlier entry's.
   Grants name a project, a content source and a locale, each allowing `*`.

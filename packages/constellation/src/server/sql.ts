@@ -137,6 +137,15 @@ const MIGRATIONS: string[][] = [
   ],
   // What lists need of a request's changes, so they never read them. NULL for older requests: a rewrite could pass D1's limits.
   [`ALTER TABLE requests ADD COLUMN summary TEXT`],
+  [
+    // A new random value each time a draft is stored, whatever stores it: during an update, copies on the old code still write.
+    // Id and time can stay the same: an approval rewrites waiting drafts, and two saves can share a millisecond.
+    `ALTER TABLE drafts ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
+    `CREATE TRIGGER IF NOT EXISTS drafts_version_new AFTER INSERT ON drafts
+     BEGIN UPDATE drafts SET version = lower(hex(randomblob(8))) WHERE ref = NEW.ref; END`,
+    `CREATE TRIGGER IF NOT EXISTS drafts_version_changed AFTER UPDATE ON drafts WHEN NEW.version = OLD.version
+     BEGIN UPDATE drafts SET version = lower(hex(randomblob(8))) WHERE ref = NEW.ref; END`,
+  ],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

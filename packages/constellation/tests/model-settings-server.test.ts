@@ -24,7 +24,7 @@ import {
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, inflection, project, rule, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term } from "./fixtures.js";
 import { migrate } from "../src/server/sql.js";
 import { loadModelSettings, saveModelSettings } from "../src/server/store.js";
 
@@ -67,6 +67,7 @@ beforeEach(() => {
 });
 
 async function call(method: string, path: string, body?: unknown) {
+  body = await asSeenNow(body, stateOf);
   const response = await app.fetch(
     new Request(`https://constellation.test${path}`, {
       method,
@@ -520,7 +521,8 @@ describe("model settings routes", () => {
     await seed();
     await setModels(MOBILE_DE, { maxTokens: 1024 });
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: [SOURCES[0]!] }) });
-    const { refs, confirm } = await preview();
+    const { confirm } = await preview();
+    const { drafts } = await stateOf();
     // The settings change lands after the publish read the settings, before it writes.
     let raced = false;
     const racing: SqlDatabase = {
@@ -537,7 +539,7 @@ describe("model settings routes", () => {
       batch: (statements) => db.batch(statements),
     };
     start(racing);
-    const refused = await call("POST", "/api/publish", { refs, note: "", confirm });
+    const refused = await call("POST", "/api/publish", { drafts, note: "", confirm });
     expect(raced).toBe(true);
     expect(refused.status).toBe(409);
     expect(refused.body.error).toMatch(/changed while this was being published/);

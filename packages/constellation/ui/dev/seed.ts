@@ -20,9 +20,9 @@ export async function seed(as: (email: string) => Constellation): Promise<void> 
   };
   if (Object.keys(state.workspace.projects).length > 0 || state.releases.length > 0) return;
   for (const person of PEOPLE) await post(admin, "/api/people", person);
-  const { drafts } = await post<{ drafts: { ref: string }[] }>(admin, "/api/drafts", { items: PUBLISHED.map((after) => ({ after })) });
-  await post(admin, "/api/publish", { refs: drafts.map((d) => d.ref), note: "Sample data" });
-  const later = await post<{ drafts: { ref: string }[] }>(admin, "/api/drafts", { items: LATER.map((after) => ({ after })) });
-  await post(admin, "/api/publish", { refs: later.drafts.map((d) => d.ref), note: "Reworded the Bookshop tone and returns rules" });
+  const { drafts } = await post<{ drafts: unknown[] }>(admin, "/api/drafts", { items: PUBLISHED.map((after) => ({ after })) });
+  await post(admin, "/api/publish", { drafts, note: "Sample data" });
+  const later = await post<{ drafts: unknown[] }>(admin, "/api/drafts", { items: LATER.map((after) => ({ after })) });
+  await post(admin, "/api/publish", { drafts: later.drafts, note: "Reworded the Bookshop tone and returns rules" });
   for (const { by, after } of DRAFTS) await post(as(by), "/api/drafts", { items: [{ after }] });
 }

@@ -140,7 +140,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     }
     async function publish(...items: { ref?: string; after: Entity | null }[]): Promise<void> {
       const { drafts } = (await admin("/api/drafts", { items })) as ConstellationState;
-      await admin("/api/publish", { refs: drafts.map((d) => d.ref), note: "" });
+      await admin("/api/publish", { drafts, note: "" });
     }
     async function createAccount(...grants: AccountGrant[]): Promise<Account> {
       const { id, key } = (await admin("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as {
@@ -1025,10 +1025,13 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     });
 
     it("keeps its data and takes keys after an upgrade from the schema without translation_replays", async () => {
-      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
       await store.batch([
         { sql: "DROP TABLE translation_replays" },
         { sql: "ALTER TABLE requests DROP COLUMN summary" },
+        { sql: "DROP TRIGGER drafts_version_new" },
+        { sql: "DROP TRIGGER drafts_version_changed" },
+        { sql: "ALTER TABLE drafts DROP COLUMN version" },
         { sql: "DELETE FROM schema_version WHERE version >= 15" },
       ]);
       const kept = await dataRows();
@@ -1039,7 +1042,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       const upgraded = build();
       await upgraded.fetch(new Request(`${ORIGIN}/api/state`));
       expect(await dataRows()).toEqual(kept);
-      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
       expect(await store.all("SELECT name FROM sqlite_master WHERE name GLOB 'translation_replays*' ORDER BY name")).toEqual([
         { name: "translation_replays" },
         { name: "translation_replays_expiry" },

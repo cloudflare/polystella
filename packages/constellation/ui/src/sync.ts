@@ -22,6 +22,9 @@ export async function errorMessage(response: Response): Promise<string> {
     : `${response.status} ${response.statusText}`;
 }
 
+/** The version of a draft whose save has no answer yet. The server never gives it. */
+export const UNSAVED = "unsaved";
+
 /** The same merge the server does, so the screen shows edits before the server answers. */
 function withLocalEdits(state: ConstellationState, items: DraftItem[]): ConstellationState {
   if (items.length === 0) return state;
@@ -33,7 +36,16 @@ function withLocalEdits(state: ConstellationState, items: DraftItem[]): Constell
     const before = published.get(ref) ?? null;
     const subject = item.after ?? before ?? drafts.find((d) => d.ref === ref)?.after;
     if (!subject) continue;
-    const change = { id: crypto.randomUUID(), ref, scope: entityScope(subject), before, after: item.after, by: state.me.email, at };
+    const change = {
+      id: crypto.randomUUID(),
+      ref,
+      scope: entityScope(subject),
+      before,
+      after: item.after,
+      by: state.me.email,
+      at,
+      version: UNSAVED,
+    };
     drafts = recordChange(drafts, change);
   }
   return { ...state, drafts };
