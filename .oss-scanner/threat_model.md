@@ -428,6 +428,16 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   error adds its name, message, stack and cause, with addresses and long key-like
   strings masked in the message; that masking is a safety net, not a proof that a storage or
   host error's message holds no content (code only).
+- **Size of the database:** only admins get it, and the maximum, in state.
+  When there is no room left to save something, every signed-in person is told
+  so with a `507` and no numbers, since anyone signed in can save drafts. Service accounts and
+  signed-out callers get the same 500 as for any other unexpected error. The
+  database's own error goes to the log. The warning in the log holds only the
+  two numbers. On a full database, requests go on without the records of when a
+  key was last used, which release was fetched and who visited first; every
+  check of keys, accounts and grants still runs, and the request's log record
+  has the error. A translation request with an `Idempotency-Key` stops before
+  any paid call instead, since its key can't be stored.
 - **Service accounts** call `/glossaries/*` and `/api/v1/*` (all but the API
   description) with a
   credential: an API key sent as `Authorization: Bearer`, or a machine
@@ -504,11 +514,21 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   `http://localhost`. The Node handler builds request URLs from the configured
   origin, never the `Host` header. It refuses absolute-form targets, caps
   bodies and keeps static files inside the web app's directory.
+- **API reference:** `/reference/` is static pages on the app's own address
+  whose **Try it** takes a service account key; whoever can open the web app
+  can read them (behind Access, signed-in people; with passkeys, anyone) unless
+  the deployment turns them off. Their content security policy lets them load
+  from and call only that address, and the browser keeps the key only with
+  **Remember in this tab**, and other field values, such as text to translate,
+  in the tab. Both hosts stop other pages framing the app (on Workers through
+  `_headers`). The [package check](../scripts/check-packages.mjs) fails if a
+  packed page has no policy.
 
 Tests: [server](../packages/constellation/tests/server.test.ts),
 [Access](../packages/constellation/tests/cloudflare.test.ts),
 [passkeys](../packages/constellation/tests/passkeys.test.ts),
 [request log](../packages/constellation/tests/request-log.test.ts),
+[size of the database](../packages/constellation/tests/database-size.test.ts),
 [Node handler](../packages/constellation/tests/node-http.test.ts),
 [grants](../packages/constellation/tests/merge.test.ts),
 [approval previews](../packages/constellation/tests/preview.test.ts).

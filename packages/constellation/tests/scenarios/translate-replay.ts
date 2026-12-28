@@ -479,6 +479,50 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(calls).toHaveLength(2);
     });
 
+    describe("on a full database", () => {
+      const isFull = (sql: string) =>
+        /^\s*SELECT/.test(sql) ? undefined : Promise.reject(new Error("D1_ERROR: Exceeded maximum DB size."));
+      // Otherwise the app has no reason to save when the key was last used, which must not stop a request either.
+      const forgetLastUse = () => store.batch([{ sql: "UPDATE credentials SET last_used_at = NULL" }]);
+
+      it("repeats a kept answer, and stops a new request before anything is paid", async () => {
+        const first = await send(HELLO, "kept");
+        expect(calls).toHaveLength(1);
+        await forgetLastUse();
+
+        beforeWrite = isFull;
+        const again = await send(HELLO, "kept");
+        expect([again.status, again.answer.replayOf]).toEqual([200, first.answer.requestId]);
+        const refused = await send(HELLO, "new");
+        expect([refused.status, refused.answer.error]).toEqual([500, "Something went wrong"]);
+        expect(refused.record).toMatchObject({ error: expect.stringContaining("Exceeded maximum DB size") as string });
+        expect(calls).toHaveLength(1);
+        expect((await send(HELLO, undefined)).status).toBe(200);
+        expect(calls).toHaveLength(2);
+
+        await Promise.all(background);
+        beforeWrite = () => undefined;
+        const later = await send(HELLO, "new");
+        expect([later.status, later.answer.replayOf]).toEqual([200, undefined]);
+        expect(calls).toHaveLength(3);
+      });
+
+      it("gives the caller what was paid for when it fills up during the translation", async () => {
+        provider = (text, target) => {
+          beforeWrite = isFull;
+          return `${target}: ${text}`;
+        };
+        const { status, answer } = await send(HELLO, "k");
+        expect([status, answer.results["fr-FR"]?.content]).toEqual([200, "fr-FR: Hello"]);
+        expect(printedLines()).toContain(`Couldn't keep the answer for request ${answer.requestId}`);
+        expect((await send(HELLO, "k")).answer.code).toBe("REQUEST_IN_PROGRESS");
+        // Once the lock ends, a repeat finds no room for its key, so it doesn't pay again either.
+        await endLocks();
+        expect((await send(HELLO, "k")).status).toBe(500);
+        expect(calls).toHaveLength(1);
+      });
+    });
+
     it("gives the key back when the claim's reply is lost, and calls nobody", async () => {
       const lossy: SqlDatabase = {
         ...db,

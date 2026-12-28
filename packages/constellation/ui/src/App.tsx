@@ -17,7 +17,7 @@ import {
   sourceLabel,
   sourceLocales,
 } from "../../src/index.js";
-import { languageName, projectName, sourceName } from "./describe";
+import { databaseText, languageName, projectName, sourceName } from "./describe";
 import { PublishDialog } from "./PublishDialog";
 import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
@@ -100,6 +100,15 @@ export function App() {
 
       {/* In view wherever the page is scrolled: the button that failed can be far down. */}
       <ErrorBanner className="sticky top-2 z-10" />
+
+      {server.database?.almostFull ? (
+        <Banner
+          variant="alert"
+          icon={<WarningCircleIcon />}
+          title={`The database is almost full: ${databaseText(server.database)}`}
+          description="When it is full, nobody can save or publish. Discard drafts nobody needs, or ask whoever runs this app to make room or raise the maximum."
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
         {scoped ? (

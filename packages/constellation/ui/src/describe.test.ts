@@ -14,6 +14,7 @@ import {
 } from "../../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, dnt, inflection, marker, rule, project, term, workspace } from "../../tests/fixtures.js";
 import {
+  databaseText,
   describeChange,
   describeRule,
   differingFlags,
@@ -606,5 +607,19 @@ describe("differingFlags", () => {
     expect(labels({ inflections: true, warnOnly: true })).toEqual(["inflections"]);
     expect(differingFlags({ inflections: true, warnOnly: false }).map((f) => f.text)).toEqual(["other forms", "retries"]);
     expect(differingFlags({ warnOnly: true }).map((f) => f.label)).toEqual(["Warns instead of retrying"]);
+  });
+});
+
+describe("databaseText", () => {
+  it("names the size and the maximum, and never 0 MB", () => {
+    const text = (usedBytes: number, maxBytes: number | null = null) => databaseText({ usedBytes, maxBytes });
+    expect(text(415_240_000, 500_000_000)).toBe("415.2 MB of 500 MB");
+    expect(text(8_400_000_000, 10_000_000_000)).toBe("8.4 GB of 10 GB");
+    expect(text(620_000_000, 500_000_000)).toBe("620 MB of 500 MB");
+    expect(text(12_000_000)).toBe("12 MB");
+    expect(text(4096)).toBe("0.1 MB");
+    expect(text(999_949_999)).toBe("999.9 MB");
+    expect(text(999_950_000)).toBe("1 GB");
+    expect(text(1_000_000_000, 1_000_000)).toBe("1 GB of 1 MB");
   });
 });

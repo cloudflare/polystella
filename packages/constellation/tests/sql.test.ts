@@ -356,3 +356,21 @@ describe("migrate", () => {
     await expect(migrate(broken)).rejects.toThrow("boom");
   });
 });
+
+describe("sqlite", () => {
+  it("reports a full database as that, writes nothing, and takes smaller writes afterwards", async () => {
+    const db = sqlite();
+    await db.batch([{ sql: "CREATE TABLE notes (text TEXT)" }]);
+    await db.all("PRAGMA max_page_count = 10");
+    const note = (size: number) => ({ sql: "INSERT INTO notes (text) VALUES (?)", params: ["x".repeat(size)] });
+
+    // SQLite ends the transaction itself here, so there is nothing left to roll back.
+    await expect(db.batch([note(1), note(100_000)])).rejects.toThrow("database or disk is full");
+    expect(await db.all("SELECT * FROM notes")).toEqual([]);
+
+    await db.batch([note(1)]);
+    expect(await db.all("SELECT * FROM notes")).toEqual([{ text: "x" }]);
+    await expect(db.batch([note(1), { sql: "INSERT INTO missing VALUES (1)" }])).rejects.toThrow(/no such table/);
+    expect(await db.all("SELECT * FROM notes")).toHaveLength(1);
+  });
+});

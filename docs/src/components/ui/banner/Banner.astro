@@ -3,24 +3,18 @@
  * Banner — announcement strip. Pass `dismissible: { id, days? }` to
  * show a close button that persists to localStorage.
  */
-import { Icon } from "astro-icon/components";
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { cn } from "@/lib/cn";
 import type { HTMLAttributes } from "astro/types";
 
 interface Props extends HTMLAttributes<"div"> {
+  /** HTML, rendered as written: trusted like the rest of the site's content. */
   content: string;
-  type?: "note" | "tip" | "caution" | "danger";
+  variant?: "note" | "tip" | "caution" | "danger";
   dismissible?: { id: string; days?: number };
 }
 
-const { content, type = "note", dismissible, class: className, ...attrs } = Astro.props;
-
-function sanitizeBannerHtml(value: string): string {
-  return value
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
-    .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\s+(href|src)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi, "");
-}
+const { content, variant = "note", dismissible, class: className, ...attrs } = Astro.props;
 
 const config: Record<string, { color: string; tint: string }> = {
   note: { color: "var(--nb-info)", tint: "var(--nb-info-muted)" },
@@ -29,31 +23,58 @@ const config: Record<string, { color: string; tint: string }> = {
   danger: { color: "var(--nb-danger)", tint: "var(--nb-danger-muted)" },
 };
 
-const c = config[type] ?? config.note;
-const safeContent = sanitizeBannerHtml(content);
+const c = config[variant] ?? config.note;
 ---
 
 <div
-  role={type === "danger" || type === "caution" ? "alert" : "status"}
+  data-slot="banner"
+  role={variant === "danger" || variant === "caution" ? "alert" : "status"}
   class={cn("banner-card my-4 flex w-full items-start gap-3 rounded-lg px-4 py-3 text-sm leading-normal text-foreground", className)}
   style={`--_c: ${c.color}; --_t: ${c.tint};`}
-  {...(dismissible ? { "data-nb-banner-dismiss": dismissible.id, "data-nb-banner-days": dismissible.days } : {})}
+  {...(dismissible
+    ? {
+        "data-nb-banner-dismiss": dismissible.id,
+        "data-nb-banner-days": dismissible.days,
+        "data-nb-banner-key": `nb-banner-dismissed-${dismissible.id}`,
+      }
+    : {})}
   {...attrs}
 >
-  <div class="banner-card-body min-w-0 flex-1">
-    <Fragment set:html={safeContent} />
+  <div data-slot="banner-content" class="banner-card-body min-w-0 flex-1">
+    <Fragment set:html={content} />
   </div>
   {dismissible && (
     <button
       type="button"
       data-nb-banner-close
-      class="-my-1 -mr-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-current opacity-60 transition-[background-color,opacity] hover:bg-card/60 hover:opacity-100"
+      data-slot="banner-close"
+      class="-my-1 -me-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-current opacity-60 transition-[background-color,opacity] hover:bg-card/60 hover:opacity-100"
       aria-label="Dismiss banner"
     >
       <Icon name="ph:x" class="w-3.5 h-3.5" />
     </button>
   )}
 </div>
+
+{dismissible && (
+  /* Removes a dismissed banner before first paint: the banner is the script's
+     previous sibling. `data-astro-rerun` runs it again after each client-side
+     navigation, which would otherwise skip a script it has already run. */
+  <script is:inline data-astro-rerun>
+    (function () {
+      var banner = document.currentScript && document.currentScript.previousElementSibling;
+      var key = banner && banner.getAttribute("data-nb-banner-key");
+      if (!key) return;
+      try {
+        var stored = localStorage.getItem(key);
+        if (!stored) return;
+        var expiry = Number(stored);
+        if (expiry === 0 || expiry > Date.now()) banner.remove();
+        else localStorage.removeItem(key);
+      } catch (e) {}
+    })();
+  </script>
+)}
 
 <script>
   import "./banner.client";
@@ -65,6 +86,10 @@ const safeContent = sanitizeBannerHtml(content);
     background: var(--_t);
   }
 
+  .banner-card-body {
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
   .banner-card-body :global(p) {
     margin: 0;
   }

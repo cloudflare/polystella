@@ -1,0 +1,17 @@
+---
+import Header from "@/components/Header.astro";
+import { API_HOME_CHUNK_SIZE, ApiLayout } from "@/components/ui/api-layout";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { getApiRoute, getApiStaticPaths } from "@cloudflare/nimbus-docs/runtime";
+
+export const getStaticPaths = getApiStaticPaths("api", { homeChunkSize: API_HOME_CHUNK_SIZE });
+
+const result = await getApiRoute(Astro, "api", { homeChunkSize: API_HOME_CHUNK_SIZE });
+if (result instanceof Response) return result;
+const { page, nav, collection, version, coordinate, home } = result;
+---
+
+<BaseLayout title={page.title} description={page.kind === "api" ? undefined : page.description} markdownUrl={page.markdownHref}>
+  <Header />
+  <ApiLayout page={page} nav={nav} collection={collection} version={version} coordinate={coordinate} home={home} />
+</BaseLayout>

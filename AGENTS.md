@@ -39,7 +39,7 @@ Hard contracts — link back to `ARCHITECTURE.md` whenever code touches one.
 6. **URL-rewrite idempotence** — both layers are safe to apply twice. [→ #url-rewriting](./ARCHITECTURE.md#url-rewriting)
 7. **Path separators** — R2 keys use `/`; local filesystem paths use `path.sep`.
 8. **Permanent vs retriable provider errors** — only `PermanentProviderError` short-circuits retries. Output exhaustion (`OutputExhaustedError`) is its own class: never resent as is, but split into smaller requests within the batch's one attempt budget. Sole exception: with a caller-supplied fallback chain and a later model left, an error about the current model alone (`ModelUnavailableError`, or one segment out of output tokens) moves the batch to the next model within the same budget. [→ #translator-contract](./ARCHITECTURE.md#translator-contract)
-9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`.
+9. **Strict TypeScript** — no `any`, no `!` outside tests; use `unknown` + type guards; declare callable-`undefined` optionals as `foo?: T | undefined`. Exception: files copied from the Nimbus component registry into `docs/src/components/ui/` may keep their `!`; our own code in the docs follows the rule.
 
 ## Boundaries & operational rules
 

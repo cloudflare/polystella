@@ -77,7 +77,9 @@ export const translationRequestSchema = z.strictObject({
         "In markdown and mdx, code, HTML blocks and component attributes stay as they are. " +
         "yaml and toml, and a front matter block with a translated field, are written anew: the values stay, comments and layout don't. " +
         "In json, send a whole number above 9007199254740991 as a string, because a JSON number that large can change.",
-    ),
+    )
+    // For the OpenAPI document only: the format's reader is what checks it.
+    .meta({ type: ["string", "object", "array"] }),
   targetLocales: z
     .array(z.string())
     .min(1)

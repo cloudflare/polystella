@@ -9,7 +9,7 @@ import type { HTMLAttributes } from "astro/types";
 import SidebarGroup from "./SidebarGroup.astro";
 import SidebarLink from "./SidebarLink.astro";
 import type { SidebarItem } from "@cloudflare/nimbus-docs/types";
-import { sidebarHash } from "@cloudflare/nimbus-docs";
+import { sidebarHash } from "@cloudflare/nimbus-docs/runtime";
 
 interface Props extends HTMLAttributes<"div"> {
   items: SidebarItem[];
@@ -21,7 +21,14 @@ const { items, persist = false, class: className, ...attrs } = Astro.props;
 const hash = sidebarHash(items);
 ---
 
-<div data-nb-sidebar data-nb-sidebar-hash={hash} data-nb-sidebar-persist={persist ? "" : undefined} class={cn(className)} {...attrs}>
+<div
+  data-slot="sidebar"
+  data-nb-sidebar
+  data-nb-sidebar-hash={hash}
+  data-nb-sidebar-persist={persist ? "" : undefined}
+  class={cn(className)}
+  {...attrs}
+>
   <ul class="top-level flex list-none flex-col gap-0.5 p-0">
     {items.map((item) =>
       item.type === "group" ? (
@@ -31,6 +38,7 @@ const hash = sidebarHash(items);
             items={item.children}
             collapsed={item.collapsed}
             badge={item.badge}
+            icon={item.icon}
             indexHref={item.indexHref}
             indexIsCurrent={item.indexIsCurrent}
             indexIsExternal={item.indexIsExternal}

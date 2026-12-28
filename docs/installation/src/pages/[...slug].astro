@@ -1,0 +1,60 @@
+---
+import { API_HOME_CHUNK_SIZE, ApiLayout } from "@/components/ui/api-layout";
+import { ApiTryIt } from "@/components/ui/api-try-it";
+import { Button } from "@/components/ui/button";
+import { ShortcutsToggle } from "@/components/ui/shortcuts";
+import { getApiRoute, getApiStaticPaths, withBase } from "@cloudflare/nimbus-docs/runtime";
+import "@/styles/globals.css";
+import "@/styles/prose.css";
+
+export const getStaticPaths = getApiStaticPaths("api", { homeChunkSize: API_HOME_CHUNK_SIZE });
+
+const result = await getApiRoute(Astro, "api", { homeChunkSize: API_HOME_CHUNK_SIZE });
+if (result instanceof Response) return result;
+const { page, nav, collection, version, coordinate, home } = result;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>{page.title} · Constellation API</title>
+    <link rel="stylesheet" href={withBase("/_nimbus/shiki.css", import.meta.env.BASE_URL)} />
+    <script is:inline>
+      (() => {
+        const dark = matchMedia("(prefers-color-scheme: dark)");
+        const apply = () => document.documentElement.setAttribute("data-mode", dark.matches ? "dark" : "light");
+        dark.addEventListener("change", apply);
+        apply();
+      })();
+    </script>
+  </head>
+  <body class="min-h-screen bg-background text-foreground antialiased">
+    <header class="sticky top-0 z-30 flex h-(--nb-header-height) items-center gap-3 border-b border-border bg-card px-4 lg:px-6">
+      <Button variant="ghost" shape="square" size="sm" icon="ph:list" aria-label="Open navigation" data-menu-btn class="lg:hidden" />
+      <a href={withBase("/", import.meta.env.BASE_URL)} class="font-semibold text-foreground no-underline">
+        Constellation API
+      </a>
+      {/* The "/" key, which the sidebar's filter shows, only works on a page that can turn it off. */}
+      <ShortcutsToggle compact class="ms-auto" />
+    </header>
+    {/* No Markdown copies here, so no page actions that would link to them. */}
+    <ApiLayout
+      page={{ ...page, markdownHref: undefined }}
+      nav={nav}
+      collection={collection}
+      version={version}
+      coordinate={coordinate}
+      home={home}
+    >
+      {page.kind === "operation" && <ApiTryIt slot="try-it" page={page} />}
+    </ApiLayout>
+    <script>
+      import { codeCopy, headingAnchors } from "@cloudflare/nimbus-docs/client";
+      codeCopy();
+      headingAnchors();
+    </script>
+  </body>
+</html>
