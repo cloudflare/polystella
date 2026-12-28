@@ -53,7 +53,7 @@ export async function loadProjects(db: SqlDatabase): Promise<Record<string, Proj
   return toWorkspace(rows.map((r) => json<Entity>(r.entity))).projects;
 }
 
-/** A draft with the version `saveDraft` gave it: another one means the draft was stored again. */
+/** A draft with the version the database gave it: another one means the draft was stored again. */
 export interface Draft extends Change {
   version: string;
 }
@@ -97,20 +97,20 @@ export async function loadRelated(
 }
 
 export const saveDraft = (c: Change): SqlStatement => ({
-  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at, version) VALUES (?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(8))))
-        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after,
-          by = excluded.by, at = excluded.at, version = excluded.version`,
+  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
 
-/** What the database's message names when `sameVersions` fails; no other write leaves this column empty. */
-export const DRAFTS_CHANGED = "drafts.version";
+/** The database's message when `sameVersions` fails; no other write leaves this column empty. */
+export const DRAFTS_CHANGED = "NOT NULL constraint failed: drafts.version";
 
 /**
  * Fails the whole batch when one of `seen` was stored again since, or, unless `mayBeGone`, is no longer there.
  * A null version says there was no draft, so one that is there now fails it too.
  */
 const sameVersions = (seen: { ref: string; version: string | null }[], mayBeGone = false): SqlStatement => ({
+  // shortcut: one JSON parameter, so past about 30,000 drafts it could pass D1's 2 MB; batch it then.
   // A draft without a version breaks NOT NULL, which stops the batch. Its scope is JSON, because `layer` is worked out first.
   sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '{}', '', '', NULL WHERE EXISTS (
           SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)

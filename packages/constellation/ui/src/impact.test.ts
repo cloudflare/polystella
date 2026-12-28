@@ -107,6 +107,13 @@ describe("followDrafts", () => {
     expect([...followDrafts([edited], [], ticksOf()).changed]).toEqual([]);
   });
 
+  it("calls a ticked draft someone else discarded and saved again changed, not gone; a new one ticked at its own version stays ticked", () => {
+    const again = followDrafts([edited, inMobile], [inMobile, elsewhere], ticksOf(elsewhere, inMobile));
+    expect([[...again.ticked], [...again.changed], again.gone]).toEqual([[inMobile.ref], [elsewhere.ref], []]);
+    const arrived = followDrafts([inMobile, elsewhere], [inMobile], ticksOf(elsewhere));
+    expect([[...arrived.ticked], [...arrived.changed], arrived.gone]).toEqual([[elsewhere.ref], [], []]);
+  });
+
   it("names ticked drafts that are gone, and no others", () => {
     const { ticked, changed, gone } = followDrafts([], [inMobile, elsewhere], ticksOf(elsewhere));
     expect([[...ticked], [...changed], gone]).toEqual([[], [], [elsewhere]]);

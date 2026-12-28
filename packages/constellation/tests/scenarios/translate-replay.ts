@@ -1035,6 +1035,8 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         { sql: "ALTER TABLE entities DROP COLUMN layer" },
         { sql: "ALTER TABLE drafts DROP COLUMN layer" },
         { sql: "ALTER TABLE requests DROP COLUMN summary" },
+        { sql: "DROP TRIGGER drafts_version_new" },
+        { sql: "DROP TRIGGER drafts_version_changed" },
         { sql: "ALTER TABLE drafts DROP COLUMN version" },
         { sql: "DELETE FROM schema_version WHERE version >= 15" },
       ]);

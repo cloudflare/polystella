@@ -118,7 +118,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
     );
   }
 
-  const untick = (drafts: Draft[]) => {
+  const untick = (drafts: Pick<Draft, "ref">[]) => {
     const refs = new Set(drafts.map((d) => d.ref));
     setTicks((prev) => new Map([...prev].filter(([ref]) => !refs.has(ref))));
   };
@@ -142,7 +142,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
       }
       if (!(await act("/api/publish", { drafts: seen(direct), note: releaseNote, movePins, confirm }))) return setBusy(false);
       outcomes.push(names ? `Published ${names}` : "Published");
-      untick(direct);
+      untick([...direct, ...(impact?.drafts ?? [])]);
       setPartDone(outcomes.join(". "));
     }
     if (needsApproval.length > 0) {
@@ -304,7 +304,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
             size="sm"
             icon={<CheckCircleIcon />}
             title={partDone}
-            description="Only that part went through. The changes that need a publisher weren't sent, and are still in the draft."
+            description="Only that part went through. The changes that need a publisher weren't sent."
           />
         ) : null}
         {toCheck.length > 0 ? (
@@ -317,8 +317,8 @@ function PublishBody({ onClose }: { onClose: () => void }) {
             title={`Changed since you opened this: ${listed(titlesOf(toCheck))}`}
             description={
               toCheck.length === 1
-                ? "It's unticked. Check what it says now, then tick it again to include it."
-                : "They're unticked. Check what they say now, then tick them again to include them."
+                ? "It's unticked. Check what it says now, and tick it to include it."
+                : "They're unticked. Check what they say now, and tick them to include them."
             }
           />
         ) : null}

@@ -14,18 +14,22 @@ const STILL_GROWS: Action[] = ["open", "publish"];
 
 const ACTIONS = ["open", "save", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
-type Cost = { rows: number; bytes: number };
+type Cost = { rows: number; written: number; bytes: number };
 
 const LOCALES = ["de-DE", "fr-FR"];
 const TERMS = 100;
 let rowsRead = 0;
+let rowsWritten = 0;
 
-/** `env.DB`, adding up the rows every query reads. */
+/** `env.DB`, adding up the rows every query reads and writes. */
 const metered = {
   prepare: (sql: string) => env.DB.prepare(sql),
   async batch(statements: Parameters<typeof env.DB.batch>[0]) {
     const answers = await env.DB.batch(statements);
-    for (const { meta } of answers) rowsRead += meta.rows_read;
+    for (const { meta } of answers) {
+      rowsRead += meta.rows_read;
+      rowsWritten += meta.rows_written;
+    }
     return answers;
   },
 };
@@ -49,12 +53,12 @@ const app = createConstellation({
 });
 
 async function call(path: string, body?: unknown): Promise<Cost & { text: string }> {
-  const before = rowsRead;
+  const before = { read: rowsRead, written: rowsWritten };
   const init = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
   const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
   const text = await response.text();
   expect(response.status, text.slice(0, 300)).toBe(200);
-  return { rows: rowsRead - before, bytes: new TextEncoder().encode(text).length, text };
+  return { rows: rowsRead - before.read, written: rowsWritten - before.written, bytes: new TextEncoder().encode(text).length, text };
 }
 
 /** Publishes projects `from` to `to`, each with the same number of preferred translations. */
@@ -117,9 +121,11 @@ describe("what D1 reads and the app sends", () => {
     }
   });
 
-  it("reads under 100 rows and answers under 5 kB for a saved word", () => {
+  it("reads under 100 rows, writes 4 and answers under 5 kB for a saved word", () => {
     expect(many.save.rows).toBeLessThan(100);
     expect(many.save.bytes).toBeLessThan(5_000);
+    // A new draft's row, its two index rows, and its version, which writes neither index again.
+    expect(many.save.written).toBe(4);
   });
 
   it("reads one more row for each draft there is when saving a word, for the size limit, and answers the same", async () => {
