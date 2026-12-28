@@ -94,6 +94,10 @@ next live run. Live runs can incur provider charges.
 
 ## Common gotchas
 
+- **"model returned the source text":** a sentence came back unchanged.
+  Astro leaves the page out of the cache and retries on the next build.
+  If the wording should stay the same, check the [do-not-translate
+  list](/concepts/glossaries/#when-a-text-should-stay-the-same).
 - **Untranslated title:** Markdown body text is automatic. Add `title`
   to `markdown.keys` for a matching path relative to `sourceDir`, such
   as `books/**/*.md`. See [translate content](/astro/translate-content/).

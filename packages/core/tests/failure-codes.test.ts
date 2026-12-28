@@ -89,6 +89,12 @@ const requestCases = (id: string): Case[] => [
 const segmentCases: Array<Case & Partial<Omit<TranslateSegmentsOptions, "translator">>> = [
   { name: "lost markup", codes: ["MARKUP_MISMATCH"], source: "Read <b>this</b>", answer: "Leia isto" },
   { name: "a missed preferred translation", codes: ["GLOSSARY_MISMATCH"], source: "Basket", answer: "Carrinho", glossary: basket },
+  {
+    name: "a sentence that came back unchanged",
+    codes: ["UNTRANSLATED"],
+    source: "The bakery opens before sunrise.",
+    answer: "The bakery opens before sunrise.",
+  },
   { name: "a host's blocking finding", codes: ["BLOCKED_BY_VALIDATOR"], answer: "Guardar", validator: blockAll },
   { name: "a prompt over the ceiling", codes: ["SEGMENT_TOO_LARGE"], maxPromptTokens: 1 },
   { name: "a deadline that has passed", codes: ["DEADLINE_EXCEEDED"], deadline: 0 },
@@ -143,6 +149,12 @@ const catalogCases: Array<Case & Partial<Omit<TranslateCatalogEntriesOptions, "t
   },
   { name: "an invalid ICU source", codes: ["INVALID_SOURCE_MESSAGE"], source: "Hi {name", messageSyntax: "icu" },
   { name: "a missed preferred translation", codes: ["GLOSSARY_MISMATCH"], source: "Basket", answer: "Carrinho", glossary: basket },
+  {
+    name: "a sentence that came back unchanged",
+    codes: ["UNTRANSLATED"],
+    source: "The bakery opens before sunrise.",
+    answer: "The bakery opens before sunrise.",
+  },
   { name: "a host's blocking finding", codes: ["BLOCKED_BY_VALIDATOR"], answer: "Guardar", validator: blockAll },
   { name: "a prompt over the ceiling", codes: ["SEGMENT_TOO_LARGE"], source: "word ".repeat(8000) },
   {

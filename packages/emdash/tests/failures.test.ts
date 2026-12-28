@@ -35,6 +35,19 @@ describe("publicTranslationFailure", () => {
     );
   });
 
+  it("shows why a text that is still the source text failed", async () => {
+    const failure = await translateContentFields({
+      values: { title: "The bakery opens before sunrise." },
+      translator: { modelId: "test", translate: async () => "@@field:0@@\nThe bakery opens before sunrise." },
+      glossary: EMPTY_GLOSSARY,
+      sourceLocale: "en-US",
+      targetLocale: "fr-FR",
+    }).catch((error: unknown) => error);
+    expect(publicTranslationFailure(failure)).toBe(
+      '[polystella] model returned the source text in 1 segment(s), first "field:0" ("The bakery opens before sunrise."): this is still the source text; if it should stay the same, add its words to the glossary\'s do-not-translate list',
+    );
+  });
+
   it("shows output exhaustion by its error type, not its text", () => {
     const exhausted = new OutputExhaustedError({ modelId: "m", maxTokens: 256, segmentId: "title" });
     expect(publicTranslationFailure(exhausted)).toBe(exhausted.message);

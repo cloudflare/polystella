@@ -51,7 +51,9 @@ polystella translate-ui [flags]
 5. If a key still fails after retries, leave it empty. The next
    `check-ui` run will surface it as drift; the operator either
    fixes it by hand or re-runs `translate-ui` after editing the
-   source.
+   source. A sentence that comes back in the source language fails too;
+   if that is right, see [When a text should stay the
+   same](/concepts/glossaries/#when-a-text-should-stay-the-same).
 
 Queued locales run in parallel up to `polystella.config.mjs`'s
 `concurrency` cap, with a hard UI-locale maximum of 3. Output includes

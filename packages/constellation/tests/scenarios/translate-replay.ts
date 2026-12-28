@@ -310,6 +310,47 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(calls).toHaveLength(paid);
     });
 
+    it("repeats an answer with one untranslated text, and shows what it missed only by the account's rights at that moment", async () => {
+      provider = (text, target) => (text.includes("Basket") ? text : `${target}: ${text}`);
+      const body = { ...HELLO, content: "Your Basket opens every morning at nine.\n\nHello" };
+      const first = await send(body, "untranslated");
+      expect(first.answer).toMatchObject({
+        status: "partial",
+        results: { "fr-FR": { content: `${body.content.replace("Hello", "fr-FR: Hello")}` } },
+      });
+      expect(first.answer.results["fr-FR"]?.errors).toEqual([
+        { code: "GLOSSARY_MISMATCH", message: expect.any(String), segment: "1" },
+        { code: "UNTRANSLATED", message: expect.any(String), segment: "1" },
+      ]);
+      const paid = calls.length;
+      const again = await send(body, "untranslated");
+      expect(again.answer).toMatchObject({ replayOf: first.answer.requestId, results: first.answer.results });
+      expect(first.text + again.text).not.toContain("Panier");
+
+      await setGrants(account, [grant(["translate", "glossary:read"])]);
+      const [missed, untranslated] = (await send(body, "untranslated")).answer.results["fr-FR"]?.errors ?? [];
+      expect(missed).toMatchObject({ code: "GLOSSARY_MISMATCH", details: [expect.stringContaining("Panier")] });
+      expect(untranslated).not.toHaveProperty("details");
+      expect(calls).toHaveLength(paid);
+    });
+
+    it("runs a request again when every text stayed untranslated", async () => {
+      const body = { ...HELLO, content: "The shop opens every morning at nine." };
+      provider = (text) => text;
+      const first = await send(body, "all-untranslated");
+      expect(first.answer).toMatchObject({
+        status: "failed",
+        code: "TRANSLATION_FAILED",
+        results: { "fr-FR": { errors: [{ code: "UNTRANSLATED" }] } },
+      });
+      expect(await rows()).toEqual([]);
+
+      provider = () => "La boutique ouvre chaque matin à neuf heures.";
+      const again = await send(body, "all-untranslated");
+      expect(again.answer.status).toBe("success");
+      expect(again.answer).not.toHaveProperty("replayOf");
+    });
+
     it("knows the request by what was sent, not by how it was written", async () => {
       const body = { ...HELLO, content: { a: "One", b: "Two" }, format: "catalog", model: { id: "alpha", fallback: false } };
       const first = await send(body, "k");

@@ -191,19 +191,20 @@ Core's `translateSegments`, `translateCatalogEntries` and
 fixed names a program can act on. One segment can have several codes,
 each listed once.
 
-| Code                     | What went wrong                                                                                               |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `PLACEHOLDER_MISMATCH`   | Catalog: `{{name}}`, `%{name}` or a numbered tag was lost, added, repeated or changed                         |
-| `MARKUP_MISMATCH`        | Segments: inline markup was lost, repeated, reordered or emptied                                              |
-| `INVALID_MESSAGE`        | Catalog: the translation isn't a valid message, or its plural or select branches are wrong                    |
-| `INVALID_SOURCE_MESSAGE` | Catalog: the source isn't a valid ICU message, so it was never sent. Fix the source                           |
-| `GLOSSARY_MISMATCH`      | A preferred translation or do-not-translate term was missed                                                   |
-| `BLOCKED_BY_VALIDATOR`   | Your `validator` returned a blocking finding; see `findings`                                                  |
-| `INCOMPLETE_REPLY`       | The model's reply left out a translation or held an empty one, so the whole reply was dropped                 |
-| `OUTPUT_TOO_LONG`        | The model ran out of output tokens                                                                            |
-| `SEGMENT_TOO_LARGE`      | The prompt for this text alone is over the prompt ceiling, so it, or its resend with corrections, wasn't sent |
-| `DEADLINE_EXCEEDED`      | The call's [deadline](#deadline-for-a-whole-call) passed before this text was finished                        |
-| `PROVIDER_ERROR`         | The provider call failed for any other reason                                                                 |
+| Code                     | What went wrong                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PLACEHOLDER_MISMATCH`   | Catalog: `{{name}}`, `%{name}` or a numbered tag was lost, added, repeated or changed                                                             |
+| `MARKUP_MISMATCH`        | Segments: inline markup was lost, repeated, reordered or emptied                                                                                  |
+| `INVALID_MESSAGE`        | Catalog: the translation isn't a valid message, or its plural or select branches are wrong                                                        |
+| `INVALID_SOURCE_MESSAGE` | Catalog: the source isn't a valid ICU message, so it was never sent. Fix the source                                                               |
+| `GLOSSARY_MISMATCH`      | A preferred translation or do-not-translate term was missed                                                                                       |
+| `UNTRANSLATED`           | A whole sentence came back in the source language. See [When a text should stay the same](/concepts/glossaries/#when-a-text-should-stay-the-same) |
+| `BLOCKED_BY_VALIDATOR`   | Your `validator` returned a blocking finding; see `findings`                                                                                      |
+| `INCOMPLETE_REPLY`       | The model's reply left out a translation or held an empty one, so the whole reply was dropped                                                     |
+| `OUTPUT_TOO_LONG`        | The model ran out of output tokens                                                                                                                |
+| `SEGMENT_TOO_LARGE`      | The prompt for this text alone is over the prompt ceiling, so it, or its resend with corrections, wasn't sent                                     |
+| `DEADLINE_EXCEEDED`      | The call's [deadline](#deadline-for-a-whole-call) passed before this text was finished                                                            |
+| `PROVIDER_ERROR`         | The provider call failed for any other reason                                                                                                     |
 
 ```ts
 import { translateSegments, type TranslationFailureCode } from "@cloudflare/polystella-core";
