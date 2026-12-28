@@ -513,6 +513,7 @@ it("executes the no-compat Worker fixture", async () => {
     title: "Ola",
     translation: "Ola",
     constellation: 401,
+    openapi: "3.1.0",
   });
 });
 

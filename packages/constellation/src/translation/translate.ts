@@ -35,6 +35,7 @@ import { type TranslationLimits, callTimes, checkLimit } from "./limits.js";
 import { checkMarkup } from "./markup.js";
 import {
   type LocaleTranslation,
+  type TranslationAnswer,
   type TranslationProblem,
   type TranslationResult,
   type TranslationStatus,
@@ -260,9 +261,6 @@ function guidance(
     warnings: published ? [] : [{ code: "NO_GLOSSARY", message }],
   };
 }
-
-/** `replayOf` is the id of the request that made the result, when that was an earlier one with the same `Idempotency-Key`. */
-export type TranslationAnswer = { replayOf?: string } & TranslationResult;
 
 /**
  * Checks and translates one request, with one published release for all its locales, or answers with what an earlier request
