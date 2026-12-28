@@ -12,6 +12,20 @@ the breaking entries.
 
 ## Unreleased (v0.x)
 
+### A sentence still in the source language fails
+
+A whole sentence that the model returns unchanged is sent back while its
+batch has calls left. If it still comes back unchanged, it now fails that
+page's translation (`polystella translate` exits with code 2), fails the
+EmDash entry's translation, or leaves the catalog key empty
+(`translate-ui` exits with code 2). Until now it counted as translated.
+
+If the sentence is right as it is, put its words on the do-not-translate
+list. See [When a text should stay the
+same](/concepts/glossaries/#when-a-text-should-stay-the-same) for this and
+for the texts and languages that are never checked. Pages already in the
+cache aren't checked again.
+
 ### `**` in key paths selects every string
 
 In `keys` and `urls` rules, a `**` segment now means every string at

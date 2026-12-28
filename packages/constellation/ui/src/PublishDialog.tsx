@@ -17,7 +17,7 @@ import { RemovalImpact } from "./RemovalImpact";
 import { Expander, SourceSummary } from "./SourceSummary";
 import { personName, useStore } from "./state";
 import { summarizeSources } from "./summary";
-import { Diff, ScopeBadge, plural } from "./ui";
+import { DialogError, Diff, ScopeBadge, plural } from "./ui";
 
 export function PublishDialog() {
   const { publishOpen, setPublishOpen } = useStore();
@@ -34,7 +34,7 @@ export function PublishDialog() {
 const NOTE_LIMIT = 2000;
 
 function PublishBody({ onClose }: { onClose: () => void }) {
-  const { server, draft, act, setTab, error, setError } = useStore();
+  const { server, draft, act, setTab, setError } = useStore();
   const me = server.me;
   const published = server.workspace;
   const [selected, setSelected] = useState(() => new Set(server.drafts.map((c) => c.ref)));
@@ -272,31 +272,29 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           />
         </div>
       ) : null}
-      {error ? (
-        <div className="px-5 pb-3">
-          <Banner size="sm" variant="error" icon={<WarningCircleIcon />} description={error} />
-        </div>
-      ) : null}
 
-      <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-kumo-hairline bg-kumo-tint px-5 py-3">
-        <span className="text-sm text-kumo-subtle">
-          {chosen.length} of {server.drafts.length} changes ticked
-        </span>
-        <span className="flex-1" />
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={chosen.length === 0 || busy || blocked} loading={busy} onClick={() => void submit()}>
-          {chosen.length === 0
-            ? "Nothing ticked"
-            : blocked
-              ? "Blocked by a pending request"
-              : direct.length === 0
-                ? "Request approval"
-                : needsApproval.length > 0
-                  ? `Publish ${direct.length}, request ${needsApproval.length}`
-                  : plans.length > 0
-                    ? `Publish ${plural(plans.length, "release")}`
-                    : "Publish"}
-        </Button>
+      <div className="sticky bottom-0 border-t border-kumo-hairline bg-kumo-tint px-5 pb-3">
+        <DialogError />
+        <div className="flex flex-wrap items-center gap-2 pt-3">
+          <span className="text-sm text-kumo-subtle">
+            {chosen.length} of {server.drafts.length} changes ticked
+          </span>
+          <span className="flex-1" />
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={chosen.length === 0 || busy || blocked} loading={busy} onClick={() => void submit()}>
+            {chosen.length === 0
+              ? "Nothing ticked"
+              : blocked
+                ? "Blocked by a pending request"
+                : direct.length === 0
+                  ? "Request approval"
+                  : needsApproval.length > 0
+                    ? `Publish ${direct.length}, request ${needsApproval.length}`
+                    : plans.length > 0
+                      ? `Publish ${plural(plans.length, "release")}`
+                      : "Publish"}
+          </Button>
+        </div>
       </div>
     </>
   );

@@ -269,6 +269,12 @@ warning goes to the server log and, with debugging on, the debug trace's validat
 The code-defined glossary page marks entries "warn only" or "reject on
 miss" when `warnOnly` differs from that default.
 
+A sentence that comes back in the source language is sent back once too,
+then fails the request with "model returned the source text". If it
+should [stay the
+same](/concepts/glossaries/#when-a-text-should-stay-the-same), add its
+words to `doNotTranslate` in the locale's glossary.
+
 Every key must match a configured catalog locale. Administrators can
 use each glossary unchanged, append plain-text `notes`, or replace
 them for target locales; structured YAML and the source-only default

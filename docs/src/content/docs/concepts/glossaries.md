@@ -4,15 +4,41 @@ description: Per-locale glossary sources that pin do-not-translate terms, prefer
 aiGenerated: true
 ---
 
-A glossary tells the translator how to handle terminology that
-shouldn't drift between builds. Brand names that stay in English.
-Technical terms with a preferred per-locale rendering. Style rules
-that apply to a whole locale (formality, capitalisation
-conventions).
+A glossary records choices you want the translator to follow across
+articles and messages. For English → European Portuguese (`pt-PT`),
+the bookshop wants “View basket” to read “Ver cesto” and its brand
+name to stay “Paper Moon”.
+
+```yaml title="i18n/glossary/pt-PT.yaml"
+version: "1"
+preferredTranslations:
+  basket: cesto
+doNotTranslate:
+  - Paper Moon
+styleRules:
+  - category: Buttons
+    instruction: Start button labels with an infinitive.
+    example: Ver cesto
+```
+
+- A **preferred translation** gives one or more approved ways to translate
+  an expression. Use [context](/concepts/guidance/) if the right choice
+  depends on what a button does.
+- A **do-not-translate term** keeps the spelling in the source.
+- A **style rule** guides how the translation reads. PolyStella
+  [checks the first two lists](#checking-the-translation) automatically.
+  Review style yourself.
+
+The **effective glossary** combines the rules for a project, content
+source and locale with any shared rules. The **applicable glossary** is
+[what one message or group needs](#which-entries-each-message-gets).
+For example, a rule for “author” can stay out of a checkout message.
 
 ## File layout
 
-Configured via `glossary.file` in `polystella.config.mjs`:
+In Astro, choose one source: `file`, `inline`, `http`, `r2` or `bundle`.
+For the example above, set `glossary.file` in `polystella.config.mjs`.
+For EmDash, see [plugin configuration](/emdash/configuration/).
 
 ```js
 export default {
@@ -71,8 +97,7 @@ http: {
 }
 ```
 
-Remote missing files and authentication failures stop the build instead
-of silently translating without terminology constraints.
+Missing remote files and authentication failures stop the build.
 
 ## One bundle for every locale
 
@@ -85,7 +110,7 @@ redirects.
 export default {
   glossary: {
     bundle: {
-      url: "https://constellation.example.com/glossaries/blog/default@12.json",
+      url: "https://constellation.example.com/glossaries/bookshop/help@12.json",
       headers: {
         "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID,
         "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET,
@@ -100,21 +125,21 @@ YAML files below:
 
 ```json
 {
-  "project": "blog",
-  "source": "default",
+  "project": "bookshop",
+  "source": "help",
   "release": 12,
   "locales": {
-    "de-DE": {
+    "pt-PT": {
       "version": "3",
-      "doNotTranslate": ["Workers"],
-      "preferredTranslations": { "data center": "Rechenzentrum" }
+      "doNotTranslate": ["Paper Moon"],
+      "preferredTranslations": { "basket": "cesto" }
     }
   }
 }
 ```
 
 - `locales` is required. `project`, `source` and `release` are optional
-  and appear in the build log (`glossary bundle blog/default@12 from …`).
+  and appear in the build log (`glossary bundle bookshop/help@12 from …`).
   Older bundles name the project `site`; the reader still returns it and
   logs it when there is no `project`. `source` names the content source
   the bundle was built for. Other top-level keys are ignored.
@@ -158,52 +183,17 @@ Create an R2 API token with object-read permission, then use the generated
 are required for S3 Signature V4 requests. The Cloudflare API token value
 itself cannot replace this credential pair.
 
-The glossary source is mutually exclusive: configure one of `file`,
-`inline`, `http`, `r2`, or `bundle`. Source URLs, object keys, and credentials
-are not part of the translation cache key; only the validated glossary
-content is hashed.
-
-A typical glossary:
-
-```yaml
-# i18n/glossary/pt-BR.yaml
-version: "2025-04-01"
-
-doNotTranslate:
-  - Cloudflare
-  - Workers
-  - PolyStella
-
-preferredTranslations:
-  guide: guia
-  tutorial: tutorial
-
-notes: |
-  Use Brazilian Portuguese conventions throughout. Numeric
-  conventions follow ABNT (e.g. "1,5" not "1.5").
-
-styleRules:
-  - category: formality
-    instruction: Use the formal "você" address consistently.
-  - category: numerals
-    instruction: Write small numbers as words (e.g. "três" not "3")
-      when they appear in body prose.
-    example: '"três experimentos" not "3 experimentos"'
-```
-
 ## How edits propagate
 
-The glossary hash is part of the cache key. When you edit a
-glossary file:
+Astro's [file cache key](/concepts/r2-cache/#cache-key) includes the
+whole validated glossary for the locale. Adding “basket” → “cesto”
+can trigger a fresh translation of every `pt-PT` page, even pages
+without “basket”. Changing only the URL, object key or credentials
+leaves the hash unchanged.
 
-1. PolyStella re-hashes the glossary for that locale.
-2. Every cached translation for that locale is invalidated.
-3. The next build retranslates the affected pages.
-
-In practice the cost is bounded — the hash includes the entire
-glossary file content, so adding one term retranslates every page
-that mentions that locale, but the translations all still go
-through R2 and cache hit on the second build.
+[File overrides](/concepts/overrides/) still win. For catalogs,
+[`translate-ui`](/cli/translate-ui/) fills only empty values, so review
+existing messages separately.
 
 ## Inline glossaries
 
@@ -213,51 +203,45 @@ For one-off projects or testing:
 export default {
   glossary: {
     inline: {
-      "pt-BR": {
-        doNotTranslate: ["Cloudflare"],
-        notes: "Use Brazilian Portuguese.",
+      "pt-PT": {
+        doNotTranslate: ["Paper Moon"],
+        preferredTranslations: { basket: "cesto" },
+        notes: "Readers are buying books online.",
       },
     },
   },
 };
 ```
 
-The inline form is identical in semantics to the file form; the
-hash includes the inline object's stable JSON serialisation.
+Astro's inline glossary supports preferred translations, do-not-translate
+entries and notes. Use a glossary file for `styleRules`: Astro drops that
+field from inline entries. The hash includes the inline object's stable JSON serialisation.
 
 ## Notes vs style rules
 
-Two free-form text fields with subtly different purposes:
-
-- **`notes`** is a single string. Read by the model once at the
-  top of the system prompt. Good for "use this dialect", "the
-  audience is academic".
-- **`styleRules`** is a list of `{ category, instruction, example? }`
-  objects. Each rule reads as a separate constraint to the model
-  and is more easily honoured for specific rules. Good for things
-  like "always use the formal address", "expand abbreviations".
-
-When in doubt, use `styleRules` — the structure helps the model
-follow specific rules more reliably than a long `notes` block.
+Use `notes` for background that applies throughout the locale, such as
+“Readers are buying books online.” Use `styleRules` for specific writing
+instructions. Give each rule a `category`, an `instruction` and optionally
+an `example`.
 
 ## Conditional style rules
 
-By default every style rule goes into every batch's prompt. Add `when`
-to send a rule only when the batch needs it:
+By default every style rule applies to every message. Add `when` to
+limit a rule to the messages or groups that need it:
 
 ```yaml
 styleRules:
   - category: Numbers & currency
     instruction: Use a comma as the decimal separator.
-    when: { pattern: "\\d" } # only batches with a digit
+    when: { pattern: "\\d" } # a digit in the text or document context
   - category: Plan tier names
     instruction: Keep Free, Pro, Business, Enterprise in English.
     when: { terms: [Free, Pro, Business, Enterprise] }
 ```
 
-- `terms` matches whole words in any capitalisation, so `Pro` matches
-  "PRO" but not "Product" (unless `glossary.matchInflections` is on).
-  Inflections don't count: `Pro` doesn't match "Pros".
+- By default, `terms` matches whole words in any capitalisation. `Pro`
+  matches "PRO" and excludes "Pros" and "Product". With
+  `glossary.matchInflections` enabled, all three match the prefix `Pro`.
 - `pattern` is a JavaScript regular expression without flags, so it is
   case-sensitive and `\p{…}` isn't supported. It is tested against each
   segment's text and the document context one at a time, so `^` and `$`
@@ -278,15 +262,13 @@ doNotTranslate:
   - { term: Workers, ignoreCase: true } # also "workers", "WORKERS", …
 
 preferredTranslations:
-  Edge: Edge # matches "Edge" only
-  data center: { translation: Rechenzentrum, ignoreCase: true }
+  Checkout: Finalizar a compra # matches "Checkout" only
+  basket: { translation: cesto, ignoreCase: true }
 ```
 
-On a preferred translation, `ignoreCase: true` also lets the model
-adapt the rendering's capitalisation to the sentence, so "Data center"
-at the start of a sentence and "data center" in the middle both get the
-preferred translation. A do-not-translate term keeps whichever spelling
-the source text uses.
+With `ignoreCase: true`, both “Basket” → “Cesto” and “View basket” →
+“Ver cesto” follow the preferred translation. A do-not-translate term
+keeps whichever spelling the source text uses.
 
 `ignoreCase` is optional: an object without it, or with
 `ignoreCase: false`, is the same as the plain string. Adding `when`, a
@@ -302,7 +284,7 @@ A preferred translation can list several equally approved wordings:
 
 ```yaml
 preferredTranslations:
-  Enabled: { translation: [ativado, ativada, ativo, ativa] }
+  Enabled: { translation: [ativado, ativo] }
 ```
 
 The model may use any of them, picking the one that fits the sentence.
@@ -333,7 +315,7 @@ doNotTranslate:
   - { term: Tunnel, inflections: true } # also "Tunnels"
 
 preferredTranslations:
-  policy: { translation: politique, inflections: true } # also "policies"
+  book: { translation: livro, inflections: true } # also "books"
   Pro: Pro # not "Pros"
 ```
 
@@ -351,7 +333,7 @@ glossary: {
     en: { words: [["child", "children"], ["man", "men"]] },
     es: { suffixes: [["", "s"], ["", "es"], ["z", "ces"]] }, // casa→casas, ciudad→ciudades, luz→luces
     pl: { words: [["nowy", "nowa", "nowe"]] },
-    pt: { words: [["ir", "vá"]] },
+    pt: { words: [["ir", "vá"], ["livro", "livros"]] },
   },
 }
 ```
@@ -440,6 +422,11 @@ the glossary entries its own source text uses:
   counts, with or without `inflections`: a form from the target
   language's inflection rules ("Workern" in German) is a miss.
 
+If the check finds neither an approved wording nor a recognized form,
+the preferred translation is **unverified**. For example, “livros” is
+a recognized form of “livro” with the Portuguese rule above. A rule
+match alone cannot tell you whether the sentence is grammatical.
+
 `warnOnly` decides what happens on a miss:
 
 | `warnOnly`         | On a miss                                                                                                                                                                                                                                           |
@@ -450,9 +437,9 @@ the glossary entries its own source text uses:
 
 ```yaml
 preferredTranslations:
-  edge: bordure # sent back if "bordure" is missing
-  policy: { translation: politique, inflections: true } # warns
-  cache: { translation: cache, inflections: true, warnOnly: false } # sent back
+  basket: cesto # sent back if "cesto" is missing
+  book: { translation: livro, inflections: true } # warns
+  author: { translation: autor, warnOnly: false } # sent back
 doNotTranslate:
   - { term: Beta, warnOnly: true } # warns
 ```
@@ -480,6 +467,7 @@ preferredTranslations:
 ```js title="polystella.config.mjs"
 export default {
   glossary: {
+    file: "./i18n/glossary/{locale}.yaml",
     inflectionRules: { de: { suffixes: [["", "es"]] } }, // "Randes" counts
   },
 };
@@ -522,3 +510,45 @@ served from the cache isn't checked again until its cache key changes
 (its source, the glossary or the model), and `translate-ui` only sends
 empty catalog keys. Markup and placeholder problems are always errors;
 the same resends carry them and the glossary misses together.
+
+## When a text should stay the same
+
+Models sometimes send a sentence back in the source language.
+PolyStella then asks again, while the batch has calls left within
+`maxRetries`. If the sentence still comes back unchanged, it counts as
+failed: the page's translation or the EmDash entry fails, or the catalog
+key stays empty.
+
+**If the sentence is right as it is,** put its words on the
+do-not-translate list. Typical cases are a slogan, a quote that is
+already in the target language, and filler text such as "Lorem ipsum":
+
+```yaml
+doNotTranslate:
+  - The bakery opens before sunrise
+```
+
+- Write the words as a reader sees them, in the same capitalisation, and
+  leave out the closing punctuation.
+- Leave out code, links' addresses and placeholders. If one stands in
+  the middle of the sentence, list the words before and after it as two
+  entries.
+- A preferred translation that equals the source works too.
+- Editing the glossary [translates that locale's pages
+  again](#how-edits-propagate). For a single page, an
+  [override](/concepts/overrides/) avoids that.
+
+| Text                                                                                                         | Checked                                         |
+| :----------------------------------------------------------------------------------------------------------- | :---------------------------------------------- |
+| Ends like a sentence (`.`, `!`, `?`, `。`, `؟` …) and has at least three ordinary lowercase words            | Yes                                             |
+| Headings, labels and names without an end mark: "Add to cart", "Workers AI"                                  | No, they are often the same in both languages   |
+| Code, links' addresses, placeholders, and words on the do-not-translate list                                 | No, they don't count as words                   |
+| Varieties of one language: `en-US` to `en-GB`, `pt-BR` to `pt-PT`, `zh-Hans` to `zh-Hant`                    | Never                                           |
+| Close languages: Danish and Norwegian; Czech and Slovak; Bosnian, Croatian and Serbian; Indonesian and Malay | Never, a whole sentence can rightly be the same |
+
+- Case, spaces and punctuation make no difference: a sentence that only
+  lost its full stop is still the source text.
+- In scripts without capitals, every word counts. In scripts without
+  spaces between words, such as Japanese, three letters count as a word.
+- A reply that is only partly translated isn't noticed.
+- Pages already in the cache aren't checked again.

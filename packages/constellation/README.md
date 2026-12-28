@@ -226,6 +226,8 @@ The size leaves out the release files (R2, or the `snapshots` folder), backups a
 
 #### Making room
 
+This is about a full database, a `507`. A `413` that names the drafts is [the 10 MB limit for all drafts together](#how-much-the-state-can-hold), which applies however much room the database has: publishing or discarding drafts is enough there, and steps 2 to 4 don't help.
+
 1. **Discard drafts nobody needs,** in the web app. This also works once the database has reached its limit. On a full disk, free some space outside the app first: deleting needs a little room too, here and in steps 3 and 4.
 2. **Raise the limit:** the Workers Paid plan, or a larger disk. Then raise `maxDatabaseBytes`.
 3. **Delete the answers kept for an `Idempotency-Key`.** They can take 100 MB, and for a while more. No entry, draft or release is lost with them.
@@ -506,6 +508,8 @@ A number outside the deployment's [`limits`](#model-settings) is refused with th
 - Each release also stores the source's locale, and the rules for the locales the project and the source are written in, so translating into those follows them too. A publish that changes only these, such as an edit in Shared · en-GB or a new source locale, still cuts a release. It moves no locale's version, so builds translate nothing again. A new source without target locales gets its first release this way once the locale it is written in has rules.
 - A locale the release has nothing for, because the source has no release yet or its release is older than the locale (or, for the locales it is written in, older than this feature), is translated without a glossary and gets the warning `NO_GLOSSARY`.
 - A missed entry is `GLOSSARY_MISMATCH`, an error or a warning by the entry's own setting. Only an account that also has `glossary:read` on the source sees which entry, in `details`. **`translate` alone does not keep the glossary secret:** whoever can send texts can read the preferred translations in what comes back, so give it only to callers that may learn them. The model also sees `instructions` and `context.document`, and whoever can write them can ask it for everything else in its prompt, such as the style rules.
+
+**Text that should stay the same.** A whole sentence that still comes back in the original language after the resends fails with `UNTRANSLATED`. If it is right as it is, such as a slogan, add its words to **Do not translate**, without the closing punctuation, and publish. Only texts that end like a sentence and have at least three ordinary lowercase words are checked, never headings, labels or names. Varieties of one language (`en-US` to `en-GB`) and close languages (Danish and Norwegian; Czech and Slovak; Bosnian, Croatian and Serbian; Indonesian and Malay) are never checked.
 
 **Placeholders.** `{{name}}` has to come back as it was, or the text fails with `PLACEHOLDER_MISMATCH`. Outside catalogs, other placeholder styles aren't checked.
 
@@ -812,6 +816,7 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/drafts`                                                | Save or delete entries in the shared draft.                                                                                                                                                                                          |
 | `POST /api/drafts/discard`                                        | Drop drafts.                                                                                                                                                                                                                         |
 | `POST /api/publish`                                               | Publish drafts in layers you have grants for. `movePins: [{ project, source }]` moves those pinned sources to the release this publish cuts for them, with the same grant as pinning.                                                |
+| `GET /api/requests/{id}`                                          | One pending request with all its changes; 404 when there is none, 409 once it's settled.                                                                                                                                             |
 | `POST /api/requests`, `/api/requests/{id}/{action}`               | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                                                                                   |
 | `POST /api/projects/{project}/pin`                                | Pin one of its sources (`{ source, release }`) to a release, or follow latest (`release: null`); needs a grant covering that source with locale `*` (every locale; a grant for the All-locales layer is not enough).                 |
 | `POST /api/service-accounts`                                      | Create a service account from `{ name, grants, key? }`, each grant `{ project, source, locale, permissions }`, and `key` `{ name, expiresAt? }` (admins).                                                                            |
@@ -825,6 +830,10 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/model-prices/refresh`                                  | Read the price sources now; answers `{ failed }`, the sources that couldn't be read. Same grant; 429 with `retry-after` within a minute of the last read.                                                                            |
 | `GET /api/export`, `POST /api/import`                             | Run a format.                                                                                                                                                                                                                        |
 
+In the state, a request has no `changes`. It has `changeCount` and `scopes`, the layers it writes to, and the web app loads the changes when someone opens the request. A request made before this version was installed has both worked out by the database on every load, until it's settled. Once settled, it says `changeCount: 0` and no `scopes`. A tab that was open during the update can go blank; reload it.
+
+Saving, deleting, importing, withdrawing and asking for changes answer `413` when all drafts together would take more than 10 MB (see [How much the state can hold](#how-much-the-state-can-hold)). Asking for changes on a service account's request never does, because its changes don't go into the drafts.
+
 For admins, `GET /api/state` also has `database`, the [size of the database](#when-the-database-fills-up); for everyone else, and when the size isn't known, it is `null`. Any `POST` here answers `507` when [there is no room left](#when-the-database-fills-up).
 
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
@@ -837,6 +846,27 @@ With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing
 | `POST /api/auth/sign-out`                             | End the session.                                                                                                                                 |
 | `POST /api/auth/links`                                | Make a sign-in link (signed in; admins for anyone, others for themselves).                                                                       |
 | `POST /api/auth/revoke`                               | Remove someone's access (admins).                                                                                                                |
+
+### How much the state can hold
+
+Every page load and every edit reads the whole state: all published entries, all drafts, all releases, a summary of each pending request, and the latest 200 activity events. On Workers, **memory is the first limit you meet**: a Worker has 128 MB for everything it does at one moment, for everyone using it. This is how much one page load, and two at the same moment, needed:
+
+| Entries and drafts together | One load | Two at once |
+| :-------------------------- | :------- | :---------- |
+| 5 MB                        | 48 MB    | 64 MB       |
+| 10 MB                       | 80 MB    | 112 MB      |
+| 15 MB                       | 96 MB    | 160 MB      |
+| 20 MB                       | 112 MB   | 192 MB      |
+| 25 MB                       | 160 MB   | 256 MB      |
+
+So plan for **about 10 MB of published entries and drafts together**, which two loads at once still fit, and see 20 MB as the most that a single load can take. With short texts, 10 MB is about 50,000 published preferred translations, or 18,000 edited ones: a draft of an edit keeps the entry as it was and as it becomes.
+
+- **How this was measured:** in Node, as the smallest heap that worked, with short preferred translations into Japanese and the way D1 hands over its rows imitated. A deployed Worker wasn't measured, and saving an edit needs about as much as a load, sometimes more. Long texts need less memory per MB than many short ones.
+- **Releases** count too, at about 400 bytes each, or 2.4 kB with the longest note.
+- **D1** also stops a query whose result is over about 50 MB. Memory runs out long before that.
+- **On Node** the process has the memory you give it, so there the limit is yours.
+
+**All drafts together can take 10 MB**, so that nobody can fill the draft until the app no longer loads for anyone. A save, a deletion or an import that would take them over it is refused with `413` and changes nothing, unless it makes the drafts smaller. So is withdrawing a request or asking for changes, which put its changes back into the drafts: the request then stays pending. Publish or discard drafts to make room; that, asking for approval and approving always work. Published entries have no such limit. A `507` is something else: [the whole database is full](#when-the-database-fills-up), so publishing doesn't work either.
 
 ## Local development
 

@@ -7,6 +7,7 @@ import { CatalogGroupCard } from "../src/admin/plugin-page/tabs/CatalogTab/Catal
 import {
   applyOverridesInfo,
   catalogActionHint,
+  failedKeysMessage,
   filterCatalogGroups,
   groupCatalogEntries,
   listKeys,
@@ -17,6 +18,23 @@ import { shortModelName } from "../src/admin/utils.js";
 function entry(key: string, overrides: Partial<CatalogEntryView> = {}): CatalogEntryView {
   return { key, source: `Source ${key}`, deployed: null, override: null, state: null, ...overrides };
 }
+
+it("says why each generated key was not filled in", () => {
+  expect(
+    failedKeysMessage([
+      { key: "home.greeting", missing: ["name"], spurious: ["nom"] },
+      { key: "home.intro", missing: [], spurious: [], problems: ["this is still the source text"] },
+    ]),
+  ).toBe("Not translated: home.greeting (missing name; nom is not in the source), home.intro (this is still the source text)");
+  expect(failedKeysMessage([{ key: "home.title", missing: [], spurious: [] }])).toBe("Not translated: home.title");
+  const failures = ["a", "b", "c", "d", "e", "f", "f", "g"].map((problem, index) => ({
+    key: `key${index}`,
+    missing: [],
+    spurious: [],
+    problems: [problem],
+  }));
+  expect(failedKeysMessage(failures)).toBe("Not translated: key0 (a), key1 (b), key2 (c), key3 (d), key4 (e) and 3 more");
+});
 
 describe("catalog search", () => {
   const groups = groupCatalogEntries(

@@ -1,78 +1,48 @@
 ---
-title: Overrides
-description: Hand-translated files that win over AI output verbatim.
+title: File overrides in Astro
+description: Keep a reviewed translation for one file and locale, even when a cached translation exists.
 aiGenerated: true
 ---
 
-Sometimes the AI gets something wrong. Or a page is too important
-to trust to a model. Or you have an existing human translation you
-want to preserve.
+The bookshop's legal team has approved a Portuguese returns policy.
+An **override** makes Astro use that complete file every time it builds
+the `pt-PT` page. Other locales can still use AI translations.
 
-Drop a file at:
-
-```text
-{overridesDir}/{locale}/{mirrored-source-path}
-```
-
-…where `overridesDir` defaults to `./i18n/overrides`. Example:
+Mirror the path relative to `sourceDir` under `{overridesDir}/{locale}/`.
+With `sourceDir: "./content"` and the default `overridesDir`:
 
 ```text
-content/publications/Davidson2018.md  ← source
-i18n/overrides/pt-BR/publications/Davidson2018.md  ← override
+content/help/returns.md                    ← English source
+i18n/overrides/pt-PT/help/returns.md       ← reviewed Portuguese article
 ```
 
 ## What happens at build time
 
-For each `(file, locale)` pair, the orchestrator checks for an
-override **before** the cache layer. If one exists:
-
-1. Read the override verbatim.
-2. Run URL rewriting (same post-cache rewrite the AI path uses).
-3. Stage to disk.
-4. **Do not** call the translator or touch R2.
-
-The override is a complete replacement for the source — frontmatter,
-body, the lot. PolyStella doesn't merge fields between source and
-override; what's on disk in the override file is what gets staged.
+PolyStella checks for an override before looking up a cached translation.
+Include all required frontmatter and the entire body. PolyStella uses the
+override's own fields, including any [AI marker](/concepts/ai-marker/).
+It skips the model and never uploads the override to R2.
 
 ## URL rewriting still happens
 
-Hand-translated files often contain `[link text](/foo)` style
-internal links. PolyStella runs the same URL rewriter on overrides
-as it does on AI output, so `/foo` becomes `/pt-BR/foo` in the
-staged result.
-
-The rewriter is idempotent: pre-prefixed URLs (already
-`/pt-BR/foo`) pass through unchanged. So you can hand-write either
-form and PolyStella does the right thing.
-
-## When to use overrides
-
-Overrides are the right answer when:
-
-- The AI output is plain wrong and re-prompting won't fix it.
-- A page contains legal text, marketing copy, or anything else
-  that needs human sign-off.
-- You're migrating from an existing translation workflow and
-  want to preserve work that's already been paid for.
-
-Overrides are **not** the right answer when:
-
-- You want to tweak terminology globally — use the
-  [glossary](/concepts/glossaries/) instead.
-- You want to skip translation for a page — use frontmatter
-  `noTranslate: true` and configure `noTranslateBehavior`.
-- You want to fix a single sentence — overriding the entire page
-  is heavyweight; consider whether the page should be tagged
-  `noTranslate: true` and hand-translated entirely.
+With locale prefixes enabled, an eligible internal link such as `/help/`
+becomes `/pt-PT/help/` in the staged copy. A link already pointing to
+`/pt-PT/help/` keeps its single prefix. See
+[Markdown link rewriting](/adapters/markdown/#body-link-rewriting).
 
 ## Cache behaviour
 
-Overrides don't go through R2. They're read directly from your
-repo. This means:
+Editing the English article leaves the override in place. Review both files
+whenever the policy changes. Removing the override restores the usual
+[build order](/concepts/how-it-works/), so an earlier cached translation
+can appear again if its key still matches.
 
-- An override is never stale; whatever's on disk wins.
-- Editing an override doesn't bust the cache (because the cache
-  isn't involved).
-- Removing an override file makes the next build fall back to the
-  AI translation (which is still in R2 if it ever ran).
+## When to use overrides
+
+- For a complete reviewed page, use a file override.
+- For a preferred translation across many pages, edit the
+  [glossary](/concepts/glossaries/).
+- To skip AI translation, set `noTranslate: true` in the source frontmatter.
+  Existing overrides still apply.
+- To change a message in the EmDash admin, use an
+  [EmDash catalog override](/emdash/catalog-overrides/).

@@ -12,7 +12,7 @@
     "astro": "astro",
     "check": "astro check",
     "build:installation-reference": "astro build --root installation",
-    "prebuild": "tsx scripts/generate-config-ref.ts",
+    "prebuild": "tsx scripts/generate-config-ref.ts && tsx scripts/generate-vocabulary.ts",
     "check-exports": "tsx scripts/check-exports.ts",
     "check-examples": "tsx scripts/check-examples.ts",
     "deploy": "wrangler deploy"

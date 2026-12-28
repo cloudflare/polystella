@@ -3,7 +3,7 @@ import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches 
 import type { TokenUsage } from "./cost.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
 import { isDeadlineExceededError, withDeadline, type Deadline } from "./deadline.js";
-import { checkGlossaryOutput, type GlossaryProblems } from "./glossary-check.js";
+import { checkGlossaryOutput, prose, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
 import {
@@ -18,6 +18,7 @@ import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 import { buildBatchPromptFor, splitToPromptCeiling, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { isPermanentProviderError } from "./translator.js";
+import { createUntranslatedCheck, UNTRANSLATED_REASON } from "./untranslated-check.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
@@ -38,7 +39,7 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
    */
   concurrency?: number;
   /**
-   * Host check run over each model pass's translations that passed the markup and glossary checks. A blocking finding
+   * Host check run over each model pass's translations that passed Core's own checks. A blocking finding
    * fails the segment and resends it with the finding as the correction while its batch's budget lasts.
    */
   validator?: TranslationValidator | undefined;
@@ -78,7 +79,7 @@ interface PlannedRequest {
 
 /** A problem one segment still has after its last check; the code picks the error a call without partial results throws. */
 interface SegmentProblem {
-  code: Extract<TranslationFailureCode, "MARKUP_MISMATCH" | "GLOSSARY_MISMATCH" | "BLOCKED_BY_VALIDATOR">;
+  code: Extract<TranslationFailureCode, "MARKUP_MISMATCH" | "GLOSSARY_MISMATCH" | "UNTRANSLATED" | "BLOCKED_BY_VALIDATOR">;
   correction: TranslationCorrection;
 }
 
@@ -251,13 +252,13 @@ async function translateSegmentsUntil(
   };
   // The glossary is checked against the text as sent and answered, before markup is restored.
   const sent = groupsToUse.flat();
-  const checkGlossary = (only: readonly Segment[]) =>
-    checkGlossaryOutput(rest.glossary, only, translations, {
-      sourceLocale: rest.sourceLocale,
-      targetLocale: rest.targetLocale,
-      matchInflections: rest.matchInflections,
-      inflectionRules: rest.inflectionRules,
-    });
+  const checkOptions = {
+    sourceLocale: rest.sourceLocale,
+    targetLocale: rest.targetLocale,
+    matchInflections: rest.matchInflections,
+    inflectionRules: rest.inflectionRules,
+  };
+  const isUntranslated = createUntranslatedCheck(rest.glossary, checkOptions);
 
   const glossaryProblems = new Map<string, GlossaryProblems>();
   const problems = new Map<string, SegmentProblem[]>();
@@ -271,8 +272,8 @@ async function translateSegmentsUntil(
   const budgetOf = new Map(requests.flatMap(({ batch, budget }) => batch.map(({ id }): [string, AttemptBudget] => [id, budget])));
   let corrections: TranslationCorrection[] = [];
   let resent = false;
-  // Each pass resends only the segments whose markup or glossary terms came back wrong, or a blocking finding names,
-  // with what was wrong, while their batch's budget has a call left. The budget is never reset.
+  // Each pass resends only the segments whose markup or glossary terms came back wrong, that came back untranslated, or
+  // that a blocking finding names, with what was wrong, while their batch's budget has a call left. It is never reset.
   for (;;) {
     const passIds = new Set(requests.flatMap(({ batch }) => batch.map(({ id }) => id)));
     for (const id of passIds) translations.delete(id);
@@ -284,11 +285,15 @@ async function translateSegmentsUntil(
       glossaryProblems.delete(id);
       problems.delete(id);
     }
-    const recheck = checkGlossary(answered);
+    const recheck = checkGlossaryOutput(rest.glossary, answered, translations, checkOptions);
     for (const [id, found] of recheck) glossaryProblems.set(id, found);
     const rejections = glossaryRejections(recheck, answers);
+    const untranslated = answered.flatMap(({ id, text }): TranslationCorrection[] => {
+      const translation = answers.get(id) ?? "";
+      return isUntranslated(text, translation) ? [{ id, translation, problems: [UNTRANSLATED_REASON] }] : [];
+    });
     const markup = restoreMasked(translations, new Map([...masks].filter(([id]) => answeredIds.has(id))));
-    const coreFailed = new Set([...markup, ...rejections].map(({ id }) => id));
+    const coreFailed = new Set([...markup, ...rejections, ...untranslated].map(({ id }) => id));
     const checked = await validate(
       segments.filter(({ id }) => answeredIds.has(id) && !coreFailed.has(id)),
       answers,
@@ -300,8 +305,9 @@ async function translateSegmentsUntil(
     };
     add("GLOSSARY_MISMATCH", rejections);
     add("MARKUP_MISMATCH", markup);
+    add("UNTRANSLATED", untranslated);
     add("BLOCKED_BY_VALIDATOR", checked.corrections);
-    corrections = mergeCorrections(rejections, markup, checked.corrections);
+    corrections = mergeCorrections(rejections, markup, untranslated, checked.corrections);
     const toResend = sent.filter(({ id }) => {
       const budget = budgetOf.get(id);
       return answeredIds.has(id) && problems.has(id) && budget !== undefined && budget.used < budget.total;
@@ -326,9 +332,10 @@ async function translateSegmentsUntil(
     const withCode = (wanted: SegmentProblem["code"]) =>
       sent.flatMap(({ id }) => (problems.get(id) ?? []).filter(({ code }) => code === wanted).map(({ correction }) => correction));
     // Every segment still failing is listed, so a caller keeping the rest never leaves one out unreported.
-    const stillFailed = mergeCorrections(withCode("MARKUP_MISMATCH"), withCode("GLOSSARY_MISMATCH"));
+    const stillFailed = mergeCorrections(withCode("MARKUP_MISMATCH"), withCode("GLOSSARY_MISMATCH"), withCode("UNTRANSLATED"));
     if (withCode("MARKUP_MISMATCH").length > 0) throw new InlineMarkupError(stillFailed);
-    if (stillFailed.length > 0) throw new GlossaryMismatchError(stillFailed);
+    if (withCode("GLOSSARY_MISMATCH").length > 0) throw new GlossaryMismatchError(stillFailed);
+    if (stillFailed.length > 0) throw new UntranslatedError(stillFailed, sent.find(({ id }) => id === stillFailed[0]?.id)?.text ?? "");
     const blocked = withCode("BLOCKED_BY_VALIDATOR");
     const [first] = blocked;
     throw new Error(
@@ -407,6 +414,21 @@ class GlossaryMismatchError extends InlineMarkupError {
     const [first] = corrections;
     this.message = `[polystella] translation missed glossary entries in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`;
     this.name = "GlossaryMismatchError";
+  }
+}
+
+const MAX_QUOTED_CHARACTERS = 80;
+
+/** A translation was still the source text when its batch had no calls left. It extends `InlineMarkupError` for the same reason. */
+class UntranslatedError extends InlineMarkupError {
+  constructor(corrections: readonly TranslationCorrection[], firstSource: string) {
+    super(corrections);
+    const [first] = corrections;
+    // Quoted, because an id such as `body:12` doesn't tell a person which words to put on the list.
+    const words = [...prose(firstSource).trim()];
+    const quoted = words.length > MAX_QUOTED_CHARACTERS ? `${words.slice(0, MAX_QUOTED_CHARACTERS).join("")}…` : words.join("");
+    this.message = `[polystella] model returned the source text in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}" ("${quoted}"): ${first.problems.join("; ")}`}`;
+    this.name = "UntranslatedError";
   }
 }
 

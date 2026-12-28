@@ -1,13 +1,4 @@
-import {
-  type ApprovalRequest,
-  type Change,
-  type Entity,
-  applyChanges,
-  changeScopes,
-  entityRef,
-  entityScope,
-  toEntities,
-} from "./changes.js";
+import { type Change, type Entity, applyChanges, changeScopes, entityRef, entityScope, toEntities } from "./changes.js";
 import {
   type Person,
   type Project,
@@ -21,6 +12,7 @@ import {
   sourceLocales,
 } from "./model.js";
 import type { LayerModelSettings } from "./models.js";
+import type { RequestSummary } from "./requests.js";
 import type { ReviewFlag } from "./reviews.js";
 
 /** Part of a project a publish removes. `source` and `locale` are an id, or "*" for every source or locale. */
@@ -59,9 +51,8 @@ export const inRemoved = (removed: RemovedScope[], scope: Scope): boolean =>
       r.project === scope.project && (r.source === "*" || r.source === scope.source) && (r.locale === "*" || r.locale === scope.locale),
   );
 
-/** A change touches the removed scope when any layer it writes lies in it, and is inside it when all of them do. */
+/** A change touches the removed scope when any layer it writes lies in it. */
 export const touchesRemoved = (removed: RemovedScope[], c: Change): boolean => changeScopes(c).some((s) => inRemoved(removed, s));
-const insideRemoved = (removed: RemovedScope[], c: Change): boolean => changeScopes(c).every((s) => inRemoved(removed, s));
 
 /** "the project Blog", "the source Blog · Mobile app", "de-DE from Blog", or "de-DE from Blog · Mobile app". */
 export function removalLabel(published: Workspace, r: RemovedScope): string {
@@ -76,7 +67,7 @@ export function removalLabel(published: Workspace, r: RemovedScope): string {
 export interface DeletionState {
   workspace: Workspace;
   drafts: Change[];
-  requests: ApprovalRequest[];
+  requests: RequestSummary[];
   reviews: ReviewFlag[];
   sourceDelivery: SourceDelivery[];
   /** Admins publish everywhere, so their stored grants are left out. */
@@ -92,9 +83,9 @@ export interface DeletionImpact {
   /** Drafts that touch the removed scope, apart from the changes being published. The publish discards them. */
   drafts: Change[];
   /** Pending requests entirely inside the removed scope. The publish closes them with a reason. */
-  closes: ApprovalRequest[];
+  closes: RequestSummary[];
   /** Pending requests partly inside it. Nothing publishes until they're withdrawn or sent back. */
-  blocks: ApprovalRequest[];
+  blocks: RequestSummary[];
   /** Review flags on the removed entries. */
   reviews: ReviewFlag[];
   /** Model settings stored for layers in the removed scope. The publish deletes them; shared layers' stay. */
@@ -125,19 +116,15 @@ export function deletionImpact(state: DeletionState, changes: Change[], approvin
   const entries = toEntities(published).filter((e) => e.kind !== "project" && inRemoved(removed, entityScope(e)));
   const refs = new Set(entries.map(entityRef));
   const publishing = new Set(changes.map(draftKey));
-  const pending = state.requests.filter(
-    (r) => r.status === "pending" && r.id !== approving && r.changes.some((c) => touchesRemoved(removed, c)),
-  );
-  const closes = pending.filter((r) => r.changes.every((c) => insideRemoved(removed, c)));
+  const pending = state.requests.filter((r) => r.status === "pending" && r.id !== approving && r.scopes.some((s) => inRemoved(removed, s)));
+  const closes = pending.filter((r) => r.scopes.every((s) => inRemoved(removed, s)));
   const modelSettings = state.modelSettings.filter((r) => inRemoved(removed, r.scope));
   const grantInside = (g: PublishGrant) =>
     removed.some(
       (r) => g.project === r.project && (r.source === "*" || g.source === r.source) && (r.locale === "*" || g.locale === r.locale),
     );
   const requires = new Map(
-    [...entries.map(entityScope), ...modelSettings.map((r) => r.scope), ...closes.flatMap((r) => r.changes.flatMap(changeScopes))].map(
-      (s) => [scopeKey(s), s],
-    ),
+    [...entries.map(entityScope), ...modelSettings.map((r) => r.scope), ...closes.flatMap((r) => r.scopes)].map((s) => [scopeKey(s), s]),
   );
   return {
     removed,

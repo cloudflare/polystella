@@ -11,6 +11,9 @@
 
 import { getIndexedEntries, renderEntryAsMarkdown, type IndexedEntry } from "@cloudflare/nimbus-docs";
 import { config } from "virtual:nimbus/config";
+import core from "../../../../packages/core/package.json";
+import astro from "../../../../packages/astro/package.json";
+import emdash from "../../../../packages/emdash/package.json";
 
 export const prerender = true;
 
@@ -43,7 +46,14 @@ export async function GET({ props }: { props: SlugProps }) {
   const rawImage = data.socialImage;
   const socialImage = typeof rawImage === "string" && rawImage.length > 0 ? rawImage : config.socialImage;
 
-  const markdown = renderEntryAsMarkdown(entry);
+  let markdown = renderEntryAsMarkdown(entry);
+  // The Markdown renderer preserves MDX expressions instead of evaluating them.
+  if (entry.id === "reference/compatibility") {
+    markdown = markdown
+      .replaceAll("{core.version}", core.version)
+      .replaceAll("{astro.version}", astro.version)
+      .replaceAll("{emdash.version}", emdash.version);
+  }
 
   const body = [
     "---",

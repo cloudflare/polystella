@@ -24,6 +24,7 @@ import {
   applyOverridesInfo,
   catalogActionHint,
   catalogOverrideChanged,
+  failedKeysMessage,
   filterCatalogGroups,
   groupCatalogEntries,
   keyWithinGroup,
@@ -165,7 +166,7 @@ export function CatalogTab(): ReactNode {
         return next;
       });
       if (result.tokenFailures.length > 0) {
-        showError(`Placeholder validation failed for: ${listKeys(result.tokenFailures.map((failure) => failure.key))}`);
+        showError(failedKeysMessage(result.tokenFailures));
       }
       setGenerationProgress({ percent: 100, label: "Catalog generation complete", usage: result.usage });
     } catch (cause) {

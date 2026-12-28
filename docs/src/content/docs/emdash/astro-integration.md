@@ -18,7 +18,7 @@ import { polystellaEmdashAstro } from "@cloudflare/polystella-emdash/astro";
 
 export default defineConfig({
   integrations: [emdash({ plugins: [polystellaEmdash(polystellaOptions)] }), polystellaEmdashAstro(polystellaOptions)],
-  i18n: { defaultLocale: "en-US", locales: ["en-US"] },
+  i18n: { defaultLocale: "en-US", locales: ["en-US", "pt-PT"] },
 });
 ```
 
@@ -31,9 +31,9 @@ Astro's i18n locale set must exactly match `catalogs.locales`, and
 `i18n.defaultLocale` must match `catalogs.defaultLocale`. The
 integration reads `i18n.routing` to build locale-prefixed hrefs, so
 `lhref` honors `prefixDefaultLocale` and custom locale paths.
-For custom locale paths such as `{ path: "fr", codes: ["fr-FR"] }`,
-catalogs use the codes. EmDash 1.3 stores new content under the path,
-and the editor panel matches the two through EmDash's locale aliases.
+For custom locale paths such as `{ path: "pt", codes: ["pt-PT"] }`,
+catalogs use the codes. The editor panel uses EmDash's locale aliases
+to match entries stored under a path to the corresponding code.
 
 ## Runtime locals
 

@@ -1,96 +1,49 @@
 ---
-title: Mental model
-description: How PolyStella thinks about content, locales, and the build pipeline.
+title: How Astro uses translations
+description: Follow a book description and a button label from their source files to a localized page.
 aiGenerated: true
 ---
 
-PolyStella has three central ideas. Internalise these and the rest
-of the docs reads like commentary.
+On `/pt-PT/books/`, a book description and an “Add to basket” button can
+come from different places. The URL tells Astro which locale to use.
+Your template chooses where to get the text.
 
-## 1. Translation is a build artifact
+| Text                  | Source                        | How to read it                                        |
+| --------------------- | ----------------------------- | ----------------------------------------------------- |
+| Book description      | `content/books/atlantic.md`   | `Astro.locals.getLocalizedEntry("books", "atlantic")` |
+| Button label          | `src/content/i18n/pt-PT.json` | `Astro.locals.t("books.add")`                         |
+| Link to the book list | `/books/`                     | `Astro.locals.lhref("/books/")`                       |
 
-Visitors never trigger an AI call. Every translation is produced
-during `astro build`, written to the static output, and served as
-plain bytes.
+## Content is prepared before Astro loads collections
 
-That means:
+By default, the [file translation pass](/astro/translate-content/) runs
+during `astro build`. You can also run `polystella translate` separately.
+With a provider configured, PolyStella reads matching files, checks for
+[reviewed overrides](/concepts/overrides/) and stages translations under
+`.astro/i18n-staging/pt-PT/`. Visitors don't trigger model calls.
 
-- Translation is **deterministic per build**. The same source,
-  glossary, and model produce the same translation modulo the
-  model's sampling variance — which the cache pins.
-- Translation is **billed at build time**. Your hosting layer
-  doesn't pay per request.
-- Translation **fails the build**. If the provider returns garbage
-  the build fails fast and surfaces the offending file. There's no
-  silent fallback that ships broken pages.
+For Markdown, the file pass uses the full source text, selected frontmatter
+values, target glossary hash, resolved model ID and any applicable extraction
+policy hash. Even a change to an untranslated field can change the key.
+A local staging index can avoid repeat work, and
+[R2](/concepts/r2-cache/) can share results across machines.
 
-## 2. The cache is content-addressed
+`polystellaCollections` registers a sibling collection for each target
+locale of a supported source collection. For `books`, the Portuguese
+sibling is `books__pt-PT`. Your template still asks for `books`.
+On a sibling miss, the default policy returns the English entry with
+`isLocalized: false` and `locale: "en-US"`.
 
-Every `(file, locale)` pair has a cache key derived from:
+## Interface text stays in the project
 
-- The full source bytes (body + all frontmatter, not just the
-  translatable parts — content hashes are over the whole file).
-- The glossary hash for the target locale.
-- The resolved model id for the target locale.
-- Adapter extraction policy when it affects segment boundaries, such
-  as the configured Markdown/MDX parser.
+Each locale has a [JSON catalog](/astro/translate-interface/). Edit it
+by hand or run `polystella translate-ui` to fill empty translations.
+The Astro integration checks catalog keys during setup. A content build
+doesn't translate the strings in your templates.
 
-Edit any of those and the cache key changes; that pair re-translates.
-Leave them alone and the build is essentially free even with a cold
-local checkout — R2 has the bytes.
+## Routes connect the two
 
-This is why the cache key isn't user-configurable. Changing the
-formula would invalidate every existing entry, and the formula is
-the only thing that makes incremental builds cheap.
-
-See [Concepts → R2 cache](/concepts/r2-cache/) for the layout and
-branch-dispatch story.
-
-## 3. Per-locale siblings are the integration point
-
-PolyStella doesn't fight Astro's content layer; it extends it.
-
-For each of your source content collections, PolyStella generates a
-sibling collection per non-default locale. So a project with
-`publications` and locales `[en-US, pt-BR, ja-JP]` ends up with:
-
-- `publications` (your source — unchanged)
-- `publications__pt-BR` (auto-generated)
-- `publications__ja-JP` (auto-generated)
-
-The sibling collections share your source's schema, so consumer
-code that branches on `entry.data.foo` keeps working. The dispatcher
-in `Astro.locals.getLocalizedEntry` picks the right sibling at
-request time based on the URL's `[lang]` segment.
-
-You don't have to know about this if you stick to `Astro.locals`;
-the abstraction holds. But when you need to debug why a translation
-isn't showing up, "which sibling collection does it live in?" is
-usually the right question.
-
-## The pipeline at a glance
-
-The full sequence from source file to rendered page:
-
-1. **Walk source** — `sourceDir` is walked for files matching
-   `include`. The walker honours `exclude` and Astro's pages directory
-   conventions.
-2. **Per-pair work** — for each `(file, locale)`:
-   1. Read the file, compute its content hash.
-   2. Build an R2 key from `{prefix}{locale}/{path}#{hash}.md`.
-   3. Pre-list R2 to populate an in-memory key set (optimisation).
-   4. On cache hit: pull the bytes, stage them.
-   5. On cache miss: call the translator, splice translations back
-      into source via the adapter's `apply` step, PUT the result
-      to R2, then stage.
-3. **Stage** — translated bytes land at
-   `<root>/.astro/i18n-staging/{locale}/{relative-source-path}`.
-4. **Astro continues** — the per-locale sibling collections read
-   from the staging directory; route shims under `[lang]/...` render
-   the source page template against the sibling entries.
-5. **Report** — `dist/i18n-r2-report.json` summarises hits, misses,
-   overrides, errors. CI uses it to track regression.
-
-If you want the detailed version, [Concepts → How it works](/concepts/how-it-works/)
-walks each step. The [configuration reference](/configuration/reference/)
-documents every knob that affects the pipeline.
+[`routes`](/routing/configuration/) tells PolyStella which pages to
+render for additional locales. Creating a translated entry alone doesn't
+create a URL. On a localized page, the [middleware](/runtime-api/middleware/)
+binds both the content helpers and `t` to `Astro.currentLocale`.

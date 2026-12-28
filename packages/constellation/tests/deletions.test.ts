@@ -17,7 +17,7 @@ import {
   removalLabel,
   withoutRemoved,
 } from "../src/index.js";
-import { GLOBAL, SHARED_DE, at, change, project, rule, term, workspace } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, at, change, project, rule, summaryOf, term, workspace } from "./fixtures.js";
 
 const DEFAULT = { id: "default", name: "Help center" };
 const SOURCES = [DEFAULT, { id: "mobile", name: "Mobile app" }];
@@ -46,19 +46,20 @@ const published = workspace({
 const projectChange = (after: Project | null): Change =>
   change({ kind: "project", value: shop() }, after && { kind: "project", value: after });
 const add = (after: Entity, extra: Partial<Change> = {}): Change => ({ ...change(null, after), id: entityRef(after), ...extra });
-const request = (id: string, changes: Change[], extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
-  id,
-  by: "roberta@example.com",
-  at: "2026-12-01T10:00:00.000Z",
-  note: "",
-  changes,
-  status: "pending",
-  settledBy: null,
-  settledAt: null,
-  comment: "",
-  preview: "",
-  ...extra,
-});
+const request = (id: string, changes: Change[], extra: Partial<ApprovalRequest> = {}) =>
+  summaryOf({
+    id,
+    by: "roberta@example.com",
+    at: "2026-12-01T10:00:00.000Z",
+    note: "",
+    changes,
+    status: "pending",
+    settledBy: null,
+    settledAt: null,
+    comment: "",
+    preview: "",
+    ...extra,
+  });
 const state = (extra: Partial<DeletionState> = {}): DeletionState => ({
   workspace: published,
   drafts: [],

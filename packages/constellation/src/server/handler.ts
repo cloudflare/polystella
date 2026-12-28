@@ -77,6 +77,7 @@ import {
   releaseLabel,
   sourceLabel,
 } from "../releases.js";
+import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
 import { type TranslationLimits, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
@@ -107,10 +108,13 @@ import { type RequestContext, type RequestLog, answerLogged, errorDetail } from 
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
+  MAX_DRAFT_BYTES,
+  NO_DRAFT_ROOM,
   type StoredRelease,
   clearReview,
   deleteModelPrice,
   deleteModelSettings,
+  draftBytes,
   insertCredential,
   insertEvent,
   insertModelSettingChange,
@@ -128,6 +132,7 @@ import {
   loadPerson,
   loadProject,
   loadReleases,
+  loadRequest,
   loadRequests,
   loadRetiredSources,
   loadReviews,
@@ -148,6 +153,7 @@ import {
   saveRequest,
   touchCredential,
   updateServiceAccount,
+  writeDrafts,
 } from "./store.js";
 
 export interface ConstellationOptions {
@@ -195,7 +201,8 @@ export interface ConstellationState {
   retiredSources: RetiredSource[];
   /** Published entries whose parent changed since they were published. */
   reviews: ReviewFlag[];
-  requests: ApprovalRequest[];
+  /** Every pending request and the 200 newest, without their changes: `GET /api/requests/{id}` has a pending one's. */
+  requests: RequestSummary[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
   /** The deployment's models and limits; null when it configures none. */
@@ -269,6 +276,8 @@ const pinKey = ({ project, source }: { project: string; source: string }): strin
 
 /** Why a draft or request save failed when a publish landed between its reads and its write. */
 const RACED_SAVE = "Someone published while this was being saved. Reload and try again.";
+const NO_ROOM_TO_RETURN =
+  "This request stays pending. The changes would go back to the drafts, and there is no room for them. Publish or discard drafts first.";
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -312,7 +321,7 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
 // Exactly two segments. Ids never contain "@" or ".", so the optional release suffix can't be mistaken for part of the source.
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]{1,100})\/([A-Za-z0-9_-]{1,100})(?:@(\d+))?\.json$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
-const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)\/(approve|return|withdraw)$/;
+const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
 const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
 const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A-Za-z0-9-]+)\/revoke$/;
 const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/;
@@ -445,7 +454,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Names of the requests' authors, one lookup per author however many requests a removal touches. */
-  const authorsOf = async (requests: ApprovalRequest[]): Promise<Map<string, string>> =>
+  const authorsOf = async (requests: RequestSummary[]): Promise<Map<string, string>> =>
     new Map(await Promise.all([...new Set(requests.map((r) => r.by))].map(async (by) => [by, await nameOf(by)] as const)));
 
   const event = (me: Actor, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
@@ -507,15 +516,21 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function commit(
     statements: SqlStatement[],
     raced = "Something changed while this was being published. Reload and try again.",
+    noRoom = "There is no room for this in the drafts. Publish or discard drafts first, or save less at once.",
   ): Promise<void> {
     try {
       await db.batch(statements);
     } catch (error) {
       const message = String(error);
-      if (message.includes(SETTLED)) throw new HttpError(409, "This request is already closed");
+      if (message.includes(SETTLED)) throw new HttpError(409, REQUEST_CLOSED);
       if (message.includes(REVOKED)) throw new HttpError(409, "This is already revoked");
       if (message.includes(TOO_MANY_REQUESTS)) {
         throw new HttpError(429, "This service account has 20 requests that are pending or less than an hour old. Try again later.");
+      }
+      if (message.includes(NO_DRAFT_ROOM)) {
+        const mb = (bytes: number) => `${Number((bytes / 1_000_000).toFixed(1))} MB`;
+        const taken = mb(await draftBytes(db));
+        throw new HttpError(413, `${noRoom} All drafts together can take ${mb(MAX_DRAFT_BYTES)}, and take ${taken} now.`);
       }
       if (message.includes("UNIQUE")) throw new HttpError(409, raced);
       throw error;
@@ -560,7 +575,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     );
   }
 
-  async function blockedBy(requests: ApprovalRequest[]): Promise<string> {
+  async function blockedBy(requests: RequestSummary[]): Promise<string> {
     const authors = await authorsOf(requests);
     const named = requests.map(
       (r) => `${authors.get(r.by) ?? r.by}'s request${r.note ? ` “${r.note}”` : ""} from ${r.at.slice(0, 10)} (${r.id})`,
@@ -754,16 +769,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
     const pending = recordItems(published, retired, drafts, me.email, items);
     const refs = new Set(items.map((i) => i.ref));
-    await commit(
-      [
-        ...[...refs].map((ref) => {
-          const change = pending.find((d) => d.ref === ref);
-          return change ? saveDraft(change) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [ref] };
-        }),
-        noPublishSince(sequence),
-      ],
-      RACED_SAVE,
-    );
+    await commit([...writeDrafts([...refs].map((ref) => [ref, pending.find((d) => d.ref === ref)])), noPublishSince(sequence)], RACED_SAVE);
   }
 
   async function saveDraftRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
@@ -866,7 +872,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   /** Stores a pending request for `changes` with what it would publish now. Returns its id. */
   async function submitRequest(by: Actor, published: Workspace, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
-    if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
+    if (new TextEncoder().encode(JSON.stringify([changes, summarizeChanges(changes)])).length > 1_900_000) {
       throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
     }
     const request: ApprovalRequest = {
@@ -922,10 +928,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function machineWithdrawRoute(caller: MachineCaller, requestId: string): Promise<Response> {
     // Requests belong to the account, so any of its keys or identities can withdraw them.
     const actor = actorOf(caller);
-    const [request] = await loadRequests(db, requestId);
+    const request = await loadRequest(db, requestId);
     // Someone else's request and a missing one look the same.
     if (request?.by !== actor.email) throw new HttpError(404, "This service account has no such request");
-    if (request.status !== "pending") throw new HttpError(409, "This request is already closed");
+    if (request.status !== "pending") throw new HttpError(409, REQUEST_CLOSED);
     await commit([
       saveRequest({ ...request, status: "withdrawn", settledBy: actor.email, settledAt: now(), comment: "" }),
       event(actor, "request", `${actor.name} withdrew a request`, "", request.id),
@@ -936,39 +942,49 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   /** Sends a request's changes back to the draft, keeping any newer edit to the same entry on top. */
   async function returnToDraft(request: ApprovalRequest): Promise<SqlStatement[]> {
     const drafts = await loadDrafts(db);
-    return request.changes.map((returned) => {
-      const newer = drafts.find((d) => d.ref === returned.ref);
-      const [merged] = newer ? recordChange([returned], newer) : [returned];
-      return merged ? saveDraft(merged) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [returned.ref] };
-    });
+    return writeDrafts(
+      request.changes.map((returned) => {
+        const newer = drafts.find((d) => d.ref === returned.ref);
+        return [returned.ref, newer ? recordChange([returned], newer)[0] : returned];
+      }),
+    );
+  }
+
+  async function pendingRequest(requestId: string): Promise<ApprovalRequest> {
+    const request = await loadRequest(db, requestId);
+    if (!request) throw new HttpError(404, "No such request");
+    if (request.status !== "pending") throw new HttpError(409, REQUEST_CLOSED);
+    return request;
   }
 
   async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Response> {
-    const [request] = await loadRequests(db, requestId);
-    if (!request) throw new HttpError(404, "No such request");
-    if (request.status !== "pending") throw new HttpError(409, "This request is already closed");
+    const request = await pendingRequest(requestId);
     const requester = await nameOf(request.by);
     const settle = (status: ApprovalRequest["status"], comment = ""): SqlStatement =>
       saveRequest({ ...request, status, settledBy: me.email, settledAt: now(), comment });
 
     if (action === "withdraw") {
       if (request.by !== me.email) throw new HttpError(403, "Only the person who asked can withdraw a request");
-      await commit([
-        settle("withdrawn"),
-        ...(await returnToDraft(request)),
-        event(me, "request", `${me.name} withdrew a request`, "", request.id),
-      ]);
+      await commit(
+        [settle("withdrawn"), ...(await returnToDraft(request)), event(me, "request", `${me.name} withdrew a request`, "", request.id)],
+        undefined,
+        NO_ROOM_TO_RETURN,
+      );
       return json(await state(me));
     }
     assertCanPublish(me, request.changes, await loadRetiredSources(db));
     if (action === "return") {
       const comment = noteOf(body, "comment");
-      await commit([
-        settle("changes", comment),
-        // A service account's changes never enter the shared draft; it submits again instead.
-        ...(isServiceAccount(request.by) ? [] : await returnToDraft(request)),
-        event(me, "request", `${me.name} asked ${requester} for changes`, comment, request.id),
-      ]);
+      await commit(
+        [
+          settle("changes", comment),
+          // A service account's changes never enter the shared draft; it submits again instead.
+          ...(isServiceAccount(request.by) ? [] : await returnToDraft(request)),
+          event(me, "request", `${me.name} asked ${requester} for changes`, comment, request.id),
+        ],
+        undefined,
+        NO_ROOM_TO_RETURN,
+      );
       return json(await state(me));
     }
     const note = noteOf(body) || request.note;
@@ -982,6 +998,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       // A draft of the same id in another layer stays unrebased, so publishing it conflicts instead of moving the entry.
       if (!newer || !waited(newer) || scopeKey(newer.scope) !== scopeKey(change.scope)) return [];
       const [kept] = recordChange([], rebaseOnto(newer, change));
+      // Not held to the drafts' limit: publishing always works, and only drafts already there are rewritten.
       return [kept ? saveDraft(kept) : { sql: "DELETE FROM drafts WHERE ref = ?", params: [change.ref] }];
     });
     await publish(
@@ -1463,6 +1480,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const me = await signedIn(request);
     if (request.method === "GET" && pathname === "/api/state") return json(await state(me));
     if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
+    const asked = REQUEST_PATH.exec(pathname);
+    if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await pendingRequest(asked[1]));
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
     const body = await readJson(request);
     if (pathname === "/api/drafts") return saveDraftRoute(me, body);
@@ -1485,8 +1504,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (account?.[1]) return updateAccountRoute(me, account[1], body);
     const revoke = REVOKE_PATH.exec(pathname);
     if (revoke?.[1] && revoke[2]) return revokeRoute(me, revoke[1], revoke[2]);
-    const settle = REQUEST_PATH.exec(pathname);
-    if (settle?.[1] && settle[2]) return settleRoute(me, settle[1], settle[2], body);
+    if (asked?.[1] && asked[2]) return settleRoute(me, asked[1], asked[2], body);
     const pin = PIN_PATH.exec(pathname);
     if (pin?.[1]) return pinRoute(me, pin[1], body);
     return json({ error: "Not found" }, 404);

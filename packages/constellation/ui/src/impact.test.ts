@@ -1,16 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  type ApprovalRequest,
-  type Change,
-  type Entity,
-  type Project,
-  type PublishGrant,
-  deletionImpact,
-  entityRef,
-  entityScope,
-} from "../../src/index.js";
+import { type Change, type Entity, type Project, type PublishGrant, deletionImpact, entityRef, entityScope } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
-import { SHARED_DE, at, project, term, workspace } from "../../tests/fixtures.js";
+import { SHARED_DE, at, project, summaryOf, term, workspace } from "../../tests/fixtures.js";
 import { discardedBy, impactLines, proposedRemoval, publishPlan, removalTitle, whoCanPublish } from "./impact";
 
 const DEFAULT = { id: "default", name: "Help center" };
@@ -51,18 +42,19 @@ const deleteMobile = draftOf({ kind: "project", value: shop() }, { kind: "projec
 const inMobile = draftOf(null, { kind: "term", value: t("new") }, { at: "2" });
 const elsewhere = draftOf(null, { kind: "term", value: t("other", at("shop", "ja-JP")) }, { at: "3" });
 
-const request = (id: string, changes: Change[], note = ""): ApprovalRequest => ({
-  id,
-  by: ROBERTA.email,
-  at: "2026-12-01T10:00:00.000Z",
-  note,
-  changes,
-  status: "pending",
-  settledBy: null,
-  settledAt: null,
-  comment: "",
-  preview: "",
-});
+const request = (id: string, changes: Change[], note = "") =>
+  summaryOf({
+    id,
+    by: ROBERTA.email,
+    at: "2026-12-01T10:00:00.000Z",
+    note,
+    changes,
+    status: "pending",
+    settledBy: null,
+    settledAt: null,
+    comment: "",
+    preview: "",
+  });
 
 const state = (extra: Partial<ConstellationState> = {}): ConstellationState => ({
   me: { ...ADMIN, grants: [{ project: "*", source: "*", locale: "*" }] },

@@ -729,6 +729,62 @@ describe("runTranslationPass — local staging index", () => {
     expect(stagedAfter).toContain("TR:Edited paragraph");
   });
 
+  it("stores nothing of a page with an untranslated sentence, so the next run translates it again", async () => {
+    const sentence = "The bakery opens before sunrise.";
+    const { rootDir, stagingDir } = await makeProjectFixture({
+      files: { "content/sample.md": `First paragraph.\n\n${sentence}\n` },
+    });
+    const r2 = makeInMemoryR2();
+    const translator = makeStubTranslator("stub/m1");
+    const answer = translator.translate.bind(translator);
+    let keepsSentence = true;
+    translator.translate = async (...args) =>
+      (await answer(...args)).replace(`TR:${sentence}`, (translated) => (keepsSentence ? sentence : translated));
+    const resolved = resolveOptions(
+      { sourceDir: "./content", include: ["**/*.md"], maxRetries: 1 },
+      { defaultLocale: "en-US", locales: ["en-US", "pt-BR"] },
+    );
+    resolved.provider = {
+      kind: "workers-ai",
+      accountId: "fake",
+      apiToken: "fake",
+      model: "stub/m1",
+      maxTokens: 8192,
+      batchInputTokenBudget: 4000,
+    };
+    const errors: string[] = [];
+    const run = (glossary?: { doNotTranslate: string[] }) =>
+      runTranslationPass({
+        resolved: glossary === undefined ? resolved : { ...resolved, glossary: { inline: { "pt-BR": { version: "1", ...glossary } } } },
+        rootDir,
+        stagingDir,
+        logger: { ...NULL_LOGGER, error: (message) => errors.push(message) },
+        polystellaVersion: "0.2.0",
+        r2Override: r2.client,
+        translatorOverrides: new Map<string, Translator>([["pt-BR", translator]]),
+      });
+    const staged = path.join(stagingDir, "pt-BR", "sample.md");
+
+    const failed = await run();
+    expect(failed.counts).toMatchObject({ failed: 1, miss: 0 });
+    expect(failed.entries).toMatchObject([{ outcome: "error", errorMessage: expect.stringContaining(`("${sentence}")`) }]);
+    expect(errors).toEqual([expect.stringContaining("add its words to the glossary's do-not-translate list")]);
+    expect(translator.calls).toBe(2);
+    expect(r2.store.size).toBe(0);
+    await expect(readFile(staged, "utf8")).rejects.toThrow("ENOENT");
+
+    expect((await run()).counts).toMatchObject({ failed: 1, localSkipped: 0, hit: 0 });
+    expect(translator.calls).toBe(4);
+
+    const listed = await run({ doNotTranslate: [sentence] });
+    expect(listed.counts).toMatchObject({ failed: 0, miss: 1 });
+    expect(await readFile(staged, "utf8")).toContain(`TR:First paragraph.\n\n${sentence}`);
+
+    keepsSentence = false;
+    expect((await run()).counts).toMatchObject({ failed: 0, miss: 1 });
+    expect(await readFile(staged, "utf8")).toContain(`TR:${sentence}`);
+  });
+
   it("a missing staged file forces a re-fetch even if the index has an entry", async () => {
     // Operator may have done `rm <stagingDir>/<locale>/<file>`
     // out-of-band (or it got clobbered by a partial extract). The

@@ -4,18 +4,37 @@ description: Anthropic Claude as the translation provider.
 aiGenerated: true
 ---
 
-The Anthropic provider routes translation through Anthropic's
-Messages API. Useful when you want Claude's translation quality
-and are willing to pay for it.
+Core, Astro and the catalog CLI can use Anthropic's Messages API.
+The [EmDash plugin](/emdash/configuration/#provider) uses Workers AI.
+
+## Core
+
+To switch the [Core quickstart](/core/#use-a-live-model) to Anthropic,
+use this translator in `options`. Set the key and a model ID available
+to your account in the server environment.
+
+```js
+import { createAnthropicTranslator } from "@cloudflare/polystella-core/providers/anthropic";
+
+const { ANTHROPIC_API_KEY, ANTHROPIC_MODEL } = process.env;
+if (!ANTHROPIC_API_KEY || !ANTHROPIC_MODEL) throw new Error("Set ANTHROPIC_API_KEY and ANTHROPIC_MODEL");
+const translator = createAnthropicTranslator({
+  apiKey: ANTHROPIC_API_KEY,
+  modelId: ANTHROPIC_MODEL,
+  maxTokens: 8192,
+});
+```
 
 ## Configuration
+
+For Astro and the catalog CLI, use `provider` in `polystella.config.mjs`:
 
 ```js
 export default {
   provider: {
     kind: "anthropic",
     apiKey: process.env.ANTHROPIC_API_KEY,
-    model: "claude-3-5-sonnet-latest",
+    model: process.env.ANTHROPIC_MODEL,
     maxTokens: 8192,
     batchInputTokenBudget: 4000,
   },
@@ -30,12 +49,12 @@ Same per-locale map pattern as Workers AI:
 
 ```js
 model: {
-  default: "claude-3-5-haiku-latest",
-  "ja-JP": "claude-3-5-sonnet-latest",
+  default: process.env.ANTHROPIC_MODEL,
+  "pt-PT": process.env.ANTHROPIC_PORTUGUESE_MODEL,
 }
 ```
 
-The model id is part of the cache key; switching is an explicit
+The model id is part of Astro's cache key; switching is an explicit
 invalidation.
 
 ## Temperature and deadlines
@@ -70,36 +89,15 @@ temperature. None of these options is part of the cache key.
 
 ## Cost
 
-Anthropic bills per token at production rates. For a typical site
-(~hundreds of files × N locales), expect a single full translation
-pass to cost a few dollars. Subsequent builds hit the R2 cache and
-cost effectively nothing.
-
-PolyStella logs an **estimated** cost for each run (tokens × list
+Astro and the catalog CLI log an **estimated** cost for each run (tokens × list
 price) when you give the model's list price in
 `provider.prices`, for example
 `{ "claude-sonnet-4-5": { inputPerMillion: 3, outputPerMillion: 15, cachedInputPerMillion: 0.3 } }`.
 Without it, PolyStella logs token counts only. See
 [Cost estimates](/providers/workers-ai/#cost-estimates).
 
-For preview / development workflows, prefer Workers AI as the
-provider and reserve Anthropic for builds where quality matters
-more than cost — typically the main branch and explicit re-
-translation runs.
-
 ## Mixing providers
 
-You can only configure one provider per project. To translate the
-same content with different providers (e.g. compare Claude and
-llama outputs), use distinct `r2.prefix` values for the two runs:
-
-```bash
-# llama, writes to i18n/...
-WORKERS_CI_BRANCH=main pnpm translate
-
-# claude, writes to claude/i18n/...
-POLYSTELLA_CONFIG=polystella.claude.config.mjs pnpm translate
-```
-
-This is unusual but supported. The R2 keys distinguish by prefix
-so the runs don't collide.
+Astro and the catalog CLI select one provider per configuration.
+In Core, you can supply a [fallback chain](/providers/permanent-errors/#fallback-models).
+Only include providers authorized to receive the source text and context.

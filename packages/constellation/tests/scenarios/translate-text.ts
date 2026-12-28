@@ -398,6 +398,39 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       ]);
     });
 
+    it.each([
+      ["paragraph", "Your Basket opens every morning at nine."],
+      ["catalog message", { a: "Your Basket opens every morning at nine." }],
+    ])("shows which entry an unchanged %s missed, only to glossary readers", async (_name, content) => {
+      provider = (call) => reply(call, (text) => text);
+      const request = { content, targetLocales: ["fr-FR"], ...(typeof content === "string" ? {} : { format: "catalog" }) };
+      const blind = await translate(request);
+      expect(blind.text).not.toContain("Panier");
+      const { answer } = await translate(request, { as: readerKey });
+      const segment = typeof content === "string" ? "1" : "a";
+      expect(locale(answer, "fr-FR").errors).toEqual([
+        { code: "GLOSSARY_MISMATCH", message: expect.any(String), segment, details: ['"Basket" must be translated as "Panier"'] },
+        { code: "UNTRANSLATED", message: expect.any(String), segment },
+      ]);
+    });
+
+    it("fails a paragraph that is still the original text, and keeps the others", async () => {
+      const unchanged = "The shop opens every morning at nine.";
+      provider = (call) => reply(call, (text) => (text === unchanged ? text : `fr: ${text}`));
+      const { status, answer, record } = await translate({ content: `${unchanged}\n\nHello`, targetLocales: ["fr-FR"] });
+      expect(status).toBe(200);
+      expect(answer.status).toBe("partial");
+      expect(locale(answer, "fr-FR")).toMatchObject({ status: "partial", content: `${unchanged}\n\nfr: Hello`, usage: { calls: 3 } });
+      expect(locale(answer, "fr-FR").errors).toEqual([
+        {
+          code: "UNTRANSLATED",
+          message: "The translation is still the original text. If it should stay the same, add its words to Do not translate",
+          segment: "1",
+        },
+      ]);
+      expect(record.translation).toMatchObject({ locales: { "fr-FR": ["UNTRANSLATED"] } });
+    });
+
     it("counts a missed entry that only warns as translated, and shows it only to glossary readers", async () => {
       provider = (call) => reply(call, () => "Vos favoris");
       const request = { content: "Your Wishlist", targetLocales: ["fr-FR"] };
@@ -1280,7 +1313,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(reading.warnings[0]?.details?.join()).toContain("Liste de souhaits");
     });
 
-    it("shows details of a glossary miss only when it is the paragraph's one problem, also to glossary readers", async () => {
+    it("hides details of a glossary miss when the provider failed too, also to glossary readers", async () => {
       await pin("bookshop", 1);
       // The first answer misses the glossary; asking again fails at the provider.
       provider = (call) => {

@@ -39,7 +39,8 @@ export interface GlossaryProblems {
 // Not prose: link targets and URLs (left unmasked in `.mdx` text), `{{name}}` tokens (`{{ps_1}}` for masked markup) and
 // tags such as MDX's `<ph id="1">`. A term only there, or in a code span, needs no rendering.
 const NOT_PROSE = /\]\([^()\s]*(?:\s+"[^"]*")?\)|\b(?:https?:\/\/|mailto:)[^\s<>()]+|\{\{[^{}]*\}\}|<\/?[A-Za-z][^<>]*>/g;
-const prose = (text: string): string => collapseWhitespace(blankCodeSpans(text).replace(NOT_PROSE, " "));
+/** What a reader reads as words, on one line. */
+export const prose = (text: string): string => collapseWhitespace(blankCodeSpans(text).replace(NOT_PROSE, " "));
 
 /** Blanks each code span: a backtick run up to the next run of the same length, as Markdown reads it, in linear time. */
 function blankCodeSpans(text: string): string {

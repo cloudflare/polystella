@@ -1,126 +1,116 @@
 ---
 title: Missing translations
-description: Diagnosing when a translated page doesn't render.
+description: Find out why a localized Astro URL returns 404, shows the source entry or displays an untranslated label.
 aiGenerated: true
 ---
 
-A page that should be translated isn't showing up under
-`/pt-BR/...`. Where to look.
+First check the installed package with `pnpm list @cloudflare/polystella-astro astro`.
+These checks cover the [Astro integration](/astro/). For an EmDash
+site, check the [collection policy](/emdash/admin-ui/#collections) for
+content or [runtime enablement](/emdash/catalog-overrides/#runtime-enablement)
+for interface text.
 
-## Check the staging directory
-
-PolyStella stages translated bytes at
-`<root>/.astro/i18n-staging/<locale>/<relative-source-path>`. After
-a build, look for the expected file there.
-
-- **File missing entirely** — the integration didn't translate the
-  file. Likely causes: `include` glob doesn't match; file's path is
-  in `exclude`; the source file's frontmatter has `noTranslate: true`.
-- **File present** — translation happened, but Astro isn't routing
-  to it. Continue below.
-
-## Check the per-locale sibling collection
-
-Translated content is consumed by per-locale sibling collections
-named `<source>__<locale>` (e.g. `publications__pt-BR`).
-
-Astro's content collection sync runs after PolyStella stages
-files. If the staging directory has the expected file but the
-sibling collection doesn't see it, the loader's `base` doesn't
-match where PolyStella wrote.
-
-Inspect the generated `content.config.ts` output (or set
-`verbose: true` in PolyStella config) to see what's registered.
+| Symptom                                           | Start here                                                  |
+| ------------------------------------------------- | ----------------------------------------------------------- |
+| `/books/` works but `/pt-PT/books/` returns 404   | [Check the route shim](#check-the-route-shim)               |
+| The page opens but the description is in English  | [Check the staging directory](#check-the-staging-directory) |
+| Only the title is still in English                | [Check frontmatter](#common-gotchas)                        |
+| A button shows English or the key `books.reserve` | [Check the catalog](#check-the-catalog)                     |
 
 ## Check the route shim
 
-For pages in `routes`, PolyStella generates shims at
-`<cacheDir>/polystella-shims/route-N.astro` and injects them via
-`injectRoute`. To verify:
+Check that `pt-PT` is a target in Astro's `i18n.locales` and that
+[`routes`](/routing/configuration/) includes `src/pages/books.astro`.
+Look for `injected localized route: /[lang]/books` in the build log.
+Each matched page gets one `<cacheDir>/polystella-shims/route-N.astro`
+for all target locales. For a dynamic page, confirm that its source
+`getStaticPaths()` returns the slug you opened.
 
-```bash
-ls .astro/polystella-shims/
+## Check the staging directory
+
+For `content/books/atlantic.md`, look for
+`.astro/i18n-staging/pt-PT/books/atlantic.md` after a live translation.
+By default `astro dev` skips file translation. A dry run or a run
+without a provider won't stage new translations either.
+
+Check what the configured `include` and `exclude` patterns find:
+
+```sh
+LOG_LEVEL=debug pnpm exec polystella translate --dry-run --locale pt-PT
 ```
 
-You should see one shim per `routes` entry × locale set. If a
-shim is missing for the route you expected, the route entry
-probably doesn't match.
+Debug mode parses sources and prints planned keys. A plain dry run
+prints counts. Neither calls the model or uses the translation cache,
+but remote glossaries still load. To isolate one file, add
+`--file 'books/atlantic.md'`. This replaces `include`, so a match with
+that flag alone doesn't prove your usual pattern matches.
 
-If the shim is present but the page still 404s, the shim's
-`getStaticPaths` is generating zero paths. Open the shim file and
-look at the source's `getStaticPaths` — it might be returning
-empty (e.g. because content collection content isn't loaded yet).
+## Check the per-locale sibling collection
+
+If the staged file has Portuguese text, check `src/content.config.ts`.
+`polystellaCollections({ source: { books } })` registers `books__pt-PT`
+for a supported loader. Its default Markdown loader looks under
+`.astro/i18n-staging/pt-PT/books/`. Check the directory name and entry
+ID, especially if you use `loaderOverrides` or a
+[custom loader](/adapters/custom-loader/).
 
 ## Check `Astro.locals.getLocalizedEntry`
 
-In your page template:
+Temporarily log the lookup in the page's Astro frontmatter:
 
 ```astro
 ---
-const entry = await Astro.locals.getLocalizedEntry("publications", slug);
-console.log("entry:", entry?.id, entry?.locale, entry?.isLocalized);
+const book = await Astro.locals.getLocalizedEntry("books", "atlantic");
+console.log(Astro.currentLocale, book?.id, book?.locale, book?.isLocalized);
 ---
 ```
 
-- **`undefined`** — neither the sibling collection nor the source
-  has the slug. Check the slug spelling.
-- **`isLocalized: false`** — the sibling miss-fell back to source.
-  Either the sibling collection doesn't have this entry, OR the
-  current locale is the default locale (which always uses source).
-- **`isLocalized: true`** — the translated entry is loaded. If the
-  page still renders source-language text, the template might be
-  reading from the source collection directly somewhere. Search
-  for `getEntry("publications", ...)` (the un-localized form) and
-  replace with `getLocalizedEntry`.
+- **`true`**: the sibling entry loaded. Check that the template uses
+  `book` instead of fetching the English entry separately.
+- **`false`**: the source entry loaded. This is expected on `/books/`.
+  On `/pt-PT/books/`, check the requested locale and the sibling entry.
+- **`undefined`**: check the entry ID and the `fallback` and
+  `noTranslateBehavior` options. A policy can omit the entry even when
+  the English source exists.
 
 ## Check the build report
 
-`dist/i18n-r2-report.json` after a build summarises every pair.
+After a build, look for `i18n-r2-report.json` in Astro's output directory
+(`dist/` by default). Search `entries` for `sourcePath: "books/atlantic.md"`
+and `locale: "pt-PT"`. Check `build.polystellaVersion` if comparing runs.
 
-Look for the entry corresponding to the file × locale that's
-missing:
+| `outcome`              | What happened                                  |
+| ---------------------- | ---------------------------------------------- |
+| `local-skipped`        | The staged file matched the local index.       |
+| `cache-hit`            | R2 supplied the translation.                   |
+| `ai-translated`        | The provider produced a new translation.       |
+| `override`             | A reviewed file took precedence.               |
+| `skipped-no-translate` | The source opted out with `noTranslate: true`. |
+| `error`                | Read `errorMessage` and the build log.         |
 
-```json
-{
-  "sourcePath": "publications/foo.md",
-  "locale": "pt-BR",
-  "outcome": "skipped-no-translate",
-  "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
-}
-```
-
-`outcome` values:
-
-- `cache-hit` — translation came from R2 cache.
-- `ai-translated` — fresh translation this build.
-- `override` — hand-translated override file was used.
-- `skipped-no-translate` — source has `noTranslate: true`.
-- `skipped-no-translator` — no provider configured.
-- `error` — translation failed; `errorMessage` field has detail.
-
-`skipped-no-*` outcomes tell you why a file didn't translate.
+If the build stopped before writing the report, check the log first.
+Set `verbose: true` for individual file and locale decisions on the
+next live run. Live runs can incur provider charges.
 
 ## Common gotchas
 
-- **`noTranslate: true` in frontmatter.** Skips the file entirely.
-  Configure `noTranslateBehavior: "fallback"` to still serve
-  source content at the prefixed URL.
-- **File extension not in `include`.** Default is `["**/*.md",
-  "**/*.mdx"]`. If your file is `.markdown` or somewhere else,
-  add it.
-- **Source file is in `exclude`.** Check the resolved config.
-- **Glob mismatch in `markdown.keys`.** The pipeline translates
-  the body, but if `markdown.keys` doesn't list any keys for the
-  glob, no frontmatter scalars translate. Check the resolved keys
-  for the file's path.
+- **"model returned the source text":** a sentence came back unchanged.
+  Astro leaves the page out of the cache and retries on the next build.
+  If the wording should stay the same, check the [do-not-translate
+  list](/concepts/glossaries/#when-a-text-should-stay-the-same).
+- **Untranslated title:** Markdown body text is automatic. Add `title`
+  to `markdown.keys` for a matching path relative to `sourceDir`, such
+  as `books/**/*.md`. See [translate content](/astro/translate-content/).
+- **Skipped source:** `noTranslate: true` normally leaves the source
+  available as a fallback. `noTranslateBehavior: "404"` omits it on a
+  sibling miss. For ordinary misses, `fallback: "skip"` omits the entry.
+- **Unexpected wording:** check `i18n/overrides/pt-PT/books/atlantic.md`
+  before changing the model or cache.
 
-## Still stuck?
+## Check the catalog
 
-To inspect planned R2 keys without calling the AI provider or writing to R2,
-run `LOG_LEVEL=debug polystella translate --dry-run` (or with `--file '<path>'`;
-plain `--dry-run` skips source parsing and prints summary counts only, while
-configured remote glossaries still load).
-
-For per-file live decisions (cache hits, misses, overrides, skips), set
-`verbose: true` in `polystella.config.mjs` and run `polystella translate` or
-`astro build`, or inspect `dist/i18n-r2-report.json`.
+Run `pnpm exec polystella check-ui`. Check that `src/content/i18n/pt-PT.json`
+has the same key and placeholders as `en-US.json`, and that the `i18n`
+collection is registered. A missing or invalid message can fall back to
+English and then to the literal key. [Update the catalog](/astro/translate-interface/)
+and check the page again.

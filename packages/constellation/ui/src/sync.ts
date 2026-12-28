@@ -50,12 +50,22 @@ export interface SyncOptions {
 export interface Sync {
   /** Fetches the state. Calls made while one is still waiting in line share it. `quiet` keeps errors off screen. */
   load: (quiet?: boolean) => Promise<boolean>;
-  /** POSTs to a route that answers with the full state. `items` show right away and roll back if the write fails. */
-  write: <T extends ConstellationState>(path: string, body: object, items?: DraftItem[]) => Promise<T | null>;
+  /**
+   * POSTs to a route that answers with the full state. `items` show right away and roll back if the write fails, whose
+   * error goes to `failed` when given.
+   */
+  write: <T extends ConstellationState>(
+    path: string,
+    body: object,
+    items?: DraftItem[],
+    failed?: (message: string) => void,
+  ) => Promise<T | null>;
   /** POSTs to a route that answers with something else, then reloads the state. */
   send: <T>(path: string, body: object) => Promise<T | null>;
   /** Like `send`, for something slow that changes no edit: nothing waits for it, and it throws its error instead of showing it. */
   aside: <T>(path: string, body: object) => Promise<T>;
+  /** GETs something the state leaves out. Nothing waits for it, and it throws its error, after which the state reloads. */
+  read: <T>(path: string) => Promise<T>;
   /** True while a write hasn't been answered; closing the page now would drop it. */
   pending: () => boolean;
 }
@@ -115,7 +125,12 @@ export function createSync({ fetch, show, fail }: SyncOptions): Sync {
     return result;
   }
 
-  async function write<T extends ConstellationState>(path: string, body: object, items: DraftItem[] = []): Promise<T | null> {
+  async function write<T extends ConstellationState>(
+    path: string,
+    body: object,
+    items: DraftItem[] = [],
+    failed: (message: string) => void = fail,
+  ): Promise<T | null> {
     const batch = [...items];
     onTheirWay.push(batch);
     if (batch.length > 0) draw();
@@ -125,7 +140,7 @@ export function createSync({ fetch, show, fail }: SyncOptions): Sync {
       accept(seq, answer);
       return answer;
     } catch (e) {
-      fail(messageOf(e));
+      failed(messageOf(e));
       // The reload's own error would hide the reason this write failed.
       void load(true);
       return null;
@@ -149,5 +164,11 @@ export function createSync({ fetch, show, fail }: SyncOptions): Sync {
   // The reload waits in line, so it can't replace an edit saved meanwhile with an older state.
   const aside = <T>(path: string, body: object): Promise<T> => call<T>(path, body).finally(() => void load(true));
 
-  return { load, write, send, aside, pending: () => onTheirWay.length > 0 };
+  const read = <T>(path: string): Promise<T> =>
+    call<T>(path).catch((e: unknown) => {
+      void load(true);
+      throw e;
+    });
+
+  return { load, write, send, aside, read, pending: () => onTheirWay.length > 0 };
 }

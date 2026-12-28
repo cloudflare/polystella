@@ -1,5 +1,5 @@
 import { Badge, Banner, Button, DropdownMenu, Empty, Popover, Select, Tabs } from "@cloudflare/kumo";
-import { CaretDownIcon, InfoIcon, LinkIcon, PlusIcon, SignOutIcon, SparkleIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, InfoIcon, LinkIcon, PlusIcon, SignOutIcon, SparkleIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import {
   ALL_LOCALES,
@@ -9,7 +9,7 @@ import {
   type Scope,
   allLocales,
   bulkOff,
-  canPublishChange,
+  canPublish,
   layersFor,
   localeVersion,
   sameScope,
@@ -29,7 +29,7 @@ import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
 import { Terminology } from "./screens/Terminology";
 import { type Tab, useStore } from "./state";
-import { Avatar, Card, LISTS, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
+import { Avatar, Card, ErrorBanner, LISTS, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
 
 const TABS: { value: Tab; label: string }[] = [
   { value: "rules", label: "Rules" },
@@ -43,11 +43,11 @@ const TABS: { value: Tab; label: string }[] = [
 ];
 
 export function App() {
-  const { server, draft, tab, setTab, view, setView, setPublishOpen, error, setError } = useStore();
+  const { server, draft, tab, setTab, view, setView, setPublishOpen } = useStore();
   const me = server.me;
   const locales = allLocales(draft);
   const pending = server.requests.filter(
-    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublishChange(me.grants, c, server.retiredSources)),
+    (r) => r.status === "pending" && r.by !== me.email && r.scopes.every((s) => canPublish(me.grants, s, server.retiredSources)),
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
   // Inflection rules belong to languages, not to a project or locale.
@@ -86,7 +86,7 @@ export function App() {
   }, [staleProject, staleSource, staleLocale, view, setView]);
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-6xl flex-col gap-3 p-4">
+    <div className="isolate mx-auto flex min-h-screen max-w-6xl flex-col gap-3 p-4">
       <header className="flex flex-wrap items-center gap-3">
         <div className="mr-2 flex items-center gap-2 font-semibold text-kumo-strong">
           <SparkleIcon weight="fill" className="text-kumo-brand" size={18} />
@@ -98,15 +98,8 @@ export function App() {
         <Me />
       </header>
 
-      {error ? (
-        <Banner
-          variant="error"
-          icon={<WarningCircleIcon />}
-          title="Something went wrong"
-          description={error}
-          action={<Button size="sm" variant="ghost" shape="square" icon={<XIcon />} aria-label="Dismiss" onClick={() => setError(null)} />}
-        />
-      ) : null}
+      {/* In view wherever the page is scrolled: the button that failed can be far down. */}
+      <ErrorBanner className="sticky top-2 z-10" />
 
       {server.database?.almostFull ? (
         <Banner

@@ -19,6 +19,7 @@ import {
 } from "../translate-batch.js";
 import { PromptTooLargeError } from "../translate-segments.js";
 import { isOutputExhaustedError, isPermanentProviderError, OutputExhaustedError, type Translator } from "../translator.js";
+import { createUntranslatedCheck, UNTRANSLATED_REASON } from "../untranslated-check.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "../validator.js";
 
 import { pluralCategories, requiredPluralCategories } from "./locale-tags.js";
@@ -51,7 +52,7 @@ export interface TokenValidationIssue {
   key: string;
   missing: string[];
   spurious: string[];
-  /** Problems beyond placeholder names: message structure (syntax, plural/select branches, types) and glossary misses. */
+  /** Problems beyond placeholder names: message structure (syntax, plural/select branches, types), glossary misses and untranslated text. */
   problems?: string[] | undefined;
   /** Set for `"icu"` messages, so placeholders are described as `{name}`. */
   messageSyntax?: MessageSyntax | undefined;
@@ -722,6 +723,14 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   let validatorFailed = false;
   let lastError: unknown;
 
+  const checkOptions = {
+    sourceLocale: opts.sourceLocale,
+    targetLocale: opts.targetLocale,
+    matchInflections: opts.matchInflections,
+    inflectionRules: opts.inflectionRules,
+  };
+  const isUntranslated = createUntranslatedCheck(opts.glossary, checkOptions);
+
   /** Checks the replies received for pending segments: accepts what passes and returns the rest with their problems. */
   const checkReceived = async (): Promise<{ issues: TokenValidationIssue[]; failed: TranslationCorrection[] }> => {
     const issues: TokenValidationIssue[] = [];
@@ -739,12 +748,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       opts.glossary,
       pending.map((segment) => ({ ...segment, text: readable(segment.text) })),
       new Map([...answers].map(([id, answer]) => [id, readable(answer)])),
-      {
-        sourceLocale: opts.sourceLocale,
-        targetLocale: opts.targetLocale,
-        matchInflections: opts.matchInflections,
-        inflectionRules: opts.inflectionRules,
-      },
+      checkOptions,
     );
     for (const segment of pending) {
       const translation = answers.get(segment.id);
@@ -756,18 +760,24 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       const { reject = [], warn = [] } = glossaryProblems.get(segment.id) ?? {};
       const checked = checkMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
       const messageIssue = checked?.issue ?? null;
+      const untranslated = isUntranslated(readable(segment.text), readable(translation));
+      const problems = [...reject, ...(untranslated ? [UNTRANSLATED_REASON] : [])];
       const issue: TokenValidationIssue | null =
-        reject.length === 0
+        problems.length === 0
           ? messageIssue
           : {
               ...(messageIssue ?? { key, missing: [], spurious: [], messageSyntax: opts.messageSyntax }),
-              problems: [...(messageIssue?.problems ?? []), ...reject],
+              problems: [...(messageIssue?.problems ?? []), ...problems],
             };
       if (issue === null) {
         passed.push({ segment, key, translation, warn });
       } else {
         issues.push(issue);
-        codes.set(key, [...(checked?.codes ?? []), ...(reject.length > 0 ? ["GLOSSARY_MISMATCH" as const] : [])]);
+        codes.set(key, [
+          ...(checked?.codes ?? []),
+          ...(reject.length > 0 ? ["GLOSSARY_MISMATCH" as const] : []),
+          ...(untranslated ? ["UNTRANSLATED" as const] : []),
+        ]);
         failed.push({ id: segment.id, translation, problems: describeTokenValidationIssue(issue) });
       }
     }
