@@ -180,6 +180,13 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   each request's note, number of changes and layers, so large requests can't
   make the app too big to load. Requests stored before that list existed are
   read in full until they're settled, one at a time.
+- Anyone signed in can save drafts, and every workspace read loads them all, so
+  all drafts together are limited to 10 MB as stored, counted inside the write
+  so saves at the same moment can't pass it together. Whatever would add more is
+  refused whole: saves, deletions, imports, and requests whose changes would go
+  back to the drafts, which stay pending. Discarding, publishing and approving
+  always work, so a full draft can be cleared (tested). Published entries,
+  which need a publisher, have no limit.
 - A pending request's changes open for everyone signed in, with or without
   grants, the same people who see the drafts. Service accounts and signed-out
   callers get the same 401 whether or not the request exists (tested).

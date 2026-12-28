@@ -1,6 +1,14 @@
-import { Badge, Button, ClipboardText, Dialog, DropdownMenu, Text } from "@cloudflare/kumo";
-import { ArrowCounterClockwiseIcon, DownloadSimpleIcon, MinusCircleIcon, PlusCircleIcon, TrashIcon } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import { Badge, Banner, Button, ClipboardText, Dialog, DropdownMenu, Text } from "@cloudflare/kumo";
+import {
+  ArrowCounterClockwiseIcon,
+  DownloadSimpleIcon,
+  MinusCircleIcon,
+  PlusCircleIcon,
+  TrashIcon,
+  WarningCircleIcon,
+  XIcon,
+} from "@phosphor-icons/react";
+import { type ReactNode, useEffect } from "react";
 import {
   ALL_LOCALES,
   type ListKind,
@@ -91,6 +99,30 @@ export function Avatar({ email, name }: { email: string; name: string }) {
       {name.slice(0, 2).toUpperCase()}
     </span>
   );
+}
+
+/** The last error, whatever failed. */
+export function ErrorBanner({ className = "" }: { className?: string }) {
+  const { error, setError } = useStore();
+  return error ? (
+    <div className={`rounded-lg bg-kumo-base ${className}`}>
+      <Banner
+        variant="error"
+        role="alert"
+        icon={<WarningCircleIcon />}
+        title="Something went wrong"
+        description={error}
+        action={<Button size="sm" variant="ghost" shape="square" icon={<XIcon />} aria-label="Dismiss" onClick={() => setError(null)} />}
+      />
+    </div>
+  ) : null;
+}
+
+/** For a dialog that saves, which covers the page's own error. Opening it clears an earlier one, which isn't about this. */
+export function DialogError() {
+  const { setError } = useStore();
+  useEffect(() => setError(null), [setError]);
+  return <ErrorBanner className="mt-4" />;
 }
 
 /** Downloads the published glossary of one project (or the shared layers) and locale in each export format. */

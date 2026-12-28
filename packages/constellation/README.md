@@ -686,6 +686,8 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 
 In the state, a request has no `changes`. It has `changeCount` and `scopes`, the layers it writes to, and the web app loads the changes when someone opens the request. Requests settled before this version was installed say `changeCount: 0` and no `scopes`. One that was pending then is read in full to work both out, one query for each on every load, until it's settled.
 
+Saving, deleting, importing, withdrawing and asking for changes answer `413` when all drafts together would take more than 10 MB (see [How much the state can hold](#how-much-the-state-can-hold)).
+
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 
 | Endpoint                                              | Does                                                                                                                                             |
@@ -699,16 +701,24 @@ With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing
 
 ### How much the state can hold
 
-Every page load and every edit reads the whole state. On Workers two limits apply to it: D1 stops a query whose result is over about 50 MB, and the Worker has 128 MB of memory for everything it loads. Pending requests count only with their summaries, so large ones don't add up. The other tables still load in full, and reach 50 MB at about:
+Every page load and every edit reads the whole state: all published entries, all drafts, all releases, a summary of each pending request, and the latest 200 activity events. On Workers, **memory is the first limit you meet**: a Worker has 128 MB for everything it does at one moment, for everyone using it. This is how much one page load, and two at the same moment, needed:
 
-| Table             | Reaches 50 MB at about                                                             |
-| :---------------- | :--------------------------------------------------------------------------------- |
-| Published entries | 190,000 preferred translations, 84,000 rules, or 500 READMEs of the longest length |
-| Drafts            | 66,000 edited preferred translations, or four saves of 16 MB                       |
-| Releases          | 128,000, or 21,000 with the longest notes                                          |
-| Activity          | Never: the state has the latest 200                                                |
+| Entries and drafts together | One load | Two at once |
+| :-------------------------- | :------- | :---------- |
+| 5 MB                        | 48 MB    | 64 MB       |
+| 10 MB                       | 80 MB    | 112 MB      |
+| 15 MB                       | 96 MB    | 160 MB      |
+| 20 MB                       | 112 MB   | 192 MB      |
+| 25 MB                       | 160 MB   | 256 MB      |
 
-These numbers are calculated from the size of a row, not measured on a deployed D1. The memory limit covers all of them together, so it can come first. The app doesn't stop you before either limit.
+So plan for **about 10 MB of published entries and drafts together**, which two loads at once still fit, and see 20 MB as the most that a single load can take. With short texts, 10 MB is about 50,000 published preferred translations, or 18,000 edited ones: a draft of an edit keeps the entry as it was and as it becomes.
+
+- **How this was measured:** in Node, as the smallest heap that worked, with short preferred translations into Japanese and the way D1 hands over its rows imitated. A deployed Worker wasn't measured, and saving an edit needs about as much as a load, sometimes more. Long texts need less memory per MB than many short ones.
+- **Releases** count too, at about 400 bytes each, or 2.4 kB with the longest note.
+- **D1** also stops a query whose result is over about 50 MB. Memory runs out long before that.
+- **On Node** the process has the memory you give it, so there the limit is yours.
+
+**All drafts together can take 10 MB**, so that nobody can fill the draft until the app no longer loads for anyone. A save, a deletion or an import that would take them over it is refused with `413` and changes nothing, unless it makes the drafts smaller. So is withdrawing a request or asking for changes, which put its changes back into the drafts: the request then stays pending. Publish or discard drafts to make room; that, asking for approval and approving always work. Published entries have no such limit.
 
 ## Local development
 

@@ -37,7 +37,7 @@ import { MatchingSection } from "../MatchingControls";
 import { otherLanguageNote } from "../source-settings";
 import { clashingTerm, editedTerm } from "../terms";
 import { newId, useStore } from "../state";
-import { Card, EntryStateButton, ExportMenu, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
+import { Card, DialogError, EntryStateButton, ExportMenu, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "attention" | "dnt" | "same";
 
@@ -503,6 +503,7 @@ function EditTermDialog({
             capitalisation.
           </p>
         ) : null}
+        <DialogError />
         <div className="mt-5 flex items-center justify-end gap-2">
           <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
           <Button
@@ -626,6 +627,7 @@ function AddTermsDialog({
           Add row
         </Button>
         <MatchingSection term={trimmed.find((r) => r.source)?.source ?? "data center"} kind="term" flags={flags} onChange={setFlags} />
+        <DialogError />
         <div className="mt-5 flex items-center justify-end gap-2">
           <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
           <Button

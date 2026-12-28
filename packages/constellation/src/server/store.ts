@@ -71,6 +71,42 @@ export const saveDraft = (c: Change): SqlStatement => ({
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
 
+/** How much all drafts together may take, as stored. The state loads them all, and a Worker has 128 MB for everything. */
+export const MAX_DRAFT_BYTES = 10_000_000;
+
+const DRAFT_BYTES = ["ref", "id", "scope", "before", "after", "by", "at"]
+  .map((column) => `COALESCE(LENGTH(CAST(${column} AS BLOB)), 0)`)
+  .join(" + ");
+
+export const draftBytes = async (db: SqlDatabase): Promise<number> =>
+  Number((await db.all(`SELECT COALESCE(SUM(${DRAFT_BYTES}), 0) AS bytes FROM drafts`))[0]?.bytes);
+
+/** What the database's message names when `writeDrafts` fails for lack of room; no other write leaves this column empty. */
+export const NO_DRAFT_ROOM = "drafts.id";
+
+/**
+ * Saves each ref's draft, or drops it without one. Unless this makes the drafts smaller, the whole batch fails when they'd
+ * take more than MAX_DRAFT_BYTES. It counts inside the batch, so two saves at once can't pass the limit together.
+ */
+export function writeDrafts(drafts: [ref: string, draft: Change | undefined][]): SqlStatement[] {
+  const saves = drafts.flatMap(([, draft]) => (draft ? [saveDraft(draft)] : []));
+  const encoder = new TextEncoder();
+  const bytes = saves.flatMap((s) => s.params ?? []).reduce<number>((sum, p) => sum + encoder.encode(String(p ?? "")).length, 0);
+  return [
+    {
+      // A draft without an id breaks NOT NULL, which stops the batch.
+      sql: `INSERT INTO drafts (ref) SELECT 'full' FROM (
+              SELECT COALESCE(SUM(${DRAFT_BYTES}), 0) AS stored,
+                COALESCE(SUM(CASE WHEN ref IN (SELECT value FROM json_each(?)) THEN ${DRAFT_BYTES} END), 0) AS replaced
+              FROM drafts
+            ) WHERE ? > replaced AND stored - replaced + ? > ?`,
+      params: [JSON.stringify(drafts.map(([ref]) => ref)), bytes, bytes, MAX_DRAFT_BYTES],
+    },
+    ...drafts.flatMap(([ref, draft]) => (draft ? [] : [{ sql: "DELETE FROM drafts WHERE ref = ?", params: [ref] }])),
+    ...saves,
+  ];
+}
+
 /** Writes a published change. New entities go last, so they keep the order they were published in. */
 export const publishEntity = (c: Change): SqlStatement =>
   c.after === null

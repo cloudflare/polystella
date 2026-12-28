@@ -4,6 +4,7 @@ import { useState } from "react";
 import { exampleRules } from "../../src/index.js";
 import { matchingSwitches } from "./matching";
 import { useStore } from "./state";
+import { DialogError } from "./ui";
 
 /** A collapsed section with the three matching switches, each showing what it does for `term`. */
 export function MatchingSection({
@@ -91,6 +92,7 @@ export function MatchingDialog({
       <Dialog className="p-6" size="lg">
         <Dialog.Title className="text-lg font-semibold">Matching for {term}</Dialog.Title>
         <MatchingSection term={term} kind={kind} flags={draft} onChange={setDraft} defaultOpen />
+        <DialogError />
         <div className="mt-5 flex items-center justify-end gap-2">
           <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
           <Button
