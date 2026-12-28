@@ -55,8 +55,10 @@ export function keptResult({ answer, requestId, expiresAt }: StoredReplay): Tran
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const areProblems = (value: unknown): boolean =>
+  Array.isArray(value) && value.every((p) => isObject(p) && typeof p.code === "string" && typeof p.message === "string");
 const isLocale = (value: unknown): boolean =>
-  isObject(value) && typeof value.status === "string" && Array.isArray(value.warnings) && Array.isArray(value.errors);
+  isObject(value) && typeof value.status === "string" && areProblems(value.warnings) && areProblems(value.errors);
 
 /** Undefined when `answer` was damaged or changed in the database. */
 function readBack(answer: string): TranslationResult | undefined {

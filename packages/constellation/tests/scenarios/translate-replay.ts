@@ -1016,6 +1016,12 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(later.answer).not.toHaveProperty("replayOf");
     });
 
+    const damaged = (part: object) =>
+      JSON.stringify({
+        status: "success",
+        usage: {},
+        results: { "fr-FR": { status: "success", content: "STORED-WORDS", warnings: [], errors: [], ...part } },
+      });
     it.each([
       ["a cut-off answer", `{"status":"success","results":{"fr-FR":{"content":"STORED-WORDS`],
       ["null", "null"],
@@ -1026,6 +1032,8 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       ["a list of results", `{"status":"success","usage":{},"results":["STORED-WORDS"]}`],
       ["a locale without a result", `{"status":"success","usage":{},"results":{"fr-FR":null},"note":"STORED-WORDS"}`],
       ["a locale that lost its parts", `{"status":"success","usage":{},"results":{"fr-FR":{"content":"STORED-WORDS"}}}`],
+      ["a warning that is empty", damaged({ warnings: [null] })],
+      ["an error without a code", damaged({ errors: [{ message: "STORED-WORDS" }] })],
       ["results without a status", `{"usage":{},"results":{},"note":"STORED-WORDS"}`],
     ])("refuses clearly, without a half answer or a call, when the stored answer is %s", async (_what, stored) => {
       const { requestId } = (await send(HELLO, "k")).answer;
