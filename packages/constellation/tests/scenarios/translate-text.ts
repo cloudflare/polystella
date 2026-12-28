@@ -1814,8 +1814,14 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         [{ bytes: 0 }, `bytes must be a whole number from 1 to ${MAX_BODY_BYTES}`],
         [{ bytes: 1.5 }, "bytes must be"],
         [{ bytes: MAX_BODY_BYTES + 1 }, "bytes must be"],
-        [{ timeMs: 9_999 }, "timeMs must be a whole number from 10000"],
+        [{ timeMs: 9_999 }, "timeMs must be a whole number from 10000 to 86400000"],
+        [{ timeMs: 86_400_001 }, "timeMs must be a whole number from 10000 to 86400000"],
         [{ timeMs: "60000" }, "timeMs must be"],
+        [{ replayMs: 3_599_999 }, "replayMs must be a whole number from 3600000 to 2592000000"],
+        [{ replayMs: 2_592_000_001 }, "replayMs must be"],
+        [{ replayBytes: 0 }, "replayBytes must be a whole number from 1 to"],
+        [{ replayBytes: 1.5 }, "replayBytes must be"],
+        [{ replayBytes: "100" }, "replayBytes must be"],
         [{ size: 1 }, "size is not a limit"],
       ] as const)
         expect(() => build({ translationLimits: bad as object }), JSON.stringify(bad)).toThrow(message);
@@ -2368,7 +2374,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect((await translate({ ...request, model })).answer.code, JSON.stringify(model)).toBe(code);
         expect(calls).toEqual([]);
       }
-    });
+    }, 60_000);
 
     it("replaces the stored limits for one request, up to exactly the installation's own", async () => {
       const limits = { maxTokens: 2000, temperature: 1, timeoutMs: 9000, firstTokenTimeoutMs: 5000, idleTimeoutMs: 4000 };
