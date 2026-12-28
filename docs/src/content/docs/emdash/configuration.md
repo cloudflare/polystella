@@ -202,11 +202,15 @@ read, is logged and skipped, so translations still run with
 `models.params`. The admin's choice wins over `models.params` for the
 keys it sets. Locales on the code default show its thinking read-only.
 
-`models.reasoningInput` replaces the catalog for a model:
+`models.reasoningInput` replaces the catalog for a model, for example
+to offer fewer choices than the catalog lists. Use the field names of a
+`messages` request, which is what PolyStella sends: for GPT OSS that is
+`reasoning_effort` (`reasoning.effort` belongs to the Responses API
+`input` format). This offers GPT OSS without `high`:
 
 ```js
 reasoningInput: {
-  "@cf/openai/gpt-oss-120b": { low: { reasoning: { effort: "low" } }, high: { reasoning: { effort: "high" } } },
+  "@cf/openai/gpt-oss-120b": { low: { reasoning_effort: "low" }, medium: { reasoning_effort: "medium" } },
 },
 ```
 
