@@ -162,6 +162,13 @@ import {
   writeDrafts,
 } from "./store.js";
 
+/** What `POST /api/drafts` answers for the entries it was sent, or for those in conflict: each has its draft in one, or is in the other. */
+export interface EntriesNow {
+  drafts: Draft[];
+  /** Entries without a draft, with what's published, or null when nothing is. */
+  gone: { ref: string; published: Entity | null }[];
+}
+
 export interface ConstellationOptions {
   db: SqlDatabase;
   snapshots: SnapshotStore;
@@ -269,10 +276,12 @@ const canPin = (me: Person, { project, source }: { project: string; source: stri
 
 const now = (): string => new Date().toISOString();
 
+const OLD_PAGE = "This page is from before an update. Reload it, then try again.";
+
 /** The drafts a publish, request or discard names, each with the version on the sender's screen. */
 function seenDrafts(body: Record<string, unknown>): SeenDraft[] {
   // A tab from before versions sends only `refs`, which can't say what its user saw.
-  if (!Array.isArray(body.drafts)) throw new HttpError(400, "This page is from before an update. Reload it, then try again.");
+  if (!Array.isArray(body.drafts)) throw new HttpError(400, OLD_PAGE);
   const drafts: unknown[] = body.drafts;
   return drafts.map((value, i) => {
     const draft = object(value, `drafts[${i}]`);
@@ -296,6 +305,15 @@ const KEEPS_CHANGING = "Others keep changing this at the same moment. Try again 
 /** Why nothing was published, requested or discarded when a draft isn't the version someone saw. */
 const UNSEEN_DRAFTS =
   "This didn't go through, because some of these drafts changed or are gone since you opened them. Check what they say now, then try again.";
+/** A save that would replace text its sender never saw. `now` is what those entries say. */
+class Conflict extends HttpError {
+  constructor(readonly now: EntriesNow) {
+    super(409, "Someone else changed this since you opened it. Nothing was saved.");
+  }
+}
+
+const sameText = (a: Entity | null, b: Entity | null): boolean => JSON.stringify(a) === JSON.stringify(b);
+
 /** A write that failed because something it had read changed meanwhile. */
 class Raced extends HttpError {
   constructor(message: string) {
@@ -404,6 +422,19 @@ function itemsOf(body: Record<string, unknown>): DraftItem[] {
     const item = object(value, `items[${i}]`);
     const after = item.after === null ? null : parseEntity(item.after);
     return { ref: after ? entityRef(after) : string(item.ref, `items[${i}].ref`, 300), after };
+  });
+}
+
+/** A save's items, each with the text its sender saw: `base`, null for an entry that wasn't there. */
+function seenItemsOf(body: Record<string, unknown>): (DraftItem & { base: Entity | null })[] {
+  const items = itemsOf(body);
+  const sent = body.items as { base?: Entity | null }[];
+  return items.map((item, i) => {
+    const base = sent[i]?.base;
+    // A tab from before the update doesn't say what its user saw.
+    if (base === undefined) throw new HttpError(400, OLD_PAGE);
+    // Only ever compared, so it needs no other check.
+    return { ...item, base };
   });
 }
 
@@ -823,26 +854,61 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return { items, ...related, retired };
   }
 
-  /** Adds the edits `read` returns to the shared draft. Reads again when a publish or another save lands before the write. */
-  const draft = (me: Person, read: () => Promise<Save>): Promise<void> =>
+  /**
+   * Adds the edits `read` returns to the shared draft, and returns what it checked them against and the drafts after them.
+   * Reads again when a publish or another save lands before the write.
+   */
+  const draft = (me: Person, read: () => Promise<Save>): Promise<Save & { pending: Change[] }> =>
     retryRaced(async () => {
       // Read first, so a publish landing before this write, one removing a locale say, makes it fail.
       const sequence = await lastPublish(db);
-      const { items, published, drafts, retired } = await read();
-      if (items.length === 0) return;
+      const save = await read();
+      const { items, published, drafts, retired } = save;
+      if (items.length === 0) return { ...save, pending: drafts };
       const pending = recordItems(published, retired, drafts, me.email, items);
       const refs = [...new Set(items.map((i) => i.ref))];
-      await commit([
-        draftsAsRead(refs, drafts),
-        ...writeDrafts(refs.map((ref) => [ref, pending.find((d) => d.ref === ref)])),
-        noPublishSince(sequence),
-      ]);
+      const after = new Map(pending.map((d) => [d.ref, d]));
+      await commit([draftsAsRead(refs, drafts), ...writeDrafts(refs.map((ref) => [ref, after.get(ref)])), noPublishSince(sequence)]);
+      return { ...save, pending };
     });
 
+  /** What `refs` say, given what's published and the drafts on top. */
+  function entriesNow(refs: Iterable<string>, published: Workspace, drafts: Draft[]): EntriesNow {
+    const byRef = new Map(drafts.map((d) => [d.ref, d]));
+    const entries = new Map(toEntities(published).map((e) => [entityRef(e), e]));
+    const now: EntriesNow = { drafts: [], gone: [] };
+    for (const ref of new Set(refs)) {
+      const found = byRef.get(ref);
+      if (found) now.drafts.push(found);
+      else now.gone.push({ ref, published: entries.get(ref) ?? null });
+    }
+    return now;
+  }
+
   async function saveDraftRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
-    const items = itemsOf(body);
-    await draft(me, () => withRelated(items));
-    return json(await state(me));
+    const items = seenItemsOf(body);
+    const refs = items.map((i) => i.ref);
+    try {
+      const { published, pending } = await draft(me, async () => {
+        const save = await withRelated(items);
+        const texts = new Map(toEntities(applyChanges(save.published, save.drafts)).map((e) => [entityRef(e), e]));
+        const unseen = items.flatMap(({ ref, base, after }) => {
+          const text = texts.get(ref) ?? null;
+          return sameText(text, base) || sameText(text, after) ? [] : [ref];
+        });
+        if (unseen.length > 0) throw new Conflict(entriesNow(unseen, save.published, save.drafts));
+        return save;
+      });
+      const stored = await loadDrafts(db, "WHERE ref IN (SELECT value FROM json_each(?))", [JSON.stringify(refs)]);
+      const versions = new Map(stored.map((d) => [JSON.stringify([d.ref, d.before, d.after]), d.version]));
+      // Someone may have stored another text since. This answers what this save stored, with a version no draft has, so the
+      // next save or publish from here is still told about theirs.
+      const saved = pending.map((d): Draft => ({ ...d, version: versions.get(JSON.stringify([d.ref, d.before, d.after])) ?? "replaced" }));
+      return json(entriesNow(refs, published, saved));
+    } catch (error) {
+      if (error instanceof Conflict) return json({ error: error.message, ...error.now }, 409);
+      throw error;
+    }
   }
 
   const formatOf = (value: unknown, capability: "import" | "export"): GlossaryFormat => {
@@ -855,8 +921,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const format = formatOf(body.format, "import");
     const target = scope(body.scope, "scope");
     const content = string(body.content, "content", 5_000_000);
-    let imported = 0;
-    await draft(me, async () => {
+    let conflicts: Entity[] = [];
+    const { items } = await draft(me, async () => {
       // A format gets the whole draft view, so this reads everything.
       const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
       const workspace = applyChanges(published, drafts);
@@ -871,11 +937,18 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       // Plugins are trusted code, but their output goes through the same checks as the UI's.
       if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
       if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
-      const items = entities.map(parseEntity).map((after) => ({ ref: entityRef(after), after }));
-      imported = items.length;
+      // Someone else's draft stays, unless the file says the same. The person importing sees both and chooses.
+      const theirs = new Map(drafts.filter((d) => d.by !== me.email).map((d) => [d.ref, d.after]));
+      const differs = (e: Entity): boolean => {
+        const text = theirs.get(entityRef(e));
+        return text !== undefined && !sameText(text, e);
+      };
+      const parsed = entities.map(parseEntity);
+      conflicts = parsed.filter(differs);
+      const items = parsed.filter((e) => !differs(e)).map((after) => ({ ref: entityRef(after), after }));
       return { items, published, drafts, retired };
     });
-    return json({ ...(await state(me)), imported });
+    return json({ ...(await state(me)), imported: items.length, conflicts });
   }
 
   async function exportRoute(url: URL): Promise<Response> {

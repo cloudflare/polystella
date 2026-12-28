@@ -13,6 +13,7 @@ import type {
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
+import { asSeenNow } from "../fixtures.js";
 import { conforming } from "./conforming.js";
 
 export interface OpenApiHost {
@@ -98,7 +99,9 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
       return (await response.json()) as ConstellationState & { key: { secret: string } };
     };
     const publish = async (...entities: Entity[]) => {
-      const state = await post("/api/drafts", { items: entities.map((after) => ({ after })) });
+      const read = async () => (await (await get("/api/state")).json()) as ConstellationState;
+      await post("/api/drafts", await asSeenNow({ items: entities.map((after) => ({ after })) }, read));
+      const state = await read();
       // A removal is published with the digest of its preview, as the publish dialog does.
       const confirm = await previewDigest(state.workspace, state.drafts, deletionImpact(state, state.drafts));
       await post("/api/publish", { drafts: state.drafts, note: "", confirm });

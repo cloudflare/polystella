@@ -13,6 +13,7 @@ import type {
   SqlDatabase,
   createConstellation,
 } from "../../src/server/index.js";
+import { asSeenNow } from "../fixtures.js";
 
 export interface LoadedBundle {
   glossaries: Map<string, Glossary>;
@@ -129,11 +130,15 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
   };
   const state = async () => ok(await call(ADMIN, "GET", "/api/state"));
   const draft = async (by: SignedInUser, ...entities: Entity[]) => {
-    const current = ok(await call(by, "POST", "/api/drafts", { items: entities.map((after) => ({ after })) }));
+    const items = entities.map((after) => ({ after }));
+    ok(await call(by, "POST", "/api/drafts", await asSeenNow({ items }, state)));
     for (const entity of entities) if (entity.kind === "project") saved = entity.value;
-    return current;
+    return state();
   };
-  const removeDraft = async (by: SignedInUser, ref: string) => ok(await call(by, "POST", "/api/drafts", { items: [{ ref, after: null }] }));
+  const removeDraft = async (by: SignedInUser, ref: string) => {
+    ok(await call(by, "POST", "/api/drafts", await asSeenNow({ items: [{ ref, after: null }] }, state)));
+    return state();
+  };
 
   /** What the publish and approval dialogs send to confirm what they showed. */
   async function digestOf(changes: ApprovalRequest["changes"]): Promise<string> {

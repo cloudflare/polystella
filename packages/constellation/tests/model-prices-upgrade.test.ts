@@ -110,7 +110,9 @@ async function oldInstallation(db: SqlDatabase) {
       value: { id: "t1", scope: { project: "bookshop", source: "all", locale: "fr-FR" }, source: "Basket", translation: "Panier" },
     },
   ];
-  const { drafts } = (await post(before, "/api/drafts", { items: entities.map((after) => ({ after })) })) as { drafts: unknown[] };
+  const { drafts } = (await post(before, "/api/drafts", { items: entities.map((after) => ({ after, base: null })) })) as {
+    drafts: unknown[];
+  };
   await post(before, "/api/publish", { drafts, note: "first" });
   await post(before, "/api/model-settings", { scope: SCOPE, settings: { chain: ["alpha"], maxTokens: 1024 }, revision: 0 });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];

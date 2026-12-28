@@ -235,7 +235,7 @@ describe("nodeHandler", () => {
     const write = await call("/api/drafts", {
       method: "POST",
       headers: { "content-type": "application/json", origin: ORIGIN },
-      body: JSON.stringify({ items: [{ after: { kind: "readme", value: { scope: GLOBAL, body: "Hello" } } }] }),
+      body: JSON.stringify({ items: [{ after: { kind: "readme", value: { scope: GLOBAL, body: "Hello" } }, base: null }] }),
     });
     expect(write.status).toBe(200);
     expect(write.body).toContain("Hello");

@@ -12,6 +12,7 @@ import type {
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
+import { asSeenNow } from "../fixtures.js";
 
 export interface RequestLogHost {
   createConstellation: typeof createConstellation;
@@ -136,8 +137,8 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       const scope = { project: "shared", source: "all", locale: "global" };
       const state = await send("/api/drafts", {
         items: [
-          { after: { kind: "project", value: PROJECT } },
-          { after: { kind: "dnt", value: { id: "d1", scope, term: "Bookshop", action: "add" } } },
+          { after: { kind: "project", value: PROJECT }, base: null },
+          { after: { kind: "dnt", value: { id: "d1", scope, term: "Bookshop", action: "add" } }, base: null },
         ],
       });
       await send("/api/publish", { drafts: state.drafts, note: "" });
@@ -346,8 +347,9 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
 
       const cafe = { ...PROJECT, id: "cafe", sources: [PROJECT.sources[0], { id: "old", name: "Old" }] };
       const publish = async (value: object) => {
-        const saved = await post("/api/drafts", { items: [{ after: { kind: "project", value } }] });
-        const state = saved.body as unknown as ConstellationState;
+        const read = async () => (await call("/api/state")).body as unknown as ConstellationState;
+        await post("/api/drafts", (await asSeenNow({ items: [{ after: { kind: "project", value } }] }, read)) as object);
+        const state = await read();
         // A removal is published with the digest of its preview, as the publish dialog does.
         const confirm = await previewDigest(state.workspace, state.drafts, deletionImpact(state, state.drafts));
         expect((await post("/api/publish", { drafts: state.drafts, note: "", confirm })).status).toBe(200);

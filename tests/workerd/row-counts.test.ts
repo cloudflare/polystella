@@ -5,12 +5,12 @@ import { createConstellation } from "@cloudflare/polystella-constellation/server
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { at, project, term } from "../../packages/constellation/tests/fixtures.js";
+import { GLOBAL, at, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
 
 /** What still costs more with every project. Take a line out once it doesn't, and never add one. */
-const STILL_GROWS: Action[] = ["open", "save", "publish"];
+const STILL_GROWS: Action[] = ["open", "publish"];
 
 const ACTIONS = ["open", "save", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
@@ -18,7 +18,6 @@ type Cost = { rows: number; bytes: number };
 
 const LOCALES = ["de-DE", "fr-FR"];
 const TERMS = 100;
-const BLOG = at("p0", "de-DE");
 let rowsRead = 0;
 
 /** `env.DB`, adding up the rows every query reads. */
@@ -78,12 +77,20 @@ async function addProjects(from: number, to: number): Promise<void> {
   ]);
 }
 
+/** Changes the first word, which has no draft yet, from what `opened` shows. */
+function saveWord(opened: { text: string }, translation: string) {
+  const { workspace } = JSON.parse(opened.text) as ConstellationState;
+  const before = workspace.terms.find((t) => t.id === "p0-de-DE-0");
+  return call("/api/drafts", {
+    items: [{ after: { kind: "term", value: { ...before, translation } }, base: { kind: "term", value: before } }],
+  });
+}
+
 /** Opens the app, then changes one published word and publishes it. */
 async function measure(translation: string): Promise<Record<Action, Cost>> {
-  const word = term("p0-de-DE-0", BLOG, "Product term 0", translation);
   const open = await call("/api/state");
-  const save = await call("/api/drafts", { items: [{ after: { kind: "term", value: word } }] });
-  const { drafts } = JSON.parse((await call("/api/state")).text) as ConstellationState;
+  const save = await saveWord(open, translation);
+  const { drafts } = JSON.parse(save.text) as ConstellationState;
   const publish = await call("/api/publish", { drafts });
   return { open, save, publish };
 }
@@ -108,5 +115,28 @@ describe("what D1 reads and the app sends", () => {
       expect(many[action]).toMatchObject({ rows: few[action].rows });
       expect(Math.abs(many[action].bytes - few[action].bytes)).toBeLessThan(100);
     }
+  });
+
+  it("reads under 100 rows and answers under 5 kB for a saved word", () => {
+    expect(many.save.rows).toBeLessThan(100);
+    expect(many.save.bytes).toBeLessThan(5_000);
+  });
+
+  it("reads one more row for each draft there is when saving a word, for the size limit, and answers the same", async () => {
+    const saveBeside = async (from: number, to: number, translation: string) => {
+      const items = Array.from({ length: to - from }, (_, i) => {
+        const value = rule(`r${from + i}`, `r${from + i}`, GLOBAL, "Be warm.");
+        return { after: { kind: "rule", value }, base: null };
+      });
+      await call("/api/drafts", { items });
+      const saved = await saveWord(await call("/api/state"), translation);
+      const { drafts } = JSON.parse(saved.text) as ConstellationState;
+      await call("/api/drafts/discard", { drafts });
+      return saved;
+    };
+    const beside100 = await saveBeside(0, 100, "Drei");
+    const beside300 = await saveBeside(100, 300, "Vier");
+    expect(beside300.rows - beside100.rows).toBeLessThanOrEqual(200);
+    expect(beside300.bytes).toBe(beside100.bytes);
   });
 });

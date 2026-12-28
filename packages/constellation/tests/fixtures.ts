@@ -14,6 +14,8 @@ import {
   type Marker,
   type Rule,
   SHARED,
+  applyChanges,
+  toEntities,
   type Scope,
   type Project,
   type Term,
@@ -147,10 +149,18 @@ export const summaryOf = ({ changes, ...request }: ApprovalRequest): RequestSumm
 
 /**
  * What a window opened just now sends: a publish, request or discard that names `refs` gets their drafts as they are in
- * `state`. A ref without a draft gets a made-up version. Every other body stays as it is.
+ * `state`, and a save's items get the text they replace. A ref without a draft gets a made-up version. Every other body stays as it is.
  */
 export async function asSeenNow(body: unknown, state: () => Promise<Partial<ConstellationState>>): Promise<unknown> {
-  if (typeof body !== "object" || body === null || !("refs" in body) || !Array.isArray(body.refs)) return body;
+  if (typeof body !== "object" || body === null) return body;
+  if ("items" in body && Array.isArray(body.items)) {
+    const items = body.items as { ref?: string; after: Entity | null; base?: Entity | null }[];
+    if (items.every((i) => i.base !== undefined)) return body;
+    const { workspace: published, drafts = [] } = await state();
+    const texts = new Map((published ? toEntities(applyChanges(published, drafts)) : []).map((e) => [entityRef(e), e]));
+    return { ...body, items: items.map((i) => ({ base: texts.get(i.after ? entityRef(i.after) : (i.ref ?? "")) ?? null, ...i })) };
+  }
+  if (!("refs" in body) || !Array.isArray(body.refs)) return body;
   const { refs, ...rest } = body;
   const drafts = (await state()).drafts ?? [];
   return { ...rest, drafts: (refs as string[]).map((ref) => drafts.find((d) => d.ref === ref) ?? { ref, version: "no draft" }) };

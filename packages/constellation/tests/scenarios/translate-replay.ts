@@ -12,6 +12,7 @@ import type {
   createConstellation,
 } from "../../src/server/index.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
+import { asSeenNow } from "../fixtures.js";
 
 export interface TranslateReplayHost {
   createConstellation: typeof createConstellation;
@@ -139,7 +140,8 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       return answer;
     }
     async function publish(...items: { ref?: string; after: Entity | null }[]): Promise<void> {
-      const { drafts } = (await admin("/api/drafts", { items })) as ConstellationState;
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      const { drafts } = (await admin("/api/drafts", await asSeenNow({ items }, state))) as ConstellationState;
       await admin("/api/publish", { drafts, note: "" });
     }
     async function createAccount(...grants: AccountGrant[]): Promise<Account> {
