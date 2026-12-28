@@ -1,12 +1,48 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Change, type Entity, entityRef, entityScope, previewChanges, previewDigest } from "../src/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, inflection, marker, project, rule, term, workspace } from "./fixtures.js";
+import {
+  type ApprovalRequest,
+  type Change,
+  type Entity,
+  deletionImpact,
+  entityRef,
+  entityScope,
+  previewChanges,
+  previewDigest,
+} from "../src/index.js";
+import {
+  BLOG,
+  BLOG_DE,
+  GLOBAL,
+  SHARED_DE,
+  at,
+  change,
+  dnt,
+  inflection,
+  marker,
+  project,
+  rule,
+  summaryOf,
+  term,
+  workspace,
+} from "./fixtures.js";
 
 const SOURCES = [
   { id: "default", name: "Help center" },
   { id: "mobile", name: "Mobile app", locales: ["de-DE"] },
 ];
+const REQUEST: ApprovalRequest = {
+  id: "r",
+  by: "ada@example.com",
+  at: "2026-12-01",
+  note: "",
+  changes: [],
+  status: "pending",
+  settledBy: null,
+  settledAt: null,
+  comment: "",
+  preview: "",
+};
 const MOBILE_DE = at("blog", "de-DE", "mobile");
 
 const published = workspace({
@@ -273,5 +309,60 @@ describe("previewChanges", () => {
       expect(diff).toMatchObject({ locale: "de-DE", added: [] });
       expect(diff?.removed).toContainEqual({ list: "inflectionRules", rule: { language: "de", suffix: ["", "er"] } });
     });
+  });
+});
+
+describe("fingerprints of waiting requests", () => {
+  const shared = rule("s", "voice", GLOBAL, "Be warm.");
+  const german = inflection("de", { suffixes: [["", "en"]] });
+  const blog = project("blog", ["de-DE", "ja-JP"], { sources: SOURCES });
+  const stored = workspace({
+    projects: { blog, www: project("www", ["de-DE"]), "2024": project("2024", ["ja-JP"]) },
+    rules: [shared, rule("b", "voice", BLOG, "Be brief."), rule("l", "length", GLOBAL, "Short sentences.")],
+    dnt: [dnt("d", GLOBAL, "Acme"), dnt("m", MOBILE_DE, "Pro", { ignoreCase: true })],
+    terms: [
+      term("t", BLOG_DE, "cart", "Warenkorb", { inflections: true }),
+      term("k", MOBILE_DE, "cart", "Korb"),
+      term("w", at("www", "de-DE"), "box", "Kiste", { otherTranslations: ["Karton"] }),
+    ],
+    markers: [marker("o", BLOG_DE, "dnt", "Acme", "off")],
+    inflections: [german],
+  });
+  const narrowed = [
+    change({ kind: "project", value: blog }, { kind: "project", value: { ...blog, locales: ["ja-JP"], sources: SOURCES.slice(0, 1) } }),
+  ];
+  const waiting = change(null, { kind: "term", value: term("n", MOBILE_DE, "order", "Bestellung") });
+  const state = {
+    workspace: stored,
+    drafts: [waiting],
+    requests: [summaryOf({ ...REQUEST, changes: [waiting] })],
+    reviews: [{ ref: "term:k", reason: "changed" as const, at: "2026-12-01" }],
+    sourceDelivery: [{ project: "blog", source: "default", pin: 3, fetchedAt: null, fetchedRelease: null }],
+    people: [{ email: "ada@example.com", name: "Ada", grants: [{ project: "blog", source: "mobile", locale: "*" }] }],
+    serviceAccounts: [],
+    modelSettings: [{ scope: MOBILE_DE, settings: { maxTokens: 512 }, revision: 4 }],
+  };
+
+  // Recorded on 28 December 2026. Another value asks everyone with a waiting request to confirm it again, so never renew these.
+  it.each([
+    [
+      "a shared rule",
+      [change({ kind: "rule", value: shared }, { kind: "rule", value: { ...shared, instruction: "Be kind." } })],
+      "77e09124b0f1659f2dd677a1c3a9ee79aa62a5b53a73030a675ce6c69522a821",
+    ],
+    [
+      "inflection rules",
+      [change({ kind: "inflection", value: german }, { kind: "inflection", value: { ...german, suffixes: [["", "n"]] } })],
+      "f75135c8762f5d3f8738ffe62128fa7c5ba2ae5ce7a5fcbc51e014f6a228f164",
+    ],
+    [
+      "entries of two projects",
+      [waiting, change({ kind: "term", value: stored.terms[2]! }, null)],
+      "d25967f6b93cbb1df32b50daadab1cd12cdff814c02d48b146b8dced1de93692",
+    ],
+    ["a removed locale and source", narrowed, "9440c1da50dc2036115d6a176ea5ab7abfaf458ba477300f87c484d758e676c2"],
+    ["nothing", [], "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"],
+  ])("never change: %s", async (_what, changes, digest) => {
+    expect(await previewDigest(stored, changes, deletionImpact(state, changes))).toBe(digest);
   });
 });
