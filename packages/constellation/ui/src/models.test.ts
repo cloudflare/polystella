@@ -190,6 +190,20 @@ describe("ignored-value warnings", () => {
     const above = "Total timeout 90 s is above this installation's limit of 60 s, so the next layer's value applies.";
     expect(ignoredWarnings(catalog, ws, rows)).toEqual([`Shared · en: ${above}`, `Shared · ja-JP: ${above}`]);
   });
+
+  it("leaves out a shared locale nothing names, with or without a written-in language, and a deleted source's row", () => {
+    const catalog = modelCatalog({ available: [{ id: "a" }], limits: { timeoutMs: 60_000 } });
+    const stored = project("blog", ["de-DE"], { sourceLocale: undefined });
+    const rows = [at(SHARED, "ja-JP"), at(SHARED, ALL_LOCALES), at("blog", "de-DE", "gone")].map((scope, i) => ({
+      scope,
+      settings: { timeoutMs: 90_000 },
+      revision: i + 1,
+    }));
+    const above = "Total timeout 90 s is above this installation's limit of 60 s, so the next layer's value applies.";
+    expect(ignoredWarnings(catalog, workspace({ projects: { blog: stored } }), rows)).toEqual([`Global: ${above}`]);
+    const written = workspace({ projects: { blog: { ...stored, sourceLocale: "ja-JP" } } });
+    expect(ignoredWarnings(catalog, written, rows)).toEqual([`Shared · ja-JP: ${above}`, `Global: ${above}`]);
+  });
 });
 
 describe("stored settings the pickers can't select", () => {

@@ -8,6 +8,7 @@ import {
 } from "@cloudflare/polystella-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { deletionImpact, previewDigest } from "../../src/index.js";
 import type { Entity, Permission, Project } from "../../src/index.js";
 import type {
   Constellation,
@@ -180,6 +181,13 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     async function publish(...entities: Entity[]): Promise<ConstellationState> {
       const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
       return admin("/api/publish", { refs: drafts.map((d) => d.ref), note: "" });
+    }
+    /** `publish` for a change that removes something, which the server wants confirmed with the digest of its preview. */
+    async function publishRemoval(...entities: Entity[]): Promise<void> {
+      const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
+      const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      const confirm = await previewDigest(state.workspace, drafts, deletionImpact(state, drafts));
+      await admin("/api/publish", { refs: drafts.map((d) => d.ref), note: "", confirm });
     }
     const pin = (id: string, release: number | null) => admin(`/api/projects/${id}/pin`, { source: "default", release });
     async function setModels(scope: ReturnType<typeof at>, settings: object | null): Promise<void> {
@@ -438,6 +446,27 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(calls.at(-1)?.system).toContain("Be warm.");
       const elsewhere = await translate({ content: "Hello", source: "default", targetLocales: ["de-DE"] });
       expect(elsewhere.answer.code).toBe("TARGET_NOT_AVAILABLE");
+    });
+
+    it("uses shared settings left on a locale no project lists exactly while content is written in it", async () => {
+      const shared = at("shared", "nl-NL");
+      const shelf = (sourceLocale: string, locales = ["es-ES"]) => project("shelf", locales, { sourceLocale });
+      await publish(shelf("en-GB", ["es-ES", "nl-NL"]));
+      await setModels(shared, { maxTokens: 1024 });
+      // The only project listing nl-NL drops it, but its texts are now written in Dutch.
+      await publishRemoval(shelf("nl-NL"));
+      const request = { project: "shelf", content: "Hello", sourceLocale: "en-GB" };
+      const into = async (target: string) => {
+        calls = [];
+        const { answer } = await translate({ ...request, targetLocales: [target] });
+        return { code: answer.code, maxTokens: calls[0]?.limits.maxTokens };
+      };
+      expect(await into("nl-NL")).toEqual({ code: undefined, maxTokens: 1024 });
+      expect(await into("es-ES")).toEqual({ code: undefined, maxTokens: 8192 });
+      // Written in English instead, nothing can name nl-NL any more, so the stored row applies nowhere.
+      await publishRemoval(shelf("en-GB"));
+      expect(await into("nl-NL")).toEqual({ code: "TARGET_NOT_AVAILABLE", maxTokens: undefined });
+      await setModels(shared, null);
     });
 
     it("warns when the release in use has no glossary for a locale", async () => {
