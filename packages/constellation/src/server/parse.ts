@@ -31,6 +31,7 @@ import {
   languageOf,
   rulePattern,
   sameScope,
+  scopeKey,
 } from "../model.js";
 import { MODEL_LIMIT_KEYS, type ModelCatalog, type ModelSettings, limitRange, withinLimit } from "../models.js";
 
@@ -153,6 +154,23 @@ export function scope(value: unknown, at: string): Scope {
     fail(`Shared layers belong to no content source, so ${at}.source must be "${ALL_SOURCES}"`);
   const loc = v.locale === ALL_LOCALES ? ALL_LOCALES : locale(v.locale, `${at}.locale`);
   return { project, source, locale: loc };
+}
+
+/** A view has six layers, so this is plenty for one answer. */
+export const MAX_LAYERS = 100;
+
+/** The `layer` parameters of `GET /api/glossary`, each written as `scopeKey` writes it. */
+export function layerKeys(values: string[]): string[] {
+  const example = "project:source:locale, such as blog:all:de-DE";
+  if (values.length === 0 || values.length > MAX_LAYERS) fail(`Send between 1 and ${MAX_LAYERS} layers, each as layer=${example}`);
+  const keys = values.map((value) => {
+    const [project, source, loc, ...rest] = string(value, "layer", 250).split(":");
+    if (loc === undefined || rest.length > 0) fail(`A layer is ${example}`);
+    return scopeKey(scope({ project, source, locale: loc }, "layer"));
+  });
+  const twice = keys.find((key, i) => keys.indexOf(key) !== i);
+  if (twice !== undefined) fail(`The layer ${twice} is sent twice`);
+  return keys;
 }
 
 export const TOO_MANY_FIELDS = `Use at most ${MAX_FIELDS} fields. One with a wildcard, such as products.*.name, covers many texts`;

@@ -52,6 +52,8 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
   ),
   ...[
     "state",
+    "overview",
+    "glossary",
     "export",
     "import",
     "drafts",
@@ -65,6 +67,7 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
     "model-prices",
     "model-prices/refresh",
   ].map((route): [string, string] => [`/api/${route}`, `/api/${route}`]),
+  ["/api/rules/{rule}/overrides", "/api/rules/tone/overrides"],
   ["/api/requests/{id}", "/api/requests/abc"],
   ["/api/requests/{id}/approve", "/api/requests/abc/approve"],
   ["/api/requests/{id}/return", "/api/requests/abc/return"],

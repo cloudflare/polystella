@@ -1,11 +1,14 @@
 import type { Wait } from "../translation/setup.js";
 import { HttpError, object } from "./parse.js";
 
-export const json = (body: unknown, status = 200, headers: HeadersInit = {}): Response =>
-  new Response(JSON.stringify(body), {
+/** An answer that is JSON text already. */
+export const jsonText = (body: string, status = 200, headers: HeadersInit = {}): Response =>
+  new Response(body, {
     status,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
   });
+
+export const json = (body: unknown, status = 200, headers: HeadersInit = {}): Response => jsonText(JSON.stringify(body), status, headers);
 
 /** The most any request body may hold. A host or a route can allow less. */
 export const MAX_BODY_BYTES = 16 * 1024 * 1024;

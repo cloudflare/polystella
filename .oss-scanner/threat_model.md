@@ -444,7 +444,8 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   error adds its name, message, stack and cause, with addresses and long key-like
   strings masked in the message; that masking is a safety net, not a proof that a storage or
   host error's message holds no content (code only).
-- **Size of the database:** only admins get it, and the maximum, in state.
+- **Size of the database:** only admins get it, and the maximum, in state and
+  the overview.
   When there is no room left to save something, every signed-in person is told
   so with a `507` and no numbers, since anyone signed in can save drafts. Service accounts and
   signed-out callers get the same 500 as for any other unexpected error. The

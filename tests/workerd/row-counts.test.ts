@@ -5,6 +5,8 @@ import { createConstellation } from "@cloudflare/polystella-constellation/server
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import type { ConstellationOverview } from "../../packages/constellation/src/server/handler.js";
+import type { LayerGlossary } from "../../packages/constellation/src/server/overview.js";
 import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
 import { GLOBAL, at, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
 
@@ -13,9 +15,10 @@ import { GLOBAL, at, project, rule, term } from "../../packages/constellation/te
 /** What still costs more with every project. Take a line out once it doesn't, and never add one. */
 const STILL_GROWS: Action[] = ["open"];
 
-const ACTIONS = ["open", "save", "preview", "publish"] as const;
+const ACTIONS = ["open", "glossary", "save", "preview", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
 type Cost = { rows: number; written: number; bytes: number };
+type Measured = Record<Action, Cost> & { glossary: { text: string } };
 
 const LOCALES = ["de-DE", "fr-FR"];
 const TERMS = 100;
@@ -91,17 +94,23 @@ function saveWord(opened: { text: string }, translation: string, id = "p0") {
   });
 }
 
+/** The layers of one project's German glossary that hold something here. */
+const glossaryOf = (id: string): string => `/api/glossary?layer=${id}:all:de-DE&layer=shared:all:global`;
+
 /** Opens the app, then changes one published word and publishes it. A publish answers with everything, which `open` measures. */
-async function measure(id: string, translation: string): Promise<Record<Action, Cost>> {
+async function measure(id: string, translation: string): Promise<Measured> {
   const open = await call("/api/state");
   const save = await saveWord(open, translation, id);
   const { drafts } = JSON.parse(save.text) as ConstellationState;
+  // With the new draft in it.
+  const glossary = await call(glossaryOf(id));
   const preview = await call("/api/preview", { drafts });
   const { fingerprint } = (JSON.parse(preview.text) as DraftsPreview).publish ?? {};
   const publish = await call("/api/publish", { drafts, fingerprint });
   const answer = await call("/api/state");
   return {
     open,
+    glossary,
     save,
     preview,
     publish: { rows: publish.rows - answer.rows, written: publish.written, bytes: publish.bytes - answer.bytes },
@@ -109,14 +118,17 @@ async function measure(id: string, translation: string): Promise<Record<Action, 
 }
 
 describe("what D1 reads and the app sends", () => {
-  let few: Record<Action, Cost>;
-  let many: Record<Action, Cost>;
+  let few: Measured;
+  let many: Measured;
+  let overview: { few: Cost; many: Cost };
 
   beforeAll(async () => {
     await call("/api/state");
     await addProjects(0, 2);
     few = await measure("p0", "Eins");
+    const before = await call("/api/overview");
     await addProjects(2, 10);
+    overview = { few: before, many: await call("/api/overview") };
     // In a project without a release yet, because a publish also reads the releases of the content source it changes.
     many = await measure("p1", "Zwei");
   });
@@ -127,7 +139,8 @@ describe("what D1 reads and the app sends", () => {
       expect(many[action].rows - few[action].rows, "take this out of STILL_GROWS").toBeGreaterThan(added / 2);
     } else {
       expect(many[action]).toMatchObject({ rows: few[action].rows });
-      expect(Math.abs(many[action].bytes - few[action].bytes)).toBeLessThan(100);
+      // A glossary sends each entry's position, which has more digits in a later project.
+      expect(Math.abs(many[action].bytes - few[action].bytes)).toBeLessThan(action === "glossary" ? 2 * TERMS : 100);
     }
   });
 
@@ -136,6 +149,33 @@ describe("what D1 reads and the app sends", () => {
     expect(many.save.bytes).toBeLessThan(5_000);
     // A new draft's row, its two index rows, and its version, which writes neither index again.
     expect(many.save.written).toBe(4);
+  });
+
+  it("reads a row or two for each project in the overview, and none of their entries", () => {
+    // Eight more projects, with 1,600 entries.
+    expect(overview.many.rows - overview.few.rows).toBeLessThan(20);
+    expect(overview.many.bytes).toBeLessThan(5_000);
+  });
+
+  it("reads about one row for each entry of one glossary", () => {
+    const { entries, drafts } = JSON.parse(many.glossary.text) as LayerGlossary;
+    expect([entries.length, drafts.length]).toEqual([TERMS, 1]);
+    expect(many.glossary.rows).toBeLessThan(TERMS + 20);
+  });
+
+  it("reads one row more for each draft anywhere in the overview, to count them, and a glossary none for other layers'", async () => {
+    const before = [await call("/api/overview"), await call(glossaryOf("p0"))] as const;
+    const items = Array.from({ length: 100 }, (_, i) => {
+      const value = term(`new-${i}`, at("p2", "de-DE"), `New term ${i}`, "Neu");
+      return { after: { kind: "term", value }, base: null };
+    });
+    const saved = await call("/api/drafts", { items });
+    const after = [await call("/api/overview"), await call(glossaryOf("p0"))] as const;
+    const { draftCounts, drafts } = JSON.parse(after[0].text) as ConstellationOverview;
+    expect([draftCounts["p2:all:de-DE"], drafts]).toEqual([100, []]);
+    expect(after[0].rows - before[0].rows).toBeLessThanOrEqual(100);
+    expect(after[1].rows).toBe(before[1].rows);
+    await call("/api/drafts/discard", { drafts: (JSON.parse(saved.text) as ConstellationState).drafts });
   });
 
   it("writes nothing for a preview", () => {
@@ -158,5 +198,40 @@ describe("what D1 reads and the app sends", () => {
     const beside300 = await saveBeside(100, 300, "Vier");
     expect(beside300.rows - beside100.rows).toBeLessThanOrEqual(200);
     expect(beside300.bytes).toBe(beside100.bytes);
+  });
+
+  it("gives D1 the same view as the whole state, also for an entry an approval left beside a draft in another layer", async () => {
+    const entry = (layer: string, translation: string) => ({
+      after: { kind: "term", value: term("moved", at(layer, "de-DE"), "Cart", translation) },
+      base: null,
+    });
+    const saved = await call("/api/drafts", { items: [entry("p3", "Korb")] });
+    const ask = (JSON.parse(saved.text) as ConstellationState).drafts.map(({ ref, version }) => ({ ref, version }));
+    const asked = JSON.parse((await call("/api/requests", { drafts: ask, note: "Ask" })).text) as ConstellationState;
+    const id = asked.requests.find((r) => r.status === "pending")?.id;
+    await call("/api/drafts", { items: [entry("p4", "Wagen")] });
+    await call(`/api/requests/${id}/approve`, { note: "Approve" });
+    await call("/api/drafts", {
+      items: ["p5", "p6"].map((layer) => ({
+        after: { kind: "rule", value: rule(`tone-${layer}`, "tone", at(layer, "de-DE"), "Be warm.") },
+        base: null,
+      })),
+    });
+
+    const state = JSON.parse((await call("/api/state")).text) as ConstellationState;
+    for (const layer of ["p3:all:de-DE", "p4:all:de-DE"]) {
+      const { entries, drafts } = JSON.parse((await call(`/api/glossary?layer=${layer}`)).text) as LayerGlossary;
+      expect(
+        entries.map((e) => e.entity).filter((e) => e.kind === "term" && e.value.id === "moved"),
+        layer,
+      ).toEqual(state.workspace.terms.filter((t) => t.id === "moved").map((value) => ({ kind: "term", value })));
+      expect(
+        drafts.map(({ stored: _stored, ...d }) => d),
+        layer,
+      ).toEqual(state.drafts.filter((d) => d.ref === "term:moved"));
+    }
+    const rules = JSON.parse((await call("/api/rules/tone/overrides")).text) as { layers: string[] };
+    expect(rules.layers).toEqual(["p5:all:de-DE", "p6:all:de-DE"]);
+    await call("/api/drafts/discard", { drafts: state.drafts.map(({ ref, version }) => ({ ref, version })) });
   });
 });
