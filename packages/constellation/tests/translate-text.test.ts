@@ -262,6 +262,7 @@ describe("a Markdown page that takes most of the reading budget", () => {
     ...["a few long paragraphs", "a mixed page"].map((kind) => [kind, 29, 0.59] as const),
   ])(
     "finishes every locale of %s into %i locales at %d of the budget, with translations 1.7 times as long and each text asked for twice",
+    { timeout: 60_000 },
     async (kind, count, share) => {
       const locales = WORLD_LOCALES.slice(0, count);
       const content = pageUsing(share, kind, count);

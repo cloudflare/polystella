@@ -36,11 +36,12 @@ const REFUSAL_CODES: Record<TranslationRequestErrorCode, string> = {
   MODEL_SETTINGS_INVALID: "The saved model settings don't work. Someone who runs the app has to fix them. Nothing was sent to a model.",
   GLOSSARY_UNAVAILABLE: "The published glossary can't be read. Nothing was sent to a model.",
   REQUEST_IN_PROGRESS:
-    "The first request with this Idempotency-Key still runs, or crashed. Send the same request again after Retry-After seconds.",
+    "The first request with this Idempotency-Key still runs. Or it crashed, or its answer couldn't be saved: then, after its " +
+    "time limit, one repeat runs and pays again. Send the same request again after Retry-After seconds.",
   IDEMPOTENCY_KEY_REUSED: "Another request was sent with this Idempotency-Key. Send this one with a new key.",
   ANSWER_NOT_KEPT:
-    "The first request with this Idempotency-Key finished and was paid for, but its answer was too large to keep, or can't be " +
-    "read back. A new key translates and pays again.",
+    "The first request with this Idempotency-Key finished and was paid for, but a repeat can't get its answer: it was too " +
+    "large to keep, or all kept answers together had no room left, or it can't be read back. A new key translates and pays again.",
   CANCELLED: "The caller left before there was a result.",
 };
 
@@ -80,6 +81,7 @@ const LIMITS: Record<keyof TranslationLimits, string> = {
   inputTokens: "Estimated tokens of all prompts for all target locales, before any retry.",
   timeMs: "Milliseconds from the start of a request to its answer. What is finished by then is the answer.",
   replayMs: "Milliseconds an answer is kept to give it again for the same Idempotency-Key.",
+  replayBytes: "Bytes of all these kept answers together, in the whole installation. One that finds no room isn't kept.",
 };
 
 const DESCRIPTION = `Translate content with a team's published glossaries, and fetch those glossaries for builds. The web app's own routes, and those that ask to publish glossary changes, aren't part of this document.
@@ -92,7 +94,7 @@ const DESCRIPTION = `Translate content with a team's published glossaries, and f
 
 **Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer \`200\` with some texts in their original words, or left out of a catalog, so check \`status\` for each locale before you publish its \`content\`.
 
-**Limits of a translation request.** These are the defaults, and an installation can change them. A request over one is refused, except for \`timeMs\`, after which you get what is finished, or a \`504\` when no locale has usable text, and \`replayMs\`, which only says how long an answer is kept. A few fixed limits also protect the app from content that is slow to read, and \`error\` says which one a request is over.
+**Limits of a translation request.** These are the defaults, and an installation can change them. A request over one is refused. Three refuse nothing: after \`timeMs\` you get what is finished, or a \`504\` when no locale has usable text, \`replayMs\` says how long an answer is kept, and \`replayBytes\` how much room all kept answers have. A few fixed limits also protect the app from content that is slow to read, and \`error\` says which one a request is over.
 
 | Limit | Default | What it counts |
 | :---- | :------ | :------------- |
@@ -335,8 +337,10 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
               in: "header",
               required: false,
               description:
-                "Makes a request safe to send again: the same request with the same key gets the first one's answer, with replayOf, " +
-                "and no model is called. Use a new random key, such as a UUID, for each new request. A request that was refused, " +
+                "Makes a request safe to send again: while the first one's answer is kept, the same request with the same key gets " +
+                "it, with replayOf, and no model is called. It is kept for replayMs after the first request finished; after that " +
+                "the key runs and pays again. An answer that is too large, or finds no room within replayBytes, isn't kept: a repeat " +
+                "gets ANSWER_NOT_KEPT. Use a new random key, such as a UUID, for each new request. A request that was refused, " +
                 "failed completely or lost its caller keeps no answer, so it runs again.",
               schema: { type: "string", pattern: IDEMPOTENCY_KEY.source },
             },

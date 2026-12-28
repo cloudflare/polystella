@@ -128,9 +128,10 @@ const MIGRATIONS: string[][] = [
   ],
   [
     // One row per Idempotency-Key in use, named by a hash of its account, operation and key. answer is NULL while request_id runs
-    // and '' when it was too large to keep. Only request_id may fill or delete it. expires_at ends the lock, then the answer.
-    `CREATE TABLE IF NOT EXISTS translation_replays (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, request_id TEXT NOT NULL, project TEXT NOT NULL, source TEXT NOT NULL, answer TEXT, expires_at TEXT NOT NULL)`,
-    `CREATE INDEX IF NOT EXISTS translation_replays_expiry ON translation_replays (expires_at)`,
+    // and '' when it wasn't kept. Only request_id may fill or delete it. expires_at ends the lock, then the answer. bytes is the
+    // answer's size, in the index because every save adds them up.
+    `CREATE TABLE IF NOT EXISTS translation_replays (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, request_id TEXT NOT NULL, project TEXT NOT NULL, source TEXT NOT NULL, answer TEXT, bytes INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS translation_replays_expiry ON translation_replays (expires_at, bytes)`,
   ],
 ];
 

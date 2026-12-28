@@ -1,5 +1,4 @@
 import { errorDetail } from "../server/request-log.js";
-import type { SqlStatement } from "../server/sql.js";
 import { type StoredReplay, claimReplay, freeReplay, loadReplay, saveReplay, sweepReplays } from "../server/store.js";
 import { sha256 } from "../sha256.js";
 import type { TranslationResult } from "./outcomes.js";
@@ -10,7 +9,7 @@ import type { TranslationServices } from "./translate.js";
 const LOCK_MARGIN_MS = 10_000;
 /** In bytes of UTF-8. D1 takes rows of up to 2 MB. */
 const MAX_ANSWER_BYTES = 1_900_000;
-/** Stands for an answer that was larger. */
+/** Stands for an answer that was larger, or found no room. */
 const NOT_KEPT = "";
 const RETRY_AFTER_SECONDS = 5;
 
@@ -21,8 +20,8 @@ export interface ReplayKey {
   /** Takes a key that nobody has, or whose time is over. Of several requests at once, one gets it. */
   claim(ranIn: { project: string; source: string }): Promise<boolean>;
   /**
-   * Keeps `result` for retries, or only that there was one when it is too large. Like `free`, it never rejects, sends its write
-   * at once and is over by the request's time limit.
+   * Keeps `result` for retries, or only that there was one when it is too large or finds no room. Like `free`, it never rejects,
+   * sends its write at once and is over by the request's time limit.
    */
   save(result: TranslationResult): Promise<void>;
   /** Gives the key back, so that a retry runs. */
@@ -42,23 +41,36 @@ export function stillRunning(lockedUntil: number): never {
 /** The result of the request that has the key. Throws while there is none, and when it can't be given again. */
 export function keptResult({ answer, requestId, expiresAt }: StoredReplay): TranslationResult {
   if (answer === null) return stillRunning(expiresAt);
-  const tooLarge = answer === NOT_KEPT;
-  const result = tooLarge ? undefined : readBack(answer);
+  const wasKept = answer !== NOT_KEPT;
+  const result = wasKept ? readBack(answer) : undefined;
   if (result) return result;
-  if (!tooLarge) console.error(`Couldn't read the stored answer of request ${requestId}`);
+  if (wasKept) console.error(`Couldn't read the stored answer of request ${requestId}`);
   // Without a time to try again: a client would wait, and then pay again without anyone deciding to.
   throw new TranslationRequestError(
     "ANSWER_NOT_KEPT",
     `The first request with this Idempotency-Key, ${requestId}, finished and was paid for, but its answer ` +
-      `${tooLarge ? "was too large to keep" : "can't be read back"}. Sending this with a new key translates and pays again`,
+      `${wasKept ? "can't be read back" : "was too large to keep, or there was no room for it"}. ` +
+      "Sending this with a new key translates and pays again",
   );
 }
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const areProblems = (value: unknown): boolean =>
+  Array.isArray(value) && value.every((p) => isObject(p) && typeof p.code === "string" && typeof p.message === "string");
+const isLocale = (value: unknown): boolean =>
+  isObject(value) && typeof value.status === "string" && areProblems(value.warnings) && areProblems(value.errors);
 
 /** Undefined when `answer` was damaged or changed in the database. */
 function readBack(answer: string): TranslationResult | undefined {
   try {
-    const result = JSON.parse(answer) as TranslationResult | null;
-    return result?.results instanceof Object ? result : undefined;
+    const result: unknown = JSON.parse(answer);
+    const isWhole =
+      isObject(result) &&
+      typeof result.status === "string" &&
+      isObject(result.usage) &&
+      isObject(result.results) &&
+      Object.values(result.results).every(isLocale);
+    return isWhole ? (result as unknown as TranslationResult) : undefined;
   } catch {
     return undefined;
   }
@@ -91,17 +103,25 @@ export async function openReplayKey(
   const [id, fingerprint] = await Promise.all([sha256(JSON.stringify([account, "translate", key])), sha256(written(key, request))]);
   const endsAt = startedAt + requestLimits.timeMs;
 
-  async function write(statement: SqlStatement, what: string): Promise<void> {
-    const done = db
-      .batch([statement, sweepReplays(Date.now())])
-      .catch((error: unknown) => console.error(`Couldn't ${what} for request ${requestId}: ${errorDetail(error)}`));
+  function inBackground(work: Promise<void>, what: string): Promise<void> {
+    const done = work.catch((error: unknown) => console.error(`Couldn't ${what} for request ${requestId}: ${errorDetail(error)}`));
     keepRunning(done);
+    return done;
+  }
+  async function untilTimeIsUp(done: Promise<void>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeIsUp = new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, endsAt - Date.now()))));
     await Promise.race([done, timeIsUp]);
     clearTimeout(timer);
   }
-  const free = (): Promise<void> => write(freeReplay(id, requestId), "free the Idempotency-Key");
+  const free = (): Promise<void> =>
+    untilTimeIsUp(inBackground(db.batch([freeReplay(id, requestId), sweepReplays(Date.now())]), "free the Idempotency-Key"));
+  async function keep(answer: string, bytes: number): Promise<void> {
+    const most = requestLimits.replayBytes;
+    const row = { id, requestId, answer, bytes, expiresAt: Date.now() + requestLimits.replayMs };
+    if (!(await saveReplay(db, row, most, Date.now())))
+      console.error(`Didn't keep the answer for request ${requestId}: all kept answers may have ${most} bytes together (replayBytes)`);
+  }
 
   return {
     async holder() {
@@ -126,8 +146,11 @@ export async function openReplayKey(
     async save(result) {
       const answer = JSON.stringify(result);
       // A text never has fewer bytes than characters, so one that is far too large isn't copied to measure it.
-      const tooLarge = answer.length > MAX_ANSWER_BYTES || new TextEncoder().encode(answer).length > MAX_ANSWER_BYTES;
-      return write(saveReplay(id, requestId, tooLarge ? NOT_KEPT : answer, Date.now() + requestLimits.replayMs), "keep the answer");
+      const bytes = answer.length > MAX_ANSWER_BYTES ? Infinity : new TextEncoder().encode(answer).length;
+      const saved = inBackground(bytes > MAX_ANSWER_BYTES ? keep(NOT_KEPT, 0) : keep(answer, bytes), "keep the answer");
+      // On its own, so that a full database, which refuses the save, still gets room back.
+      void inBackground(db.batch([sweepReplays(Date.now())]), "delete expired answers");
+      return untilTimeIsUp(saved);
     },
     free,
   };

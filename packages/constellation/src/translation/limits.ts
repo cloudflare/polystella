@@ -26,6 +26,8 @@ export interface TranslationLimits {
   timeMs: number;
   /** Milliseconds an answer is kept for retries with its `Idempotency-Key`, from when the request finished. 1 hour to 30 days. */
   replayMs: number;
+  /** Bytes of all these answers together, in the whole installation. One that finds no room isn't kept. */
+  replayBytes: number;
 }
 
 const HOUR_MS = 3_600_000;
@@ -42,6 +44,7 @@ export const DEFAULT_TRANSLATION_LIMITS: Readonly<TranslationLimits> = {
   // A proxy such as NGINX gives up after 60 s without an answer.
   timeMs: 50_000,
   replayMs: HOUR_MS,
+  replayBytes: 100_000_000,
 };
 
 /** The end of `timeMs`, kept for checking the last replies and writing the answer. */

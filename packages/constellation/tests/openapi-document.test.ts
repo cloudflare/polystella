@@ -107,6 +107,7 @@ describe("the OpenAPI document", () => {
       inputTokens: 250_000,
       timeMs: 50_000,
       replayMs: 3_600_000,
+      replayBytes: 100_000_000,
     });
   });
 });
