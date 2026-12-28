@@ -112,8 +112,8 @@ export interface Sync {
   aside: <T>(path: string, body: object) => Promise<T>;
   /** GETs something the state leaves out. Nothing waits for it, and it throws its error, after which the state reloads. */
   read: <T>(path: string) => Promise<T>;
-  /** POSTs a question, which changes nothing. It counts every edit made before it, nothing waits for it, and it throws its error. */
-  ask: <T>(path: string, body: object, signal?: AbortSignal) => Promise<T>;
+  /** Asks something that changes nothing, with a GET when it has no `body`. It counts every edit made before it, nothing waits for it, and it throws its error. */
+  ask: <T>(path: string, body?: object, signal?: AbortSignal) => Promise<T>;
   /** True while a write hasn't been answered or a person hasn't chosen between two texts; closing the page now would drop it. */
   pending: () => boolean;
 }
@@ -306,7 +306,7 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
       throw e;
     });
 
-  const ask = async <T>(path: string, body: object, signal?: AbortSignal): Promise<T> => {
+  const ask = async <T>(path: string, body?: object, signal?: AbortSignal): Promise<T> => {
     await queue;
     signal?.throwIfAborted();
     return call<T>(path, body, signal).catch((e: unknown) => {
