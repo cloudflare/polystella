@@ -144,13 +144,22 @@ const toDraft = (r: SqlRow): Draft => ({
   version: text(r.version),
 });
 
-const oldestFirst = (rows: SqlRow[]): SqlRow[] => inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0));
+/** Draft rows that have their rowid as `stored`, oldest first. Ones from one request keep its order, so new rules publish as they were written. */
+export const oldestFirst = (rows: SqlRow[]): SqlRow[] =>
+  inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0));
 
-/** The drafts `where` picks, or all of them, oldest first. Ones from one request keep its order, so new rules publish as they were written. */
-export async function loadDrafts(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Draft[]> {
-  const rows = await db.all(`SELECT rowid AS stored, * FROM drafts ${where}`, params);
-  return oldestFirst(rows).map(toDraft);
-}
+/** The rows of the drafts `where` picks, or of all of them, `oldestFirst`. */
+export const loadDraftRows = async (db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<SqlRow[]> =>
+  oldestFirst(await db.all(`SELECT rowid AS stored, * FROM drafts ${where}`, params));
+
+/** A draft with what orders it among drafts of the same `at`, for a reader who gets drafts in several answers. */
+export type PlacedDraft = Draft & { stored: number };
+
+export const toPlacedDraft = (r: SqlRow): PlacedDraft => ({ ...toDraft(r), stored: Number(r.stored) });
+
+/** The drafts `where` picks, or all of them, oldest first. */
+export const loadDrafts = async (db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Draft[]> =>
+  (await loadDraftRows(db, where, params)).map(toDraft);
 
 /** A draft without its text. `conflict`: someone published over it since it was drafted. */
 export interface ListedDraft extends SeenDraft {

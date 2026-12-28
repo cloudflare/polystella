@@ -68,12 +68,13 @@ import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./da
 import { HEADLINES_AT_ONCE } from "../labels.js";
 import { draftList, fullDraft, headlines } from "./drafts.js";
 import { healthRoute } from "./health.js";
-import { json, newToken, readJson, sha256 } from "./http.js";
+import { json, jsonText, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
   accountGrant,
   credentialFields,
   id,
+  layerKeys,
   locale,
   machineSubject,
   modelPrice,
@@ -87,6 +88,7 @@ import {
 import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
+import { layerGlossary, overviewEntries, ruleLayers } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
@@ -98,6 +100,7 @@ import {
   type Draft,
   MAX_DRAFT_BYTES,
   NO_DRAFT_ROOM,
+  type PlacedDraft,
   type SeenDraft,
   type StoredRelease,
   clearReview,
@@ -214,6 +217,16 @@ export interface ConstellationState {
   modelSettings: LayerModelSettings[];
   /** For admins only; null for everyone else, and when `db` can't tell its size. */
   database: DatabaseSize | null;
+}
+
+/**
+ * What GET /api/overview answers: the state, but `workspace` holds only the projects and inflection rules, and `drafts`
+ * only theirs. `GET /api/glossary` has the rest, one layer at a time.
+ */
+export interface ConstellationOverview extends ConstellationState {
+  drafts: PlacedDraft[];
+  /** How many drafts each layer that has any holds, by `scopeKey`. */
+  draftCounts: Record<string, number>;
 }
 
 export interface Constellation {
@@ -378,6 +391,7 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]{1,100})\/([A-Za-z0-9_-]{1,100})(?:@(\d+))?\.json$/;
 const DRAFT_PATH = /^\/api\/drafts\/([^/]+)$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
+const RULE_PATH = /^\/api\/rules\/([A-Za-z0-9_-]{1,100})\/overrides$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
 const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
 const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A-Za-z0-9-]+)\/revoke$/;
@@ -387,7 +401,7 @@ const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/
 const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
 const KEY = /^cst_[A-Za-z0-9_-]{43}$/;
 /** The requests whose answers use model prices, which also keep them fresh. */
-const SHOWS_PRICES = new Set(["/api/state", "/api/v1/translate"]);
+const SHOWS_PRICES = new Set(["/api/state", "/api/overview", "/api/v1/translate"]);
 const LAST_USED_EVERY_MS = 60_000;
 
 /** "cst_" makes a leaked key easy to spot; the rest is 32 random bytes. */
@@ -551,10 +565,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const event = (me: Actor, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId, credential: me.credential ?? null });
 
-  async function state(me: Person): Promise<ConstellationState> {
+  /** The state with the entries and drafts `loaded` gives. */
+  async function stateWith(me: Person, loaded: Promise<Pick<ConstellationState, "workspace" | "drafts">>): Promise<ConstellationState> {
     const [
-      workspace,
-      drafts,
+      { workspace, drafts },
       releases,
       people,
       serviceAccounts,
@@ -567,8 +581,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       modelSettingRows,
       priced,
     ] = await Promise.all([
-      loadWorkspace(db),
-      loadDrafts(db),
+      loaded,
       loadReleases(db),
       loadPeople(db),
       loadServiceAccounts(db),
@@ -601,6 +614,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       modelSettings: modelSettingRows,
       database: admins.has(me.email) ? size.read() : null,
     };
+  }
+
+  const everything = async (): Promise<Pick<ConstellationState, "workspace" | "drafts">> => {
+    const [workspace, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
+    return { workspace, drafts };
+  };
+  const state = (me: Person): Promise<ConstellationState> => stateWith(me, everything());
+
+  async function overview(me: Person): Promise<ConstellationOverview> {
+    const loaded = overviewEntries(db);
+    const answer = await stateWith(me, loaded);
+    const { drafts, draftCounts } = await loaded;
+    return { ...answer, drafts, draftCounts };
   }
 
   /** Runs a write batch, turning the database's race guards into 409s. */
@@ -1700,6 +1726,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
     const me = await signedIn(request);
     if (request.method === "GET" && pathname === "/api/state") return json(await state(me));
+    if (request.method === "GET" && pathname === "/api/overview") return json(await overview(me));
+    if (request.method === "GET" && pathname === "/api/glossary")
+      return jsonText(await layerGlossary(db, layerKeys(url.searchParams.getAll("layer"))));
+    const overridden = RULE_PATH.exec(pathname);
+    if (request.method === "GET" && overridden?.[1]) return json({ layers: await ruleLayers(db, overridden[1]) });
     if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
     const asked = REQUEST_PATH.exec(pathname);
     if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await pendingRequest(asked[1]));
