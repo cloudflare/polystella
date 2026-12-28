@@ -78,9 +78,10 @@ import {
   sourceLabel,
 } from "../releases.js";
 import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
-import { type TranslationLimits, translationLimits } from "../translation/limits.js";
+import { type TranslationLimits, callTimes, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
+import { type Wait, setUp } from "../translation/setup.js";
 import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { healthRoute } from "./health.js";
@@ -416,11 +417,29 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   };
   const prices = catalog ? modelPrices(db, catalog, options.modelPrices ?? {}, keepRunning) : undefined;
   let migration: Promise<void> | undefined;
-  const migrated = (): Promise<void> =>
-    (migration ??= migrate(db).catch((error: unknown) => {
-      migration = undefined;
+  /** The next request starts another migration, unless a newer one than `old` already runs. */
+  const forgetMigration = (old: Promise<void> | undefined): void => {
+    if (migration === old) migration = undefined;
+  };
+  const migrated = (): Promise<void> => {
+    if (migration) return migration;
+    const started = migrate(db);
+    started.catch(() => forgetMigration(started));
+    return (migration = started);
+  };
+  /**
+   * `migrated`, for as long as `wait` lets it. One it gave up on is forgotten, or it could hold up every later request: on Workers
+   * it may never end once the request that started it did. Two at once are safe.
+   */
+  async function migratedWithin(wait: Wait): Promise<void> {
+    let current: Promise<void> | undefined;
+    try {
+      await wait(() => (current = migrated()));
+    } catch (error) {
+      forgetMigration(current);
       throw error;
-    }));
+    }
+  }
 
   const makeTranslators = (): void => {
     const { translator } = options;
@@ -1324,9 +1343,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /**
    * The account and credential a machine request proves: a `cst_` key sent as a Bearer token, or else a machine identity
-   * the deployment verified and an admin linked. Checked before anything else on the machine paths.
+   * the deployment verified and an admin linked. Checked before anything else on the machine paths. A route with a time limit
+   * brings its own `from`.
    */
-  async function machineCaller(request: Request, context: RequestContext): Promise<MachineCaller> {
+  async function machineCaller(request: Request, context: RequestContext, from = { db, identity }): Promise<MachineCaller> {
+    const { db, identity } = from;
     const authorization = request.headers.get("authorization");
     let caller: MachineCaller | null = null;
     if (authorization !== null) {
@@ -1404,26 +1425,27 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
 
-  async function translateRoute({ account }: MachineCaller, request: Request, context: RequestContext): Promise<Response> {
+  /** Its time limit starts here, before the database is ready and the caller is known, so that neither can hold up the answer. */
+  async function translateRoute(request: Request, context: RequestContext): Promise<Response> {
     const startedAt = Date.now();
     try {
-      if (!catalog || !options.translator)
-        throw new TranslationRequestError("TRANSLATION_OFF", "Translation is off: this installation has no model provider");
-      const body = await readJson(request, requestLimits.bytes).catch((error: unknown) => {
-        if (error instanceof HttpError && error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
-        if (error instanceof HttpError && error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
-        throw error;
+      const { stopAt } = callTimes(startedAt, requestLimits);
+      const { account, body, ...services } = await setUp({ db, snapshots }, stopAt, request.signal, async ({ db, wait }) => {
+        await migratedWithin(wait);
+        const { account } = await machineCaller(request, context, { db, identity: (from) => wait(() => identity(from)) });
+        const { translator } = options;
+        if (!catalog || !translator)
+          throw new TranslationRequestError("TRANSLATION_OFF", "Translation is off: this installation has no model provider");
+        const body = await readJson(request, requestLimits.bytes, wait).catch((error: unknown) => {
+          if (error instanceof HttpError && error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
+          if (error instanceof HttpError && error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
+          throw error;
+        });
+        const priced = prices && (await wait(() => prices.priced()));
+        return { account, body, translator, catalog: priced?.catalog ?? catalog };
       });
       const result = await translateContent(
-        {
-          db,
-          snapshots,
-          catalog: (await prices?.priced())?.catalog ?? catalog,
-          limits: options.models?.limits ?? {},
-          translator: options.translator,
-          requestLimits,
-          keepRunning,
-        },
+        { ...services, db, snapshots, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
         {
           account,
           body,
@@ -1445,11 +1467,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
   }
 
-  /** /api/v1/* but openapi.json: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
+  /** /api/v1/* but openapi.json and `translateRoute`: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
   async function machineRoute(request: Request, context: RequestContext, pathname: string): Promise<Response> {
     const caller = await machineCaller(request, context);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
-    if (pathname === "/api/v1/translate") return translateRoute(caller, request, context);
     if (pathname === "/api/v1/requests") return machineRequestRoute(caller, await readJson(request));
     const withdraw = MACHINE_WITHDRAW_PATH.exec(pathname);
     if (withdraw?.[1]) return machineWithdrawRoute(caller, withdraw[1]);
@@ -1538,6 +1559,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         const { pathname } = new URL(request.url);
         if (pathname === "/api/v1/openapi.json" && (request.method === "GET" || request.method === "HEAD"))
           return json((openapi ??= openapiDocument(TRANSLATION_STATUS)));
+        if (pathname === "/api/v1/translate" && request.method === "POST")
+          return translateRoute(request, context).finally(() => size.warn());
         await migrated();
         return routeWithRoom(request, context);
       });

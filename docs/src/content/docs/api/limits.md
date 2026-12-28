@@ -24,6 +24,6 @@ For example, 600 English book descriptions fit the translation count for `pt-PT`
 
 - `REQUEST_TOO_LARGE`: read `error` to identify the limit. Reduce the number of targets or texts.
 - `SEGMENT_TOO_LARGE`: split a long paragraph at a blank line or shorten the context and instructions sent with every call.
-- `DEADLINE_EXCEEDED`: put priority locales first and reduce the batch size. Calls stop five seconds before the deadline so the server can return completed work.
+- `DEADLINE_EXCEEDED`: put priority locales first and reduce the batch size. Calls stop five seconds before the deadline so the server can return completed work. Signing in and reading the glossary count toward the same time. A `504` without `results` ended before any call, so nothing was paid: send it again later.
 
-Set client and proxy timeouts above the server's deadline. These limits apply per request. They do not cap a service account's total spend.
+Set client and proxy timeouts above the server's deadline. These limits apply per request, as does the maximum of four model calls at once. They do not cap a service account's total spend.

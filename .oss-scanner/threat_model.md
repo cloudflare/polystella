@@ -295,11 +295,15 @@ no value.
   2026-11-17 or with `enable_request_signal`.
 - **Time:** a request has one time limit (`translationLimits.timeMs`, 50 seconds
   by default). Running calls are cut off 5 seconds before it, none starts in the
-  second before that, and a caller can't change it. It bounds waiting for
-  models, not the app's own work on the text, its reads from storage, or on Node
-  the upload before it, which ends with Node's own `requestTimeout`.
-- **Not limited yet (code only):** requests per account and spending. A
-  `translate` key is a key to the provider's bill.
+  second before that, and a caller can't change it. The time starts before the
+  sign-in and bounds every wait: for the sign-in, the body, storage and models.
+  When it ends before the first call, the answer is a `504` with a fixed text,
+  the same for every step, and no call follows. A query that still runs can't
+  be stopped, but its result isn't used. The time doesn't bound the app's own
+  work on the text or, on Node, the upload before it, which ends with Node's own
+  `requestTimeout`. No other route has a time limit of its own.
+- **Not limited yet (code only):** requests per account, spending, and the calls
+  of all requests together. A `translate` key is a key to the provider's bill.
 - **Style rule patterns** are regular expressions that publishers write and
   that run on the caller's text without a time limit (code only). A slow
   pattern together with a long text can hold up the app. Publishers are

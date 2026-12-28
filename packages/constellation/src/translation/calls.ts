@@ -90,7 +90,7 @@ export interface CallScope {
 }
 
 /** `reply`, but rejects as soon as `signal` aborts: a provider can ignore the signal and go on for minutes. */
-async function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export async function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   let stop = (): void => {};
   const aborted = new Promise<never>((_, reject) => {
     stop = () => reject(signal?.reason as Error);

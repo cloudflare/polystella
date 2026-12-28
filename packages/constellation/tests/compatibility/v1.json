@@ -738,5 +738,24 @@
         }
       }
     }
+  },
+  {
+    "name": "a request that runs out of time before anything is sent to a model",
+    "as": "translator",
+    "method": "POST",
+    "path": "/api/v1/translate",
+    "body": {
+      "content": "Your basket is empty.",
+      "targetLocales": ["fr-FR"],
+      "model": {
+        "id": "slow-start"
+      }
+    },
+    "status": 504,
+    "answer": {
+      "requestId": "<string>",
+      "error": "<string>",
+      "code": "DEADLINE_EXCEEDED"
+    }
   }
 ]

@@ -20,8 +20,8 @@ export interface TranslationLimits {
   /** Estimated tokens in the prompts of a first try, for all target locales together. For catalogs with very long messages. */
   inputTokens: number;
   /**
-   * Milliseconds from when the app starts on the request to its answer; on Node that is once the body is there. Calls stop a
-   * little earlier, and what is finished then is the answer.
+   * Milliseconds from when the app starts on the request to its answer, with signing in and every read; on Node that is once the
+   * body is there. Calls stop a little earlier, and what is finished then is the answer.
    */
   timeMs: number;
   /** Milliseconds an answer is kept for retries with its `Idempotency-Key`, from when the request finished. 1 hour to 30 days. */
@@ -74,7 +74,7 @@ export function translationLimits(own: Partial<TranslationLimits> = {}): Transla
   return limits;
 }
 
-/** When a request that came at `startedAt` starts its last call, and when it stops the running ones. */
+/** When a request that came at `startedAt` starts its last call, and when it stops the running ones, or its setup. */
 export function callTimes(startedAt: number, { timeMs }: TranslationLimits): { lastCallAt: number; stopAt: number } {
   const stopAt = startedAt + timeMs - ANSWER_MS;
   return { lastCallAt: stopAt - LAST_CALL_MS, stopAt };

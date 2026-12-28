@@ -152,17 +152,23 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     const setGrants = ({ id }: Account, grants: AccountGrant[], disabled = false) =>
       admin(`/api/service-accounts/${id}`, { name: "CI", grants, disabled });
 
-    /** `body` may be written text, for a key that an object can't have, such as `__proto__`. */
+    /** `body` may be written text, for a key that an object can't have, such as `__proto__`. `as` null sends no `Authorization`. */
     async function send(
-      body: object | string,
+      body: object | string | ReadableStream<Uint8Array>,
       key: string | undefined,
-      { as = account.secret, on = app, signal }: { as?: string; on?: Constellation; signal?: AbortSignal } = {},
+      { as = account.secret, on = app, signal }: { as?: string | null; on?: Constellation; signal?: AbortSignal } = {},
     ): Promise<Sent> {
-      const headers = { ...JSON_BODY, authorization: `Bearer ${as}`, ...(key === undefined ? {} : { "idempotency-key": key }) };
+      const headers = {
+        ...JSON_BODY,
+        ...(as === null ? {} : { authorization: `Bearer ${as}` }),
+        ...(key === undefined ? {} : { "idempotency-key": key }),
+      };
       const init = {
         method: "POST",
         headers,
-        body: typeof body === "string" ? body : JSON.stringify(body),
+        body: typeof body === "string" || body instanceof ReadableStream ? body : JSON.stringify(body),
+        // Node takes a stream only with this.
+        duplex: "half",
         ...(signal ? { signal } : {}),
       };
       const response = await on.fetch(new Request(`${ORIGIN}/api/v1/translate`, init));
@@ -191,9 +197,14 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       return { asked, answer };
     }
 
-    /** Runs `work` on a clock that jumps to the next timer when the database isn't busy, and says how long that took. */
-    async function onFakeClock<T>(work: () => Promise<T>): Promise<{ done: T; elapsed: number; timers: number }> {
+    /**
+     * Runs `work` on a clock that jumps to the next timer while the database isn't busy and `isStuck`: from the first call on, or
+     * else the time limit's own timer would be next while the request still starts. Says how long that took.
+     */
+    async function onFakeClock<T>(work: () => Promise<T>, isStuck?: () => boolean): Promise<{ done: T; elapsed: number; timers: number }> {
       const { setTimeout: realTimeout } = globalThis;
+      const before = calls.length;
+      const mayJump = isStuck ?? (() => calls.length > before);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
         let finished = false;
@@ -201,7 +212,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         const running = work().finally(() => (finished = true));
         while (!finished) {
           await new Promise((resume) => realTimeout(resume, 0));
-          if (!finished && busy === 0 && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+          if (!finished && busy === 0 && mayJump() && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
         }
         return { done: await running, elapsed: Date.now() - began, timers: vi.getTimerCount() };
       } finally {
@@ -1177,6 +1188,250 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         expect(again.answer.replayOf).toBe(first.answer.requestId);
         expect(bare(again)).toBe(bare(first));
         expect(calls).toHaveLength(paid);
+      });
+    });
+
+    describe("a slow start", () => {
+      const { lastCallAt, stopAt } = callTimes(0, DEFAULT_TRANSLATION_LIMITS);
+      /** Every wait before the first call. A new one needs a line here, and has to go through `wait` in src/translation/setup.ts. */
+      const STEPS: { step: string; asks: RegExp; /** What may still run once it comes back late. */ then?: RegExp }[] = [
+        { step: "the migration", asks: /schema_version/, then: /schema_version/ },
+        { step: "the deployment's own sign-in", asks: /^identity$/ },
+        { step: "the credential", asks: /FROM credentials/ },
+        { step: "the service account", asks: /FROM service_accounts/ },
+        { step: "the credential's last use", asks: /^UPDATE credentials/ },
+        { step: "the body", asks: /^body$/ },
+        { step: "the prices", asks: /FROM model_prices/ },
+        { step: "the projects", asks: /FROM entities/ },
+        { step: "the deleted content sources", asks: /FROM retired_sources/ },
+        { step: "the model settings", asks: /FROM model_settings/ },
+        { step: "who has the Idempotency-Key", asks: /^SELECT \* FROM translation_replays/ },
+        { step: "the pinned release", asks: /FROM source_delivery/ },
+        { step: "the release", asks: /FROM releases/ },
+        { step: "the glossary", asks: /^file .*(?<!default)\.json$/ },
+        { step: "the glossary for other locales", asks: /^file .*default\.json$/ },
+        // Only then can it be given back.
+        { step: "taking the Idempotency-Key", asks: /^INSERT INTO translation_replays/, then: /^\s*DELETE FROM translation_replays/ },
+        { step: "who took the Idempotency-Key first", asks: /^after a lost claim: SELECT/ },
+      ];
+      const SHORT_504 = {
+        error: "Time ran out before the translation started, and nothing was sent to a model. Try again later",
+        code: "DEADLINE_EXCEEDED",
+      };
+
+      /** What the app waited for, in order. */
+      let waits: string[];
+      /** The step that hangs, once: until `finish`, which can also make it fail. */
+      let hung: { asks: RegExp; reached: boolean; until: Promise<void>; finish: (error?: Error) => void };
+      function hang(asks: RegExp): void {
+        let finish: (error?: Error) => void = () => undefined;
+        const until = new Promise<void>((done, fail) => (finish = (error) => (error ? fail(error) : done())));
+        hung = { asks, reached: false, until, finish };
+      }
+      async function reach(wait: string): Promise<void> {
+        waits.push(wait);
+        if (hung.reached || !hung.asks.test(wait)) return;
+        hung.reached = true;
+        await hung.until;
+      }
+      /** An app that has yet to migrate, as in a new process or Worker. */
+      const coldApp = (): Constellation =>
+        build({
+          snapshots: { put: snapshots.put, get: (key) => reach(`file ${key}`).then(() => snapshots.get(key)) },
+          identity: async () => {
+            await reach("identity");
+            return { machine: "ci" };
+          },
+        });
+      const body = (): ReadableStream<Uint8Array> =>
+        new ReadableStream({
+          async pull(controller) {
+            await reach("body");
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(HELLO)));
+            controller.close();
+          },
+        });
+      const settled = async (): Promise<void> => {
+        for (let turn = 0; turn < 20; turn++) await new Promise((resume) => setTimeout(resume, 0));
+        await Promise.all(background);
+      };
+      /** Lets another request with the same key win between this one's look at the key and its claim. */
+      async function loseClaim(key: string): Promise<string> {
+        beforeWrite = () => undefined;
+        const { answer } = await send(HELLO, key);
+        beforeWrite = (sql) => reach(sql.startsWith("SELECT * FROM translation_replays") ? `after a lost claim: ${sql}` : sql);
+        return answer.requestId;
+      }
+
+      beforeAll(async () => {
+        await admin(`/api/service-accounts/${account.id}/identities`, { name: "CI", subject: "ci" });
+      });
+      beforeEach(async () => {
+        // Otherwise the app has no reason to save it.
+        await store.batch([{ sql: "UPDATE credentials SET last_used_at = NULL" }]);
+        waits = [];
+        hang(/^nothing$/);
+        beforeWrite = (sql) => reach(sql);
+      });
+
+      it("has every step in the list above", async () => {
+        let beforeCalls: string[] = [];
+        provider = (text) => {
+          beforeCalls = beforeCalls.concat(waits);
+          waits = [];
+          return text;
+        };
+        expect((await send(body(), "by-key", { on: coldApp() })).status).toBe(200);
+        waits = [];
+        expect((await send(body(), "by-identity", { on: coldApp(), as: null })).status).toBe(200);
+        const listed = STEPS.filter(({ step }) => step !== "who took the Idempotency-Key first");
+        expect(beforeCalls.filter((wait) => !listed.some(({ asks }) => asks.test(wait)))).toEqual([]);
+        expect(listed.filter(({ asks }) => !beforeCalls.some((wait) => asks.test(wait)))).toEqual([]);
+      });
+
+      describe.each([
+        { end: "time runs out", late: "finishes" },
+        { end: "time runs out", late: "fails" },
+        { end: "the caller leaves", late: "finishes" },
+      ])("when $end and the step $late later", ({ end, late }) => {
+        it.each(STEPS)("answers without waiting for $step, and goes on with nothing", async ({ step, asks, then }) => {
+          const on = coldApp();
+          const as = step === "the deployment's own sign-in" ? null : account.secret;
+          let winner: string | undefined;
+          if (step === "who took the Idempotency-Key first")
+            beforeWrite = async (sql) => {
+              if (sql.startsWith("INSERT INTO translation_replays")) winner = await loseClaim("k");
+            };
+          hang(asks);
+          const caller = new AbortController();
+          const isStuck = (): boolean => {
+            if (hung.reached && end === "the caller leaves") caller.abort();
+            return hung.reached;
+          };
+          const { done, elapsed, timers } = await onFakeClock(() => send(body(), "k", { on, as, signal: caller.signal }), isStuck);
+          const paid = winner === undefined ? 0 : 1;
+          expect(calls).toHaveLength(paid);
+          expect(timers).toBe(0);
+          const { requestId } = done.answer;
+          if (end === "time runs out") {
+            expect([done.status, done.answer, elapsed]).toEqual([504, { ...SHORT_504, requestId }, stopAt]);
+          } else {
+            expect([done.status, done.answer.code, elapsed]).toEqual([499, "CANCELLED", 0]);
+          }
+          expect(done.record.translation).toEqual({ code: done.answer.code });
+
+          // Not even a migration that still hangs holds up the next request.
+          expect((await send(HELLO, undefined, { on })).status).toBe(200);
+          expect(calls).toHaveLength(paid + 1);
+
+          waits = [];
+          hung.finish(late === "fails" ? new Error("connection lost") : undefined);
+          await settled();
+          expect(waits.filter((wait) => !then?.test(wait))).toEqual([]);
+          expect(calls).toHaveLength(paid + 1);
+          expect(logged.filter((record) => record.requestId === requestId)).toHaveLength(1);
+
+          waits = [];
+          const retry = await send(HELLO, "k", { on });
+          expect([retry.status, retry.answer.replayOf]).toEqual([200, winner]);
+          expect(waits.filter((wait) => wait.includes("schema_version"))).toEqual([]);
+        });
+      });
+
+      it("takes its time off the calls, and keeps what they finish", async () => {
+        const signInTakes = (ms: number) => {
+          hang(/FROM credentials/);
+          beforeWrite = (sql) => {
+            if (sql.includes("FROM credentials")) setTimeout(() => ((hung.reached = false), hung.finish()), ms);
+            return reach(sql);
+          };
+        };
+        const request = { ...HELLO, targetLocales: ["fr-FR", "pt-PT"] };
+        const run = (key: string) => {
+          waits = [];
+          return onFakeClock(
+            () => send(request, key),
+            // Taking the key is the last step.
+            () => hung.reached || waits.some((wait) => wait.startsWith("INSERT INTO translation_replays")),
+          );
+        };
+        const calledAt: number[] = [];
+        provider = (text, target) => {
+          calledAt.push(Date.now());
+          return target === "pt-PT" ? new Promise(() => undefined) : `${target}: ${text}`;
+        };
+
+        signInTakes(40_000);
+        const start = Date.now();
+        const slow = await run("slow");
+        expect(slow.elapsed).toBe(stopAt);
+        expect(calledAt).toHaveLength(2);
+        for (const at of calledAt) expect(at - start).toBeGreaterThanOrEqual(40_000);
+        expect(slow.done).toMatchObject({
+          status: 200,
+          answer: {
+            status: "partial",
+            results: { "fr-FR": { content: "fr-FR: Hello" }, "pt-PT": { errors: [{ code: "DEADLINE_EXCEEDED" }] } },
+          },
+        });
+        expect((await send(request, "slow")).answer.replayOf).toBe(slow.done.answer.requestId);
+
+        signInTakes(lastCallAt + 1);
+        const tooSlow = await run("too-slow");
+        expect(tooSlow.elapsed).toBe(stopAt);
+        expect(tooSlow.done).toMatchObject({ status: 504, answer: { code: "DEADLINE_EXCEEDED", usage: { calls: 0 } } });
+        expect(calledAt).toHaveLength(2);
+      });
+
+      it("starts one new migration for one that hangs, whatever becomes of the old one", async () => {
+        const on = coldApp();
+        const migrations = (): number => waits.filter((wait) => wait.startsWith("CREATE TABLE IF NOT EXISTS schema_version")).length;
+        const { setTimeout: realTimeout } = globalThis;
+        const pass = async (ms: number): Promise<void> => {
+          for (let turn = 0; turn < 20; turn++) await new Promise((resume) => realTimeout(resume, 0));
+          await vi.advanceTimersByTimeAsync(ms);
+          for (let turn = 0; turn < 20; turn++) await new Promise((resume) => realTimeout(resume, 0));
+        };
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+          hang(/schema_version/);
+          const old = hung;
+          const first = send(HELLO, undefined, { on });
+          await pass(stopAt / 2);
+          const second = send(HELLO, undefined, { on });
+          await pass(stopAt / 2);
+          expect((await first).status).toBe(504);
+          expect(migrations()).toBe(1);
+
+          hang(/schema_version/);
+          const third = send(HELLO, undefined, { on });
+          await pass(0);
+          expect(migrations()).toBe(2);
+          // The second request gives up on the old one while the new one runs, and then the old one fails.
+          await pass(stopAt / 2);
+          expect((await second).status).toBe(504);
+          old.finish(new Error("connection lost"));
+          const fourth = send(HELLO, undefined, { on });
+          await pass(0);
+          expect(migrations()).toBe(2);
+
+          hung.finish();
+          expect([(await third).status, (await fourth).status]).toEqual([200, 200]);
+          expect((await send(HELLO, undefined, { on })).status).toBe(200);
+          expect(migrations()).toBe(2);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("reads nothing more for a caller without a valid key", async () => {
+        const on = coldApp();
+        await send(HELLO, undefined, { on });
+        waits = [];
+        const headers = { ...JSON_BODY, authorization: `Bearer cst_${"x".repeat(43)}` };
+        const request = new Request(`${ORIGIN}/api/v1/translate`, { method: "POST", headers, body: JSON.stringify(HELLO) });
+        expect([(await on.fetch(request)).status, request.bodyUsed]).toEqual([401, false]);
+        expect(waits.filter((wait) => !wait.includes("FROM credentials"))).toEqual([]);
       });
     });
   });
