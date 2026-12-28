@@ -118,10 +118,13 @@ export function ErrorBanner({ className = "" }: { className?: string }) {
   ) : null;
 }
 
-/** For a dialog that saves, which covers the page's own error. Opening it clears an earlier one, which isn't about this. */
+/** For a dialog that saves, which covers the page's own error. Opening it clears an earlier one, closing it its own. */
 export function DialogError() {
   const { setError } = useStore();
-  useEffect(() => setError(null), [setError]);
+  useEffect(() => {
+    setError(null);
+    return () => setError(null);
+  }, [setError]);
   return <ErrorBanner className="mt-4" />;
 }
 

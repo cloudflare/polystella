@@ -178,8 +178,7 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   most 20 requests that are pending or less than an hour old, checked inside
   the insert, because every workspace read lists them. That list holds only
   each request's note, number of changes and layers, so large requests can't
-  make the app too big to load. Requests stored before that list existed are
-  read in full until they're settled, one at a time.
+  make the app too big to load.
 - Anyone signed in can save drafts, and every workspace read loads them all, so
   all drafts together are limited to 10 MB as stored, counted inside the write
   so saves at the same moment can't pass it together. Whatever would add more is

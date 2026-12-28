@@ -39,30 +39,23 @@ let user: SignedInUser | MachineIdentity | null;
 let db: SqlDatabase;
 let realDb: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
-/** Reads of a full request: how many, how many at the same moment at most, and the size of the largest result of any query. */
-let reads: { full: number; together: number; largest: number };
+/** Every query, how many read a full request, and the size of the largest result. */
+let reads: { queries: number; full: number; largest: number };
 /** Runs once, just before the next batch is written: what someone else does between a route's reads and its write. */
 let beforeBatch: (() => Promise<void>) | undefined;
 
 beforeEach(() => {
   user = ADMIN;
   beforeBatch = undefined;
-  reads = { full: 0, together: 0, largest: 0 };
-  let open = 0;
+  reads = { queries: 0, full: 0, largest: 0 };
   const real = sqlite();
   realDb = real;
   db = {
     async all(sql, params) {
-      const full = sql.includes("* FROM requests");
-      if (full) {
-        reads.full++;
-        reads.together = Math.max(reads.together, ++open);
-        // Takes a moment, as a real database does, so reads started together overlap.
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
+      reads.queries++;
+      if (sql.includes("* FROM requests")) reads.full++;
       const rows = await real.all(sql, params);
       reads.largest = Math.max(reads.largest, JSON.stringify(rows).length);
-      if (full) open--;
       return rows;
     },
     async batch(statements) {
@@ -179,7 +172,7 @@ describe("a pending request's changes", () => {
     expect((await call("POST", path, {})).status).toBe(404);
   });
 
-  it("never load together, also for requests stored before summaries", async () => {
+  it("never load with the state, also for requests stored before summaries", async () => {
     const long = "x".repeat(45_000);
     const large = Array.from({ length: 5 }, (_, r) =>
       pendingRequest(
@@ -189,18 +182,18 @@ describe("a pending request's changes", () => {
       ),
     );
     await db.batch(large.map(saveRequest));
-    reads = { full: 0, together: 0, largest: 0 };
+    reads = { queries: 0, full: 0, largest: 0 };
     const listed = await stateOf();
     expect(JSON.stringify(listed.requests).length).toBeLessThan(3_000);
     expect(reads.full).toBe(0);
     expect(reads.largest).toBeLessThan(5_000);
 
     await forgetSummaries();
+    const { queries } = reads;
     expect(await stateOf()).toEqual(listed);
-    // One query per older request, one after another.
-    expect(reads.full).toBe(6);
-    expect(reads.together).toBe(1);
-    expect(reads.largest).toBeLessThan(2_500_000);
+    expect(reads.queries).toBe(2 * queries);
+    expect(reads.full).toBe(0);
+    expect(reads.largest).toBeLessThan(5_000);
   });
 
   it("are limited together with their summary, which the database stores in the same row", async () => {
@@ -357,7 +350,18 @@ describe("a request's summary", () => {
     expect((await stateOf()).requests).toMatchObject(expected);
   });
 
-  it("is read in full for a request an older version wrote after the upgrade, which then settles like any other", async () => {
+  it("is the same worked out by the database, whichever side of a change holds a layer", async () => {
+    await seed();
+    await db.batch([
+      saveRequest(pendingRequest("r-1", 0, [addRule("a", GLOBAL), moved, renamed, inflected])),
+      saveRequest(pendingRequest("r-2", 1, [])),
+    ]);
+    const stored = await loadRequests(db);
+    await forgetSummaries();
+    expect(await loadRequests(db)).toEqual(stored);
+  });
+
+  it("is worked out for a request an older version wrote after the upgrade, which then settles like any other", async () => {
     await seed();
     const old = pendingRequest("old-1", 0, [addRule("a", at("shop", "de-DE")), addRule("b", GLOBAL)]);
     // What the version before summaries inserts: no `summary` column.
@@ -372,7 +376,7 @@ describe("a request's summary", () => {
     expect(((await call("GET", "/api/requests/old-1")).body as unknown as ApprovalRequest).changes).toEqual(old.changes);
     const confirm = await previewDigest((await stateOf()).workspace, old.changes, null);
     expect((await call("POST", "/api/requests/old-1/approve", { confirm })).status).toBe(200);
-    // Settled, it is no longer read, so it has none to show.
+    // Settled, it is no longer worked out, so it has none to show.
     expect((await stateOf()).requests).toMatchObject([{ id: "old-1", status: "approved", changeCount: 0, scopes: [] }]);
     expect((await stateOf()).workspace.rules.map((r) => r.id).sort()).toEqual(["a", "b"]);
   });
@@ -429,11 +433,12 @@ describe("with all the drafts taking the limit", () => {
     expect((await loadRequests(db)).map((r) => r.status)).toEqual(["approved"]);
   });
 
-  it("writes nothing for a save when a publish landed meanwhile", async () => {
+  it("writes nothing for a save when a publish landed meanwhile, also once there is room", async () => {
+    await db.batch([{ sql: "DELETE FROM drafts WHERE ref != 'rule:big-0'" }]);
     const bytes = await draftBytes(db);
     beforeBatch = () => realDb.batch([{ sql: "INSERT INTO publishes (number) SELECT COALESCE(MAX(number), 0) + 1 FROM publishes" }]);
     const items = [{ after: { kind: "rule", value: rule("new", "new", GLOBAL, "x".repeat(1_000)) } }];
-    expect([409, 413]).toContain((await call("POST", "/api/drafts", { items })).status);
+    expect((await call("POST", "/api/drafts", { items })).status).toBe(409);
     expect(await draftBytes(db)).toBe(bytes);
   });
 });

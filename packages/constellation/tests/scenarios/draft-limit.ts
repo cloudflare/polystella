@@ -317,6 +317,14 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       expect((await call("/api/state")).body.drafts.filter((d) => d.ref.startsWith("rule:m"))).toHaveLength(count);
     });
 
+    it("lists a request stored without a summary the same, worked out by the database", async () => {
+      await ask(rule("a", wide(10)), rule("published", "y"));
+      const { requests } = (await call("/api/state")).body;
+      expect(requests.find((r) => r.status === "pending")).toMatchObject({ changeCount: 2, scopes: [SCOPE] });
+      await db.batch([{ sql: "UPDATE requests SET summary = NULL" }]);
+      expect((await call("/api/state")).body.requests).toEqual(requests);
+    });
+
     it("lets a withdrawal and a save at the same moment through only when both fit", async () => {
       const id = await ask(rule("wanted", "x".repeat(30_000)));
       await fill(35_000);

@@ -312,22 +312,27 @@ export async function loadRequest(db: SqlDatabase, id: string): Promise<Approval
   return row ? { ...toRequest(row), changes: json(row.changes) } : null;
 }
 
-/** Every pending request and the 200 newest, without their changes: a result with those could pass D1's 50 MB. */
+/** `summarizeChanges` in SQL. A project's value has no scope, but its change has the same one. */
+const SUMMARY_FROM_CHANGES = `(
+  SELECT json_object('changeCount', json_array_length(requests.changes), 'scopes', json_group_array(json(scope))) FROM (
+    SELECT DISTINCT s.value AS scope FROM json_each(requests.changes) AS c,
+      json_each(json_array(c.value -> '$.scope', c.value -> '$.before.value.scope', c.value -> '$.after.value.scope')) AS s
+    WHERE s.value IS NOT NULL))`;
+
+/**
+ * Every pending request and the 200 newest, without their changes: a result with those could pass D1's 50 MB. A request
+ * stored before summaries were gets its own here until it's settled; nothing reads a settled one's.
+ */
 export async function loadRequests(db: SqlDatabase): Promise<RequestSummary[]> {
   const rows = await db.all(
-    `SELECT id, by, at, note, status, settled_by, settled_at, comment, preview, summary FROM requests
+    `SELECT id, by, at, note, status, settled_by, settled_at, comment, preview,
+       CASE WHEN summary IS NULL AND status = 'pending' THEN ${SUMMARY_FROM_CHANGES} ELSE summary END AS summary FROM requests
      WHERE status = 'pending' OR id IN (SELECT id FROM requests ORDER BY at DESC LIMIT 200) ORDER BY at DESC`,
   );
-  const requests: RequestSummary[] = [];
-  for (const row of rows) {
-    const request = toRequest(row);
-    let summary = jsonOrNull<ReturnType<typeof summarizeChanges>>(row.summary);
-    // Stored before summaries were: one extra query on every load until it's settled. One after another, so two large
-    // requests are never in memory together. Nothing reads a settled one's.
-    if (!summary && request.status === "pending") summary = summarizeChanges((await loadRequest(db, request.id))?.changes ?? []);
-    requests.push({ ...request, ...(summary ?? summarizeChanges([])) });
-  }
-  return requests;
+  return rows.map((row) => ({
+    ...toRequest(row),
+    ...(jsonOrNull<ReturnType<typeof summarizeChanges>>(row.summary) ?? summarizeChanges([])),
+  }));
 }
 
 export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
