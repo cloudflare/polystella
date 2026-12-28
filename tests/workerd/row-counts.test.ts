@@ -18,6 +18,7 @@ const STILL_GROWS: Action[] = ["open"];
 const ACTIONS = ["open", "glossary", "save", "preview", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
 type Cost = { rows: number; written: number; bytes: number };
+type Measured = Record<Action, Cost> & { glossary: { text: string } };
 
 const LOCALES = ["de-DE", "fr-FR"];
 const TERMS = 100;
@@ -97,7 +98,7 @@ function saveWord(opened: { text: string }, translation: string, id = "p0") {
 const glossaryOf = (id: string): string => `/api/glossary?layer=${id}:all:de-DE&layer=shared:all:global`;
 
 /** Opens the app, then changes one published word and publishes it. A publish answers with everything, which `open` measures. */
-async function measure(id: string, translation: string): Promise<Record<Action, Cost>> {
+async function measure(id: string, translation: string): Promise<Measured> {
   const open = await call("/api/state");
   const save = await saveWord(open, translation, id);
   const { drafts } = JSON.parse(save.text) as ConstellationState;
@@ -117,8 +118,8 @@ async function measure(id: string, translation: string): Promise<Record<Action, 
 }
 
 describe("what D1 reads and the app sends", () => {
-  let few: Record<Action, Cost>;
-  let many: Record<Action, Cost>;
+  let few: Measured;
+  let many: Measured;
   let overview: { few: Cost; many: Cost };
 
   beforeAll(async () => {
