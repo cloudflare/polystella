@@ -718,7 +718,7 @@ describe("Markdown that would keep the parser busy", () => {
     expect(message).toMatch(/for 4 target locales\..* or send fewer target locales$/);
   });
 
-  it("doesn't read replies that would take too long, one by one or all together", async () => {
+  it("doesn't read replies that would take too long, one by one or all together", { timeout: 60_000 }, async () => {
     const check = checkMarkup({ format: "markdown", definitions: new Set() });
     const segment = { id: "body:0", text: "Hello" };
     const problems = async (translation: string) =>

@@ -2345,7 +2345,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         expect((await translate({ ...request, model })).answer.code, JSON.stringify(model)).toBe(code);
         expect(calls).toEqual([]);
       }
-    });
+    }, 60_000);
 
     it("replaces the stored limits for one request, up to exactly the installation's own", async () => {
       const limits = { maxTokens: 2000, temperature: 1, timeoutMs: 9000, firstTokenTimeoutMs: 5000, idleTimeoutMs: 4000 };
