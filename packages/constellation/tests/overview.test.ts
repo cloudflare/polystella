@@ -21,8 +21,8 @@ import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
 import type { LayerGlossary } from "../src/server/overview.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
-import { insertServiceAccount, publishEntities, saveDraft } from "../src/server/store.js";
-import { at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
+import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
+import { GLOBAL, asSeenNow, at, change, dnt, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
 const SEEDS = Number(process.env.SEEDS ?? 100);
@@ -32,6 +32,8 @@ const PROJECTS = ["blog", "docs", "2024"];
 /** Entries left in its layers, but no project: an old database can hold that. */
 const DELETED = "gone";
 const RULE_IDS = ["tone", "length", "dates"];
+/** For tests that go through every seed: the default limit would stop a run with more of them. */
+const LONG = { timeout: Math.max(60_000, SEEDS * 60) };
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 function signedIn(db: SqlDatabase, email: string | null = ADMIN) {
@@ -128,10 +130,32 @@ async function world(seed: number) {
   return { db, random };
 }
 
+/** The items by ref. Two answers may both hold one, but never two different versions of it. */
+function byRef<T>(items: [ref: string, item: T][], what: string, compared: (item: T) => unknown = (item) => item): Map<string, T> {
+  const found = new Map<string, T>();
+  for (const [ref, item] of items) {
+    const seen = found.get(ref);
+    if (seen !== undefined && JSON.stringify(compared(seen)) !== JSON.stringify(compared(item)))
+      throw new Error(`${what} ${ref} differs between answers`);
+    found.set(ref, item);
+  }
+  return found;
+}
+
 /** What the app has after loading the overview and these answers, with every draft applied. */
 function shown(overview: ConstellationOverview, answers: LayerGlossary[]): Workspace {
-  const entries = new Map(answers.flatMap((a) => a.entries).map((e) => [entityRef(e.entity), e]));
-  const drafts = new Map([...answers.flatMap((a) => a.drafts), ...overview.drafts].map((d) => [d.ref, d]));
+  const entries = byRef(
+    answers.flatMap((a) => a.entries).map((e) => [entityRef(e.entity), e]),
+    "entry",
+  );
+  // `stored` is left out of the comparison because the reordering check below changes it in one place only.
+  const drafts = byRef(
+    [...answers.flatMap((a) => a.drafts), ...overview.drafts].map((d) => [d.ref, d]),
+    "draft",
+    ({ stored: _stored, ...d }) => d,
+  );
+  // Entries carry no `stored`, so two sharing a position would come in the order the answers were read.
+  expect(new Set([...entries.values()].map((e) => e.position)).size).toBe(entries.size);
   const inOrder = [...entries.values()].sort((a, b) => a.position - b.position).map((e) => e.entity);
   const { projects, inflections } = overview.workspace;
   return applyChanges(
@@ -187,7 +211,7 @@ async function load(seed: number) {
 
 const withoutStored = (drafts: ConstellationOverview["drafts"]) => drafts.map(({ stored: _stored, ...d }) => d);
 
-describe("the overview and one glossary at a time", () => {
+describe("the overview and one glossary at a time", LONG, () => {
   it("answers the state without its entries and drafts, plus projects, inflection rules and draft counts", async () => {
     let counted = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
@@ -242,7 +266,7 @@ describe("the overview and one glossary at a time", () => {
     }
     expect(views).toBeGreaterThan(SEEDS * 10);
     expect(moved).toBeGreaterThan(0);
-  }, 60_000);
+  });
 
   it("is a comparison that notices a missing layer and a changed order", async () => {
     const missed = { layer: 0, entries: 0, drafts: 0 };
@@ -270,7 +294,7 @@ describe("the overview and one glossary at a time", () => {
       }
     }
     expect(Math.min(...Object.values(missed))).toBeGreaterThan(0);
-  }, 60_000);
+  });
 
   it("names the layers that have a rule, as the app's draft view does", async () => {
     let named = 0;
@@ -335,15 +359,15 @@ describe("what a glossary sends", () => {
   });
 
   it.each([
-    ["", "Send between 1 and 100 layers"],
-    ["layer=blog", "A layer is project:source:locale"],
-    ["layer=blog:all", "A layer is project:source:locale"],
-    ["layer=blog:all:de-DE:x", "A layer is project:source:locale"],
-    ["layer=blog:all:nowhere", "layer.locale must be a locale tag"],
-    ["layer=shared:mobile:de-DE", "Shared layers belong to no content source"],
-    ["layer=blog:all:de-DE&layer=blog:all:de-de", "The layer blog:all:de-DE is sent twice"],
-    [Array.from({ length: 101 }, (_, i) => `layer=p${i}:all:global`).join("&"), "Send between 1 and 100 layers"],
-  ])("refuses %j", async (query, error) => {
+    ["Send between 1 and 100 layers", ""],
+    ["A layer is project:source:locale", "layer=blog"],
+    ["A layer is project:source:locale", "layer=blog:all"],
+    ["A layer is project:source:locale", "layer=blog:all:de-DE:x"],
+    ["layer.locale must be a locale tag", "layer=blog:all:nowhere"],
+    ["Shared layers belong to no content source", "layer=shared:mobile:de-DE"],
+    ["The layer blog:all:de-DE is sent twice", "layer=blog:all:de-DE&layer=blog:all:de-de"],
+    ["Send between 1 and 100 layers", Array.from({ length: 101 }, (_, i) => `layer=p${i}:all:global`).join("&")],
+  ])("says %j to a bad layer list", async (error, query) => {
     const { get } = await setUp();
     const answer = await get(`/api/glossary?${query}`);
     expect([answer.status, answer.body.error]).toEqual([400, expect.stringContaining(error)]);
@@ -380,5 +404,112 @@ describe("what a glossary sends", () => {
     const editor = await signedIn(db, "roberta@example.com")<ConstellationOverview>("/api/overview");
     const admin = await signedIn(db)<ConstellationOverview>("/api/overview");
     expect([editor.body.database, admin.body.database]).toEqual([null, expect.anything()]);
+  });
+});
+
+describe("entries made through the routes", LONG, () => {
+  const EDITOR = "roberta@example.com";
+
+  /** Saves, publishes, asks, approves and imports as people do, and compares every view after each step. */
+  async function session(seed: number) {
+    const random = randomFrom(seed * 104_729);
+    const pick = <T>(items: readonly T[]): T => items[random(items.length)] as T;
+    const db = sqlite();
+    await migrate(db);
+    await db.batch([savePerson({ email: EDITOR, name: "Roberta", grants: [{ project: "blog", source: "*", locale: "*" }] })]);
+    const app = previewing(createConstellation)({
+      db,
+      snapshots: memorySnapshots(),
+      admins: [ADMIN],
+      identity: async (request) => ({ email: request.headers.get("x-user") ?? ADMIN }),
+      formats: [{ id: "entities", label: "Entities", import: ({ content }) => JSON.parse(content) as Entity[] }],
+      log: () => {},
+    });
+    const fetched = async (path: string, user: string, body?: unknown) => {
+      const init = body === undefined ? {} : { method: "POST", body: JSON.stringify(body) };
+      const response = await app.fetch(
+        new Request(`https://constellation.test${path}`, { ...init, headers: { "x-user": user, "content-type": "application/json" } }),
+      );
+      return { status: response.status, body: (await response.json()) as ConstellationState & { error?: string } };
+    };
+    const call = async (path: string, body: unknown, user = ADMIN) =>
+      fetched(path, user, await asSeenNow(body, async () => (await fetched("/api/state", user)).body));
+    const get = signedIn(db);
+    let made = 0;
+    const layer = (): Scope => at(pick(["blog", "docs", "shared"]), pick(["global", ...LOCALES]), "all");
+    const entry = (scope: Scope, id = `e${++made % 9}`): Entity => {
+      const home = scope.project === "shared" ? at("shared", scope.locale) : scope;
+      const loc = home.locale === "global" ? pick(LOCALES) : home.locale;
+      switch (random(4)) {
+        case 0:
+          return { kind: "rule", value: rule(id, pick(RULE_IDS), home, pick(["Warm", "Brief"])) };
+        case 1:
+          return { kind: "dnt", value: dnt(id, home, pick(["Acme", "Cart"])) };
+        case 2:
+          return { kind: "term", value: term(id, { ...home, locale: loc }, pick(["Acme", "Cart"]), pick(["eins", "zwei"])) };
+        default:
+          return { kind: "marker", value: marker(id, { ...home, locale: loc }, "dnt", pick(["Acme", "Cart"]), pick(["on", "off"])) };
+      }
+    };
+    const compared = async (where: string) => {
+      const state = (await get<ConstellationState>("/api/state")).body;
+      const overview = (await get<ConstellationOverview>("/api/overview")).body;
+      const draft = applyChanges(state.workspace, state.drafts);
+      const known = new Set(["shared", ...Object.keys(state.workspace.projects), ...state.drafts.map((d) => d.scope.project)]);
+      for (const view of viewsOf(draft)) {
+        const layers = loadable(layersFor(view).map(scopeKey), known);
+        if (layers.length === 0) continue;
+        const answer = await get<LayerGlossary>(glossaryPath(layers));
+        expect(answer.status, answer.text).toBe(200);
+        expect(seenIn(shown(overview, [answer.body]), view), `${where}, ${scopeKey(view)}`).toBe(seenIn(draft, view));
+      }
+      const publishedIn = new Map(toEntities(state.workspace).map((e) => [entityRef(e), scopeKey(entityScope(e))]));
+      return state.drafts.filter((d) => publishedIn.has(d.ref) && publishedIn.get(d.ref) !== scopeKey(d.scope)).length;
+    };
+
+    await call("/api/drafts", { items: ["blog", "docs"].map((id) => ({ after: { kind: "project", value: project(id, LOCALES) } })) });
+    await call("/api/publish", { refs: ["project:blog", "project:docs"], note: "start" });
+    let moved = 0;
+    for (let step = 0; step < 40; step++) {
+      const where = `seed ${seed}, step ${step}`;
+      const state = (await get<ConstellationState>("/api/state")).body;
+      const published = toEntities(state.workspace).filter((e) => e.kind !== "project");
+      const roll = random(10);
+      if (roll < 3) {
+        const items = Array.from({ length: 1 + random(3) }, () => {
+          const old = published.length > 0 && random(2) === 0 ? pick(published) : null;
+          if (old && random(4) === 0) return { ref: entityRef(old), after: null };
+          return { after: old && "id" in old.value ? entry(entityScope(old), old.value.id) : entry(layer()) };
+        });
+        await call("/api/drafts", { items }, pick([ADMIN, EDITOR]));
+      } else if (roll < 5 && state.drafts.length > 0) {
+        await call("/api/publish", { refs: state.drafts.filter(() => random(2) === 0).map((d) => d.ref), note: where });
+      } else if (roll < 7) {
+        // Asked for, then the same id is drafted in another layer while it waits; approving leaves both.
+        const id = `w${step}`;
+        const first = entry(at("blog", pick(LOCALES), "all"), id);
+        await call("/api/drafts", { items: [{ after: first }] }, EDITOR);
+        const asked = await call("/api/requests", { refs: [entityRef(first)], note: where }, EDITOR);
+        if (asked.status !== 200) continue;
+        const other = entry(at("docs", pick(LOCALES), "all"), id);
+        if (other.kind === first.kind) await call("/api/drafts", { items: [{ after: other }] });
+        const [pending] = await db.all("SELECT id FROM requests WHERE status = 'pending' ORDER BY at DESC LIMIT 1");
+        // A refusal, such as two markers for one entry, leaves the request waiting.
+        await call(`/api/requests/${String(pending?.id)}/approve`, { note: where });
+      } else if (roll < 9) {
+        const content = JSON.stringify(Array.from({ length: 1 + random(3) }, () => entry(layer())));
+        await call("/api/import", { format: "entities", scope: GLOBAL, content });
+      } else {
+        await call("/api/drafts/discard", { drafts: state.drafts.slice(0, 1).map(({ ref, version }) => ({ ref, version })) });
+      }
+      moved += await compared(where);
+    }
+    return moved;
+  }
+
+  it("gives every view what the whole state gives it, after saves, publishes, approvals and imports", async () => {
+    let moved = 0;
+    for (let seed = 1; seed <= Math.max(10, SEEDS / 10); seed++) moved += await session(seed);
+    expect(moved).toBeGreaterThan(0);
   });
 });

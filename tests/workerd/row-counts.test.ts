@@ -198,4 +198,39 @@ describe("what D1 reads and the app sends", () => {
     expect(beside300.rows - beside100.rows).toBeLessThanOrEqual(200);
     expect(beside300.bytes).toBe(beside100.bytes);
   });
+
+  it("gives D1 the same view as the whole state, also for an entry an approval left beside a draft in another layer", async () => {
+    const entry = (layer: string, translation: string) => ({
+      after: { kind: "term", value: term("moved", at(layer, "de-DE"), "Cart", translation) },
+      base: null,
+    });
+    const saved = await call("/api/drafts", { items: [entry("p3", "Korb")] });
+    const ask = (JSON.parse(saved.text) as ConstellationState).drafts.map(({ ref, version }) => ({ ref, version }));
+    const asked = JSON.parse((await call("/api/requests", { drafts: ask, note: "Ask" })).text) as ConstellationState;
+    const id = asked.requests.find((r) => r.status === "pending")?.id;
+    await call("/api/drafts", { items: [entry("p4", "Wagen")] });
+    await call(`/api/requests/${id}/approve`, { note: "Approve" });
+    await call("/api/drafts", {
+      items: ["p5", "p6"].map((layer) => ({
+        after: { kind: "rule", value: rule(`tone-${layer}`, "tone", at(layer, "de-DE"), "Be warm.") },
+        base: null,
+      })),
+    });
+
+    const state = JSON.parse((await call("/api/state")).text) as ConstellationState;
+    for (const layer of ["p3:all:de-DE", "p4:all:de-DE"]) {
+      const { entries, drafts } = JSON.parse((await call(`/api/glossary?layer=${layer}`)).text) as LayerGlossary;
+      expect(
+        entries.map((e) => e.entity).filter((e) => e.kind === "term" && e.value.id === "moved"),
+        layer,
+      ).toEqual(state.workspace.terms.filter((t) => t.id === "moved").map((value) => ({ kind: "term", value })));
+      expect(
+        drafts.map(({ stored: _stored, ...d }) => d),
+        layer,
+      ).toEqual(state.drafts.filter((d) => d.ref === "term:moved"));
+    }
+    const rules = JSON.parse((await call("/api/rules/tone/overrides")).text) as { layers: string[] };
+    expect(rules.layers).toEqual(["p5:all:de-DE", "p6:all:de-DE"]);
+    await call("/api/drafts/discard", { drafts: state.drafts.map(({ ref, version }) => ({ ref, version })) });
+  });
 });

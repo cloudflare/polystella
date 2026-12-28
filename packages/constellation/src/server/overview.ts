@@ -56,6 +56,7 @@ export async function layerGlossary(db: SqlDatabase, layers: string[]): Promise<
   ]);
   if (unknown[0]) throw new HttpError(404, `There's no project ${String(unknown[0].project)}`);
   // An approval can move a waiting draft's entry to another layer, and the app shows the draft's, so both always come.
+  // shortcut: one JSON parameter, so past about 20,000 such refs it passes D1's 2 MB; batch it then.
   const elsewhere = async (select: string, column: string, found: SqlRow[]): Promise<SqlRow[]> => {
     const refs = found.filter((r) => r.other !== null && !layers.includes(String(r.other))).map((r) => r.ref);
     return refs.length === 0 ? [] : db.all(`${select} WHERE ${column} ${IN_LAYERS}`, [JSON.stringify(refs)]);
@@ -77,6 +78,7 @@ export async function layerGlossary(db: SqlDatabase, layers: string[]): Promise<
 
 /** The layers with their own version of a rule, in the order and with the drafts applied as the app shows them. */
 export async function ruleLayers(db: SqlDatabase, ruleId: string): Promise<string[]> {
+  // shortcut: reads every rule there is, because nothing indexes `ruleId`; add an index once there are thousands.
   const rules = (table: string, column: string) =>
     `SELECT ref FROM ${table} WHERE ref GLOB 'rule:*' AND ${column} ->> '$.value.ruleId' = ?`;
   // The published and drafted version of every rule that has `ruleId` in either, because a draft can change or remove it.

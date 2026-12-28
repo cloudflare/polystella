@@ -861,7 +861,7 @@ With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing
 
 `GET /api/overview` and `GET /api/glossary` give the state in parts; the app doesn't use them yet. A layer is written `project:source:locale`: `shared` for the shared lists, `all` for every content source and `global` for every language. One screen is up to six layers.
 
-A glossary answers `{ entries: [{ position, entity }], drafts }`. Put entries in order of `position`, and drafts in order of `at` and then `stored`, also across answers: rule order depends on it. A draft is as in the state, plus `stored`. An entry whose waiting draft is in another layer comes with both, so it can show up in two answers. Entries that a deleted project left behind are in their own layers, and nowhere in the overview.
+The overview has projects and inflection rules, which the glossaries of their layers send again, so merge by ref. A glossary answers `{ entries: [{ position, entity }], drafts }`. Put entries in order of `position`, and drafts in order of `at` and then `stored`, also across answers: rule order depends on it. A draft is as in the state, plus `stored`. An entry whose waiting draft is in another layer comes with both, so it can show up in two answers. Entries that a deleted project left behind are in their own layers, and nowhere in the overview.
 
 #### Previewing a publish
 
