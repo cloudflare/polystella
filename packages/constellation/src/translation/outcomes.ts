@@ -46,7 +46,8 @@ export const localeSchema = z
       .optional()
       .describe(
         "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed.",
-      ),
+      )
+      .meta({ type: ["string", "object", "array"] }),
     modelsUsed: z.array(z.string()).describe("The models whose text is in content."),
     warnings: z.array(problemSchema),
     errors: z.array(problemSchema),
@@ -133,10 +134,12 @@ export function localeResult(
       if (outcome.warnings) warnings.push(problem("GLOSSARY_MISMATCH", name, outcome.warnings));
       continue;
     }
-    const codes = outcome === undefined ? (["PROVIDER_ERROR"] as const) : codesOf(outcome);
+    const codes: TranslationProblemCode[] = outcome === undefined ? ["PROVIDER_ERROR"] : codesOf(outcome);
     // Core's reasons for several codes come in one list, where a provider's words can stand beside the glossary's.
     const onlyCoreWords = codes.every((code) => code === "GLOSSARY_MISMATCH" || code === "UNTRANSLATED");
-    const details = onlyCoreWords ? outcome?.reasons : undefined;
+    // Core gives reasons in the order of its codes, and one for UNTRANSLATED, which names no glossary entry.
+    const missed = codes.includes("UNTRANSLATED") ? outcome?.reasons.slice(0, -1) : outcome?.reasons;
+    const details = onlyCoreWords ? missed : undefined;
     errors.push(...codes.map((code) => problem(code, name, code === "GLOSSARY_MISMATCH" ? details : undefined)));
   }
   const content = translations.size === 0 ? undefined : written(write, translations);

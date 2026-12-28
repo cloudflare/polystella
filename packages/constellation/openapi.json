@@ -34,6 +34,13 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/TranslationRequest"
+              },
+              "example": {
+                "content": "Save your changes before you leave.",
+                "sourceLocale": "en",
+                "targetLocales": [
+                  "pt-PT"
+                ]
               }
             }
           }
@@ -50,6 +57,42 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TranslationAnswer"
+                },
+                "example": {
+                  "requestId": "2f1c8a4e-7b1d-4c6a-9e2f-5a0d3b8c1e47",
+                  "status": "success",
+                  "results": {
+                    "pt-PT": {
+                      "status": "success",
+                      "content": "Guarde as suas alterações antes de sair.",
+                      "modelsUsed": [
+                        "example-model"
+                      ],
+                      "warnings": [],
+                      "errors": [],
+                      "usage": {
+                        "calls": 1,
+                        "inputTokens": 412,
+                        "cachedInputTokens": 0,
+                        "outputTokens": 18,
+                        "reasoningTokens": 0,
+                        "complete": true
+                      },
+                      "cache": {
+                        "hits": 0,
+                        "misses": 1,
+                        "bypassed": 0
+                      }
+                    }
+                  },
+                  "usage": {
+                    "calls": 1,
+                    "inputTokens": 412,
+                    "cachedInputTokens": 0,
+                    "outputTokens": 18,
+                    "reasoningTokens": 0,
+                    "complete": true
+                  }
                 }
               }
             }
@@ -390,6 +433,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TranslationFailed"
+                },
+                "example": {
+                  "requestId": "2f1c8a4e-7b1d-4c6a-9e2f-5a0d3b8c1e47",
+                  "error": "Time ran out before anything was translated. Send fewer texts or locales at a time",
+                  "code": "DEADLINE_EXCEEDED",
+                  "status": "failed",
+                  "results": {
+                    "pt-PT": {
+                      "status": "failed",
+                      "modelsUsed": [],
+                      "warnings": [],
+                      "errors": [
+                        {
+                          "code": "DEADLINE_EXCEEDED",
+                          "message": "Time ran out before this text was translated",
+                          "segment": "1"
+                        }
+                      ],
+                      "usage": {
+                        "calls": 1,
+                        "inputTokens": 0,
+                        "cachedInputTokens": 0,
+                        "outputTokens": 0,
+                        "reasoningTokens": 0,
+                        "complete": false
+                      },
+                      "cache": {
+                        "hits": 0,
+                        "misses": 1,
+                        "bypassed": 0
+                      }
+                    }
+                  },
+                  "usage": {
+                    "calls": 1,
+                    "inputTokens": 0,
+                    "cachedInputTokens": 0,
+                    "outputTokens": 0,
+                    "reasoningTokens": 0,
+                    "complete": false
+                  }
                 }
               }
             }
@@ -400,7 +484,7 @@
     "/glossaries/{project}/{source}.json": {
       "get": {
         "operationId": "getGlossaryBundle",
-        "summary": "The release the content source is pinned to, or its latest",
+        "summary": "Get the pinned or latest release of a glossary",
         "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
         "security": [
           {
@@ -441,6 +525,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GlossaryBundle"
+                },
+                "example": {
+                  "project": "example-project",
+                  "source": "default",
+                  "release": 3,
+                  "locales": {
+                    "pt-PT": {
+                      "version": "2",
+                      "doNotTranslate": [
+                        "Acme"
+                      ],
+                      "preferredTranslations": {
+                        "changes": "alterações"
+                      },
+                      "styleRules": [
+                        {
+                          "category": "tone",
+                          "instruction": "Address the reader formally."
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -511,7 +617,7 @@
     "/glossaries/{project}/{source}@{release}.json": {
       "get": {
         "operationId": "getGlossaryBundleRelease",
-        "summary": "An exact release of the content source",
+        "summary": "Get an exact release of a glossary",
         "description": "Needs glossary:read on the content source. An account without it gets the same 404 as for a source that doesn't exist.",
         "security": [
           {
@@ -561,6 +667,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GlossaryBundle"
+                },
+                "example": {
+                  "project": "example-project",
+                  "source": "default",
+                  "release": 3,
+                  "locales": {
+                    "pt-PT": {
+                      "version": "2",
+                      "doNotTranslate": [
+                        "Acme"
+                      ],
+                      "preferredTranslations": {
+                        "changes": "alterações"
+                      },
+                      "styleRules": [
+                        {
+                          "category": "tone",
+                          "instruction": "Address the reader formally."
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -631,7 +759,7 @@
     "/health": {
       "get": {
         "operationId": "getHealth",
-        "summary": "Whether the process runs",
+        "summary": "Check that the app is running",
         "description": "Touches no storage. HEAD works too.",
         "security": [],
         "responses": {
@@ -648,6 +776,7 @@
                   "type": "object",
                   "properties": {
                     "status": {
+                      "type": "string",
                       "const": "ok"
                     }
                   },
@@ -664,7 +793,7 @@
     "/ready": {
       "get": {
         "operationId": "getReadiness",
-        "summary": "Whether the installation can serve requests",
+        "summary": "Check that the app can serve requests",
         "description": "Checks storage and settings, and calls no model. The log says what failed. HEAD works too.",
         "security": [],
         "responses": {
@@ -681,6 +810,7 @@
                   "type": "object",
                   "properties": {
                     "status": {
+                      "type": "string",
                       "const": "ready"
                     }
                   },
@@ -737,7 +867,12 @@
         "type": "object",
         "properties": {
           "content": {
-            "description": "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. In markdown and mdx, code, HTML blocks and component attributes stay as they are. yaml and toml, and a front matter block with a translated field, are written anew: the values stay, comments and layout don't. In json, send a whole number above 9007199254740991 as a string, because a JSON number that large can change."
+            "description": "What to translate. text, markdown, mdx, yaml and toml take a string. json takes an object or a list, not JSON written as text. catalog takes an object of messages, flat or in nested groups; every key is a message or a group, i18n_group_title too. Two messages can't share one dotted key, such as a.b and b inside a. Blank texts are returned as they are. In markdown and mdx, code, HTML blocks and component attributes stay as they are. yaml and toml, and a front matter block with a translated field, are written anew: the values stay, comments and layout don't. In json, send a whole number above 9007199254740991 as a string, because a JSON number that large can change.",
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
           },
           "targetLocales": {
             "minItems": 1,
@@ -944,7 +1079,12 @@
             "description": "partial: some texts couldn't be translated. failed: none could, or the content can't be used."
           },
           "content": {
-            "description": "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed."
+            "description": "In the form the request had. Texts that failed are in their original words, or left out of a catalog. Absent when the locale failed.",
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
           },
           "modelsUsed": {
             "type": "array",

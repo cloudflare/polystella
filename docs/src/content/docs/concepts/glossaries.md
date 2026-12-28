@@ -457,8 +457,7 @@ doNotTranslate:
   - { term: Beta, warnOnly: true } # warns
 ```
 
-:::caution[Upgrading]
-Plain entries are strict. After upgrading, a plain preferred translation
+**Upgrading:** plain entries are strict. After upgrading, a plain preferred translation
 or do-not-translate term that the translation still misses after its
 resends fails that page's translation (`polystella translate` exits with
 code 2), fails the EmDash entry's translation, or leaves the catalog key
@@ -485,7 +484,6 @@ export default {
   },
 };
 ```
-:::
 
 Even with `warnOnly: false`, a miss still warns instead of being sent
 back when the check can't be sure:

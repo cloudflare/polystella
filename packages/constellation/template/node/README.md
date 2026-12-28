@@ -115,6 +115,10 @@ Cost estimates use list prices. With `workers-ai` the app reads them from Cloudf
 
 While translation is off, the app offers no model settings. If you switch providers later, reset the chains you saved on the **Models** screen: the other provider can't run their models.
 
+## API reference
+
+The app serves a reference of its HTTP API at `/reference/`, with **Try it** to send requests from the browser. It's static pages, like the web app: with passkey sign-in, anyone who can open the app can read it without signing in. To turn it off, pass `reference: false` to `nodeHandler` in `src/server.ts`; it then answers `404`.
+
 ## Back up
 
 Everything lives in `data/` (or `DATA_DIR`): the database `constellation.sqlite`, and the `snapshots` folder with one bundle file per release. A backup needs both. The database records which snapshot file each release uses, and snapshot files are only ever added, never changed.
@@ -147,6 +151,8 @@ To restore, stop the app, replace `data/` with the backup (both the database and
 ## Monitor it
 
 `GET /health` says the app runs, and `GET /ready` answers `503` while the database or the snapshot store doesn't answer. It doesn't notice missing snapshot files, such as after [restoring](#back-up) only the database. The app asks for no sign-in on either, but a sign-in proxy in front, such as Cloudflare Access, may block them: let both paths past it for your load balancer or monitor. Every answer from the API has an `X-Request-Id` header that matches one line in the app's output, except when the request has a full URL as its target, which never reaches the API.
+
+**A full disk takes no more drafts or releases.** Admins see the size of the database at the bottom of **Projects & releases**. To warn them in time, add how large it may get to `createConstellation` in `src/server.ts`, such as `maxDatabaseBytes: 5_000_000_000` for 5 GB, and leave room on the disk for the `snapshots` folder and backups. The warning comes at 80%. The app doesn't look at the disk itself, so watch that too. See [When the database fills up](https://github.com/cloudflare/polystella/tree/main/packages/constellation#when-the-database-fills-up) for how to make room.
 
 ## Connect a project
 

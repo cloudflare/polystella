@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { extname, resolve, sep } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BodyTooLargeError, MAX_BODY_BYTES } from "../server/http.js";
@@ -105,6 +105,8 @@ export interface NodeHandlerOptions {
   origin: string;
   /** The web app's directory; defaults to the packaged dist/ui. */
   ui?: string | undefined;
+  /** Whether the API reference in the web app's `reference` folder is served at /reference/. Defaults to `true`. */
+  reference?: boolean | undefined;
   /** The largest request body in bytes. It can only lower the app's own cap of 16 MB, so a higher value changes nothing. */
   maxBodyBytes?: number | undefined;
 }
@@ -114,24 +116,35 @@ export function nodeHandler({
   app,
   origin,
   ui = UI,
+  reference = true,
   maxBodyBytes,
 }: NodeHandlerOptions): (req: IncomingMessage, res: ServerResponse) => void {
   const root = resolve(ui);
+  const referenceRoot = join(root, "reference");
+  // Lower case, since a case-insensitive disk serves /Reference/ from the same folder.
+  const within = (path: string, folder: string) => `${path.toLowerCase()}${sep}`.startsWith(`${folder.toLowerCase()}${sep}`);
 
-  async function fileAt(pathname: string): Promise<string | undefined> {
+  /** Where a URL path points inside the web app's folder, or undefined when it points outside. */
+  function pathAt(pathname: string): string | undefined {
     let decoded: string;
     try {
       decoded = decodeURIComponent(pathname);
     } catch {
       return undefined;
     }
-    const file = resolve(root, `.${decoded}`);
-    if (decoded.includes("\0") || !file.startsWith(root + sep)) return undefined;
-    return (await stat(file).catch(() => undefined))?.isFile() ? file : undefined;
+    const path = resolve(root, `.${decoded}`);
+    return !decoded.includes("\0") && path.startsWith(root + sep) ? path : undefined;
+  }
+
+  /** The file at `path`: the file itself, or a folder's index.html. */
+  async function fileAt(path: string): Promise<string | undefined> {
+    const found = await stat(path).catch(() => undefined);
+    if (found?.isDirectory()) return fileAt(join(path, "index.html"));
+    return found?.isFile() ? path : undefined;
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const { pathname } = urlOf(req, origin);
+    const { pathname, search } = urlOf(req, origin);
     if (pathname.startsWith("/api/") || pathname.startsWith("/glossaries/") || pathname === "/health" || pathname === "/ready") {
       const caller = new AbortController();
       res.once("close", () => {
@@ -140,19 +153,31 @@ export function nodeHandler({
       const request = await toRequest(req, origin, maxBodyBytes, caller.signal);
       return send(res, await app.fetch(request));
     }
-    const asset = pathname.startsWith("/assets/");
-    const file =
-      req.method === "GET" || req.method === "HEAD"
-        ? ((await fileAt(pathname)) ?? (asset ? undefined : await fileAt("/index.html")))
-        : undefined;
+    if (req.method !== "GET" && req.method !== "HEAD") return sendError(res, 404, "Not found");
+    const path = pathAt(pathname);
+    if (!reference && path !== undefined && within(path, referenceRoot)) {
+      return sendError(res, 404, "Not found");
+    }
+    if (pathname === "/reference") {
+      res.writeHead(307, { location: `/reference/${search}` });
+      return void res.end();
+    }
+    // Hashed names never change. These folders hold no pages, so a missing file is a 404 and not the app.
+    const hashed = pathname.startsWith("/assets/") || pathname.startsWith("/reference/_astro/");
+    const asset = hashed || pathname.startsWith("/reference/_nimbus/");
+    const file = (path === undefined ? undefined : await fileAt(path)) ?? (asset ? undefined : await fileAt(join(root, "index.html")));
     if (file === undefined) return sendError(res, 404, "Not found");
+    // A folder can have other names, such as a short one on Windows, so ask the disk where the file really is.
+    if (!reference && within(await realpath(file), await realpath(referenceRoot).catch(() => referenceRoot))) {
+      return sendError(res, 404, "Not found");
+    }
     const html = extname(file) === ".html";
     const body = await readFile(file);
     res.writeHead(200, {
       "content-type": TYPES[extname(file)] ?? "application/octet-stream",
       "content-length": body.length,
       "x-content-type-options": "nosniff",
-      ...(asset ? { "cache-control": "public, max-age=31536000, immutable" } : html ? { "cache-control": "no-cache" } : {}),
+      ...(hashed ? { "cache-control": "public, max-age=31536000, immutable" } : html ? { "cache-control": "no-cache" } : {}),
       ...(html ? { "x-frame-options": "DENY" } : {}),
     });
     res.end(req.method === "HEAD" ? undefined : body);

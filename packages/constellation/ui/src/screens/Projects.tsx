@@ -29,7 +29,7 @@ import {
 } from "../../../src/index.js";
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
-import { FORMAT_LABEL, SYNTAX_LABEL, contentSummary, formatTime, grantLabel, sourceLocalesText } from "../describe";
+import { FORMAT_LABEL, SYNTAX_LABEL, contentSummary, databaseText, formatTime, grantLabel, sourceLocalesText } from "../describe";
 import { type SourceForm, type SourceFormErrors, sourceForm, sourceFromForm, sourceLocaleEffects, takesFields } from "../source-settings";
 import {
   bundleReaders,
@@ -116,6 +116,12 @@ export function Projects() {
 
       {server.me.admin ? <People /> : null}
       {server.me.admin ? <ServiceAccounts /> : null}
+      {server.database ? (
+        <p className="px-1 text-xs text-kumo-subtle">
+          Database: {databaseText(server.database)}.
+          {server.database.maxBytes === null ? " No maximum is set, so there is no warning before it is full." : null}
+        </p>
+      ) : null}
     </div>
   );
 }
