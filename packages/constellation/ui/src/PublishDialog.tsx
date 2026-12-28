@@ -124,8 +124,12 @@ function Review({ list, listError, load, onDone, onClose }: ReviewProps) {
 
   const drafts = useMemo(() => list.layers.flatMap(draftsOf), [list]);
   const lines = useMemo(() => lineOrder(list.layers, open, draft.projects), [list, open, draft.projects]);
-  const { ticked, changed, added, gone } = useMemo(() => followDrafts(drafts, opened, ticks), [drafts, opened, ticks]);
-  const body = ticked.size === 0 ? null : JSON.stringify({ drafts: seen(drafts.filter((d) => ticked.has(d.ref))) });
+  const { ticked, lost, changed, added, gone } = useMemo(() => followDrafts(drafts, opened, ticks), [drafts, opened, ticks]);
+  // Kept between renders: typing a note shouldn't write out thousands of ticks again.
+  const body = useMemo(
+    () => (ticked.size === 0 ? null : JSON.stringify({ drafts: seen(drafts.filter((d) => ticked.has(d.ref))) })),
+    [drafts, ticked],
+  );
   // While it publishes, the window keeps showing what the person confirmed.
   const preview = usePreview<DraftsPreview>(busy ? null : body, { list: { now: list, load } });
   const answer = (body === null && !busy ? null : preview.last) ?? NOTHING;
@@ -141,7 +145,7 @@ function Review({ list, listError, load, onDone, onClose }: ReviewProps) {
   const pinned = useMemo(() => pinWarnings(shown.sources, server), [shown.sources, server]);
   const blocked = (publish?.removes?.blockedBy.length ?? 0) > 0;
   const action = chosen === 0 ? "Nothing ticked" : actionText(answer);
-  const toCheck = drafts.filter((d) => changed.has(d.ref) && !ticked.has(d.ref) && !discarded.has(d.ref));
+  const toCheck = lost.filter((d) => !discarded.has(d.ref));
   const releaseNote = note ?? noteFor(answer).slice(0, NOTE_LIMIT);
   const keyOf = (p: { project: string; source: string }) => `${p.project}/${p.source}`;
   const nameOf = (p: { project: string; source: string }) => {

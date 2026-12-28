@@ -53,6 +53,16 @@ describe("loading the list", () => {
     expect(shown).toEqual([{ list: listOf("v3"), error: null }]);
   });
 
+  it("drops a list that comes after a newer error, and keeps the error", async () => {
+    const { answer, shown, load } = setup();
+    const [older, newer] = [load(), load()];
+    answer(1, new Error("Offline"));
+    expect(await newer).toBeNull();
+    answer(0, listOf("v1"));
+    expect(await older).toBeNull();
+    expect(shown).toEqual([{ list: null, error: "Offline" }]);
+  });
+
   it("keeps the last list beside an error, and drops the error with the next answer", async () => {
     const { answer, shown, load } = setup();
     const failed = load();
@@ -110,6 +120,14 @@ describe("loading headlines", () => {
     answer(0, { headlines });
     expect(await loading).toBe(false);
     expect(added).toHaveBeenCalledWith(headlines);
+  });
+
+  it("says that the list is behind when only an earlier page is", async () => {
+    const ask = <T>(_path: string, body?: object): Promise<T> => {
+      const { refs } = body as { refs: string[] };
+      return Promise.resolve({ headlines: refs.map((ref) => headline(ref, ref === "rule:5" ? "v2" : "v1")) } as T);
+    };
+    expect(await loadHeadlines(ask, drafts(150), new Map(), vi.fn(), signal())).toBe(false);
   });
 
   it("adds nothing once stopped, and asks no further", async () => {

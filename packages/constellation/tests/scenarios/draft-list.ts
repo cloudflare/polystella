@@ -31,6 +31,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
     let app: ReturnType<typeof createConstellation>;
     let email: string | null = ADMIN;
     const routes: string[] = [];
+    const records: string[] = [];
 
     async function call<T = ConstellationState>(path: string, body?: unknown, key?: string) {
       const init =
@@ -79,7 +80,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
         admins: [ADMIN],
         identity: async () => (email === null ? null : { email }),
         formats,
-        log: ({ route, status }) => void routes.push(`${route} ${status}`),
+        log: (record) => void (routes.push(`${record.route} ${record.status}`), records.push(JSON.stringify(record))),
       });
     });
 
@@ -90,6 +91,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       await state();
       await db.batch(["drafts", "requests", "entities", "retired_sources", "releases"].map((table) => ({ sql: `DELETE FROM ${table}` })));
       routes.length = 0;
+      records.length = 0;
     });
 
     it("lists every layer with its drafts, oldest first, and whoever changed most, without a word of what they say", async () => {
@@ -107,6 +109,18 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       expect(JSON.stringify(layers)).not.toMatch(/secret|Cart/);
       await act("/api/drafts/discard", { refs: drafts.map((d) => d.ref) });
       expect(await list()).toEqual([]);
+    });
+
+    it("lists drafts by the time they were last written, not by where their row is", async () => {
+      await save(aRule("one", GLOBAL), aRule("two", GLOBAL), aRule("three", GLOBAL));
+      // `one` was inserted first, so its row stays first when it is saved again.
+      const times = { one: "3", two: "1", three: "2" };
+      await db.batch(
+        Object.entries(times).map(([id, time]) => ({ sql: "UPDATE drafts SET at = ? WHERE ref = ?", params: [time, `rule:${id}`] })),
+      );
+      const [layer] = await list();
+      expect(layer?.drafts.map(([ref]) => ref)).toEqual(["rule:two", "rule:three", "rule:one"]);
+      expect((await state()).drafts.map((d) => d.ref)).toEqual(layer?.drafts.map(([ref]) => ref));
     });
 
     it("finds the same conflicts as a publish after imports, several edits, and an approved request of a service account", async () => {
@@ -189,6 +203,19 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       expect((await headlines(entityRef(unknown)))[0]).toMatchObject({ kind: "Turned off", title: "Rule: nothing" });
     });
 
+    it("names a marker's rule by what it is now: renamed, removed, and also when the marker is reset", async () => {
+      const on: Entity = { kind: "marker", value: marker("m", BLOG_DE, "rules", "tone", "off") };
+      await save({ kind: "project", value: project("blog", ["de-DE"]) }, aRule("tone", GLOBAL, "x", "tone", "Tone"), on);
+      await publish("project:blog", "rule:tone", entityRef(on));
+      await act("/api/drafts", { items: [{ ref: entityRef(on), after: null }] });
+      const words = async () => (await headlines(entityRef(on)))[0];
+      expect(await words()).toMatchObject({ kind: "Reset", title: "Rule: Tone" });
+      await save(aRule("tone", GLOBAL, "x", "tone", "Renamed"));
+      expect((await words())?.title).toBe("Rule: Renamed");
+      await act("/api/drafts", { items: [{ ref: "rule:tone", after: null }] });
+      expect((await words())?.title).toBe("Rule: tone");
+    });
+
     it("gives one whole draft, and the nearest layer a new entry overrides", async () => {
       await save({ kind: "project", value: project("blog", ["de-DE"]) });
       await save(aTerm("shared", SHARED_DE, "Cart"), aRule("tone", GLOBAL));
@@ -241,6 +268,40 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
         "/api/drafts/headlines 200",
         "/api/drafts 200",
       ]);
+    });
+
+    it("answers odd refs, bodies and addresses with a refusal or nothing, never a 500, and logs no draft text", async () => {
+      await save(aRule("tone", GLOBAL, "Secret text.", "tone", "Secret title"));
+      const odd = ["rule:tone", "", "a/b?c#d%20é", "\ud800", "\u0000", "*", "x".repeat(300), "rule:tone"];
+      for (const refs of [odd, Array.from({ length: 100 }, () => "rule:tone")]) {
+        const { status, body } = await call<{ headlines: Headline[] }>("/api/drafts/headlines", { refs });
+        expect([status, body.headlines.map((h) => h.ref)]).toEqual([200, ["rule:tone"]]);
+      }
+      const wrong = [[], null, "rule:tone", 1, { refs: null }, { refs: { length: 1 } }, { refs: [["rule:tone"]] }, { refs: [null] }];
+      for (const body of wrong) expect((await call("/api/drafts/headlines", body)).status, JSON.stringify(body)).toBe(400);
+      const raw = (init: RequestInit) =>
+        app.fetch(new Request("https://constellation.test/api/drafts/headlines", { method: "POST", ...init }));
+      expect((await raw({ headers: { "content-type": "application/json" }, body: "{" })).status).toBe(400);
+      expect((await raw({ body: '{"refs":["rule:tone"]}' })).status).toBe(415);
+      const addresses = [
+        "%",
+        "%ZZ",
+        "%ED%A0%80",
+        "%00",
+        "..%2F..",
+        "%2F",
+        "a".repeat(5000),
+        "rule%253Atone",
+        "headlines",
+        "discard",
+        "rule%3Atone%2F",
+      ];
+      for (const address of addresses) {
+        const { status } = await call(`/api/drafts/${address}`);
+        expect([400, 404], address.slice(0, 40)).toContain(status);
+      }
+      expect(records.filter((record) => record.includes('"status":500'))).toEqual([]);
+      expect(records.join("\n")).not.toMatch(/Secret/);
     });
 
     it("tells only people who are signed in, never a service account", async () => {

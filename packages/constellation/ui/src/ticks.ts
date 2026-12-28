@@ -38,8 +38,11 @@ export function followDrafts<D extends Seen>(drafts: D[], opened: Seen[], ticks:
   const before = new Set(opened.map((d) => d.ref));
   const now = new Set(drafts.map((d) => `${d.ref}\n${d.version}`));
   const differs = [...opened, ...ticks.values()].filter((d) => refs.has(d.ref) && !now.has(`${d.ref}\n${d.version}`));
+  const ticked = new Set(drafts.filter((d) => ticks.get(d.ref)?.version === d.version).map((d) => d.ref));
   return {
-    ticked: new Set(drafts.filter((d) => ticks.get(d.ref)?.version === d.version).map((d) => d.ref)),
+    ticked,
+    /** Drafts that lost their tick because they changed. */
+    lost: drafts.filter((d) => ticks.has(d.ref) && !ticked.has(d.ref)),
     changed: new Set(differs.map((d) => d.ref)),
     added: new Set(drafts.filter((d) => !before.has(d.ref)).map((d) => d.ref)),
     /** Ticked drafts someone else published, discarded or sent for approval. */

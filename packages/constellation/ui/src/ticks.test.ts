@@ -32,8 +32,8 @@ describe("followDrafts", () => {
 
   it("keeps every tick while nothing changes", () => {
     const opened = [inMobile, elsewhere];
-    const { ticked, changed, added, gone } = followDrafts(opened, opened, ticksOf(inMobile));
-    expect([[...ticked], [...changed], [...added], gone]).toEqual([[inMobile.ref], [], [], []]);
+    const { ticked, lost, changed, added, gone } = followDrafts(opened, opened, ticksOf(inMobile));
+    expect([[...ticked], lost, [...changed], [...added], gone]).toEqual([[inMobile.ref], [], [], [], []]);
   });
 
   it("unticks only the draft that changed, and takes a new tick for what it says now", () => {
@@ -45,6 +45,14 @@ describe("followDrafts", () => {
     expect([...after.ticked]).toEqual(refs(now));
     const again = followDrafts([inMobile, { ...edited, version: "v3" }], opened, ticksOf(inMobile, edited));
     expect([[...again.ticked], [...again.changed]]).toEqual([[inMobile.ref], [elsewhere.ref]]);
+  });
+
+  it("tells a changed draft that lost its tick from one nobody ticked", () => {
+    const opened = [inMobile, elsewhere];
+    const now = [{ ...inMobile, version: "v2" }, edited];
+    const { lost, changed } = followDrafts(now, opened, ticksOf(elsewhere));
+    expect([lost, [...changed].toSorted()]).toEqual([[edited], refs(opened)]);
+    expect(followDrafts(now, opened, ticksOf(edited)).lost).toEqual([]);
   });
 
   it("marks a draft that arrived later as new, and as changed once it was ticked and changed", () => {
@@ -244,6 +252,15 @@ describe("the order of rows and lines", () => {
     expect(order(BLOG_DE)).toEqual([BLOG_DE, ...all.filter((s) => s !== BLOG_DE)]);
   });
 
+  it("gives the same order whatever order the lines come in, also for projects the app doesn't list", () => {
+    const lines = [at("zeta", "de-DE"), at("alpha", "de-DE"), at("alpha", "ja-JP"), at("zeta", "global"), GLOBAL].map((scope) =>
+      line(scope),
+    );
+    const order = (some: Line[]) => lineOrder(some, null, {}).map((l) => l.scope);
+    expect(order(lines.toReversed())).toEqual(order(lines));
+    expect(order(lines)[0]).toEqual(GLOBAL);
+  });
+
   it("names up to three people, or two and how many more", () => {
     expect([[], ["Mina"], ["Mina", "Yusuf"], ["Mina", "Yusuf", "Lee, Ann"], ["Mina", "Yusuf", "Ann", "Bo"]].map(namesText)).toEqual([
       "",
@@ -258,6 +275,7 @@ describe("the order of rows and lines", () => {
     const label = (s: Scope) => s.locale;
     expect(countsText([GLOBAL, SHARED_DE, GLOBAL], label)).toBe("2 in global, 1 in de-DE");
     const locales = (n: number) => Array.from({ length: n }, (_, i) => at("blog", `l${i}`));
+    expect(countsText(locales(5), label)).toBe("1 in l0, 1 in l1, 1 in l2, 1 in l3, 1 in l4");
     expect(countsText(locales(6), label)).toBe("1 in l0, 1 in l1, 1 in l2, 1 in l3, 1 in l4 and more in 1 other glossary");
     expect(countsText(locales(7), label)).toMatch(/ and more in 2 other glossaries$/);
   });

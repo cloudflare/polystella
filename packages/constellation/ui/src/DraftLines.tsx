@@ -344,7 +344,7 @@ function WholeDraft({
       {whole ? <Diff lines={changeDiff(whole.draft)} /> : null}
       {error ? (
         <LoadError title="Couldn't load this change" error={error} retry={() => setAttempt((n) => n + 1)} />
-      ) : whole ? null : (
+      ) : has === now.version ? null : (
         <Loading what="Loading the change…" />
       )}
     </>
