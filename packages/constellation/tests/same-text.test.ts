@@ -181,6 +181,31 @@ describe("everything with the same text", LONG, () => {
     for (const [ref, found] of texts) expect(found, ref).toContain("über uns");
   });
 
+  /** A published Do not translate entry for each text, and a client for them. */
+  async function withTexts(texts: string[]) {
+    const db = sqlite();
+    await migrate(db);
+    const entries: Entity[] = [
+      { kind: "project", value: project("blog", ["de-DE"]) },
+      ...texts.map((text, i): Entity => ({ kind: "dnt", value: dnt(`d${i}`, at("blog", "global"), text) })),
+    ];
+    await db.batch(
+      publishEntities(
+        entries.map((e) => change(null, e)),
+        1,
+      ),
+    );
+    const get = client(db);
+    return async (text: string) => (await get<SameText>(pathOf("dnt", text, at("blog", "global")))).body.entries.length;
+  }
+
+  it("finds texts of 500 characters and texts that look like patterns, and nothing that only starts the same", async () => {
+    const texts = ["x".repeat(500), "É".repeat(500), "50%_[a]*?\\'\"", "a.b|c(d)^$", "{{token}}"];
+    const found = await withTexts(texts);
+    for (const text of texts) expect([await found(text), await found(text.toUpperCase())], text.slice(0, 12)).toEqual([1, 1]);
+    for (const other of [`${"x".repeat(499)}y`, "a.b|c(d)^", "50%_[a]*?\\'", "a_b|c(d)^$"]) expect(await found(other), other).toBe(0);
+  });
+
   it.each([
     ["list must be rules, dnt or terms", "list=words&text=Cart&view=blog:all:de-DE"],
     ["text can't be empty", "list=dnt&text=&view=blog:all:de-DE"],

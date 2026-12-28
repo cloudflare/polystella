@@ -990,7 +990,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const placed = new Map(rows.map(toPlacedDraft).map((d) => [textKey(d), d]));
     return {
       // Someone may have stored another text since. This answers the one it was asked about, with a version no draft has, so the
-      // next save or publish from here is still told about theirs.
+      // next save or publish from here is still told about theirs. It's no hex number, so the app's mark never matches either.
       drafts: now.drafts.map((d) => {
         const { version, stored } = placed.get(textKey(d)) ?? { version: "replaced", stored: 0 };
         return { ...d, version, stored };

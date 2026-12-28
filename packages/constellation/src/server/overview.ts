@@ -39,8 +39,8 @@ async function wholeAtOnePublish<T>(db: SqlDatabase, read: () => Promise<T>): Pr
   return answer;
 }
 
-const IN_LAYERS = "IN (SELECT value FROM json_each(?))";
-const inside = (layer: string, source: string): string => `${layer} >= ${source} || ':' AND ${layer} < ${source} || ';'`;
+const IN_LIST = "IN (SELECT value FROM json_each(?))";
+const inside = (layer: string, prefix: string): string => `${layer} >= ${prefix} || ':' AND ${layer} < ${prefix} || ';'`;
 
 // The sum `markOf` makes, digit by digit because SQLite can't read hex text. `drafts.version` is always lower case.
 const VERSION_SUM = `SUM(CASE d.version WHEN '' THEN 0 ELSE ${Array.from(
@@ -48,34 +48,14 @@ const VERSION_SUM = `SUM(CASE d.version WHEN '' THEN 0 ELSE ${Array.from(
   (_, i) => `(instr('0123456789abcdef', substr(d.version, ${i + 1}, 1)) - 1) * ${16 ** (7 - i)}`,
 ).join(" + ")} END)`;
 
-/** The marks of every layer that has any drafts, or whose entry has one in another layer. */
-async function allMarks(db: SqlDatabase): Promise<Record<string, LayerMark>> {
-  const rows = await db.all(
-    `SELECT d.layer, COUNT(*) AS drafts, ${VERSION_SUM} AS sum,
-       json_group_array(json_array(e.layer, d.version)) FILTER (WHERE e.layer <> d.layer) AS moved
-     FROM drafts AS d LEFT JOIN entities AS e ON e.ref = d.ref GROUP BY d.layer`,
-  );
-  const layers = Object.fromEntries(
-    rows.map((r): [string, LayerMark] => {
-      const drafts = Number(r.drafts);
-      return [String(r.layer), { drafts, mark: markFrom(drafts, Number(r.sum)) }];
-    }),
-  );
-  const moved = new Map<string, string[]>();
-  for (const [layer, version] of rows.flatMap((r) => JSON.parse(String(r.moved ?? "[]")) as [string, string][]))
-    moved.set(layer, [...(moved.get(layer) ?? []), version]);
-  for (const [layer, versions] of moved) layers[layer] = { ...(layers[layer] ?? NO_DRAFTS), moved: markOf(versions) };
-  return layers;
-}
-
 /**
  * The marks of `layers`, for what a save answers. Without `moved`: finding those means reading every draft or every entry in these
- * layers, and a save can't change one.
+ * layers. The next overview tells.
  */
 export async function marksOf(db: SqlDatabase, layers: string[]): Promise<Marks> {
   const [publish, rows] = await Promise.all([
     lastPublish(db),
-    db.all(`SELECT d.layer, COUNT(*) AS drafts, ${VERSION_SUM} AS sum FROM drafts AS d WHERE d.layer ${IN_LAYERS} GROUP BY d.layer`, [
+    db.all(`SELECT d.layer, COUNT(*) AS drafts, ${VERSION_SUM} AS sum FROM drafts AS d WHERE d.layer ${IN_LIST} GROUP BY d.layer`, [
       JSON.stringify(layers),
     ]),
   ]);
@@ -89,32 +69,52 @@ const EVERY_SOURCE = `SELECT DISTINCT (p.project ->> '$.value.id') || ':' || (s.
     UNION ALL SELECT after FROM drafts WHERE ref GLOB 'project:*' AND after IS NOT NULL
   ) AS p, json_each(p.project, '$.value.sources') AS s`;
 
-/** Which content sources, all or those in `only`, have entries of their own with the drafts applied, as project:source. */
-export async function sourcesWithEntries(db: SqlDatabase, only?: string[]): Promise<string[]> {
-  const rows = await db.all(
-    `SELECT k.source FROM (${only ? "SELECT value AS source FROM json_each(?)" : EVERY_SOURCE}) AS k
-     WHERE EXISTS (SELECT 1 FROM drafts AS d WHERE ${inside("d.layer", "k.source")} AND d.after IS NOT NULL)
-       OR EXISTS (SELECT 1 FROM entities AS e WHERE ${inside("e.layer", "k.source")} AND NOT EXISTS (
-         SELECT 1 FROM drafts AS d WHERE d.ref = e.ref AND (d.after IS NULL OR NOT (${inside("d.layer", "k.source")}))))`,
-    only ? [JSON.stringify(only)] : [],
-  );
+/** Those of `sources`, a query, that have entries of their own with the drafts applied. */
+const withEntries = (sources: string): string => `SELECT k.source FROM (${sources}) AS k
+  WHERE EXISTS (SELECT 1 FROM drafts AS d WHERE ${inside("d.layer", "k.source")} AND d.after IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM entities AS e WHERE ${inside("e.layer", "k.source")} AND NOT EXISTS (
+      SELECT 1 FROM drafts AS d WHERE d.ref = e.ref AND (d.after IS NULL OR NOT (${inside("d.layer", "k.source")}))))`;
+
+/** Which of these content sources, each as project:source, have entries of their own with the drafts applied. */
+export async function sourcesWithEntries(db: SqlDatabase, sources: string[]): Promise<string[]> {
+  const rows = await db.all(withEntries("SELECT value AS source FROM json_each(?)"), [JSON.stringify(sources)]);
   return rows.map((r) => String(r.source));
 }
 
 // Projects and inflection rules, which every screen needs. Their refs start with their kind.
 const EVERY_SCREEN = "WHERE ref GLOB 'project:*' OR ref GLOB 'inflection:*'";
 
+// The marks of every layer that has any drafts or a moved draft's published entry, the drafts every screen needs, and the content
+// sources with entries. One statement, so no save falls in between: even a draft saved and discarded again would leave a new list
+// under a mark that is current. D1 allows five parts in a UNION.
+const DRAFTED = `SELECT 'mark' AS part, d.layer AS name, json_object('drafts', COUNT(*), 'sum', ${VERSION_SUM},
+      'moved', json_group_array(json_array(e.layer, d.version)) FILTER (WHERE e.layer <> d.layer)) AS value
+    FROM drafts AS d LEFT JOIN entities AS e ON e.ref = d.ref GROUP BY d.layer
+  UNION ALL SELECT 'draft', ref, json_object('stored', rowid, 'ref', ref, 'id', id, 'scope', scope, 'before', before, 'after', after,
+      'by', by, 'at', at, 'version', version) FROM drafts ${EVERY_SCREEN}
+  UNION ALL SELECT 'source', source, NULL FROM (${withEntries(EVERY_SOURCE)})`;
+
 /** The part of the overview that isn't in the state: it reads no other entry, and of other drafts only their versions. */
 export async function overviewEntries(
   db: SqlDatabase,
 ): Promise<{ workspace: Workspace; drafts: PlacedDraft[]; layers: Record<string, LayerMark>; sourcesWithEntries: string[] }> {
-  const [entries, drafts, layers, sources] = await Promise.all([
-    loadEntries(db, EVERY_SCREEN, []),
-    loadDraftRows(db, EVERY_SCREEN),
-    allMarks(db),
-    sourcesWithEntries(db),
-  ]);
-  return { workspace: workspaceOf(entries), drafts: drafts.map(toPlacedDraft), layers, sourcesWithEntries: sources };
+  const [entries, drafted] = await Promise.all([loadEntries(db, EVERY_SCREEN, []), db.all(DRAFTED)]);
+  const part = (name: string): SqlRow[] => drafted.filter((r) => r.part === name);
+  const layers: Record<string, LayerMark> = {};
+  const moved = new Map<string, string[]>();
+  for (const r of part("mark")) {
+    const found = JSON.parse(String(r.value)) as { drafts: number; sum: number; moved: [layer: string, version: string][] };
+    layers[String(r.name)] = { drafts: found.drafts, mark: markFrom(found.drafts, found.sum) };
+    for (const [layer, version] of found.moved) moved.set(layer, [...(moved.get(layer) ?? []), version]);
+  }
+  for (const [layer, versions] of moved) layers[layer] = { ...(layers[layer] ?? NO_DRAFTS), moved: markOf(versions) };
+  const drafts = oldestFirst(part("draft").map((r) => JSON.parse(String(r.value)) as SqlRow));
+  return {
+    workspace: workspaceOf(entries),
+    drafts: drafts.map(toPlacedDraft),
+    layers,
+    sourcesWithEntries: part("source").map((r) => String(r.name)),
+  };
 }
 
 // Each read notes in `other` the layer of the entry's second version, so it takes no look of its own to find one elsewhere.
@@ -162,15 +162,15 @@ async function readLayers(db: SqlDatabase, layers: string[]): Promise<{ entries:
     db.all(`SELECT p.value AS project FROM json_each(?) AS p WHERE ${hasNoLayer("entities")} AND ${hasNoLayer("drafts")}`, [
       JSON.stringify(projects),
     ]),
-    db.all(`${ENTRIES} WHERE e.layer ${IN_LAYERS}`, [wanted]),
-    db.all(`${DRAFTS} WHERE d.layer ${IN_LAYERS}`, [wanted]),
+    db.all(`${ENTRIES} WHERE e.layer ${IN_LIST}`, [wanted]),
+    db.all(`${DRAFTS} WHERE d.layer ${IN_LIST}`, [wanted]),
   ]);
   if (unknown[0]) throw new HttpError(404, `There's no project ${String(unknown[0].project)}`);
   // An approval can move a waiting draft's entry to another layer, and the app shows the draft's, so both always come.
   // shortcut: one JSON parameter, so past about 20,000 such refs it passes D1's 2 MB; batch it then.
   const elsewhere = async (select: string, column: string, found: SqlRow[]): Promise<SqlRow[]> => {
     const refs = found.filter((r) => r.other !== null && !layers.includes(String(r.other))).map((r) => r.ref);
-    return refs.length === 0 ? [] : db.all(`${select} WHERE ${column} ${IN_LAYERS}`, [JSON.stringify(refs)]);
+    return refs.length === 0 ? [] : db.all(`${select} WHERE ${column} ${IN_LIST}`, [JSON.stringify(refs)]);
   };
   const [moreEntries, moreDrafts] = await Promise.all([elsewhere(ENTRIES, "e.ref", drafts), elsewhere(DRAFTS, "d.ref", entries)]);
   return { entries: onePerRef([...entries, ...moreEntries]), drafts: onePerRef([...drafts, ...moreDrafts]) };
@@ -190,6 +190,7 @@ const lower = (text: string): string => text.toLowerCase();
  * Picks every row whose text is `key` in lower case, and a few others, because SQLite only lowers A to Z: it compares the length and
  * the longest part of `key` that SQLite can. Texts with the Kelvin sign or İ always come, as only those lower to "k" and to "i" and a dot.
  */
+// shortcut: misses texts with a NUL or half a surrogate pair, which nobody can type; refuse them when saving if they ever turn up.
 export function sameTextWhere(text: string, key: string): { sql: string; params: SqlValue[] } {
   const characters = [...lower(key)];
   const sure = (c: string): boolean => c < "\u0080" || (lower(c) === c && c.toUpperCase() === c);
@@ -240,7 +241,7 @@ async function readSameText(db: SqlDatabase, { list, text: key, view }: TextQuer
     const text = `COALESCE(${["ruleId", "source", "term", "key"].map((field) => `${column} ->> '$.value.${field}'`).join(", ")})`;
     const same = sameTextWhere(text, key);
     const reads = DECIDED_BY[list].map((kind) =>
-      db.all(`SELECT ref, ${text} AS text FROM ${table} WHERE layer ${IN_LAYERS} AND ref >= ? AND ref < ? AND ${same.sql}`, [
+      db.all(`SELECT ref, ${text} AS text FROM ${table} WHERE layer ${IN_LIST} AND ref >= ? AND ref < ? AND ${same.sql}`, [
         layers,
         `${kind}:`,
         `${kind};`,
@@ -251,8 +252,8 @@ async function readSameText(db: SqlDatabase, { list, text: key, view }: TextQuer
   };
   const refs = JSON.stringify((await Promise.all([refsIn("entities", "entity"), refsIn("drafts", "after")])).flat());
   const [entries, theirDrafts] = await Promise.all([
-    db.all(`${ENTRIES} WHERE e.ref ${IN_LAYERS}`, [refs]),
-    db.all(`${DRAFTS} WHERE d.ref ${IN_LAYERS}`, [refs]),
+    db.all(`${ENTRIES} WHERE e.ref ${IN_LIST}`, [refs]),
+    db.all(`${DRAFTS} WHERE d.ref ${IN_LIST}`, [refs]),
   ]);
   return { entries, drafts: theirDrafts };
 }

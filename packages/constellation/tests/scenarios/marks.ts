@@ -278,6 +278,62 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       }
     });
 
+    it("never gives an old project or list of content sources a new mark when someone saves between two reads of the overview", async () => {
+      const blog = (name: string): Entity => ({ kind: "project", value: project("blog", ["ja-JP", "de-DE"], { name }) });
+      const layer = scopeKey(entityScope(blog("")));
+      const seen = new Set<string>();
+      for (let before = 0; ; before++) {
+        await db.batch([{ sql: "DELETE FROM drafts" }]);
+        await colleague(blog("Old"), blog("blog"));
+        const own = word("own", "自", at("blog", "ja-JP", "default"));
+        interfere = { before, run: () => Promise.all([colleague(blog("New"), blog("blog")), colleague(own)]) };
+        const answer = await overview();
+        if (interfere) break;
+        const now = await overview();
+        const name = (o: ConstellationOverview) => o.drafts.map((d) => d.after?.kind === "project" && d.after.value.name);
+        if (answer.layers[layer]?.mark === now.layers[layer]?.mark) expect(name(answer), `before read ${before}`).toEqual(["New"]);
+        const mark = answer.layers[scopeKey(entityScope(own))]?.mark;
+        if (mark !== undefined) expect(answer.sourcesWithEntries, `before read ${before}`).toEqual(["blog:default"]);
+        seen.add(answer.layers[layer]?.mark === now.layers[layer]?.mark ? "same" : "noticed");
+      }
+      expect(seen.size).toBe(2);
+    });
+
+    it("never sends a project draft that is gone under the mark of a layer without it, when it's saved and discarded between two reads", async () => {
+      const blog = (name: string): Entity => ({ kind: "project", value: project("blog", ["ja-JP", "de-DE"], { name }) });
+      const layer = scopeKey(entityScope(blog("")));
+      const own = word("own", "自", at("blog", "ja-JP", "default"));
+      let seen = 0;
+      for (let first = 0; first < 8; first++) {
+        for (let second = 0; second < 8; second++) {
+          await db.batch([{ sql: "DELETE FROM drafts" }]);
+          let discarded = false;
+          const discard = async () => {
+            discarded = true;
+            await db.batch([{ sql: "DELETE FROM drafts" }]);
+          };
+          interfere = {
+            before: first,
+            run: async () => {
+              await Promise.all([colleague(blog("Ghost"), blog("blog")), colleague(own)]);
+              interfere = { before: second, run: discard };
+            },
+          };
+          const answer = await overview();
+          interfere = undefined;
+          const now = await overview();
+          if (JSON.stringify(answer.layers) !== JSON.stringify(now.layers) || answer.publish !== now.publish) continue;
+          if (discarded) seen++;
+          // Same marks as now, so the app keeps this answer: it has to be what is there now.
+          expect([answer.drafts, answer.sourcesWithEntries], `saved before read ${first}, discarded ${second} later`).toEqual([
+            now.drafts,
+            now.sourcesWithEntries,
+          ]);
+        }
+      }
+      expect(seen).toBeGreaterThan(5);
+    });
+
     it("gives up on a glossary while someone publishes all the time, but still answers the overview and a write", async () => {
       let number = 1;
       const busy: { before: number; run: () => Promise<unknown> } = {
@@ -291,6 +347,9 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       const answer = await call(GLOSSARY);
       expect(answer).toMatchObject({ status: 503, body: { error: expect.stringMatching(/kept changing.*Try again/) as string } });
       expect(number).toBeGreaterThan(5);
+      interfere = { ...busy };
+      const same = await call(`/api/glossary/same?list=terms&text=Word%20one&view=${BLOG_JA}`);
+      expect(same).toMatchObject({ status: 503, body: { error: expect.stringMatching(/kept changing.*Try again/) as string } });
       interfere = { ...busy };
       const current = (await call<ConstellationOverview>("/api/overview")).body;
       expect(current.publish).toBeLessThanOrEqual(number);
@@ -394,7 +453,28 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       }
     });
 
-    it("sends every entry and draft where a rule in every language and one in a content source belong", async () => {
+    it("answers a save of 500 words with the marks the overview gives afterwards", async () => {
+      const words = Array.from({ length: 500 }, (_, i) =>
+        word(`bulk${i}`, "語", i % 2 ? at("blog", "ja-JP") : at("blog", "de-DE", "default")),
+      );
+      const answer = await save(...words);
+      expect(answer.drafts).toHaveLength(500);
+      expect(answer.sourcesWithEntries).toEqual({ "blog:default": true });
+      const { layers } = await overview();
+      for (const [layer, mark] of Object.entries(answer.layers)) expect(layers[layer] ?? { drafts: 0, mark: "0:0" }, layer).toEqual(mark);
+    });
+
+    it("answers the whole state to any ?answer but overview", async () => {
+      const person = { email: "mina@example.com", name: "Mina", grants: [] };
+      for (const query of ["?answer=", "?answer=state", "?answer=Overview", "?answer=overview2"]) {
+        const { status, body } = await call(`/api/people${query}`, person);
+        expect(status, query).toBe(200);
+        expect(body, query).not.toHaveProperty("layers");
+        expect(body, query).toHaveProperty("workspace.rules");
+      }
+    });
+
+    it("answers the mark of one layer for a rule in Global, and of six for an entry in a content source", async () => {
       const global: Entity = { kind: "rule", value: rule("tone", "tone", GLOBAL, "Warm") };
       const { layers } = await save(global);
       expect(Object.keys(layers)).toEqual([scopeKey(entityScope(global))]);

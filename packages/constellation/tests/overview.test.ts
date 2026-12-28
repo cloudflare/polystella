@@ -19,6 +19,7 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
+import type { LayerMark } from "../src/marks.js";
 import type { LayerGlossary } from "../src/server/overview.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
@@ -241,17 +242,23 @@ describe("the overview and one glossary at a time", LONG, () => {
   });
 
   it("holds every entry and draft of the state once across all layers", async () => {
+    let movedMarks = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
-      const { state, scopes, glossary } = await load(seed);
+      const { state, overview, scopes, glossary } = await load(seed);
       const layers = [...new Set(scopes.map(scopeKey))];
       if (layers.length === 0) continue;
-      const { entries, drafts } = await glossary(layers);
+      const { entries, drafts, layers: marks } = await glossary(layers);
+      // The overview's marks are the glossary's, as the app compares them. Only layers with drafts, or a moved one's entry, are listed.
+      const listed = (all: Record<string, LayerMark>) => Object.entries(all).filter(([, l]) => l.drafts > 0 || l.moved !== undefined);
+      expect(Object.fromEntries(listed(marks)), `seed ${seed}`).toEqual(overview.layers);
+      movedMarks += Object.values(overview.layers).filter((l) => l.moved !== undefined).length;
       // In the state's order, which is what `position` carries.
       const inState = toWorkspace([...entries].sort((a, b) => a.position - b.position).map((e) => e.entity));
       expect(toEntities(inState), `seed ${seed}`).toEqual(toEntities(state.workspace));
       expect(entries).toHaveLength(toEntities(state.workspace).length);
       expect(withoutStored(drafts), `seed ${seed}`).toEqual(state.drafts);
     }
+    expect(movedMarks).toBeGreaterThan(0);
   });
 
   it("gives every view what the whole state gives it, in the same order", async () => {
