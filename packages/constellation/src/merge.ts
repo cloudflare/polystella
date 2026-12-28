@@ -1,3 +1,4 @@
+import { compareText } from "./collate.js";
 import { entryFlag } from "@cloudflare/polystella-core";
 import {
   ALL_LOCALES,
@@ -203,7 +204,7 @@ export function effectiveTerms(
   const layers = layersFor(view).filter((l) => l.locale === view.locale);
   const rows = resolve("terms", layers, terms, markers, bulkOff(view, projects, "terms"))
     .map(({ entry, ...rest }): EffectiveTerm => ({ term: entry, ...rest }))
-    .sort((a, b) => a.term.source.localeCompare(b.term.source));
+    .sort((a, b) => compareText(a.term.source, b.term.source));
   return applying(rows, options);
 }
 

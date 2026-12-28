@@ -161,7 +161,11 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   inherited entries or what it removes changed, it writes nothing until the
   approver confirms the new fingerprint; a direct publish that removes
   anything needs that confirmation too, and a confirmation must match the
-  current one. A draft, request or model setting that lands in the removed
+  current one. A preview shows what a publish would do to anyone signed in,
+  who can read all of it already, and writes nothing. The publish never relies
+  on it: it checks grants, conflicts and blocking requests itself, and refuses
+  the preview's fingerprint once someone published, a draft changed or a
+  removal affects something else (tested). A draft, request or model setting that lands in the removed
   part after the publish read them fails the whole write, and a draft or
   request checked before a publish that lands ahead of its write is refused
   (tested).

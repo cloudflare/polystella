@@ -38,6 +38,8 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** For a caller that has to tell this error from others with the same status. */
+    readonly code?: string,
   ) {
     super(message);
   }

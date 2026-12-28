@@ -5,6 +5,7 @@ import { createConstellation } from "@cloudflare/polystella-constellation/server
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
 import { GLOBAL, at, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
@@ -12,7 +13,7 @@ import { GLOBAL, at, project, rule, term } from "../../packages/constellation/te
 /** What still costs more with every project. Take a line out once it doesn't, and never add one. */
 const STILL_GROWS: Action[] = ["open"];
 
-const ACTIONS = ["open", "save", "publish"] as const;
+const ACTIONS = ["open", "save", "preview", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
 type Cost = { rows: number; written: number; bytes: number };
 
@@ -95,9 +96,16 @@ async function measure(id: string, translation: string): Promise<Record<Action, 
   const open = await call("/api/state");
   const save = await saveWord(open, translation, id);
   const { drafts } = JSON.parse(save.text) as ConstellationState;
-  const publish = await call("/api/publish", { drafts });
+  const preview = await call("/api/preview", { drafts });
+  const { fingerprint } = (JSON.parse(preview.text) as DraftsPreview).publish ?? {};
+  const publish = await call("/api/publish", { drafts, fingerprint });
   const answer = await call("/api/state");
-  return { open, save, publish: { rows: publish.rows - answer.rows, written: publish.written, bytes: publish.bytes - answer.bytes } };
+  return {
+    open,
+    save,
+    preview,
+    publish: { rows: publish.rows - answer.rows, written: publish.written, bytes: publish.bytes - answer.bytes },
+  };
 }
 
 describe("what D1 reads and the app sends", () => {
@@ -128,6 +136,10 @@ describe("what D1 reads and the app sends", () => {
     expect(many.save.bytes).toBeLessThan(5_000);
     // A new draft's row, its two index rows, and its version, which writes neither index again.
     expect(many.save.written).toBe(4);
+  });
+
+  it("writes nothing for a preview", () => {
+    expect(many.preview.written).toBe(0);
   });
 
   it("reads one more row for each draft there is when saving a word, for the size limit, and answers the same", async () => {

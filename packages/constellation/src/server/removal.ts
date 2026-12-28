@@ -1,8 +1,22 @@
-import type { RemovedScope } from "../deletions.js";
-import type { ActivityEvent } from "../model.js";
+import { type Change, applyChanges } from "../changes.js";
+import { type DeletionImpact, type DeletionState, type RemovedScope, deletionImpact, inRemoved, removedScopes } from "../deletions.js";
+import type { ActivityEvent, Workspace } from "../model.js";
 import type { RequestSummary } from "../requests.js";
 import type { SqlDatabase, SqlStatement } from "./sql.js";
-import { type Draft, deleteModelSettingsOf, insertEvent, loadDrafts, withinRemoved } from "./store.js";
+import {
+  type Draft,
+  deleteModelSettingsOf,
+  insertEvent,
+  loadDrafts,
+  loadModelSettings,
+  loadPeople,
+  loadRemoved,
+  loadRequests,
+  loadReviews,
+  loadServiceAccounts,
+  loadSourceDelivery,
+  withinRemoved,
+} from "./store.js";
 
 const scopeWithin = (json: string, path: string): string =>
   withinRemoved(
@@ -21,6 +35,48 @@ export const loadDraftsIn = (db: SqlDatabase, removed: RemovedScope[]): Promise<
   const scopes = JSON.stringify(removed);
   return loadDrafts(db, `WHERE ${draftTouches}`, [scopes, scopes, scopes]);
 };
+
+export type RemovalImpact = DeletionImpact<Pick<Change, "ref" | "scope">>;
+
+/** What the parts in `removed` hold and who works on them: enough for what removing any of them does. */
+export interface RemovalState extends Omit<DeletionState, "workspace"> {
+  entries: Pick<Change, "ref" | "scope">[];
+}
+
+export async function loadRemovalState(
+  db: SqlDatabase,
+  removed: RemovedScope[],
+  isAdmin: (email: string) => boolean,
+): Promise<RemovalState> {
+  const [entries, drafts, requests, reviews, sourceDelivery, people, serviceAccounts, modelSettings] = await Promise.all([
+    loadRemoved(db, removed),
+    loadDraftsIn(db, removed),
+    loadRequests(db),
+    loadReviews(db),
+    loadSourceDelivery(db),
+    loadPeople(db),
+    loadServiceAccounts(db),
+    loadModelSettings(db),
+  ]);
+  const everyone = people.map((p) => ({ ...p, admin: isAdmin(p.email) }));
+  return { entries, drafts, requests, reviews, sourceDelivery, people: everyone, serviceAccounts, modelSettings };
+}
+
+/** What publishing `changes` removes, or null. `state` may hold more than that. `published` needs only the changed entries and their projects. */
+export function impactIn(
+  published: Workspace,
+  { entries, ...state }: RemovalState,
+  changes: Change[],
+  approving?: string | undefined,
+): RemovalImpact | null {
+  const removed = removedScopes(published, applyChanges(published, changes));
+  return deletionImpact(
+    { ...state, workspace: published },
+    changes,
+    approving,
+    entries.filter((e) => inRemoved(removed, e.scope)),
+  );
+}
 
 export interface Removal {
   removed: RemovedScope[];

@@ -48,6 +48,7 @@ const ROUTES = [
   "/api/import",
   "/api/drafts",
   "/api/drafts/discard",
+  "/api/preview",
   "/api/publish",
   "/api/requests",
   "/api/requests/{id}",
@@ -106,7 +107,7 @@ export async function answerLogged(
     response = await answer(context);
   } catch (error) {
     if (error instanceof HttpError) {
-      response = json({ error: error.message }, error.status);
+      response = json({ error: error.message, code: error.code }, error.status);
     } else {
       context.error = errorDetail(error);
       response = json({ error: "Something went wrong" }, 500);

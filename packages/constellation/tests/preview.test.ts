@@ -10,6 +10,7 @@ import {
   previewChanges,
   previewDigest,
 } from "../src/index.js";
+import { digestLines, digestOf } from "../src/digest.js";
 import {
   BLOG,
   BLOG_DE,
@@ -184,7 +185,7 @@ describe("previewChanges", () => {
     expect(await digestOf({ ignoreCase: false, inflections: false, warnOnly: false })).toBe(await digestOf({}));
   });
 
-  it("fingerprints the same in every language's sort order", async () => {
+  it("lists and fingerprints the same in every language's sort order", async () => {
     const edit = [
       add({ kind: "term", value: term("a", BLOG_DE, "checkout", "Kasse") }),
       add({ kind: "term", value: term("b", BLOG_DE, "dashboard", "Übersicht") }),
@@ -195,8 +196,10 @@ describe("previewChanges", () => {
       return this < other ? 1 : this > other ? -1 : 0;
     });
     try {
-      expect(previewChanges(published, edit).map((d) => d.project)).toEqual(["www", "blog", "blog"]);
+      expect(previewChanges(published, edit).map((d) => d.project)).toEqual(["blog", "blog", "www"]);
       expect(await previewDigest(published, edit)).toBe(digest);
+      // A publish works the views out one project after another, so their order can't matter either.
+      expect(await digestOf(digestLines(previewChanges(published, edit)).reverse(), null)).toBe(digest);
     } finally {
       reversed.mockRestore();
     }

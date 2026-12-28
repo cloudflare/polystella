@@ -1,7 +1,8 @@
-import { type Change, type Entity, applyChanges, changeScopes, entityScope, toEntities, toWorkspace } from "../changes.js";
-import type { DeletionImpact } from "../deletions.js";
+import { type Change, type Entity, applyChanges, changeScopes, entityRef, entityScope, toEntities, toWorkspace } from "../changes.js";
+import { type DeletionImpact, type RemovedScope, inRemoved } from "../deletions.js";
 import { digestLines, digestOf, viewDiffs } from "../digest.js";
 import { SHARED, type Workspace, scopeKey } from "../model.js";
+import { type ReleasePlan, planReleases } from "../releases.js";
 import type { SqlDatabase } from "./sql.js";
 import { type PlacedEntry, loadEntries, loadEntriesOf, loadProjectIds, workspaceOf } from "./store.js";
 
@@ -71,6 +72,18 @@ export async function projectParts(db: SqlDatabase, changes: Change[], changed: 
       return part;
     },
   };
+}
+
+/**
+ * One project as publishing `changes` leaves it, and the releases it gets. The entries a removal deletes count too, because
+ * a release can come from them alone, so a preview and the publish both have to ask here.
+ */
+export function releasePart(part: ProjectPart, changes: Change[], removed: RemovedScope[]): { after: Workspace; plans: ReleasePlan[] } {
+  const cleanup = toEntities(part.after)
+    .filter((e) => e.kind !== "project" && inRemoved(removed, entityScope(e)))
+    .map((e): Change => ({ id: "", ref: entityRef(e), scope: entityScope(e), before: e, after: null, by: "", at: "" }));
+  const after = applyChanges(part.after, cleanup);
+  return { after, plans: planReleases(part.before, after, [...changes, ...cleanup]) };
 }
 
 /** `previewDigest`, one project after another. */
