@@ -25,7 +25,7 @@
     "@astrojs/cloudflare": "14.4.10",
     "@astrojs/node": "11.2.1",
     "@astrojs/react": "7.1.10",
-    "@cloudflare/kumo": "2.21.0",
+    "@cloudflare/kumo": "2.22.0",
     "@cloudflare/polystella-emdash": "workspace:*",
     "@emdash-cms/admin": "1.8.0",
     "@emdash-cms/cloudflare": "1.8.0",
@@ -35,6 +35,6 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^6.0.3",
-    "wrangler": "^4.174.0"
+    "wrangler": "^4.176.1"
   }
 }
