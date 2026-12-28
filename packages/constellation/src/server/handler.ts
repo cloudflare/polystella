@@ -678,7 +678,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     // Read before everything else, so any publish that lands between two reads takes this number first and this one fails.
     const sequence = await lastPublish(db);
     const { previewed } = check;
-    if (previewed && !previewed.fingerprint.startsWith(`${sequence}.`)) throw new PublishedSince();
+    // One without a number, or with a later one, isn't from a preview: the comparison below refuses it.
+    if (previewed && Number(/^(\d+)\./.exec(previewed.fingerprint)?.[1]) < sequence) throw new PublishedSince();
     const [changed, retired] = await Promise.all([loadChanged(db, changes), loadRetiredSources(db)]);
     const published = workspaceOf(changed);
     assertCanPublish(me, changes, retired);
@@ -1046,7 +1047,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const { drafts, request, project } = body;
     if ([drafts, request, project].filter((asked) => asked !== undefined).length !== 1)
       throw new HttpError(400, "Send one of drafts, request and project");
-    const context: PreviewContext = { db, me, isAdmin, models: catalog ?? null };
+    const context: PreviewContext = { db, me, isAdmin, models: catalog };
     if (drafts !== undefined) {
       const seen = seenDrafts(body);
       // Read before everything else, so a publish that lands between two reads leaves a fingerprint that is too old.

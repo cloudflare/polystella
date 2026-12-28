@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   type Change,
   type DeletionImpact,
+  type DeploymentModels,
   type Entity,
   type Project,
   type Scope,
@@ -66,8 +67,8 @@ const TABLES = ["entities", "drafts", "releases", "requests", "reviews", "retire
 const everything = async (db: SqlDatabase): Promise<Record<string, SqlRow[]>> =>
   Object.fromEntries(await Promise.all([...TABLES, "publishes", "people"].map(async (t) => [t, await db.all(`SELECT * FROM ${t}`)])));
 
-function signedIn(db: SqlDatabase, email = ADMIN, snapshots = memorySnapshots()) {
-  const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), log: () => {} });
+function signedIn(db: SqlDatabase, email = ADMIN, snapshots = memorySnapshots(), models?: DeploymentModels) {
+  const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), models, log: () => {} });
   return async <T = ConstellationState>(path: string, body?: object) => {
     const init = body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
@@ -79,12 +80,12 @@ const seen = new Map<string, number>();
 const count = (what: string, when = true) => when && seen.set(what, (seen.get(what) ?? 0) + 1);
 
 /** A random database: projects, entries, people with some rights, drafts, requests, pins, flags, releases and model settings. */
-async function world(seed: number) {
+async function world(seed: number, crowded = false) {
   const random = randomFrom(seed * 104_729);
   const pick = <T>(items: readonly T[]): T => items[random(items.length)] as T;
   const some = <T>(items: readonly T[], of = 2): T[] => items.filter(() => random(of) > 0);
   let made = 0;
-  const layer = (id = pick([...PROJECTS, "shared"])): Scope =>
+  const layer = (id = pick(crowded ? ["blog", "blog", "a", "shared"] : [...PROJECTS, "shared"])): Scope =>
     id === "shared"
       ? at("shared", pick(["global", ...LOCALES]))
       : at(id, pick(["global", ...LOCALES]), pick(["all", "all", "default", "mobile"]));
@@ -118,7 +119,10 @@ async function world(seed: number) {
   };
   const db = sqlite();
   await migrate(db);
-  const start = [...PROJECTS.filter(() => random(5) > 0).map(newProject), ...Array.from({ length: 12 + random(30) }, () => entry(layer()))];
+  const start = [
+    ...PROJECTS.filter(() => random(5) > 0).map(newProject),
+    ...Array.from({ length: crowded ? 60 + random(60) : 12 + random(30) }, () => entry(layer())),
+  ];
   const now = [...new Map(start.map((e) => [entityRef(e), e])).values()];
   const changesBy = (n: number, by: string): Change[] => {
     let list: Change[] = [];
@@ -169,7 +173,7 @@ async function world(seed: number) {
   const requests = Array.from({ length: random(4) }, (_, i) => ({
     ...waiting,
     id: `r${i}`,
-    by: EDITOR,
+    by: crowded && random(2) === 0 ? "service-account:ci" : EDITOR,
     at: `2026-12-0${i + 1}`,
     changes: changesBy(1 + random(2), EDITOR),
   })).filter((r) => r.changes.length > 0);
@@ -202,7 +206,7 @@ async function world(seed: number) {
       .slice(0, 6)
       .map((e) => raiseReview({ ref: entityRef(e), reason: "changed", at: "1" })),
     ...requests.map(saveRequest),
-    ...changesBy(2 + random(9), pick([ADMIN, EDITOR])).map(saveDraft),
+    ...changesBy(crowded ? 12 + random(20) : 2 + random(9), pick([ADMIN, EDITOR])).map(saveDraft),
   ]);
   return { db, random, pick, some, newProject, requests };
 }
@@ -277,8 +281,9 @@ describe("a preview, compared with what the app works out from everything", () =
   });
 
   it("says the same in random workspaces, and publishing it does what it said", { timeout: 1_200_000 }, async () => {
-    for (let seed = 1; seed <= SEEDS; seed++) {
-      const { db, random, pick, some, newProject, requests } = await world(seed);
+    // The second half has more entries and drafts in fewer layers, so removals list more than the 8 names a line shows.
+    for (let seed = 1; seed <= SEEDS * 2; seed++) {
+      const { db, random, pick, some, newProject, requests } = await world(seed, seed > SEEDS);
       const call = signedIn(db, random(3) === 0 ? ADMIN : EDITOR);
       const { body: state } = await call("/api/state");
       const stored = await everything(db);
@@ -315,6 +320,10 @@ describe("a preview, compared with what the app works out from everything", () =
         count("a request in the way", (impact?.blocks.length ?? 0) > 0);
         count("a request that closes", (impact?.closes.length ?? 0) > 0);
         count("a conflict", preview.conflicts.length > 0);
+        count(
+          "more names than a line lists",
+          [preview.publish, preview.request].some((p) => p?.removes?.lines.some((l) => l.more > 0)),
+        );
         [last, removing] = [preview, impact];
       }
 
@@ -389,6 +398,7 @@ describe("a preview, compared with what the app works out from everything", () =
       "a request in the way",
       "a request that closes",
       "a conflict",
+      "more names than a line lists",
       "a request that removes something",
       "a project change that removes something",
       "a project change that removes nothing",
@@ -580,6 +590,12 @@ describe("what a preview refuses", () => {
     ["a draft that is gone", { drafts: [{ ref: "term:gone", version: "1" }] }, 409, /some of these drafts changed or are gone/],
     ["a request that isn't there", { request: "gone" }, 404, /^No such request$/],
     ["a project without its change", { project: { id: "blog" } }, 400, /./],
+    ["a project id that is a number", { project: { id: 2024, after: null } }, 400, /./],
+    ["a project that is null", { project: null }, 400, /./],
+    ["a request that is null", { request: null }, 400, /./],
+    ["drafts that are null", { drafts: null }, 400, /^This page is from before an update/],
+    ["a draft whose ref isn't text", { drafts: [{ ref: 1, version: "x" }] }, 400, /./],
+    ["a draft without a version", { drafts: [{ ref: "term:w" }] }, 400, /./],
     ["a project under another id", { project: { id: "blog", after: { ...named("shop").value } } }, 400, /must have the id/],
     ["a project that isn't valid", { project: { id: "blog", after: { id: "blog" } } }, 400, /./],
   ])("%s", async (_what, body, status, error) => {
@@ -692,10 +708,40 @@ describe("publishing what a preview showed, after something changed", () => {
       REMOVES,
     ],
     ["model settings were saved inside it", [removal], ({ db }) => db.batch([appSettings(1)]), REMOVES],
+    ["model settings inside it were saved again", [removal], ({ db }) => db.batch([appSettings(2)]), REMOVES],
+    ["a pin inside it moved", [removal], ({ db }) => db.batch([{ sql: "UPDATE source_delivery SET pin = 2" }]), REMOVES],
+    ["a review flag inside it was cleared", [removal], ({ db }) => db.batch([{ sql: "DELETE FROM reviews" }]), REMOVES],
+    [
+      "someone lost rights inside it",
+      [removal],
+      ({ db }) => db.batch([savePerson({ email: "ada@example.com", name: "Ada", grants: [] })]),
+      REMOVES,
+    ],
+    [
+      "a service account got rights inside it",
+      [removal],
+      ({ db }) =>
+        db.batch([
+          insertServiceAccount({
+            id: "ci",
+            name: "CI",
+            disabled: false,
+            grants: [{ project: "blog", source: "app", locale: "*", permissions: ["glossary:read"] }],
+          }),
+        ]),
+      REMOVES,
+    ],
   ])("refuses when %s, and writes nothing", async (what, changes, meanwhile, error, code) => {
     const world = await opened([blog, ...rest], ...changes);
     const { db, call, snapshots, drafts, preview } = world;
     if (what.includes("withdrawn")) await db.batch([saveRequest(asked([late]))]);
+    // What the change after the preview takes away or replaces has to be there first.
+    if (what.includes("saved again")) await db.batch([appSettings(1)]);
+    if (what.includes("moved")) await db.batch([pinned]);
+    if (what.includes("cleared")) await db.batch([raiseReview({ ref: "term:app", reason: "changed", at: "2" })]);
+    if (what.includes("lost rights")) {
+      await db.batch([savePerson({ email: "ada@example.com", name: "Ada", grants: [{ project: "blog", source: "app", locale: "*" }] })]);
+    }
     const picked = changes[0]?.ref ?? "";
     const { publish } = await preview(picked);
     expect(publish?.drafts).toEqual(await drafts(picked));
@@ -723,10 +769,31 @@ describe("publishing what a preview showed, after something changed", () => {
     ]);
   });
 
-  it("refuses a fingerprint that isn't one, and publishes without one as before", async () => {
+  it.each<[string, (right: string) => string, string | undefined]>([
+    ["an earlier publish", (right) => right.replace(/^\d+/, "1"), "PUBLISHED_SINCE"],
+    ["a later publish than there was", (right) => right.replace(/^\d+/, "3"), undefined],
+    ["the same publish, but something else", () => `2.${"0".repeat(64)}`, undefined],
+    ["no preview", () => "made up", undefined],
+    ["an approval, which starts with a digit", () => `1b${"0".repeat(62)}`, undefined],
+    ["a number that only starts like one", (right) => right.replace(/^\d+/, "1b"), undefined],
+    ["nothing before the dot", (right) => right.replace(/^\d+/, ""), undefined],
+    ["nothing", () => "", undefined],
+  ])("refuses a fingerprint from %s, and says that someone published only for a lower number", async (_what, sent, code) => {
+    const { db, snapshots, call, drafts, preview } = await opened([blog, ...rest], edit);
+    await db.batch([{ sql: "INSERT INTO publishes (number) VALUES (1), (2)" }]);
+    const { fingerprint = "" } = (await preview()).publish ?? {};
+    expect(fingerprint).toMatch(/^2\.[0-9a-f]{64}$/);
+    const before = await everything(db);
+    const answer = await call("/api/publish", { drafts: await drafts(), fingerprint: sent(fingerprint) });
+    const text = code ? /^Someone else published since you opened this/ : /^This isn't what the preview showed/;
+    expect([answer.status, answer.body.error, answer.body.code]).toEqual([409, expect.stringMatching(text), code]);
+    expect(await everything(db)).toEqual(before);
+    expect(snapshots.entries.size).toBe(0);
+  });
+
+  it("refuses a fingerprint that isn't text, and publishes without one as before", async () => {
     const { call, drafts } = await opened([blog, ...rest], edit);
     expect((await call("/api/publish", { drafts: await drafts(), fingerprint: 5 })).status).toBe(400);
-    expect((await call("/api/publish", { drafts: await drafts(), fingerprint: "made up" })).status).toBe(409);
     expect((await call("/api/publish", { drafts: await drafts() })).status).toBe(200);
   });
 
@@ -782,5 +849,407 @@ describe("publishing what a preview showed, after something changed", () => {
     }
     // The last ones are the reads for the answer, after the write.
     expect(outcomes.join(" ")).toMatch(/^(PUBLISHED_SINCE ){8,}(published ?)+$/);
+  });
+});
+
+type Call = ReturnType<typeof signedIn>;
+
+/** What the preview says about `refs` (all drafts when none), after checking it against the app's own calculation of the same ticks. */
+async function likeTheApp(call: Call, ...refs: string[]): Promise<DraftsPreview> {
+  const { body: state } = await call("/api/state");
+  const ticked = state.drafts.filter((d) => refs.length === 0 || refs.includes(d.ref));
+  const plan = publishPlan(state, new Set(ticked.map((d) => d.ref)));
+  const { status, body } = await call<DraftsPreview>("/api/preview", { drafts: ticked.map(({ ref, version }) => ({ ref, version })) });
+  expect(status, body.error).toBe(200);
+  expect(body.publish?.removes ?? null).toEqual(plain(removalOf(state, plan.direct, plan.impact)));
+  expect(body.request?.removes ?? null).toEqual(plain(removalOf(state, plan.needsApproval, plan.requestImpact)));
+  return body;
+}
+
+describe("what a preview says about removals, next to the app's own words", () => {
+  const shop = named("shop", ["de-DE", "ja-JP"], {
+    sources: [
+      { id: "site", name: "Site" },
+      { id: "app", name: "App" },
+    ],
+  });
+  const gone = change(shop, null);
+
+  it("names the first 8 of more removed entries in the order the app lists them, whatever was edited since", async () => {
+    const entries: Entity[] = [
+      ...["a", "b", "c"].map((id) => ruled(`rule-${id}`, at("shop", "global", id === "c" ? "app" : "all"), `Be ${id}.`)),
+      ...[0, 1, 2, 3].map((i) => word(`word-${i}`, at("shop", i % 2 ? "ja-JP" : "de-DE", i === 3 ? "app" : "all"), `cart ${i}`, `x${i}`)),
+      { kind: "dnt", value: dnt("keep", at("shop", "de-DE"), "Acme") },
+      { kind: "dnt", value: dnt("keep-too", at("shop", "ja-JP"), "Acme Pay") },
+      { kind: "readme", value: { scope: at("shop", "global"), body: "Hi" } },
+      { kind: "marker", value: marker("mark", at("shop", "de-DE"), "rules", "tone", "off") },
+      ruled("another", at("shop", "de-DE", "site"), "Be kind."),
+    ];
+    const { db, call, preview } = await opened([shop, named("blog"), ...entries], gone);
+    // An edit keeps an entry's place, deleting and adding it again moves it last.
+    await db.batch([saveDraft(change(entries[3] ?? null, word("word-0", at("shop", "de-DE"), "cart 0", "edited")))]);
+    await db.batch([saveDraft(change(null, word("late", at("shop", "de-DE"), "late", "x")))]);
+    const { publish } = await preview("term:word-0");
+    expect((await call("/api/publish", { ...publish })).status).toBe(200);
+    const body = await likeTheApp(call, "project:shop");
+    const [deletes] = body.publish?.removes?.lines ?? [];
+    expect(deletes).toMatchObject({ text: "Deletes 12 published entries", more: 4 });
+    expect(deletes?.items).toHaveLength(8);
+    // The preview doesn't miss a draft that sat in the removed part: it was discarded, not listed twice.
+    expect(body.publish?.removes?.lines.map((l) => l.text)).toContain("Discards 1 draft");
+  });
+});
+
+describe("what a preview says about the things around a removal", () => {
+  const shop = (locales: string[], sources = ["default", "app"]) =>
+    named("shop", locales, { sources: sources.map((id) => ({ id, name: id === "app" ? "App" : "Site" })) });
+  const texts = (r: RemovalPreview | null | undefined) => r?.lines.map((l) => l.text) ?? [];
+  const waiting = { note: "", status: "pending" as const, settledBy: null, settledAt: null, comment: "", preview: "" };
+  const pin = (source: string, number: number) => ({
+    sql: "INSERT INTO source_delivery (project, source, pin) VALUES ('shop', ?, ?)",
+    params: [source, number],
+  });
+  const asks = (id: string, by: string, ...changes: Change[]) => saveRequest({ ...waiting, id, by, at: "2026-12-01", changes });
+
+  it("says which pins go and which keep serving a removed language, and the publish does what it said", async () => {
+    const [before, after] = [shop(["de-DE", "ja-JP"]), shop(["de-DE"], ["default"])];
+    const { db, call } = await opened([before, ruled("tone", at("shop", "ja-JP"), "Be warm.")], change(before, after));
+    await db.batch([pin("app", 3), pin("default", 2)]);
+    const preview = await likeTheApp(call);
+    expect(texts(preview.publish?.removes)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/'s pin on release 3 goes with it$/),
+        expect.stringMatching(/stays pinned to release 2, which keeps serving ja-JP until someone moves the pin$/),
+      ]),
+    );
+    expect((await call("/api/publish", { ...preview.publish })).status).toBe(200);
+    expect((await db.all("SELECT source, pin FROM source_delivery")).map((r) => ({ ...r }))).toEqual([{ source: "default", pin: 2 }]);
+  });
+
+  it("lists every project of a publish once, in the order the publish makes its releases", async () => {
+    // 7 and 2024 are whole numbers, which an object lists before the others.
+    const [blog, shopBefore] = [named("blog", ["de-DE", "ja-JP"]), shop(["de-DE"], ["default"])];
+    const { db, call, drafts } = await opened(
+      [blog, shopBefore, word("old", at("blog", "ja-JP"), "cart", "x")],
+      change(blog, named("blog", ["de-DE"])),
+      change(shopBefore, null),
+      change(null, named("7")),
+      change(null, named("2024")),
+    );
+    const body = await likeTheApp(call);
+    expect(body.sources.map((s) => s.project)).toEqual(["7", "2024", "blog", "shop"]);
+    expect(body.publish?.removes?.title).toBe("Remove ja-JP from Blog, delete the project Shop");
+    expect((await call("/api/publish", { ...body.publish })).status).toBe(200);
+    expect((await db.all("SELECT project, number FROM releases ORDER BY rowid")).map((r) => ({ ...r }))).toEqual(
+      body.sources.flatMap((s) => (s.release ? [{ project: s.project, number: s.release.number }] : [])),
+    );
+    expect(await drafts()).toEqual([]);
+  });
+
+  it("counts releases on from the ones before a language was removed and added again", async () => {
+    const [both, one] = [named("blog", ["de-DE", "ja-JP"]), named("blog", ["de-DE"])];
+    const { db, call } = await opened([both, word("w", at("blog", "ja-JP"), "cart", "x")], change(both, one));
+    await db.batch(
+      [1, 2, 3].map((number) => ({
+        sql: "INSERT INTO releases (project, source, number, locales, dropped, note, by, at, snapshot) VALUES ('blog', 'default', ?, '[]', '[]', '', '', '', 'x')",
+        params: [number],
+      })),
+    );
+    for (const expected of [4, 5]) {
+      const body = await likeTheApp(call);
+      expect(body.sources).toMatchObject([{ release: { number: expected } }]);
+      expect((await call("/api/publish", { ...body.publish })).status).toBe(200);
+      // The language comes back: nothing it had is left, and the project's numbers go on.
+      if (expected === 4) await db.batch([saveDraft(change(one, both))]);
+    }
+    expect((await db.all("SELECT number FROM releases ORDER BY number")).map((r) => r.number)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  describe("an approval card for a request that removes a source", () => {
+    const [before, after] = [shop(["de-DE"]), shop(["de-DE"], ["default"])];
+    const inApp = word("in-app", at("shop", "de-DE", "app"), "cart", "Korb");
+    const closing = asks("closing", "service-account:ci", change(null, inApp));
+    const blocking = asks(
+      "blocking",
+      EDITOR,
+      change(null, word("out", at("shop", "de-DE", "app"), "pay", "Zahlen")),
+      change(null, word("b", at("blog", "de-DE"), "pay", "x")),
+    );
+
+    async function card(...others: ReturnType<typeof asks>[]) {
+      const asked = change(before, after);
+      const world = await opened([before, named("blog")]);
+      await world.db.batch([
+        insertServiceAccount({ id: "ci", name: "CI", disabled: false, grants: [] }),
+        asks("removing", EDITOR, asked),
+        ...others,
+      ]);
+      const ask = async () => (await world.call<RequestPreview>("/api/preview", { request: "removing" })).body;
+      return { ...world, ask };
+    }
+
+    it("names a blocking request, and a closed one that a service account made, and refuses to approve while blocked", async () => {
+      const { db, call, ask } = await card(closing, blocking);
+      const body = await ask();
+      expect(body.removes?.blockedBy).toEqual([expect.stringMatching(/^Roberta's request from 2026-12-01$/)]);
+      expect(texts(body.removes)).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^Blocked by 1 pending request/),
+          "Closes 1 pending request entirely inside it, saying why",
+        ]),
+      );
+      const closes = body.removes?.lines.find((l) => l.text.startsWith("Closes"));
+      expect(closes?.items).toEqual(["CI (service account)'s request from 2026-12-01"]);
+      const stored = await everything(db);
+      const answer = await call("/api/requests/removing/approve", { confirm: body.confirm });
+      expect(answer.status).toBe(409);
+      expect(answer.body.error).toMatch(/also change/);
+      expect(await everything(db)).toEqual(stored);
+    });
+
+    it("moves when someone's draft lands inside what it removes, and approves only what the new preview showed", async () => {
+      const { db, call, ask } = await card(closing);
+      const first = await ask();
+      expect(texts(first.removes)).not.toContain("Discards 1 draft");
+      await db.batch([saveDraft(change(null, word("late", at("shop", "de-DE", "default"), "late", "x")))]);
+      await db.batch([saveDraft(change(null, word("later", at("shop", "de-DE", "app"), "later", "x")))]);
+      const second = await ask();
+      expect(second.confirm).not.toBe(first.confirm);
+      expect(texts(second.removes)).toContain("Discards 1 draft");
+      const stored = await everything(db);
+      expect((await call("/api/requests/removing/approve", { confirm: first.confirm })).status).toBe(409);
+      expect(await everything(db)).toEqual(stored);
+      expect((await call("/api/requests/removing/approve", { confirm: second.confirm })).status).toBe(200);
+      expect((await loadDrafts(db)).map((d) => d.ref)).toEqual(["term:late"]);
+      expect((await db.all("SELECT id, status FROM requests ORDER BY id")).map((r) => ({ ...r }))).toEqual([
+        { id: "closing", status: "closed" },
+        { id: "removing", status: "approved" },
+      ]);
+    });
+  });
+
+  describe("what stays stored when the last project using a language drops it", () => {
+    const projectsIn = (locales: string[], extra: Partial<Project> = {}): [Entity, Entity] => [
+      named("blog", locales, extra),
+      named(
+        "shop",
+        ["de-DE", "ja-JP"].filter((l) => l !== "de-DE" || locales.includes("de-DE")),
+      ),
+    ];
+    const shared = [
+      word("s1", at("shared", "de-DE"), "cart", "Korb"),
+      ruled("s2", at("shared", "de-DE"), "Be warm."),
+      word("s3", at("shared", "ja-JP"), "cart", "x"),
+    ];
+    const settings = (locale: string) => saveModelSettings({ scope: at("shared", locale), settings: { maxTokens: 512 }, revision: 1 });
+
+    async function dropping(sourceLocale: string, ...more: Change[]) {
+      const [blog, shop] = projectsIn(["de-DE", "ja-JP"], { sourceLocale });
+      const [blogAfter, shopAfter] = projectsIn(["ja-JP"], { sourceLocale });
+      const world = await opened([blog, shop, ...shared], change(blog, blogAfter), change(shop, shopAfter), ...more);
+      await world.db.batch([settings("de-DE"), settings("ja-JP")]);
+      return { ...world, body: await likeTheApp(world.call) };
+    }
+
+    it("counts shared entries and says the language's model settings still apply when content is written in it", async () => {
+      const { body } = await dropping("de-DE");
+      expect(texts(body.publish?.removes)).toEqual(
+        expect.arrayContaining([
+          "2 shared entries for de-DE stay stored, but the editor hides them while no project uses that locale",
+          expect.stringMatching(/^Model settings for Shared · de-DE stay stored and still apply to translations into de-DE, because/),
+        ]),
+      );
+    });
+
+    it("says the settings apply nowhere when no content is, and counts a shared entry the same publish adds", async () => {
+      const { body } = await dropping("en", change(null, word("s4", at("shared", "de-DE"), "pay", "Zahlen")));
+      expect(texts(body.publish?.removes)).toEqual(
+        expect.arrayContaining([
+          "3 shared entries for de-DE stay stored, but the editor hides them while no project uses that locale",
+          "Model settings for Shared · de-DE stay stored, but apply nowhere while no project uses that locale",
+        ]),
+      );
+    });
+
+    it("says nothing about them while another project still uses the language", async () => {
+      const [blog, shop] = projectsIn(["de-DE", "ja-JP"]);
+      const { call } = await opened([blog, shop, ...shared], change(blog, named("blog", ["ja-JP"])));
+      const body = await likeTheApp(call);
+      expect(texts(body.publish?.removes).filter((t) => /stay stored|stays stored/.test(t))).toEqual([]);
+    });
+  });
+
+  it("shows a renamed source without a release, and one whose id changes as a deleted one and a new one", async () => {
+    const withSource = (source: { id: string; name: string }) =>
+      named("shop", ["de-DE"], { sources: [{ id: "default", name: "Default" }, source] });
+    const [before, renamed, moved] = [
+      withSource({ id: "site", name: "Site" }),
+      withSource({ id: "site", name: "Website" }),
+      withSource({ id: "web", name: "Site" }),
+    ];
+    const entries = [before, ruled("tone", at("shop", "de-DE", "site"), "Be warm.")];
+    for (const [what, after] of [
+      ["renamed", renamed],
+      ["moved", moved],
+    ] as const) {
+      const { call } = await opened(entries, change(before, after));
+      const body = await likeTheApp(call);
+      const { body: state } = await call("/api/state");
+      expect(asSummary(body, state), what).toEqual(summaryOf(state, state.drafts, deletionImpact(state, state.drafts)));
+      expect(
+        body.sources.map((s) => [s.source, s.deleted, s.settings, s.release?.number]),
+        what,
+      ).toEqual(
+        what === "renamed"
+          ? [
+              ["default", false, false, undefined],
+              ["site", false, true, undefined],
+            ]
+          : [
+              ["default", false, false, undefined],
+              ["web", false, false, 1],
+              ["site", true, false, undefined],
+            ],
+      );
+      expect(
+        texts(body.publish?.removes).some((t) => t.startsWith("Deletes 1")),
+        what,
+      ).toBe(what === "moved");
+      expect((await call("/api/publish", { ...body.publish })).status, what).toBe(200);
+    }
+  });
+
+  it("explains a project change with its own draft left out, and a draft in what it removes put in", async () => {
+    const asProject = (e: Entity): Project => {
+      if (e.kind !== "project") throw new Error("not a project");
+      return e.value;
+    };
+    const both = shop(["de-DE", "ja-JP"], ["default"]);
+    const { call } = await opened(
+      [both],
+      change(both, shop(["ja-JP"], ["default"])),
+      change(null, word("ja", at("shop", "ja-JP"), "cart", "x")),
+    );
+    const { body: state } = await call("/api/state");
+    const next = asProject(shop(["de-DE"], ["default"]));
+    const proposal = proposedRemoval(state, "shop", next);
+    const answer = await call<{ removes: RemovalPreview | null }>("/api/preview", { project: { id: "shop", after: next } });
+    expect([answer.status, answer.body.error]).toEqual([200, undefined]);
+    expect(answer.body.removes).toEqual(plain(proposal && removalOf(state, [proposal.change], proposal.impact)));
+    expect(answer.body.removes?.title).toBe("Remove ja-JP from Shop");
+    // The draft that removes German is the project's own, which saving replaces, so only the Japanese word is discarded.
+    expect(answer.body.removes?.lines.find((l) => l.text === "Discards 1 draft")?.items).toEqual(["cart · inger"]);
+    for (const [id, after] of [
+      ["shop", asProject(both)],
+      ["nobody", null],
+      ["shop", { ...asProject(both), name: "Renamed" }],
+    ] as const) {
+      expect((await call("/api/preview", { project: { id, after } })).body, id).toEqual({ removes: null });
+    }
+  });
+
+  it("names who can publish a removal, and what the person asking lacks when nothing can be published", async () => {
+    const both = shop(["de-DE", "ja-JP"], ["default"]);
+    const world = await opened(
+      [both, ruled("tone", at("shop", "ja-JP"), "Be warm."), named("blog")],
+      change(both, null),
+      change(null, word("b", at("blog", "de-DE"), "x", "y")),
+    );
+    await world.db.batch([
+      savePerson({ email: "ada@example.com", name: "Ada", grants: [{ project: "shop", source: "*", locale: "*" }] }),
+      // Not enough for the entry the removal deletes.
+      savePerson({ email: "bob@example.com", name: "Bob", grants: [{ project: "shop", source: "*", locale: "de-DE" }] }),
+    ]);
+    const stored = await everything(world.db);
+    const asBob = signedIn(world.db, "bob@example.com");
+    const body = await likeTheApp(asBob, "project:shop");
+    expect(body.publish).toBeNull();
+    expect(body.request).toMatchObject({
+      drafts: [{ ref: "project:shop" }],
+      needs: ["Shop · all locales", "Shop · ja-JP"],
+      removes: { who: ["Ada", "Inger (admin)"], needs: ["Shop · ja-JP"] },
+    });
+    // What would be asked for is still described: its sources and what it deletes.
+    expect(body.sources.map((s) => [s.project, s.deleted])).toEqual([["shop", true]]);
+    expect(await everything(world.db)).toEqual(stored);
+    expect((await asBob("/api/publish", { drafts: await world.drafts("project:shop"), fingerprint: "0.x" })).status).toBe(403);
+  });
+
+  it("keeps a request's confirmation when an unrelated project publishes, and publishes a draft listed twice", async () => {
+    const mine = change(null, word("mine", at("blog", "de-DE"), "cart", "Korb"));
+    const other = change(null, word("other", at("shop", "de-DE"), "cart", "Wagen"));
+    const { db, call, drafts } = await opened([named("blog"), named("shop")], mine, other);
+    await signedIn(db, EDITOR)("/api/requests", { drafts: await drafts("term:mine") });
+    const [request] = (await call("/api/state")).body.requests;
+    const [one] = await drafts("term:other");
+    const twice = await call<DraftsPreview>("/api/preview", { drafts: [one, one] });
+    expect(twice.status).toBe(200);
+    expect(await call("/api/publish", { drafts: [one, one], fingerprint: twice.body.publish?.fingerprint })).toMatchObject({ status: 200 });
+    const ask = (await call<RequestPreview>("/api/preview", { request: request?.id })).body;
+    expect(ask).toMatchObject({ moved: false, confirm: request?.preview });
+    expect((await call(`/api/requests/${request?.id}/approve`, { confirm: ask.confirm })).status).toBe(200);
+    expect(await drafts()).toEqual([]);
+  });
+
+  it("names the models in the settings a removal deletes, as the app does", async () => {
+    const [before, after] = [shop(["de-DE", "ja-JP"], ["default"]), shop(["ja-JP"], ["default"])];
+    const { db } = await opened([before], change(before, after));
+    await db.batch([
+      saveModelSettings({
+        scope: at("shop", "de-DE"),
+        settings: { chain: ["deepseek", "gpt"], allowed: ["deepseek", "gpt"], maxTokens: 512 },
+        revision: 1,
+      }),
+      saveModelSettings({ scope: at("shop", "ja-JP"), settings: {}, revision: 1 }),
+    ]);
+    const models = {
+      available: [
+        { id: "deepseek", label: "DeepSeek" },
+        { id: "gpt", label: "GPT" },
+      ],
+      limits: { maxTokens: 8192 },
+    };
+    const body = await likeTheApp(signedIn(db, ADMIN, memorySnapshots(), models));
+    expect(body.publish?.removes?.lines.find((l) => l.text.startsWith("Deletes the model"))).toMatchObject({
+      text: "Deletes the model settings of 1 layer",
+      items: ["Shop · de-DE · Chain: DeepSeek, then GPT · Allowed: DeepSeek, GPT · Max output tokens 512"],
+    });
+  });
+
+  it("closes a request that only two removals together cover, and is blocked by it when only one is picked", async () => {
+    const [blog, shopBefore] = [named("blog", ["de-DE", "ja-JP"]), shop(["de-DE", "ja-JP"], ["default"])];
+    const german = [change(null, word("b", at("blog", "de-DE"), "pay", "x")), change(null, word("s", at("shop", "de-DE"), "pay", "y"))];
+    const { db, call, drafts, snapshots } = await opened(
+      [blog, shopBefore],
+      change(blog, named("blog", ["ja-JP"])),
+      change(shopBefore, shop(["ja-JP"], ["default"])),
+    );
+    await db.batch([asks("both", EDITOR, ...german)]);
+    const alone = await likeTheApp(call, "project:blog");
+    expect(alone.publish?.removes?.blockedBy).toEqual(["Roberta's request from 2026-12-01"]);
+    const [stored, files] = [await everything(db), snapshots.entries.size];
+    const blocked = await call("/api/publish", { drafts: await drafts("project:blog"), fingerprint: alone.publish?.fingerprint });
+    expect([blocked.status, blocked.body.error]).toEqual([409, expect.stringMatching(/also change/)]);
+    expect(await everything(db)).toEqual(stored);
+    expect(snapshots.entries.size).toBe(files);
+
+    const together = await likeTheApp(call);
+    expect(together.publish?.removes).toMatchObject({ blockedBy: [], needs: [] });
+    expect(texts(together.publish?.removes)).toContain("Closes 1 pending request entirely inside it, saying why");
+    // Listing the drafts the other way round says the same, and the publish accepts either order.
+    const [one, two] = await drafts();
+    const reversed = await call<DraftsPreview>("/api/preview", { drafts: [two, one] });
+    expect(reversed.body.publish?.fingerprint).toBe(together.publish?.fingerprint);
+    expect((await call("/api/publish", { drafts: [two, one], fingerprint: together.publish?.fingerprint })).status).toBe(200);
+    expect((await db.all("SELECT id, status FROM requests")).map((r) => ({ ...r }))).toEqual([{ id: "both", status: "closed" }]);
+  });
+
+  it("refuses a draft listed twice when one of them isn't the version that was shown", async () => {
+    const { call, drafts } = await opened([named("blog")], change(null, word("w", at("blog", "de-DE"), "cart", "Korb")));
+    const [draft] = await drafts();
+    for (const path of ["/api/preview", "/api/publish"]) {
+      const answer = await call(path, { drafts: [draft, { ...draft, version: "old" }], fingerprint: "0.x" });
+      expect([path, answer.status]).toEqual([path, 409]);
+    }
   });
 });

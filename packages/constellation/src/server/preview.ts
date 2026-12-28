@@ -238,13 +238,16 @@ export async function previewDrafts(
   const seen = await look(context, drafts);
   const { retired, impactOf, uncovered } = seen;
   const removals = new Map(drafts.map((d) => [d, removedBy(d)] as const).filter(([, removed]) => removed.length > 0));
+  const removing = [...removals];
   const discarded = new Map<string, string[]>();
   for (const d of seen.drafts) {
-    const [by] = [...removals].filter(([r, removed]) => r.ref !== d.ref && touchesRemoved(removed, d));
+    const by = removing.find(([r, removed]) => r.ref !== d.ref && touchesRemoved(removed, d));
     const scope = by?.[1].find((r) => touchesRemoved([r], d));
     if (!scope) continue;
     const why = discardedBy(seen.published, scope);
-    discarded.set(why, [...(discarded.get(why) ?? []), d.ref]);
+    const refs = discarded.get(why) ?? [];
+    refs.push(d.ref);
+    discarded.set(why, refs);
   }
   const gone = new Set([...discarded.values()].flat());
   const chosen = drafts.filter((d) => !gone.has(d.ref));
@@ -252,7 +255,8 @@ export async function previewDrafts(
   let direct = chosen.filter((d) => canPublishChange(me.grants, d, retired) && (!removals.has(d) || covers(impactOf([d]))));
   // Together, removals can close a request that neither closes alone, which the publish checks as a whole.
   if (!covers(impactOf(direct.filter((d) => removals.has(d))))) direct = direct.filter((d) => !removals.has(d));
-  const rest = chosen.filter((d) => !direct.includes(d));
+  const publishing = new Set(direct);
+  const rest = chosen.filter((d) => !publishing.has(d));
   const previewed = direct.length > 0 ? direct : chosen;
   const named = (some: Change[]): SeenDraft[] => {
     const refs = new Set(some.map((d) => d.ref));
