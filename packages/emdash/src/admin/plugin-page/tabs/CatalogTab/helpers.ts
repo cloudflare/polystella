@@ -37,6 +37,27 @@ export function listKeys(keys: readonly string[], max = 5): string {
   return keys.length <= max ? keys.join(", ") : `${keys.slice(0, max).join(", ")} and ${keys.length - max} more`;
 }
 
+/** The keys left as they were because their translation failed a check, together when the same was wrong. */
+export function failedKeysMessage(
+  failures: ReadonlyArray<{
+    key: string;
+    missing: readonly string[];
+    spurious: readonly string[];
+    problems?: readonly string[] | undefined;
+  }>,
+): string {
+  const keysByReason = new Map<string, string[]>();
+  for (const { key, missing, spurious, problems = [] } of failures) {
+    const wrong = [...missing.map((name) => `missing ${name}`), ...spurious.map((name) => `${name} is not in the source`), ...problems];
+    const reason = wrong.join("; ");
+    keysByReason.set(reason, [...(keysByReason.get(reason) ?? []), key]);
+  }
+  const groups = [...keysByReason];
+  const shown = groups.slice(0, 5).map(([reason, keys]) => (reason === "" ? listKeys(keys) : `${listKeys(keys)} (${reason})`));
+  const hidden = groups.slice(5).flatMap(([, keys]) => keys).length;
+  return `Not translated: ${shown.join(", ")}${hidden === 0 ? "" : ` and ${hidden} more`}`;
+}
+
 export function shortenText(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 }

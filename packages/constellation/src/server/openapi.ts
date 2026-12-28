@@ -11,7 +11,7 @@ import { ID } from "./parse.js";
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.0.0";
+const API_VERSION = "1.1.0";
 
 type Schema = Record<string, unknown>;
 
@@ -60,6 +60,7 @@ const PROBLEM_MEANINGS: Record<TranslationProblemCode, string> = {
   INVALID_MESSAGE: "The translation isn't a valid message, or its plural forms are wrong for the locale.",
   INVALID_SOURCE_MESSAGE: "The message isn't valid ICU, so it wasn't sent.",
   GLOSSARY_MISMATCH: "A preferred translation or a term to keep was missed: an error or a warning, by the entry's own setting.",
+  UNTRANSLATED: "The model returned the text untranslated. If it should stay the same, add its words to Do not translate and publish.",
   BLOCKED_BY_VALIDATOR: "A check refused the translation.",
   INCOMPLETE_REPLY: "The model's reply was incomplete or malformed.",
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply.",

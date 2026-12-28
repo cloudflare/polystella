@@ -521,11 +521,11 @@ needs no selection. A JSON field that fails keeps its source text
 (`applyTranslations` leaves any field without a translation as it
 was) and is reported by its key path; a failed catalog message is left
 out (`tokenFailures`). In `translateSegments`, a field still failing
-its markup, glossary or host validator check when its batch's budget is
+its markup, glossary, untranslated or host validator check when its batch's budget is
 spent is reported per field: with `partialResults` as a failed
 [outcome](#translator-contract) while the other fields come back in
-`translations`, otherwise by `InlineMarkupError`, its subclass
-`GlossaryMismatchError` (see [inline markup
+`translations`, otherwise by `InlineMarkupError`, its subclasses
+`GlossaryMismatchError` and `UntranslatedError` (see [inline markup
 placeholders](#translation-batching)) or a validator error. Fields named
 `text` or `_context` have no special meaning; hints travel on
 `Segment.context`. A root string, replaced whole, gets no
@@ -692,9 +692,9 @@ closes the answer unless the source has that same line. One marker that
 comes twice with different text counts as unparsed too.
 Only parsed replies to smaller requests after output exhaustion
 survive. A parsed reply's segments that fail a check (placeholders,
-inline markup, a strict glossary entry, a blocking validator finding)
-are resent alone, with what was wrong, while the batch's budget has a
-call left; the others are kept. `translateSegments`,
+inline markup, a strict glossary entry, text still in the source
+language, a blocking validator finding) are resent alone, with what was
+wrong, while the batch's budget has a call left; the others are kept. `translateSegments`,
 `translateCatalogEntries` and `translateUiStringsForLocale` return
 `outcomes`, one [`TranslationOutcome`](./UBIQUITOUS_LANGUAGE.md#translation-outcome)
 per segment or catalog key: `translated` with the text and the model
@@ -1095,11 +1095,29 @@ correction retry and `tokenFailures`, and puts kept keys' warnings on
 their outcomes. Checks run only on
 cache misses; a cached page is not rechecked.
 
+**Untranslated check.** `isUntranslated` (internal,
+`untranslated-check.ts`) runs beside the glossary check on both paths,
+on the same text. A reply counts as untranslated when its letters and
+digits equal the source's, the source ends with a Unicode sentence
+terminal, and at least three ordinary lowercase words are left without
+the do-not-translate terms and the preferred translations equal to their
+source. Listed terms are matched word by word, ignoring case, markup and
+punctuation, so listing a sentence as a reader sees it always works. That bar is deliberate: a text that is rightly the same comes
+back the same every time, so a false alarm would block its page and
+bill it on every build. Names, labels, headings and type notations stay
+under it. The same language and the pairs in `NEAR_LANGUAGES` are never
+compared, since a sentence can rightly be the same there. A hit fails
+like a glossary rejection, with the code `UNTRANSLATED` and
+`UntranslatedError`, which also extends `InlineMarkupError` and quotes
+the first text's words. The reason tells a person about the
+do-not-translate list; `formatCorrections` tells the model only to
+translate. Cached pages are not rechecked.
+
 **Host validators.** `translateSegments` and the catalog fill take an
 optional `validator` (`TranslationValidator` in `src/validator.ts`): a
 host's own check, such as a banned-word list or a length limit for
 buttons. Wordlists and policies stay with the host. It runs after Core's
-checks pass (markers, inline markup, message and glossary checks), once per pass
+checks pass (markers, inline markup, message, glossary and untranslated checks), once per pass
 rather than once per segment, so a host can check a whole response in
 one go (one wordlist scan or one judge request): `translateSegments`
 calls it once per pass over that pass's translations that passed; the

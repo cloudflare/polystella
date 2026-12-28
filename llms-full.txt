@@ -447,6 +447,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 
 - **Prompt or response format:** edit [`prompt.ts`](./src/prompt.ts); test in [`prompt.test.ts`](./tests/prompt.test.ts). [`caller-instructions.test.ts`](./tests/caller-instructions.test.ts) compares every kind of prompt with recorded bytes; update its snapshots only for an intended prompt change. The prompt is not in the cache key, so cached pages keep their old output until [a cache-key input changes](../../ARCHITECTURE.md#cache-key).
 - **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`, splits on `OutputExhaustedError` within one `maxRetries + 1` call budget), grouping, prompt-ceiling splits and corrective resends (on the same budget) in `translateSegments`. The opt-in fallback chain (`fallbackTranslators`) lives on that budget in [`output-exhaustion.ts`](./src/output-exhaustion.ts): `takeCall` picks each call's model and `switchModelAfter` moves past one confirmed unavailable ([`model-unavailable.ts`](./src/model-unavailable.ts)); test in [`fallback-models.test.ts`](./tests/fallback-models.test.ts). Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts), [`output-exhaustion.test.ts`](./tests/output-exhaustion.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
+- **Output checks:** glossary entries in [`glossary-check.ts`](./src/glossary-check.ts), replies that are still the source text in [`untranslated-check.ts`](./src/untranslated-check.ts); both paths call them. Test in [`glossary-check.test.ts`](./tests/glossary-check.test.ts) and [`untranslated-check.test.ts`](./tests/untranslated-check.test.ts). A false alarm blocks a page on every build, so list texts that can rightly stay the same in the test. See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
 - **Portable adapter:** follow the [`FileAdapter`](./src/adapters/adapter.ts) contract; [`json.ts`](./src/adapters/json.ts) is the simplest structured reference, tested in [`structured-adapters.test.ts`](./tests/adapters/structured-adapters.test.ts). Markdown and MDX live in [`adapters/markdown/`](./src/adapters/markdown/) with [`markdown.test.ts`](./tests/adapters/markdown.test.ts) and [`mdx.test.ts`](./tests/adapters/mdx.test.ts). `groupSegments` must flatten back to the same segment objects, and markers go inside `applyTranslations` ([root invariants](../../AGENTS.md#invariants) 2 and 3). A new extension also needs an Astro wrapper registered in [`registry.ts`](../astro/src/parsing/registry.ts), so run `pnpm verify astro` too. Recipe: [#add-adapter](../../skills/polystella-contributor/SKILL.md#add-adapter).
 - **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports and picks each model family's request format by model id (replies are read by shape; test in [`workers-ai-formats.test.ts`](./tests/providers/workers-ai-formats.test.ts)), and both providers collect streams under deadlines in [`stream.ts`](./src/providers/stream.ts) (test in [`workers-ai-stream.test.ts`](./tests/providers/workers-ai-stream.test.ts)); temperature, deadline defaults and the models that refuse a temperature live in [`model-settings.ts`](./src/providers/model-settings.ts) (test in [`model-settings.test.ts`](./tests/providers/model-settings.test.ts)); [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses; a reply stopped at the output token limit throws `OutputExhaustedError` from the provider's stop field, never from error text. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
 - **Catalog messages and ICU:** syntax and formatting in [`catalog/message.ts`](./src/catalog/message.ts), plural categories in [`catalog/locale-tags.ts`](./src/catalog/locale-tags.ts), AI fill and validation in [`catalog/translate.ts`](./src/catalog/translate.ts). Catalog fill keeps its own retry with corrections and calls `translateBatch` with `maxRetries: 0`; its corrective retries and output-exhaustion splits share one budget. Test in [`catalog-message.test.ts`](./tests/catalog-message.test.ts), [`catalog-icu-syntax.test.ts`](./tests/catalog-icu-syntax.test.ts) and [`catalog-translate.test.ts`](./tests/catalog-translate.test.ts). See [#ui-strings](../../ARCHITECTURE.md#ui-strings) and [#catalog-messages](../../ARCHITECTURE.md#catalog-messages).
@@ -1283,11 +1284,11 @@ needs no selection. A JSON field that fails keeps its source text
 (`applyTranslations` leaves any field without a translation as it
 was) and is reported by its key path; a failed catalog message is left
 out (`tokenFailures`). In `translateSegments`, a field still failing
-its markup, glossary or host validator check when its batch's budget is
+its markup, glossary, untranslated or host validator check when its batch's budget is
 spent is reported per field: with `partialResults` as a failed
 [outcome](#translator-contract) while the other fields come back in
-`translations`, otherwise by `InlineMarkupError`, its subclass
-`GlossaryMismatchError` (see [inline markup
+`translations`, otherwise by `InlineMarkupError`, its subclasses
+`GlossaryMismatchError` and `UntranslatedError` (see [inline markup
 placeholders](#translation-batching)) or a validator error. Fields named
 `text` or `_context` have no special meaning; hints travel on
 `Segment.context`. A root string, replaced whole, gets no
@@ -1454,9 +1455,9 @@ closes the answer unless the source has that same line. One marker that
 comes twice with different text counts as unparsed too.
 Only parsed replies to smaller requests after output exhaustion
 survive. A parsed reply's segments that fail a check (placeholders,
-inline markup, a strict glossary entry, a blocking validator finding)
-are resent alone, with what was wrong, while the batch's budget has a
-call left; the others are kept. `translateSegments`,
+inline markup, a strict glossary entry, text still in the source
+language, a blocking validator finding) are resent alone, with what was
+wrong, while the batch's budget has a call left; the others are kept. `translateSegments`,
 `translateCatalogEntries` and `translateUiStringsForLocale` return
 `outcomes`, one [`TranslationOutcome`](./UBIQUITOUS_LANGUAGE.md#translation-outcome)
 per segment or catalog key: `translated` with the text and the model
@@ -1857,11 +1858,29 @@ correction retry and `tokenFailures`, and puts kept keys' warnings on
 their outcomes. Checks run only on
 cache misses; a cached page is not rechecked.
 
+**Untranslated check.** `isUntranslated` (internal,
+`untranslated-check.ts`) runs beside the glossary check on both paths,
+on the same text. A reply counts as untranslated when its letters and
+digits equal the source's, the source ends with a Unicode sentence
+terminal, and at least three ordinary lowercase words are left without
+the do-not-translate terms and the preferred translations equal to their
+source. Listed terms are matched word by word, ignoring case, markup and
+punctuation, so listing a sentence as a reader sees it always works. That bar is deliberate: a text that is rightly the same comes
+back the same every time, so a false alarm would block its page and
+bill it on every build. Names, labels, headings and type notations stay
+under it. The same language and the pairs in `NEAR_LANGUAGES` are never
+compared, since a sentence can rightly be the same there. A hit fails
+like a glossary rejection, with the code `UNTRANSLATED` and
+`UntranslatedError`, which also extends `InlineMarkupError` and quotes
+the first text's words. The reason tells a person about the
+do-not-translate list; `formatCorrections` tells the model only to
+translate. Cached pages are not rechecked.
+
 **Host validators.** `translateSegments` and the catalog fill take an
 optional `validator` (`TranslationValidator` in `src/validator.ts`): a
 host's own check, such as a banned-word list or a length limit for
 buttons. Wordlists and policies stay with the host. It runs after Core's
-checks pass (markers, inline markup, message and glossary checks), once per pass
+checks pass (markers, inline markup, message, glossary and untranslated checks), once per pass
 rather than once per segment, so a host can check a whole response in
 one go (one wordlist scan or one judge request): `translateSegments`
 calls it once per pass over that pass's translations that passed; the
@@ -2673,7 +2692,10 @@ A preferred `translation` can be a list of equally approved wordings.
 Translations are checked for each term their source uses: a miss is sent
 back once and then fails that file (`polystella translate` exits 2), unless
 the entry sets `warnOnly: true` (the default with `inflections: true`), which
-keeps the translation and logs a warning. Checks run only on cache misses.
+keeps the translation and logs a warning. A sentence that comes back in the
+source language ("model returned the source text") is resent and fails the
+same way; if it should stay the same, put its words, without the closing
+punctuation, on `doNotTranslate`. Checks run only on cache misses.
 
 Editing a glossary changes that locale's glossary hash and re-translates
 the whole corpus for that locale.

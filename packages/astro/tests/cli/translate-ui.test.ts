@@ -957,6 +957,30 @@ describe("translate-ui retries and provider failures", () => {
     expect(await readFile(path.resolve(cwd, `${CATALOG}/de.json`), "utf8")).toBe('{\n  "save": "Speichern",\n  "greeting": ""\n}\n');
   });
 
+  it("leaves a key empty, prints why and exits 2 when the model keeps returning the sentence unchanged", async () => {
+    const sentence = "The museum opens every morning at nine.";
+    const cwd = await tmpProjectWithAstroConfig({
+      defaultLocale: "en",
+      locales: ["en", "de"],
+      polystellaConfig: CONFIG,
+      files: {
+        [`${CATALOG}/en.json`]: JSON.stringify({ save: "Save", opening: sentence }),
+        [`${CATALOG}/de.json`]: JSON.stringify({ save: "", opening: "" }),
+      },
+    });
+    const result = await translate(cwd, ({ user }) =>
+      reply(`${user.includes("@@catalog:0@@") ? "@@catalog:0@@\nSpeichern\n\n" : ""}@@catalog:1@@\n${sentence}`),
+    );
+
+    expect(result.code).toBe(2);
+    expect(result.requests).toHaveLength(2);
+    expect(result.requests[1]?.system).toContain("Problem: this is still the source text; translate it");
+    expect(result.warn).toContain(
+      "opening: this is still the source text; if it should stay the same, add its words to the glossary's do-not-translate list",
+    );
+    expect(JSON.parse(await readFile(path.resolve(cwd, `${CATALOG}/de.json`), "utf8"))).toEqual({ save: "Speichern", opening: "" });
+  });
+
   it("leaves a locale's file untouched and exits 2 when its provider calls keep failing, and still writes the other locale", async () => {
     const before = `{\n  "save": ""\n}\n`;
     const cwd = await tmpProjectWithAstroConfig({

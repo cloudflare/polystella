@@ -1,3 +1,5 @@
+import { UNTRANSLATED_CORRECTION, UNTRANSLATED_REASON } from "./untranslated-check.js";
+
 export interface TranslationCorrection {
   id: string;
   translation: string;
@@ -9,7 +11,8 @@ export function formatCorrections(corrections: readonly TranslationCorrection[])
   if (corrections.length === 0) return undefined;
   const lines = ["CORRECTIONS (your previous answer for these segments was invalid; return a corrected translation for each):"];
   for (const { id, translation, problems } of corrections) {
-    lines.push(`- Segment ${id}`, `  Previous answer: ${translation}`, `  Problem: ${problems.join("; ")}`);
+    const forModel = problems.map((problem) => (problem === UNTRANSLATED_REASON ? UNTRANSLATED_CORRECTION : problem));
+    lines.push(`- Segment ${id}`, `  Previous answer: ${translation}`, `  Problem: ${forModel.join("; ")}`);
   }
   return lines.join("\n");
 }

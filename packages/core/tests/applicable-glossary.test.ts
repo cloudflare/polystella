@@ -64,8 +64,8 @@ function linesPerSegment(systemPrompt: string, ids: readonly string[]): Record<s
   );
 }
 
-/** A translator that echoes every segment, recording each prompt. */
-const echo = (calls: number) => scriptedTranslator(Array.from({ length: calls }, () => prefixReply("")));
+/** A translator that answers every segment with its own text behind "PT:", recording each prompt. */
+const echo = (calls: number) => scriptedTranslator(Array.from({ length: calls }, () => prefixReply("PT:")));
 
 describe("selectApplicableGlossary", () => {
   it("picks the entries a message's text uses, the global style rules and the notes", () => {
@@ -429,7 +429,7 @@ describe("translateSegments chooses guidance per group", () => {
   });
 
   it("keeps a group's guidance in both halves when the model runs out of output tokens", async () => {
-    const translator = scriptedTranslator([new OutputExhaustedError({ modelId: "test" }), prefixReply(""), prefixReply("")]);
+    const translator = scriptedTranslator([new OutputExhaustedError({ modelId: "test" }), prefixReply("PT:"), prefixReply("PT:")]);
     const result = await translateSegments({
       ...locales,
       glossary,
