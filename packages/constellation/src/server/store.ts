@@ -166,15 +166,19 @@ export function writeDrafts(drafts: [ref: string, draft: Change | undefined][]):
   ];
 }
 
-/** Writes a published change. New entities go last, so they keep the order they were published in. */
-export const publishEntity = (c: Change): SqlStatement =>
-  c.after === null
-    ? { sql: "DELETE FROM entities WHERE ref = ?", params: [c.ref] }
-    : {
-        sql: `INSERT INTO entities (ref, position, entity) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM entities), ?)
-              ON CONFLICT(ref) DO UPDATE SET entity = excluded.entity`,
-        params: [c.ref, JSON.stringify(c.after)],
-      };
+/**
+ * Writes the changes of publish `number`, in order. An edited entry keeps its place and a new one goes last: a publish has
+ * far fewer than a million changes, so these positions are above every earlier publish's without looking for the highest.
+ */
+export const publishEntities = (changes: Change[], number: number): SqlStatement[] =>
+  changes.map((c, i) =>
+    c.after === null
+      ? { sql: "DELETE FROM entities WHERE ref = ?", params: [c.ref] }
+      : {
+          sql: "INSERT INTO entities (ref, position, entity) VALUES (?, ?, ?) ON CONFLICT(ref) DO UPDATE SET entity = excluded.entity",
+          params: [c.ref, number * 1_000_000 + i, JSON.stringify(c.after)],
+        },
+  );
 
 export async function loadReleases(db: SqlDatabase, source?: { project: string; source: string }): Promise<StoredRelease[]> {
   const rows =

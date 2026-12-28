@@ -3,18 +3,22 @@ import { describe, expect, it } from "vitest";
 import { type ApprovalRequest, type Entity, entityRef, entityScope } from "../src/changes.js";
 import { scopeKey } from "../src/model.js";
 import { sqlite } from "../src/node/index.js";
-import { TOO_MANY_REQUESTS, migrate } from "../src/server/sql.js";
+import { type SqlStatement, TOO_MANY_REQUESTS, migrate } from "../src/server/sql.js";
 import {
   insertModelSettingChange,
+  insertPublish,
   insertRelease,
+  lastPublish,
   loadModelSettings,
   loadReleases,
   loadRequest,
   loadRequests,
+  loadWorkspace,
+  publishEntities,
   saveModelSettings,
   saveRequest,
 } from "../src/server/store.js";
-import { BLOG_DE, GLOBAL, at, dnt, inflection, marker, project, rule, summaryOf, term } from "./fixtures.js";
+import { BLOG_DE, GLOBAL, at, change, dnt, inflection, marker, project, rule, summaryOf, term } from "./fixtures.js";
 
 /** `tables` as they read after the upgrade: releases gain an empty `dropped` and requests no `summary`, since nothing older recorded them. */
 const upgraded = (tables: Record<string, unknown>[][]) =>
@@ -268,6 +272,36 @@ describe("migrate", () => {
       const [plan] = await db.all(`EXPLAIN QUERY PLAN SELECT ref FROM ${table} WHERE layer = 'blog:all:de-DE' AND ref GLOB 'marker:*'`);
       expect(plan?.detail).toMatch(/^SEARCH .*\(layer=\? AND ref>\? AND ref<\?\)$/);
     }
+  });
+
+  it("keeps the order things were published in when the version before and this one take turns", async () => {
+    const db = sqlite();
+    await migrate(db);
+    const entry = (id: string, instruction = id): Entity => ({ kind: "rule", value: rule(id, id, GLOBAL, instruction) });
+    // The version before took the highest position plus one. Older ones still did, without a row in `publishes`.
+    const before = (...ids: string[]) =>
+      ids.map((id) => ({
+        sql: `INSERT INTO entities (ref, position, entity) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM entities), ?)
+              ON CONFLICT(ref) DO UPDATE SET entity = excluded.entity`,
+        params: [`rule:${id}`, JSON.stringify(entry(id))],
+      }));
+    const publish = async (statements: (number: number) => SqlStatement[]) => {
+      const number = (await lastPublish(db)) + 1;
+      await db.batch([insertPublish(number), ...statements(number)]);
+    };
+    await db.batch(before("a", "b", "c"));
+    await publish((n) => publishEntities([change(null, entry("d")), change(null, entry("e"))], n));
+    await publish(() => before("f", "g"));
+    // An edit stays in place, and an entry that is deleted and added again goes last.
+    await publish((n) =>
+      publishEntities([change(entry("b"), entry("b", "edited")), change(null, entry("h")), change(entry("a"), null)], n),
+    );
+    await publish((n) => publishEntities([change(null, entry("a"))], n));
+    await publish(() => before("i"));
+    await publish((n) => publishEntities([change(null, entry("j"))], n));
+    expect((await loadWorkspace(db)).rules.map((r) => r.instruction)).toEqual(["edited", "c", "d", "e", "f", "g", "h", "a", "i", "j"]);
+    const positions = await db.all("SELECT typeof(position) AS type, COUNT(DISTINCT position) AS places FROM entities GROUP BY 1");
+    expect(positions).toEqual([{ type: "integer", places: 10 }]);
   });
 
   it("creates project columns on a fresh database and can run twice", async () => {

@@ -147,7 +147,7 @@ import {
   loadSourceDelivery,
   loadWorkspace,
   noPublishSince,
-  publishEntity,
+  publishEntities,
   raiseReview,
   retireSource,
   revokeCredential,
@@ -776,7 +776,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     await commit([
       insertPublish(sequence + 1),
       // The removed scope's own entries are deleted by `removalStatements`, in one statement however many there are.
-      ...changes.map(publishEntity),
+      ...publishEntities(changes, sequence + 1),
       // Publishing an edit or reset of a flagged entry settles its review; entries whose parent changed get one.
       ...changes.map((c) => clearReview(c.ref)),
       ...raisedReviews(published, after).map((r) => raiseReview({ ...r, at })),
