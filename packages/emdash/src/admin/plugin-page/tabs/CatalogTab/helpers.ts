@@ -52,7 +52,7 @@ export function failedKeysMessage(
     const reason = wrong.join("; ");
     keysByReason.set(reason, [...(keysByReason.get(reason) ?? []), key]);
   }
-  return `Not translated: ${listKeys([...keysByReason].map(([reason, keys]) => `${listKeys(keys)} (${reason})`))}`;
+  return `Not translated: ${listKeys([...keysByReason].map(([reason, keys]) => (reason === "" ? listKeys(keys) : `${listKeys(keys)} (${reason})`)))}`;
 }
 
 export function shortenText(text: string, max: number): string {

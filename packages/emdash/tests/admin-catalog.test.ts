@@ -26,6 +26,7 @@ it("says why each generated key was not filled in", () => {
       { key: "home.intro", missing: [], spurious: [], problems: ["this is still the source text"] },
     ]),
   ).toBe("Not translated: home.greeting (missing name; nom is not in the source), home.intro (this is still the source text)");
+  expect(failedKeysMessage([{ key: "home.title", missing: [], spurious: [] }])).toBe("Not translated: home.title");
 });
 
 describe("catalog search", () => {
