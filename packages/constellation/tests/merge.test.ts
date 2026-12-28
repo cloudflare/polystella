@@ -22,6 +22,8 @@ import {
   scopeKey,
   termsOverlap,
   translationsOf,
+  type Rule,
+  type Scope,
 } from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, rule, project, term, workspace } from "./fixtures.js";
 
@@ -373,6 +375,61 @@ describe("effectiveRules with overrides on several layers", () => {
       rule("sd-c", "c", SHARED_DE, "c"),
     ];
     expect(effectiveRules(rules, BLOG_DE, projects, []).map((e) => e.rule.id)).toEqual(["bd-b", "g-a", "sd-c"]);
+  });
+
+  it("keeps the order of a view's own layers, whatever other projects, sources and locales added before", () => {
+    const rules = [
+      rule("w", "length", at("www", "global"), "Another project's length"),
+      rule("m", "length", at("blog", "global", "mobile"), "Another source's length"),
+      rule("j", "length", SHARED_JA, "Another locale's length"),
+      rule("g-tone", "tone", GLOBAL, "Tone"),
+      rule("g-length", "length", GLOBAL, "Length"),
+      rule("b-tone", "tone", BLOG_DE, "German tone"),
+    ];
+    const order = (view: Scope) => effectiveRules(rules, view, projects, []).map((e) => e.rule.id);
+    expect(order(BLOG_DE)).toEqual(["b-tone", "g-length"]);
+    expect(order(GLOBAL)).toEqual(["g-tone", "g-length"]);
+    // Where one of them counts, it does keep its place.
+    expect(order(at("www", "de-DE"))).toEqual(["w", "g-tone"]);
+    expect(order(at("blog", "ja-JP"))).toEqual(["j", "g-tone"]);
+  });
+
+  it("keeps the place of the first version in the view's layers when an own version is added, reset or repeated", () => {
+    const [tone, length] = [rule("g-tone", "tone", GLOBAL, "Tone"), rule("g-length", "length", GLOBAL, "Length")];
+    const own = rule("b-length", "length", BLOG, "Own length");
+    const ids = (rules: Rule[], view = BLOG_DE) => effectiveRules(rules, view, projects, []).map((e) => e.rule.id);
+    // Listed first, the own version takes the place; deleted again, the place moves to the next version.
+    expect(ids([own, tone, length])).toEqual(["b-length", "g-tone"]);
+    expect(ids([tone, length])).toEqual(["g-tone", "g-length"]);
+    // Two versions in one layer: one row, at the first one's place.
+    const twin = rule("b-length-2", "length", BLOG, "Twin");
+    expect(ids([tone, own, twin], BLOG)).toEqual(["g-tone", "b-length"]);
+  });
+
+  it("orders rules that are off or brought back by a marker the same as when they are on", () => {
+    const rules = [
+      rule("w", "tone", at("www", "global"), "Another project's tone"),
+      rule("g-tone", "tone", GLOBAL, "Tone"),
+      rule("g-length", "length", GLOBAL, "Length"),
+      rule("b-voice", "voice", BLOG, "Voice"),
+    ];
+    const off = { blog: project("blog", ["de-DE"], { useShared: { rules: false, dnt: true, terms: true } }) };
+    const view = (markers: Marker[], list = projects, options = {}) =>
+      effectiveRules(rules, BLOG_DE, list, markers, options).map((e) => [e.rule.id, offId(e)]);
+    expect(view([marker("off", BLOG, "rules", "tone", "off")], projects, { includeOff: true })).toEqual([
+      ["g-tone", "off"],
+      ["g-length", undefined],
+      ["b-voice", undefined],
+    ]);
+    expect(view([], off, { includeOff: true })).toEqual([
+      ["g-tone", "useShared"],
+      ["g-length", "useShared"],
+      ["b-voice", undefined],
+    ]);
+    expect(view([marker("on", BLOG, "rules", "length", "on")], off)).toEqual([
+      ["g-length", undefined],
+      ["b-voice", undefined],
+    ]);
   });
 
   it("omits a rule that only exists in a switched-off shared layer and treats unknown projects as using shared lists", () => {
