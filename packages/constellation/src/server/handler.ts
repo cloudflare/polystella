@@ -166,7 +166,7 @@ export interface EntriesNow {
 type FoundEntries<D extends Change> = Omit<EntriesNow, "drafts"> & { drafts: D[] };
 
 /** `EntriesNow` with what tells the app whether anyone changed something else in the same glossary. */
-interface EntriesAnswer extends EntriesNow, Marks {
+export interface EntriesAnswer extends EntriesNow, Marks {
   drafts: PlacedDraft[];
   /** Whether each content source the entries belong to, as project:source, still has entries of its own. */
   sourcesWithEntries: Record<string, boolean>;
