@@ -205,3 +205,9 @@ export const previewing =
       },
     };
   };
+
+/** Whether a content source has entries of its own. */
+export const hasEntries = (ws: Workspace, project: string, source: string): boolean =>
+  toEntities(ws)
+    .map(entityScope)
+    .some((scope) => scope.project === project && scope.source === source);

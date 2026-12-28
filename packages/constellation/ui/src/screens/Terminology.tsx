@@ -1,22 +1,18 @@
-import { Badge, Banner, Button, Dialog, DropdownMenu, Input, Meter, Table, Tabs } from "@cloudflare/kumo";
+import { Badge, Banner, Button, Dialog, DropdownMenu, Input, Loader, Meter, Table, Tabs } from "@cloudflare/kumo";
 import { MagnifyingGlassIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UploadSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { type GlossaryEntryFlags, entryFlag } from "@cloudflare/polystella-core";
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ALL_LOCALES,
   ALL_SOURCES,
   DEFAULT_SOURCE,
   type Entity,
-  SHARED,
   type Term,
-  allLocales,
   effectiveDnt,
   effectiveTerms,
   entityRef,
   findOwnTerm,
   ignoresCase,
   sameScope,
-  sourceLocales,
   termsOverlap,
   translationsOf,
 } from "../../../src/index.js";
@@ -35,21 +31,21 @@ import { differingFlags, languageName } from "../describe";
 import { type EntryRow, offCount, rowKey, sameAsSource, termNeedsAttention, termRows, visibleRows } from "../glossary-view";
 import { MatchingSection } from "../MatchingControls";
 import { otherLanguageNote } from "../source-settings";
+import type { Draft } from "../../../src/server/store.js";
+import { Announcement, MaybeOutOfDate, focusHeading } from "../GlossaryArea";
+import { localesIn } from "../sources";
 import { clashingTerm, editedTerm } from "../terms";
-import { newId, useStore } from "../state";
+import { newId, partStatus, useGlossary, useLayers, useStore } from "../state";
 import { Card, DialogError, EntryStateButton, ExportMenu, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "attention" | "dnt" | "same";
 
 const termRef = (t: Term): string => entityRef({ kind: "term", value: t });
 
+/** The preferred translations of one language. */
 export function Terminology() {
-  const { view } = useStore();
-  return view.locale === ALL_LOCALES ? <Coverage /> : <LocaleTerms />;
-}
-
-function LocaleTerms() {
-  const { server, draft, view, label: labelOf, save, remove, edit, act } = useStore();
+  const { server, view, label: labelOf, save, remove, edit, act } = useStore();
+  const { draft } = useGlossary();
   const label = labelOf(view);
   const rows = useMemo(
     () => termRows(effectiveTerms(draft.terms, view, draft.projects, draft.markers, { includeOff: true })),
@@ -141,14 +137,14 @@ function LocaleTerms() {
     input.value = "";
     if (!file) return;
     setImported(null);
-    const answer = await act<{ imported: number; conflicts: Entity[] }>("/api/import", {
+    const answer = await act<{ imported: number; conflicts: Entity[]; theirs: Draft[] }>("/api/import", {
       format: importFormat.current,
       scope: view,
       content: await file.text(),
     });
     if (!answer) return;
     // The file was written without knowing someone else's drafts, so these ask first, as any edit of an entry that changed.
-    const before = new Map(answer.drafts.map((d) => [d.ref, d.before]));
+    const before = new Map(answer.theirs.map((d) => [d.ref, d.before]));
     const asked = answer.conflicts.map((after) => ({ after, base: before.get(entityRef(after)) ?? null }));
     const kept = (await edit(asked)) ? 0 : asked.length;
     const count = answer.imported + asked.length - kept;
@@ -663,30 +659,37 @@ function AddTermsDialog({
   );
 }
 
-function Coverage() {
-  const { draft, view, setView, label } = useStore();
-  const { project, source: contentSource } = view;
-  const locales = useMemo(() => {
-    const config = draft.projects[project];
-    if (project === SHARED) return allLocales(draft);
-    if (!config) return [];
-    return contentSource === ALL_SOURCES ? config.locales : sourceLocales(config, contentSource);
-  }, [draft, project, contentSource]);
+/** Every language side by side. They load one after another, so its columns fill in from the left. */
+export function Coverage() {
+  const { draft: everywhere, view, setView, label, screen, retry } = useStore();
+  const area = useRef<HTMLDivElement>(null);
+  const locales = localesIn(everywhere, view);
+  const status = new Map(locales.map((locale) => [locale, partStatus(screen, { ...view, locale })]));
+  const loaded = locales.filter((l) => status.get(l)?.ready);
+  const failed = locales.filter((l) => status.get(l)?.problem);
+  const stale = failed.filter((l) => loaded.includes(l));
+  const lacking = failed.filter((l) => !loaded.includes(l));
+  const done = loaded.length === locales.length;
+  const waiting = loaded.length + lacking.length < locales.length;
+  const { draft } = useLayers(loaded.map((locale) => ({ ...view, locale })));
+  const loadedKey = loaded.join();
   // Each locale's own view, so overrides, offs and switched-off shared terms show as they do there.
   const byLocale = useMemo(
     () =>
       new Map(
-        locales.map((l) => [
-          l,
-          new Map(
-            effectiveTerms(draft.terms, { ...view, locale: l }, draft.projects, draft.markers, { includeOff: true }).map((e) => [
-              e.term.source,
-              e,
-            ]),
-          ),
-        ]),
+        loadedKey
+          .split(",")
+          .map((l) => [
+            l,
+            new Map(
+              effectiveTerms(draft.terms, { ...view, locale: l }, draft.projects, draft.markers, { includeOff: true }).map((e) => [
+                e.term.source,
+                e,
+              ]),
+            ),
+          ]),
       ),
-    [draft, view, locales],
+    [draft, view, loadedKey],
   );
   const sources = useMemo(
     () => [...new Set([...byLocale.values()].flatMap((found) => [...found.keys()]))].sort((a, b) => a.localeCompare(b)),
@@ -695,10 +698,29 @@ function Coverage() {
   const [missingOnly, setMissingOnly] = useState("all");
   const [query, setQuery] = useState("");
   const lookup = (source: string, locale: string) => byLocale.get(locale)?.get(source);
-  const missing = sources.filter((source) => locales.some((l) => !lookup(source, l)));
+  const missing = sources.filter((source) => loaded.some((l) => !lookup(source, l)));
   const rows = (missingOnly === "missing" ? missing : sources).filter((source) => source.toLowerCase().includes(query.toLowerCase()));
 
-  return (
+  const [announced, setAnnounced] = useState("");
+  const lackingKey = lacking.join(", ");
+  const waited = useRef(false);
+  useEffect(() => {
+    if (waiting) waited.current = true;
+    if (waiting || !waited.current) setAnnounced("");
+    else setAnnounced(lackingKey ? `Couldn't load ${lackingKey}` : "All languages loaded");
+  }, [waiting, lackingKey]);
+
+  const tryAgain = () => {
+    retry();
+    focusHeading(area.current);
+  };
+  const tryAgainLink = (
+    <button type="button" className="cursor-pointer text-sm underline" onClick={tryAgain}>
+      Try again
+    </button>
+  );
+
+  const table = (
     <Card>
       <SectionHeader
         title={`Preferred translations · ${label(view)}`}
@@ -707,11 +729,25 @@ function Coverage() {
       <OtherLanguageNote />
       <div className="mt-4 grid gap-4 sm:grid-cols-[auto_1fr]">
         <div className="flex gap-6">
-          <Stat value={sources.length} label="source terms" />
-          <Stat value={locales.length} label="locales" />
+          <Stat value={sources.length} label={done ? "source terms" : "source terms so far"} />
+          {done ? (
+            <Stat value={locales.length} label="locales" />
+          ) : (
+            <Stat
+              value={
+                <span className="flex items-center gap-1.5">
+                  {waiting ? <Loader size={14} /> : null}
+                  {loaded.length} of {locales.length}
+                </span>
+              }
+              label="languages loaded"
+            />
+          )}
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {locales.map((l) => {
+            if (!loaded.includes(l))
+              return <Meter key={l} label={l} value={0} max={1} customValue={lacking.includes(l) ? "Couldn't load" : "Loading…"} />;
             const n = sources.filter((source) => lookup(source, l) && !lookup(source, l)?.offBy).length;
             return <Meter key={l} label={l} value={n} max={Math.max(1, sources.length)} customValue={`${n} / ${sources.length}`} />;
           })}
@@ -725,7 +761,7 @@ function Coverage() {
           onValueChange={setMissingOnly}
           tabs={[
             { value: "all", label: `All ${sources.length}` },
-            { value: "missing", label: `Missing somewhere ${missing.length}` },
+            { value: "missing", label: done ? `Missing somewhere ${missing.length}` : "Missing somewhere" },
           ]}
         />
         <div className="relative min-w-48 flex-1">
@@ -751,10 +787,28 @@ function Coverage() {
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {rows.map((source) => (
+            {rows.map((source, i) => (
               <Table.Row key={source}>
                 <Table.Cell className="font-medium">{source}</Table.Cell>
                 {locales.map((l) => {
+                  if (lacking.includes(l))
+                    return (
+                      <Table.Cell key={l} className="whitespace-nowrap">
+                        {i === 0 ? (
+                          <>
+                            <span className="text-sm text-kumo-warning">Couldn't load</span> {tryAgainLink}
+                          </>
+                        ) : (
+                          <span className="text-kumo-subtle">–</span>
+                        )}
+                      </Table.Cell>
+                    );
+                  if (!loaded.includes(l))
+                    return (
+                      <Table.Cell key={l} className="text-sm text-kumo-subtle">
+                        Loading…
+                      </Table.Cell>
+                    );
                   const t = lookup(source, l);
                   return (
                     <Table.Cell key={l}>
@@ -777,6 +831,19 @@ function Coverage() {
           </Table.Body>
         </Table>
       </div>
+      {/* Without a row there's no cell to say it in. */}
+      {rows.length === 0 && lacking.length > 0 ? (
+        <p className="p-4 text-center text-sm text-kumo-warning">
+          Couldn't load {lackingKey}. {tryAgainLink}
+        </p>
+      ) : null}
     </Card>
+  );
+  return (
+    <div ref={area} className="flex flex-col gap-3">
+      <Announcement>{announced}</Announcement>
+      {stale.length > 0 ? <MaybeOutOfDate name={stale.map((locale) => label({ ...view, locale })).join(", ")} onRetry={tryAgain} /> : null}
+      {table}
+    </div>
   );
 }

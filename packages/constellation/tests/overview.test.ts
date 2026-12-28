@@ -23,8 +23,21 @@ import type { LayerMark } from "../src/marks.js";
 import type { LayerGlossary } from "../src/server/overview.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
-import { entriesIn } from "../ui/src/sources.js";
-import { GLOBAL, asSeenNow, at, change, dnt, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
+import {
+  GLOBAL,
+  asSeenNow,
+  at,
+  change,
+  dnt,
+  hasEntries,
+  inflection,
+  marker,
+  previewing,
+  project,
+  randomFrom,
+  rule,
+  term,
+} from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
 const SEEDS = Number(process.env.SEEDS ?? 100);
@@ -233,7 +246,7 @@ describe("the overview and one glossary at a time", LONG, () => {
       expect(publish).toBe(0);
       const draft = applyChanges(full, every);
       const filled = Object.values(draft.projects).flatMap((p) =>
-        p.sources.filter((s) => entriesIn(draft, p.id, s.id) > 0).map((s) => `${p.id}:${s.id}`),
+        p.sources.filter((s) => hasEntries(draft, p.id, s.id)).map((s) => `${p.id}:${s.id}`),
       );
       expect(sourcesWithEntries.toSorted(), `seed ${seed}`).toEqual(filled.toSorted());
       counted += every.length;

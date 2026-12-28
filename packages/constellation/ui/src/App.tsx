@@ -18,6 +18,7 @@ import {
   sourceLocales,
 } from "../../src/index.js";
 import { databaseText, languageName, projectName, sourceName } from "./describe";
+import { GlossaryArea } from "./GlossaryArea";
 import { PublishDialog } from "./PublishDialog";
 import { showsSources, usesLocale } from "./sources";
 import { Activity } from "./screens/Activity";
@@ -27,8 +28,8 @@ import { InflectionRules } from "./screens/InflectionRules";
 import { Models } from "./screens/Models";
 import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
-import { Terminology } from "./screens/Terminology";
-import { type Tab, useStore } from "./state";
+import { Coverage, Terminology } from "./screens/Terminology";
+import { type Tab, partStatus, useLayers, useStore } from "./state";
 import { Avatar, Card, ErrorBanner, LISTS, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
 
 const TABS: { value: Tab; label: string }[] = [
@@ -43,7 +44,7 @@ const TABS: { value: Tab; label: string }[] = [
 ];
 
 export function App() {
-  const { server, draft, tab, setTab, view, setView, setPublishOpen } = useStore();
+  const { server, draft, unpublished, tab, setTab, view, setView, setPublishOpen } = useStore();
   const me = server.me;
   const locales = allLocales(draft);
   const pending = server.requests.filter(
@@ -52,6 +53,7 @@ export function App() {
   const noProjects = Object.keys(draft.projects).length === 0;
   // Inflection rules belong to languages, not to a project or locale.
   const scoped = tab !== "projects" && tab !== "activity" && tab !== "inflections" && !noProjects;
+  const inOneGlossary = tab === "rules" || tab === "humans" || tab === "dnt" || (tab === "terms" && view.locale !== ALL_LOCALES);
   const tabs = TABS.filter((t) => t.value !== "models" || server.models !== null).map((t) =>
     t.value === "activity" && pending > 0
       ? {
@@ -69,7 +71,7 @@ export function App() {
   // A discarded project, source or locale leaves the view pointing at nothing.
   const project = draft.projects[view.project];
   const staleProject = view.project !== SHARED && !project;
-  const sourcePicker = project !== undefined && showsSources(draft, project);
+  const sourcePicker = project !== undefined && showsSources(server.sourcesWithEntries, project);
   // A view left on a source with the picker hidden couldn't get back to the project's layers.
   const staleSource = view.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === view.source) || !sourcePicker);
   // Only the locales the server takes edits in, so a draft removing one from the project or source leaves the view too.
@@ -145,8 +147,8 @@ export function App() {
           </>
         ) : null}
         <div className="ml-auto flex items-center gap-2 whitespace-nowrap">
-          {server.drafts.length > 0 ? <Badge variant="warning">{plural(server.drafts.length, "unpublished change")}</Badge> : null}
-          <Button variant="primary" size="sm" disabled={server.drafts.length === 0} onClick={() => setPublishOpen(true)}>
+          {unpublished > 0 ? <Badge variant="warning">{plural(unpublished, "unpublished change")}</Badge> : null}
+          <Button variant="primary" size="sm" disabled={unpublished === 0} onClick={() => setPublishOpen(true)}>
             Review &amp; publish
           </Button>
         </div>
@@ -167,10 +169,15 @@ export function App() {
           </Card>
         ) : (
           <>
-            {tab === "rules" && <Rules />}
-            {tab === "humans" && <ForHumans />}
-            {tab === "dnt" && <DoNotTranslate />}
-            {tab === "terms" && <Terminology />}
+            {inOneGlossary ? (
+              <GlossaryArea>
+                {tab === "rules" && <Rules />}
+                {tab === "humans" && <ForHumans />}
+                {tab === "dnt" && <DoNotTranslate />}
+                {tab === "terms" && <Terminology />}
+              </GlossaryArea>
+            ) : null}
+            {tab === "terms" && !inOneGlossary ? <Coverage /> : null}
             {tab === "inflections" && <InflectionRules />}
             {tab === "models" && <Models />}
             {tab === "projects" && <Projects />}
@@ -262,11 +269,14 @@ function LanguageVersion() {
 }
 
 function WhatWins() {
-  const { draft, view, label } = useStore();
+  const { screen, view, label } = useStore();
+  const { draft } = useLayers([view]);
+  const { ready, problem } = partStatus(screen, view);
   const layers = layersFor(view).reverse();
   const cells = LISTS.length * layers.length;
 
   const cell = (kind: ListKind, layer: Scope): string => {
+    if (!ready) return "";
     const setting = bulkOff(view, draft.projects, kind);
     if ((setting.useShared && layer.project === SHARED) || (setting.sourceLocale && layer.source === ALL_SOURCES)) return "off";
     if (kind === "terms" && layer.locale === ALL_LOCALES) return "–";
@@ -285,6 +295,9 @@ function WhatWins() {
             <Popover.Description>
               Lower rows beat higher rows. Within a row, right beats left. The darker the cell, the more it wins.
             </Popover.Description>
+            {ready ? null : (
+              <p className="mt-2 text-sm text-kumo-subtle">{problem ? "The number of entries couldn't be loaded." : "Loading…"}</p>
+            )}
             <table className="mt-3 w-full border-separate border-spacing-1 text-xs">
               <thead>
                 <tr>

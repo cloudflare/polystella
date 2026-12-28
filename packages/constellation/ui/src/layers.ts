@@ -12,7 +12,7 @@ import {
 } from "../../src/index.js";
 import { type LayerMark, NO_DRAFTS, markOf } from "../../src/marks.js";
 import type { ConstellationOverview, EntriesAnswer } from "../../src/server/handler.js";
-import type { LayerGlossary } from "../../src/server/overview.js";
+import type { LayerGlossary, SameText } from "../../src/server/overview.js";
 import type { PlacedDraft } from "../../src/server/store.js";
 
 type PlacedEntry = LayerGlossary["entries"][number];
@@ -133,12 +133,6 @@ export function withSaved(kept: Kept, answer: EntriesAnswer): Kept {
   };
 }
 
-/** Forgets the layers of `keys` that are out of date, so a glossary someone opens never shows them. */
-export const withoutOutdated = (kept: Kept, keys: string[]): Kept =>
-  keys.some((key) => kept.layers.get(key)?.outdated)
-    ? { ...kept, layers: new Map([...kept.layers].filter(([key, layer]) => !(layer.outdated && keys.includes(key)))) }
-    : kept;
-
 /** The server has no glossary for a project that nobody ever saved. */
 function isKnown({ overview }: Kept, key: string): boolean {
   const project = key.slice(0, key.indexOf(":"));
@@ -214,6 +208,14 @@ export function glossaryOf(kept: Kept, keys: string[], edits: SeenItem[] = []): 
   const here = (e: SeenItem): boolean =>
     inOverview(e.ref) || entries.has(e.ref) || drafts.has(e.ref) || (e.after !== null && asked.has(homeOf(e.after)));
   return withEdits(shown, edits.filter(here), kept.overview.me.email);
+}
+
+/** What `/api/glossary/same` found, with its drafts applied, beside the projects on screen. */
+export function sameTextOf(
+  { entries, drafts }: SameText,
+  { projects, inflections }: Pick<Workspace, "projects" | "inflections">,
+): Workspace {
+  return applyChanges({ ...toWorkspace(entries.map((e) => e.entity)), projects, inflections }, drafts);
 }
 
 /** How many drafts there are anywhere, with `edits` on top. */

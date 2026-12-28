@@ -5,9 +5,8 @@ import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft } from "../src/server/store.js";
 import { draftCount, glossaryOf } from "../ui/src/layers.js";
-import { entriesIn } from "../ui/src/sources.js";
 import { type Screen, createSync, partKey } from "../ui/src/sync.js";
-import { asSeenNow, at, change, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
+import { asSeenNow, at, change, hasEntries, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
 
 const INGER = "inger@example.com";
 const ROBERTA = "roberta@example.com";
@@ -135,7 +134,7 @@ async function expectCurrent({ screen, state }: Office, parts: string[][], what:
   expect(server.drafts.map((d) => d.version)).toEqual(now.drafts.filter((d) => /^(project|inflection):/.test(d.ref)).map((d) => d.version));
   expect(server.sourcesWithEntries.toSorted(), what).toEqual(
     Object.values(draft.projects)
-      .flatMap((p) => p.sources.filter((s) => entriesIn(draft, p.id, s.id) > 0).map((s) => `${p.id}:${s.id}`))
+      .flatMap((p) => p.sources.filter((s) => hasEntries(draft, p.id, s.id)).map((s) => `${p.id}:${s.id}`))
       .toSorted(),
   );
   const { workspace: _w, drafts: _d, layers: _l, publish: _p, sourcesWithEntries: _s, ...rest } = server;
@@ -171,8 +170,8 @@ describe("the page and the server", LONG, () => {
         }),
       });
       const save = (...entities: Entity[]) => roberta("/api/drafts", { items: entities.map((after) => ({ after })) });
-      const publish = async (some = (_: number) => true) => {
-        const drafts = (await page.state()).drafts.filter((_, i) => some(i));
+      const publish = async (some: (index: number) => boolean = () => true) => {
+        const drafts = (await page.state()).drafts.filter((_draft, i) => some(i));
         if (drafts.length > 0) await roberta("/api/publish", { drafts, note: "" });
       };
       await save(newProject("blog"), newProject("docs"));

@@ -1,7 +1,8 @@
-import { Badge, Button, Collapsible, Switch, Text } from "@cloudflare/kumo";
+import { Badge, Button, Collapsible, Loader, Switch, Text } from "@cloudflare/kumo";
 import { ArrowsClockwiseIcon, CaretRightIcon, ShuffleIcon, TextAaIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ALL_SOURCES, type ListKind, type Scope, scopeKey } from "../../src/index.js";
+import { ALL_SOURCES, type ListKind, type Scope, entityRef, entryKey, scopeKey } from "../../src/index.js";
+import type { SameText } from "../../src/server/overview.js";
 import { type DifferingFlag, differingFlags, refHere, scopeLabel } from "./describe";
 import {
   type EndsUpKind,
@@ -19,8 +20,9 @@ import {
   stackSummary,
   stateText,
 } from "./glossary-view";
+import { sameTextOf } from "./layers";
 import { browserStorage, readShowDetails, writeShowDetails } from "./preferences";
-import { useStore } from "./state";
+import { useGlossary, useStore } from "./state";
 import { Card, ReviewNote } from "./ui";
 
 const REF_KIND = { rules: "rule", terms: "term", dnt: "dnt" } as const satisfies Record<ListKind, string>;
@@ -40,10 +42,11 @@ export function useShowDetails(): [boolean, (on: boolean) => void] {
 
 /** The refs that carry a review flag or a pending change. */
 export function usePending(): Pending {
-  const { server } = useStore();
+  const { reviews } = useStore().server;
+  const { drafts } = useGlossary();
   return useMemo(
-    () => ({ flagged: new Set(server.reviews.map((r) => r.ref)), unpublished: new Set(server.drafts.map((c) => c.ref)) }),
-    [server.reviews, server.drafts],
+    () => ({ flagged: new Set(reviews.map((r) => r.ref)), unpublished: new Set(drafts.map((c) => c.ref)) }),
+    [reviews, drafts],
   );
 }
 
@@ -243,7 +246,7 @@ const ROLE_TEXT: Record<LayerRole, string> = {
 };
 
 function WhyThisValue({ row, view }: { row: EntryRow; view: Scope }) {
-  const { draft } = useStore();
+  const { draft } = useGlossary();
   const layers = useMemo(() => layerStack(row, view, draft.markers), [row, view, draft.markers]);
   return (
     <Collapse title="Why this value?" summary={stackSummary(row, view, draft.projects)}>
@@ -274,9 +277,63 @@ const ENDS_UP_TEXT: Record<EndsUpKind, string> = {
   mixed: "Differs by language",
 };
 
+/** Going through a list shouldn't ask for every entry on the way. */
+const LOOK_UP_AFTER_MS = 300;
+
+/** What every content source has for the open entry's text, looked up again whenever anything is saved or published. */
+function useSameText(row: EntryRow, view: Scope): { found: SameText | null; failed: boolean; retry: () => void } {
+  const { server, ask } = useStore();
+  const [reply, setReply] = useState<{ to: object; found: SameText | null } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const query = new URLSearchParams({ list: row.list, text: entryKey(row.entry), view: scopeKey(view) }).toString();
+  const question = useMemo(() => ({ path: `/api/glossary/same?${query}` }), [query, server, attempt]);
+  useEffect(() => {
+    const stop = new AbortController();
+    const timer = setTimeout(() => {
+      ask<SameText>(question.path, undefined, stop.signal)
+        .then((found) => setReply({ to: question, found }))
+        .catch(() => {
+          if (!stop.signal.aborted) setReply({ to: question, found: null });
+        });
+    }, LOOK_UP_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      stop.abort();
+    };
+  }, [question, ask]);
+  const answered = reply?.to === question;
+  // The last answer stays while it's looked up again, unless it's from before this version of the entry.
+  const knows = answered || reply?.found?.entries.some((e) => entityRef(e.entity) === `${REF_KIND[row.list]}:${row.entry.id}`);
+  const drafted = reply?.found?.drafts.some((d) => d.ref === `${REF_KIND[row.list]}:${row.entry.id}`);
+  return {
+    found: knows || drafted ? (reply?.found ?? null) : null,
+    failed: answered && reply.found === null,
+    retry: () => setAttempt((n) => n + 1),
+  };
+}
+
 function WhereThisEndsUp({ row, view }: { row: EntryRow; view: Scope }) {
   const { draft } = useStore();
-  const results = useMemo(() => endsUp(row, view, draft), [row, view, draft]);
+  const { found, failed, retry } = useSameText(row, view);
+  const results = useMemo(() => found && endsUp(row, view, sameTextOf(found, draft)), [row, view, draft, found]);
+  if (!results)
+    return (
+      <div className="mt-3 flex flex-wrap items-baseline gap-2 border-t border-kumo-hairline pt-3 text-sm">
+        <span className="font-medium">Where this ends up</span>
+        {failed ? (
+          <>
+            <span className="text-kumo-warning">Couldn't look this up</span>
+            <Button size="xs" variant="ghost" onClick={retry}>
+              Try again
+            </Button>
+          </>
+        ) : (
+          <span className="flex items-center gap-1.5 text-kumo-subtle">
+            <Loader size={12} /> Looking it up…
+          </span>
+        )}
+      </div>
+    );
   return (
     <Collapse title="Where this ends up" summary={endsUpSummary(results)}>
       <ul className="flex flex-col">

@@ -19,7 +19,7 @@ export interface ExampleRules {
 const BUILT_IN_ONLY: ExampleRules = { sourceLocale: EXAMPLE_SOURCE_LOCALE, inflectionRules: {} };
 
 /** The view's source language (in shared layers, the one every project shares, else English) and `ws`'s rules. */
-export function exampleRules(ws: Workspace, view: Pick<Scope, "project" | "source">): ExampleRules {
+export function exampleRules(ws: Pick<Workspace, "projects" | "inflections">, view: Pick<Scope, "project" | "source">): ExampleRules {
   // Rules belong to a language, so pt-BR and pt-PT projects share Portuguese examples.
   const project = ws.projects[view.project];
   const languages =

@@ -2,16 +2,17 @@ import {
   ALL_LOCALES,
   ALL_SOURCES,
   type AccountGrant,
-  type Change,
   type ContentSource,
   type Credential,
   type Project,
   type PublishGrant,
   type RetiredSource,
   SHARED,
+  type Scope,
   type ServiceAccount,
   type Workspace,
   accountCan,
+  allLocales,
   canPublish,
   credentialActive,
   currentEntity,
@@ -21,6 +22,7 @@ import {
   sourceLabel,
   sourceLocales,
 } from "../../src/index.js";
+import type { Marks } from "../../src/marks.js";
 import { ID } from "../../src/server/parse.js";
 
 /** Why `id` can't name a new source in `project`, or undefined when it can. `retired` are the project's deleted source ids. */
@@ -41,22 +43,25 @@ export const usesLocale = (project: Project, source: string, locale: string): bo
 export const trimSources = (sources: ContentSource[], locales: string[]): ContentSource[] =>
   sources.map((s) => (s.locales ? { ...s, locales: s.locales.filter((l) => locales.includes(l)) } : s));
 
+/** The languages of a view with all of them, in the order they're shown. */
+export function localesIn(ws: Pick<Workspace, "projects">, { project, source }: Pick<Scope, "project" | "source">): string[] {
+  if (project === SHARED) return allLocales(ws);
+  const config = ws.projects[project];
+  if (!config) return [];
+  return source === ALL_SOURCES ? config.locales : sourceLocales(config, source);
+}
+
 /** How many pending changes sit in one source's layers. */
-export const draftsIn = (drafts: Change[], project: string, source: string): number =>
-  drafts.filter((d) => d.scope.project === project && d.scope.source === source).length;
+export const draftsIn = (layers: Marks["layers"], project: string, source: string): number =>
+  Object.entries(layers).reduce((sum, [key, layer]) => (key.startsWith(`${project}:${source}:`) ? sum + layer.drafts : sum), 0);
 
 /**
  * Whether to offer the Source picker: with several sources, while a lone source's own layers still hold entries, or when it's
  * written in another language, since only its own layers can turn an inherited preferred translation back on.
  */
-export const showsSources = (ws: Workspace, project: Project): boolean =>
-  project.sources.length > 1 || project.sources.some((s) => entriesIn(ws, project.id, s.id) > 0 || hasOtherLanguage(project, s.id));
-
-/** How many rules, Do not translate entries, terms, READMEs and on or off markers live in one source's layers. */
-export const entriesIn = (ws: Workspace, project: string, source: string): number =>
-  [...ws.rules, ...ws.dnt, ...ws.terms, ...ws.readmes, ...ws.markers].filter(
-    (e) => e.scope.project === project && e.scope.source === source,
-  ).length;
+export const showsSources = (sourcesWithEntries: string[], project: Project): boolean =>
+  project.sources.length > 1 ||
+  project.sources.some((s) => sourcesWithEntries.includes(`${project.id}:${s.id}`) || hasOtherLanguage(project, s.id));
 
 /** Sources a grant can name: only a specific project's, because all-project and shared grants take source "*". */
 export const grantSources = (projects: Record<string, Project>, project: string): ContentSource[] =>

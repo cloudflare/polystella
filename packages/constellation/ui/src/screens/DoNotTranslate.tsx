@@ -28,7 +28,7 @@ import {
 import { differingFlags } from "../describe";
 import { type EntryRow, dntRows, offCount, rowKey, visibleRows } from "../glossary-view";
 import { MatchingDialog, MatchingSection } from "../MatchingControls";
-import { newId, saveFile, useStore } from "../state";
+import { newId, saveFile, useGlossary, useStore } from "../state";
 import { Card, DialogError, EntryStateButton, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "exceptions" | "warnings";
@@ -49,7 +49,8 @@ async function readPickedJson(input: HTMLInputElement, fail: (message: string) =
 }
 
 export function DoNotTranslate() {
-  const { draft, view, label: labelOf, save, edit, remove, setError } = useStore();
+  const { view, label: labelOf, save, edit, remove, setError } = useStore();
+  const { draft } = useGlossary();
   const rows = useMemo(
     () => dntRows(effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers, { includeOff: true })),
     [draft, view],

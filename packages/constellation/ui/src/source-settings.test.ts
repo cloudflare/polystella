@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContentSource } from "../../src/index.js";
-import { BLOG_DE, at, project, term, workspace } from "../../tests/fixtures.js";
+import { project } from "../../tests/fixtures.js";
 import { otherLanguageNote, sourceForm, sourceFromForm, sourceLocaleEffects } from "./source-settings";
 
 const GUIDES: ContentSource = { id: "guides", name: "Guides" };
@@ -66,19 +66,21 @@ describe("a content source's form", () => {
 
 describe("a new source locale", () => {
   const blog = project("blog", ["de-DE"], { sourceLocale: "en-GB", sources: [{ id: "default", name: "Help" }, GUIDES] });
-  const own = term("own", at("blog", "de-DE", "guides"), "Shelf", "Regal");
-  const ws = workspace({ projects: { blog }, terms: [term("project", BLOG_DE, "Basket", "Warenkorb"), own] });
   const french = { ...GUIDES, sourceLocale: "fr-FR" };
   const inFrench = { ...blog, sources: [{ id: "default", name: "Help" }, french] };
 
   it("says what turns off or on, and asks to check the source's own preferred translations", () => {
-    expect(sourceLocaleEffects(ws, blog, french)).toEqual([
+    expect(sourceLocaleEffects(1, blog, french)).toEqual([
       "Inherited preferred translations turn off here: they're written for en-GB.",
       "Check the 1 preferred translation added in this source: text in fr-FR uses them from now on.",
     ]);
-    expect(sourceLocaleEffects({ ...ws, terms: [] }, inFrench, GUIDES)).toEqual(["Inherited preferred translations apply here again."]);
-    expect(sourceLocaleEffects({ ...ws, terms: [] }, inFrench, { ...GUIDES, sourceLocale: "pt-PT" })).toEqual([]);
-    for (const next of [GUIDES, { ...GUIDES, sourceLocale: "en-US" }]) expect(sourceLocaleEffects(ws, blog, next)).toEqual([]);
+    // Until the number is known, or when it can't be looked up.
+    expect(sourceLocaleEffects(null, blog, french)[1]).toBe(
+      "Check the preferred translations added in this source: text in fr-FR uses them from now on.",
+    );
+    expect(sourceLocaleEffects(0, inFrench, GUIDES)).toEqual(["Inherited preferred translations apply here again."]);
+    expect(sourceLocaleEffects(0, inFrench, { ...GUIDES, sourceLocale: "pt-PT" })).toEqual([]);
+    for (const next of [GUIDES, { ...GUIDES, sourceLocale: "en-US" }]) expect(sourceLocaleEffects(1, blog, next)).toEqual([]);
   });
 
   it("is explained on the source's list, and nowhere else", () => {

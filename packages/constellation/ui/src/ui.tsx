@@ -22,7 +22,7 @@ import {
 } from "../../src/index.js";
 import { type DiffLine, entryStateAction, markerFor } from "./describe";
 import { canKeep } from "./sources";
-import { newId, useStore } from "./state";
+import { newId, useGlossary, useStore } from "./state";
 
 /** Lowest priority first, so the override grid reads top-left to bottom-right like layers stacking up. */
 export const LISTS: { kind: ListKind; label: string }[] = [
@@ -124,6 +124,7 @@ export function WaitButton({
   disabled = false,
   onClick,
   className = "",
+  icon,
   ...props
 }: ComponentProps<typeof Button> & { waiting: boolean }) {
   const off = waiting || disabled;
@@ -131,7 +132,7 @@ export function WaitButton({
     <Button
       {...props}
       className={off ? `cursor-default opacity-50 ${className}` : className}
-      icon={waiting ? <Loader size={14} /> : undefined}
+      icon={waiting ? <Loader size={14} /> : icon}
       aria-disabled={off}
       aria-busy={waiting}
       onClick={(e) => {
@@ -245,6 +246,7 @@ export function EntryStateButton({ list, row }: { list: ListKind; row: Row }) {
 /** The server's flag on what this layer holds: what it builds on changed since it was published. */
 export function ReviewNote({ flagRef }: { flagRef: string | undefined }) {
   const { server, act, remove } = useStore();
+  const { workspace } = useGlossary();
   const flag = server.reviews.find((r) => r.ref === flagRef);
   if (!flag) return null;
   return (
@@ -254,7 +256,7 @@ export function ReviewNote({ flagRef }: { flagRef: string | undefined }) {
           ? "Needs review: nothing inherited matches this any more."
           : "Needs review: what this layer inherits changed since this was published."}
       </span>
-      {canKeep(server.workspace, flag.ref, server.me.grants, server.retiredSources) ? (
+      {canKeep(workspace, flag.ref, server.me.grants, server.retiredSources) ? (
         <Button size="xs" variant="secondary" onClick={() => void act("/api/reviews/keep", { flags: [flag] })}>
           Keep mine
         </Button>
@@ -279,7 +281,8 @@ export function UnmatchedMarkers({
   rows: { markers: Marker[] }[];
   nameOf?: (key: string) => string;
 }) {
-  const { draft, view, remove } = useStore();
+  const { view, remove } = useStore();
+  const { draft } = useGlossary();
   const linked = new Set(rows.flatMap((r) => r.markers.map((m) => m.id)));
   const unmatched = draft.markers.filter((m) => m.list === list && sameScope(m.scope, view) && !linked.has(m.id));
   if (unmatched.length === 0) return null;

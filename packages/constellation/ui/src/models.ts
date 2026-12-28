@@ -98,10 +98,11 @@ export function priceOfForm(form: PriceForm): ModelPrice | null {
 }
 
 /** Whether a translation request can name `locale`: content's own language counts even when no project lists it. */
-export const requestsCanName = (ws: Workspace, locale: string): boolean => modelViews(ws).some((view) => view.locale === locale);
+export const requestsCanName = (ws: Pick<Workspace, "projects">, locale: string): boolean =>
+  modelViews(ws).some((view) => view.locale === locale);
 
 /** One warning per stored value above the deployment's limit, on a live layer or a shared one that requests still read. */
-export const ignoredWarnings = (catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): string[] =>
+export const ignoredWarnings = (catalog: ModelCatalog, ws: Pick<Workspace, "projects">, rows: LayerModelSettings[]): string[] =>
   rows
     .filter((r) => liveLayer(ws, r.scope) || (r.scope.project === SHARED && requestsCanName(ws, r.scope.locale)))
     .flatMap((r) =>
@@ -112,14 +113,20 @@ export const ignoredWarnings = (catalog: ModelCatalog, ws: Workspace, rows: Laye
     );
 
 /** Stored rows the pickers can't select in `draft`, such as a removed locale's or a lone default source's. */
-export function unpickableRows(draft: Workspace, rows: LayerModelSettings[]): LayerModelSettings[] {
+export function unpickableRows(
+  draft: Pick<Workspace, "projects">,
+  sourcesWithEntries: string[],
+  rows: LayerModelSettings[],
+): LayerModelSettings[] {
   const locales = allLocales(draft);
   return rows.filter(({ scope }) => {
     const project = draft.projects[scope.project];
     if (scope.project !== SHARED && !project) return true;
     if (scope.locale !== ALL_LOCALES && !locales.includes(scope.locale)) return true;
     // The same checks App uses to send a view back from a source the picker can't show.
-    return scope.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === scope.source) || !showsSources(draft, project));
+    return (
+      scope.source !== ALL_SOURCES && (!project?.sources.some((s) => s.id === scope.source) || !showsSources(sourcesWithEntries, project))
+    );
   });
 }
 

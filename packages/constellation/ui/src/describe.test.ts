@@ -36,7 +36,6 @@ import {
   credentialNote,
   credentialStatus,
   draftsIn,
-  entriesIn,
   expiryOf,
   readTokenAccount,
   showsSources,
@@ -240,47 +239,30 @@ describe("content source helpers", () => {
     ]);
   });
 
-  it("counts every kind of entry in one source of one project", () => {
-    const MOBILE = { project: "blog", source: "mobile", locale: "global" };
-    const ws = workspace({
-      rules: [rule("r", "r", MOBILE, "x"), rule("b", "b", BLOG, "x")],
-      dnt: [dnt("d", { ...MOBILE, locale: "de-DE" }, "Basket")],
-      terms: [
-        term("t", { ...MOBILE, locale: "de-DE" }, "basket", "Korb"),
-        term("w", { ...MOBILE, project: "www", locale: "de-DE" }, "a", "b"),
-      ],
-      readmes: [{ scope: MOBILE, body: "Notes" }],
-      markers: [marker("m", MOBILE, "rules", "voice", "off")],
-    });
-    expect(entriesIn(ws, "blog", "mobile")).toBe(5);
-    expect(entriesIn(ws, "blog", "default")).toBe(0);
-    const pending = [
-      change(null, { kind: "rule", value: rule("r", "r", MOBILE, "x") }),
-      change(null, { kind: "rule", value: rule("b", "b", BLOG, "x") }),
-    ];
-    expect(draftsIn(pending, "blog", "mobile")).toBe(1);
+  it("counts the drafts in one source of one project", () => {
+    const mark = (drafts: number) => ({ drafts, mark: `${drafts}:0` });
+    const layers = {
+      "blog:mobile:global": mark(1),
+      "blog:mobile:de-DE": mark(2),
+      "blog:all:global": mark(4),
+      "www:mobile:global": mark(8),
+    };
+    expect(draftsIn(layers, "blog", "mobile")).toBe(3);
+    expect(draftsIn(layers, "blog", "default")).toBe(0);
   });
 
   it("offers the Source picker with several sources, or while a lone source's layers hold entries", () => {
     const alone = project("blog", ["de-DE"]);
-    expect(showsSources(workspace({}), blog)).toBe(true);
-    expect(showsSources(workspace({}), alone)).toBe(false);
-    const DEFAULT_DE = { project: "blog", source: "default", locale: "de-DE" };
-    expect(showsSources(workspace({ rules: [rule("r", "r", DEFAULT_DE, "x")] }), alone)).toBe(true);
-    expect(showsSources(workspace({ rules: [rule("r", "r", BLOG_DE, "x")] }), alone)).toBe(false);
-    // A marker left in a lone source's layer must stay reachable, so it can be reset.
-    expect(showsSources(workspace({ markers: [marker("m", DEFAULT_DE, "dnt", "Acme", "off")] }), alone)).toBe(true);
+    expect(showsSources([], blog)).toBe(true);
+    expect(showsSources([], alone)).toBe(false);
+    expect(showsSources(["www:default"], alone)).toBe(false);
+    expect(showsSources(["blog:default"], alone)).toBe(true);
   });
 
   it("offers the Source picker for a lone source in another language, where inherited entries can only be turned on in its layers", () => {
     const alone = (sourceLocale?: string) =>
       project("blog", ["de-DE"], { sourceLocale: "en-GB", sources: [{ id: "default", name: "Help", sourceLocale }] });
-    expect([undefined, "en-GB", "en-US", "fr-FR"].map((own) => showsSources(workspace({}), alone(own)))).toEqual([
-      false,
-      false,
-      false,
-      true,
-    ]);
+    expect([undefined, "en-GB", "en-US", "fr-FR"].map((own) => showsSources([], alone(own)))).toEqual([false, false, false, true]);
   });
 
   it("tells whether a source, or any source, publishes a locale", () => {
