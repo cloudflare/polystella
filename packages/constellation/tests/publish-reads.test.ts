@@ -969,3 +969,112 @@ describe("cases the random workspaces rarely reach, against the same calculation
     expect(steps).toEqual(["read shared", ...["2024", "a", "a-b", "a_b"].flatMap((id) => [`read ${id}`, `write ${id}`])]);
   });
 });
+
+describe("storing the files of many projects", () => {
+  const ids = Array.from({ length: 8 }, (_, i) => `p${i}`);
+  const shared: Entity = { kind: "rule", value: rule("s", "tone", at("shared", "global"), "Warm") };
+  const later = (ms = 5) => new Promise<void>((done) => setTimeout(done, ms));
+
+  /** Publishes a shared change that gives each of `projects` two files. `put` stores one and `read` runs before each read of a project. */
+  async function publishAll(
+    projects: string[],
+    put: (nth: number) => Promise<void>,
+    read: (nth: number) => void | Promise<void> = () => {},
+  ) {
+    const raw = sqlite();
+    await migrate(raw);
+    const start: Entity[] = [...projects.map((id): Entity => ({ kind: "project", value: project(id, ["de-DE"]) })), shared];
+    await raw.batch([
+      ...publishEntities(
+        start.map((e) => change(null, e)),
+        0,
+      ),
+      saveDraft(change(shared, { kind: "rule", value: rule("s", "tone", at("shared", "global"), "Kind") })),
+    ]);
+    const drafts = (await loadDrafts(raw)).map(({ ref, version }) => ({ ref, version }));
+    let [uploads, reads] = [0, 0];
+    const db: SqlDatabase = {
+      ...raw,
+      async all(sql, params) {
+        if (sql.includes("layer >= ? ||") && params?.[0] !== "shared") await read(++reads);
+        return raw.all(sql, params);
+      },
+    };
+    const snapshots = { ...memorySnapshots(), put: () => put(++uploads) };
+    const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+    const body = JSON.stringify({ drafts });
+    const headers = { "content-type": "application/json" };
+    await app.fetch(new Request("https://constellation.test/api/state"));
+    const before = await everything(raw);
+    const { status } = await app.fetch(new Request("https://constellation.test/api/publish", { method: "POST", headers, body }));
+    const started = uploads;
+    // Uploads that were still running end now. Vitest fails the run if nobody handles one that fails.
+    await later(30);
+    expect(uploads).toBe(started);
+    return { status, uploads, unchanged: JSON.stringify(await everything(raw)) === JSON.stringify(before) };
+  }
+
+  it("uploads up to six at once, and waits for all of them before it writes", async () => {
+    let [running, most, done] = [0, 0, 0];
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const result = await publishAll(ids, async (nth) => {
+      most = Math.max(most, ++running);
+      // Nothing finishes until six run, plus time in which a seventh would start.
+      if (nth === 6) void later(20).then(release);
+      await released;
+      running--;
+      done++;
+    });
+    expect(result).toEqual({ status: 200, uploads: 16, unchanged: false });
+    expect([most, done]).toEqual([6, 16]);
+  });
+
+  it("starts no upload after one failed while others wait for their turn, and writes nothing", async () => {
+    let atFailure = 0;
+    let started = 0;
+    const result = await publishAll(ids, async (nth) => {
+      started = nth;
+      await later(nth === 2 ? 1 : 10);
+      if (nth !== 2) return;
+      atFailure = started;
+      throw new Error("R2 is down");
+    });
+    expect(result).toEqual({ status: 500, uploads: atFailure, unchanged: true });
+    expect(atFailure).toBeLessThan(16);
+  });
+
+  it("starts no upload after one failed while there was room for more, and writes nothing", async () => {
+    const result = await publishAll(
+      ids,
+      async (nth) => {
+        if (nth === 2) throw new Error("R2 is down");
+      },
+      () => later(),
+    );
+    expect(result).toEqual({ status: 500, uploads: 2, unchanged: true });
+  });
+
+  it("starts no upload after a read failed, and writes nothing, also when running uploads fail after it", async () => {
+    let failUploads = () => {};
+    const uploading = new Promise<void>((_, reject) => (failUploads = () => reject(new Error("R2 is down"))));
+    const result = await publishAll(
+      ids,
+      () => uploading,
+      (nth) => {
+        if (nth !== 3) return;
+        void later().then(failUploads);
+        throw new Error("D1 is down");
+      },
+    );
+    expect(result).toEqual({ status: 500, uploads: 4, unchanged: true });
+  });
+
+  it("writes nothing when the last upload fails after every project was read", async () => {
+    const result = await publishAll(ids.slice(0, 2), async (nth) => {
+      await later(nth === 4 ? 15 : 1);
+      if (nth === 4) throw new Error("R2 is down");
+    });
+    expect(result).toEqual({ status: 500, uploads: 4, unchanged: true });
+  });
+});

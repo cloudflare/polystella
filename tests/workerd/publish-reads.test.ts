@@ -73,3 +73,27 @@ it("publishes on D1 what the calculation that reads everything says, with places
     { project: "docs", pin: 1 },
   ]);
 });
+
+it("finishes a publish that reads and stores many projects, with uploads and reads sharing the connections", async () => {
+  const db = d1(env.DB);
+  await migrate(db);
+  const sources = ["default", "mobile"].map((id) => ({ id, name: id }));
+  const projects = Array.from({ length: 40 }, (_, i): Entity => ({ kind: "project", value: project(`many-${i}`, ["de-DE"], { sources }) }));
+  const everywhere = (instruction: string): Entity => ({ kind: "rule", value: rule("many", "many", GLOBAL, instruction) });
+  await db.batch([
+    ...publishEntities(
+      [...projects, everywhere("Warm")].map((e) => change(null, e)),
+      0,
+    ),
+    saveDraft(change(everywhere("Warm"), everywhere("Kind"))),
+  ]);
+  const drafts = (await loadDrafts(db)).map(({ ref, version }) => ({ ref, version }));
+  const identity = async () => ({ email: ADMIN });
+  const app = createConstellation({ db, snapshots: r2(env.SNAPSHOTS), admins: [ADMIN], identity, log: () => {} });
+  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts }) };
+  const response = await app.fetch(new Request("https://constellation.test/api/publish", init));
+  expect(response.status, await response.clone().text()).toBe(200);
+  const released = (await loadReleases(db)).filter((r) => r.project.startsWith("many-"));
+  expect(released).toHaveLength(80);
+  for (const { snapshot } of released) expect(await env.SNAPSHOTS.head(snapshot)).not.toBeNull();
+});

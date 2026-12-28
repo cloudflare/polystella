@@ -317,6 +317,9 @@ class Conflict extends HttpError {
 
 const sameText = (a: Entity | null, b: Entity | null): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+/** A Worker opens at most six connections at once, and waiting for the uploads one project after another took 3 times as long. */
+const UPLOADS_AT_ONCE = 6;
+
 type RemovalImpact = DeletionImpact<Pick<Change, "ref" | "scope">>;
 
 /** A write that failed because something it had read changed meanwhile. */
@@ -734,6 +737,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const names: string[] = [];
     // By ref, because a shared entry's flag comes up again with every project.
     const raised = new Map<string, ReviewFlag>();
+    // Running uploads, and failed ones, which end the publish at the next file or after the last project.
+    const uploads = new Set<Promise<void>>();
+    let failed = false;
+    const store = async (key: string, file: object): Promise<void> => {
+      while (failed || uploads.size >= UPLOADS_AT_ONCE) await Promise.race(uploads);
+      const upload = snapshots.put(key, JSON.stringify(file)).then(() => void uploads.delete(upload));
+      uploads.add(upload);
+      upload.catch(() => (failed = true));
+    };
     for (const id of parts.projects) {
       const { before, after: edited } = await parts.read(id);
       const cleanup = toEntities(edited)
@@ -756,16 +768,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         // sources whose ids differ only in case can't share a file on a case-insensitive disk.
         snapshot: `bundles/${r.project}/${r.source}/${r.number}-${crypto.randomUUID()}.json`,
       }));
-      await Promise.all(
-        created.flatMap((r) => [
-          snapshots.put(r.snapshot, JSON.stringify(buildBundle(after, [...earlier, ...created], r.project, r.source, r.number))),
-          snapshots.put(defaultLocalesKey(r.snapshot), JSON.stringify(buildDefaultLocales(after, r.project, r.source, r.number))),
-        ]),
-      );
+      for (const r of created) {
+        await store(r.snapshot, buildBundle(after, [...earlier, ...created], r.project, r.source, r.number));
+        await store(defaultLocalesKey(r.snapshot), buildDefaultLocales(after, r.project, r.source, r.number));
+      }
       stored.push(...created);
       names.push(...created.map((r) => releaseLabel(after, r)));
       for (const flag of raisedReviews(before, after)) raised.set(flag.ref, { ...flag, at });
     }
+    await Promise.all(uploads);
     const title = names.length > 0 ? names.join(", ") : plural(changes.length, "change");
     // A deleted project's pins and fetch records go with it, and its id is retired with all its sources so grants for it cover nothing.
     const deletedProjects = changes
