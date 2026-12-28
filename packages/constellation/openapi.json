@@ -433,6 +433,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TranslationFailed"
+                },
+                "example": {
+                  "requestId": "2f1c8a4e-7b1d-4c6a-9e2f-5a0d3b8c1e47",
+                  "error": "Time ran out before anything was translated. Send fewer texts or locales at a time",
+                  "code": "DEADLINE_EXCEEDED",
+                  "status": "failed",
+                  "results": {
+                    "pt-PT": {
+                      "status": "failed",
+                      "modelsUsed": [],
+                      "warnings": [],
+                      "errors": [
+                        {
+                          "code": "DEADLINE_EXCEEDED",
+                          "message": "Time ran out before this text was translated",
+                          "segment": "1"
+                        }
+                      ],
+                      "usage": {
+                        "calls": 1,
+                        "inputTokens": 0,
+                        "cachedInputTokens": 0,
+                        "outputTokens": 0,
+                        "reasoningTokens": 0,
+                        "complete": false
+                      },
+                      "cache": {
+                        "hits": 0,
+                        "misses": 1,
+                        "bypassed": 0
+                      }
+                    }
+                  },
+                  "usage": {
+                    "calls": 1,
+                    "inputTokens": 0,
+                    "cachedInputTokens": 0,
+                    "outputTokens": 0,
+                    "reasoningTokens": 0,
+                    "complete": false
+                  }
                 }
               }
             }

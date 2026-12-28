@@ -51,17 +51,22 @@ describe("the OpenAPI document", () => {
   });
 
   it("has example answers that fit their schemas", async () => {
-    const { paths } = (await served()) as typeof openapi;
-    for (const [method, path, answer] of [
-      ["post", "/api/v1/translate", paths["/api/v1/translate"].post],
-      ["get", "/glossaries/bookshop/default.json", paths["/glossaries/{project}/{source}.json"].get],
-      ["get", "/glossaries/bookshop/default@3.json", paths["/glossaries/{project}/{source}@{release}.json"].get],
+    type Body = { content: { "application/json": { example?: object } } };
+    type Operation = { requestBody?: Body; responses: Record<string, Body | undefined> };
+    const { paths } = (await served()) as { paths: Record<string, Record<string, Operation | undefined> | undefined> };
+    for (const [method, template, path, status] of [
+      ["post", "/api/v1/translate", "/api/v1/translate", 200],
+      ["post", "/api/v1/translate", "/api/v1/translate", 504],
+      ["get", "/glossaries/{project}/{source}.json", "/glossaries/bookshop/default.json", 200],
+      ["get", "/glossaries/{project}/{source}@{release}.json", "/glossaries/bookshop/default@3.json", 200],
     ] as const) {
-      const { example } = answer.responses["200"].content["application/json"];
-      const body = "requestBody" in answer ? JSON.stringify(answer.requestBody.content["application/json"].example) : null;
-      const sent = new Request(`https://constellation.test${path}`, { method, body });
-      const headers = { "x-request-id": "requestId" in example ? example.requestId : "any" };
-      expect(await problemsOf(sent, Response.json(example, { headers })), path).toEqual([]);
+      const operation = paths[template]?.[method];
+      const example = operation?.responses[status]?.content["application/json"].example;
+      expect(example, `${path} ${status}`).toBeDefined();
+      const asked = operation?.requestBody?.content["application/json"].example;
+      const sent = new Request(`https://constellation.test${path}`, { method, body: asked ? JSON.stringify(asked) : null });
+      const headers = { "x-request-id": example && "requestId" in example ? String(example.requestId) : "any" };
+      expect(await problemsOf(sent, Response.json(example, { status, headers })), `${path} ${status}`).toEqual([]);
     }
   });
 

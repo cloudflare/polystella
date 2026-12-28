@@ -123,6 +123,27 @@ const EXAMPLE_ANSWER = {
   usage: EXAMPLE_USAGE,
 };
 
+const TIMEOUT_USAGE = { ...EXAMPLE_USAGE, inputTokens: 0, outputTokens: 0, complete: false };
+
+/** A request that ran out of time still lists each locale, with why. */
+const EXAMPLE_TIMEOUT = {
+  requestId: EXAMPLE_ANSWER.requestId,
+  error: "Time ran out before anything was translated. Send fewer texts or locales at a time",
+  code: "DEADLINE_EXCEEDED",
+  status: "failed",
+  results: {
+    "pt-PT": {
+      status: "failed",
+      modelsUsed: [],
+      warnings: [],
+      errors: [{ code: "DEADLINE_EXCEEDED", message: "Time ran out before this text was translated", segment: "1" }],
+      usage: TIMEOUT_USAGE,
+      cache: { hits: 0, misses: 1, bypassed: 0 },
+    },
+  },
+  usage: TIMEOUT_USAGE,
+};
+
 /** A made-up content source's bundle. */
 const EXAMPLE_BUNDLE = {
   project: "example-project",
@@ -253,7 +274,9 @@ function translationFailures(statusOf: Record<TranslationRequestErrorCode | Tran
         ];
         const [only, ...others] = schemas;
         const retryAfter = status === 409 ? { "Retry-After": { $ref: "#/components/headers/Retry-After" } } : {};
-        return [status, answer(STATUS_MEANINGS[status] ?? "", others.length === 0 && only ? only : { anyOf: schemas }, retryAfter)];
+        const example = status === statusOf.DEADLINE_EXCEEDED ? EXAMPLE_TIMEOUT : undefined;
+        const schema = others.length === 0 && only ? only : { anyOf: schemas };
+        return [status, answer(STATUS_MEANINGS[status] ?? "", schema, retryAfter, example)];
       }),
   );
 }
