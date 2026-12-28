@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ALL_LOCALES, ALL_SOURCES, SHARED, type Workspace, modelCatalog } from "../../src/index.js";
+import { at, project, workspace } from "../../tests/fixtures.js";
 import {
   formOf,
   ignoredWarnings,
@@ -175,6 +176,33 @@ describe("ignored-value warnings", () => {
     expect(ignoredWarnings(catalog, ws, rows)).toEqual([
       "Global: Total timeout 90 s is above this installation's limit of 60 s, so the next layer's value applies.",
     ]);
+  });
+
+  it("warns about a shared locale no project lists while content is written in it, never about a deleted project's row", () => {
+    const catalog = modelCatalog({ available: [{ id: "a" }], limits: { timeoutMs: 60_000 } });
+    const sources = [{ id: "default", name: "Default", sourceLocale: "ja-JP" }];
+    const ws = workspace({ projects: { blog: project("blog", ["de-DE"]), docs: project("docs", ["de-DE"], { sources }) } });
+    const rows = [at(SHARED, "en"), at(SHARED, "ja-JP"), at(SHARED, "fr-FR"), at("gone", "en")].map((scope, i) => ({
+      scope,
+      settings: { timeoutMs: 90_000 },
+      revision: i + 1,
+    }));
+    const above = "Total timeout 90 s is above this installation's limit of 60 s, so the next layer's value applies.";
+    expect(ignoredWarnings(catalog, ws, rows)).toEqual([`Shared · en: ${above}`, `Shared · ja-JP: ${above}`]);
+  });
+
+  it("leaves out a shared locale nothing names, with or without a written-in language, and a deleted source's row", () => {
+    const catalog = modelCatalog({ available: [{ id: "a" }], limits: { timeoutMs: 60_000 } });
+    const stored = project("blog", ["de-DE"], { sourceLocale: undefined });
+    const rows = [at(SHARED, "ja-JP"), at(SHARED, ALL_LOCALES), at("blog", "de-DE", "gone")].map((scope, i) => ({
+      scope,
+      settings: { timeoutMs: 90_000 },
+      revision: i + 1,
+    }));
+    const above = "Total timeout 90 s is above this installation's limit of 60 s, so the next layer's value applies.";
+    expect(ignoredWarnings(catalog, workspace({ projects: { blog: stored } }), rows)).toEqual([`Global: ${above}`]);
+    const written = workspace({ projects: { blog: { ...stored, sourceLocale: "ja-JP" } } });
+    expect(ignoredWarnings(catalog, written, rows)).toEqual([`Shared · ja-JP: ${above}`, `Global: ${above}`]);
   });
 });
 

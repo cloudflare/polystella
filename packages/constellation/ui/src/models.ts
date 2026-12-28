@@ -17,6 +17,7 @@ import {
   isTimeout,
   layerName,
   liveLayer,
+  modelViews,
   settingText,
   withinLimit,
 } from "../../src/index.js";
@@ -96,10 +97,13 @@ export function priceOfForm(form: PriceForm): ModelPrice | null {
   };
 }
 
-/** One warning per stored value above the deployment's limit. Rows of layers no longer live apply nowhere, so they're left out. */
+/** Whether a translation request can name `locale`: content's own language counts even when no project lists it. */
+export const requestsCanName = (ws: Workspace, locale: string): boolean => modelViews(ws).some((view) => view.locale === locale);
+
+/** One warning per stored value above the deployment's limit, on a live layer or a shared one that requests still read. */
 export const ignoredWarnings = (catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): string[] =>
   rows
-    .filter((r) => liveLayer(ws, r.scope))
+    .filter((r) => liveLayer(ws, r.scope) || (r.scope.project === SHARED && requestsCanName(ws, r.scope.locale)))
     .flatMap((r) =>
       ignoredSettings(catalog, r.settings).map(
         (key) =>

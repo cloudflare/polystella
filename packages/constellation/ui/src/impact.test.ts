@@ -259,6 +259,73 @@ describe("impactLines", () => {
     ]);
   });
 
+  it("keeps shared model settings applying to a locale content is still written in, unlike a deleted project's", () => {
+    const www = project("www", ["fr-FR", "nl-NL"], { name: "Website", sourceLocale: "nl-NL" });
+    const sources = [DEFAULT, { ...MOBILE, sourceLocale: "fr-FR" }];
+    const dropWww = draftOf({ kind: "project", value: www }, null);
+    const s = state({
+      workspace: workspace({ projects: { shop: shop({ sources }), www } }),
+      drafts: [dropWww],
+      modelSettings: [at("shared", "fr-FR"), at("shared", "nl-NL"), at("www", "fr-FR")].map((scope, i) => ({
+        scope,
+        settings: { maxTokens: 1024 },
+        revision: i + 1,
+      })),
+    });
+    const impact = deletionImpact(s, [dropWww]);
+    if (!impact) throw new Error("no impact");
+    const lines = impactLines(s, [dropWww], impact);
+    expect(lines.find((l) => l.text.startsWith("Deletes the model settings"))?.items).toEqual(["Website · fr-FR · Max output tokens 1024"]);
+    expect(lines.map((l) => l.text).filter((text) => text.startsWith("Model settings for"))).toEqual([
+      "Model settings for Shared · fr-FR stay stored and still apply to translations into fr-FR, because some content is written in it",
+      "Model settings for Shared · nl-NL stay stored, but apply nowhere while no project uses that locale",
+    ]);
+    const both = state({
+      ...s,
+      workspace: workspace({ projects: { shop: shop({ sources: [{ ...DEFAULT, sourceLocale: "nl-NL" }, ...sources.slice(1)] }), www } }),
+    });
+    expect(impactLines(both, [dropWww], impact).map((l) => l.text)).toContain(
+      "Model settings for Shared · fr-FR, Shared · nl-NL stay stored and still apply to translations into fr-FR, nl-NL, because some content is written in them",
+    );
+  });
+
+  it.each<[string, Partial<Project>, boolean]>([
+    ["written in another language", { sourceLocale: "en" }, false],
+    ["a stored project with no written-in language", { sourceLocale: undefined }, false],
+    ["the project is written in it from this publish on", { sourceLocale: "de-DE" }, true],
+    ["only a content source is written in it", { sources: [DEFAULT, { ...MOBILE, sourceLocale: "de-DE" }] }, true],
+    ["its project is, though a source overrides it", { sourceLocale: "de-DE", sources: [{ ...DEFAULT, sourceLocale: "ja-JP" }] }, true],
+  ])("tells whether shared settings of a locale removed from a project still apply: %s", (_, extra, applies) => {
+    const dropDe = draftOf({ kind: "project", value: shop() }, { kind: "project", value: shop({ locales: ["ja-JP"], ...extra }) });
+    const s = state({ drafts: [dropDe], modelSettings: [{ scope: SHARED_DE, settings: { maxTokens: 1024 }, revision: 1 }] });
+    const impact = deletionImpact(s, [dropDe]);
+    if (!impact) throw new Error("no impact");
+    expect(
+      impactLines(s, [dropDe], impact)
+        .map((l) => l.text)
+        .filter((text) => text.startsWith("Model settings for")),
+    ).toEqual([
+      applies
+        ? "Model settings for Shared · de-DE stay stored and still apply to translations into de-DE, because some content is written in it"
+        : "Model settings for Shared · de-DE stay stored, but apply nowhere while no project uses that locale",
+    ]);
+  });
+
+  it("says several shared locales apply nowhere in the plural", () => {
+    const dropBoth = draftOf({ kind: "project", value: shop() }, { kind: "project", value: shop({ locales: [] }) });
+    const s = state({
+      drafts: [dropBoth],
+      modelSettings: [SHARED_DE, at("shared", "ja-JP")].map((scope, i) => ({ scope, settings: { maxTokens: 1024 }, revision: i + 1 })),
+    });
+    const impact = deletionImpact(s, [dropBoth]);
+    if (!impact) throw new Error("no impact");
+    expect(
+      impactLines(s, [dropBoth], impact)
+        .map((l) => l.text)
+        .filter((text) => text.startsWith("Model settings for")),
+    ).toEqual(["Model settings for Shared · de-DE, Shared · ja-JP stay stored, but apply nowhere while no project uses those locales"]);
+  });
+
   it("says a locale's grants work again only when the removal keeps their project and source", () => {
     const grantsLine = (after: Project | null, grants: PublishGrant[]) => {
       const change = draftOf({ kind: "project", value: shop() }, after && { kind: "project", value: after });
