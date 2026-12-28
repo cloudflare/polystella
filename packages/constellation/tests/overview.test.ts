@@ -238,8 +238,10 @@ describe("the overview and one glossary at a time", LONG, () => {
       const layers = [...new Set(scopes.map(scopeKey))];
       if (layers.length === 0) continue;
       const { entries, drafts } = await glossary(layers);
-      // In the state's order, which is what `position` carries.
-      const inState = toWorkspace([...entries].sort((a, b) => a.position - b.position).map((e) => e.entity));
+      // Sent in order of `position`, which is the state's order.
+      const positions = entries.map((e) => e.position);
+      expect(positions, `seed ${seed}`).toEqual(positions.toSorted((a, b) => a - b));
+      const inState = toWorkspace(entries.map((e) => e.entity));
       expect(toEntities(inState), `seed ${seed}`).toEqual(toEntities(state.workspace));
       expect(entries).toHaveLength(toEntities(state.workspace).length);
       expect(withoutStored(drafts), `seed ${seed}`).toEqual(state.drafts);
