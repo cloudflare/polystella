@@ -1338,6 +1338,55 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         });
       });
 
+      // The time limit's timer can't fire while the app computes, so every wait looks at the clock itself.
+      // Not the last two steps: with the key taken the next step is the first call, which the time of calls stops.
+      it.each(STEPS.slice(0, -2))("starts nothing more when the app is busy past the time after $step", async ({ step, asks, then }) => {
+        // Straight after the migration, so that the deployment's own sign-in comes next.
+        const as = step === "the deployment's own sign-in" || step === "the migration" ? null : account.secret;
+        const paid = calls.length;
+        await clearRows();
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+          hang(asks);
+          const sent = send(body(), "k", { on: coldApp(), as });
+          // The body hangs from the start, and is only read after the credential's last use.
+          const isReached = () => hung.reached && (step !== "the body" || waits.some((wait) => /^UPDATE credentials/.test(wait)));
+          while (!isReached()) await new Promise((resume) => setTimeout(resume, 0));
+          const started = waits.length;
+          vi.setSystemTime(Date.now() + stopAt);
+          hung.finish();
+          const { status, answer, record } = await sent;
+          await settled();
+          expect([status, answer, record.translation]).toEqual([
+            504,
+            { ...SHORT_504, requestId: answer.requestId },
+            { code: "DEADLINE_EXCEEDED" },
+          ]);
+          expect(waits.slice(started).filter((wait) => !then?.test(wait))).toEqual([]);
+          expect(calls).toHaveLength(paid);
+          expect(await rows()).toEqual([]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("keeps the give-back of a claim that landed late for waitUntil, until it is done", async () => {
+        hang(/^INSERT INTO translation_replays/);
+        await clearRows();
+        const before = background.length;
+        const { done } = await onFakeClock(
+          () => send(body(), "k", { on: coldApp() }),
+          () => hung.reached,
+        );
+        expect(done.status).toBe(504);
+        const pending = Symbol("pending");
+        const kept = Promise.all(background.slice(before));
+        expect(await Promise.race([kept, new Promise((resume) => setTimeout(resume, 0, pending))])).toBe(pending);
+        hung.finish();
+        await kept;
+        expect(await rows()).toEqual([]);
+      });
+
       it("takes its time off the calls, and keeps what they finish", async () => {
         const signInTakes = (ms: number) => {
           hang(/FROM credentials/);
@@ -1419,6 +1468,8 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
           expect([(await third).status, (await fourth).status]).toEqual([200, 200]);
           expect((await send(HELLO, undefined, { on })).status).toBe(200);
           expect(migrations()).toBe(2);
+          // Whoever gave up on the old one handed it to `waitUntil`, for others who still wait for it.
+          expect(background).toHaveLength(2);
         } finally {
           vi.useRealTimers();
         }

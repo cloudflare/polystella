@@ -428,8 +428,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return (migration = started);
   };
   /**
-   * `migrated`, for as long as `wait` lets it. One it gave up on is forgotten, or it could hold up every later request: on Workers
-   * it may never end once the request that started it did. Two at once are safe.
+   * `migrated`, for as long as `wait` lets it. One it gave up on is forgotten, or it could hold up every later request. Two at once
+   * are safe.
    */
   async function migratedWithin(wait: Wait): Promise<void> {
     let current: Promise<void> | undefined;
@@ -437,6 +437,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       await wait(() => (current = migrated()));
     } catch (error) {
       forgetMigration(current);
+      // Other requests may still wait for it, and on Workers it would stop with the request that started it.
+      if (current) keepRunning(current.catch(() => undefined));
       throw error;
     }
   }

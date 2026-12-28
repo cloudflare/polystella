@@ -297,9 +297,9 @@ no value.
   by default). Running calls are cut off 5 seconds before it, none starts in the
   second before that, and a caller can't change it. The time starts before the
   sign-in and bounds every wait: for the sign-in, the body, storage and models.
-  When it ends before the first call, the answer is a `504` with a fixed text,
-  the same for every step, and no call follows. A query that still runs can't
-  be stopped, but its result isn't used. The time doesn't bound the app's own
+  When it runs out during a wait before the first call, the answer is a `504`
+  with a fixed text, the same for every step, and no call follows. A query that
+  still runs can't be stopped, but its result isn't used. The time doesn't bound the app's own
   work on the text or, on Node, the upload before it, which ends with Node's own
   `requestTimeout`. No other route has a time limit of its own.
 - **Not limited yet (code only):** requests per account, spending, and the calls

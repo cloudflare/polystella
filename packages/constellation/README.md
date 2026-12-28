@@ -141,7 +141,7 @@ export default {
 };
 ```
 
-<a id="wait-until"></a>**`waitUntil`** lets the app finish small jobs after its answer, or once the caller has left: reading [model prices](#model-prices), and giving back or saving under the [`Idempotency-Key`](#repeating-a-request) of a translation request. A Worker without it can stop them halfway. Node needs none. It used to be part of `modelPrices`: an app that still sets it there stops at startup, and the message names the new place.
+<a id="wait-until"></a>**`waitUntil`** lets the app finish small jobs after its answer, or once the caller has left: finishing a database update that a translation request stopped waiting for, reading [model prices](#model-prices), and giving back or saving under the [`Idempotency-Key`](#repeating-a-request) of a translation request. A Worker without it can stop them halfway. Node needs none. It used to be part of `modelPrices`: an app that still sets it there stops at startup, and the message names the new place.
 
 ```jsonc
 // wrangler.jsonc
