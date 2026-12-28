@@ -28,7 +28,8 @@ const rule = (id: string, instruction: string): Entity & { value: Rule } => ({
 const save = (...entities: Entity[]) => ({ items: entities.map((after) => ({ after })) });
 
 export function defineDraftLimitScenario(host: DraftLimitHost, where: string): void {
-  describe(`the limit for all drafts together ${where}`, () => {
+  // Filling 10 MB several times takes a slow machine more than the usual 5 seconds.
+  describe(`the limit for all drafts together ${where}`, { timeout: 60_000 }, () => {
     let db: SqlDatabase;
     let app: ReturnType<typeof createConstellation>;
     let email = ADMIN;

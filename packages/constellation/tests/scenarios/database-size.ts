@@ -456,11 +456,14 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       state.fail = new Error("database or disk is full");
       const writes: [string, unknown][] = [
         [`/api/requests/${requestId}/approve`, {}],
+        [`/api/requests/${requestId}/return`, { comment: "Warmer" }],
         ["/api/people", { email: EDITOR, name: "Roberta", grants: [] }],
         ["/api/service-accounts", { name: "CI", grants: [], key: { name: "CI" } }],
         ["/api/drafts/discard", { refs: ["rule:r1"] }],
       ];
       for (const [path, body] of writes) expect(await call(app, path, body), path).toMatchObject({ status: 507, body: { error: NO_ROOM } });
+      const { requests } = (await call(app, "/api/state")).body as unknown as ConstellationState;
+      expect(requests.find((r) => r.id === requestId)?.status).toBe("pending");
     });
 
     it("stops the app on a maximum that isn't a number of bytes", () => {
