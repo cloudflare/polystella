@@ -17,6 +17,7 @@ export interface GlossaryFormat {
   /**
    * Entities to add to the draft. `target` is the layer the user picked; formats that carry their own layers may ignore it.
    * `workspace` is the draft view, so matching existing entries makes a re-import update them instead of duplicating.
+   * It can run again for the same file, when someone saves or publishes meanwhile.
    */
   import?: ((input: { content: string; target: Scope; workspace: Workspace }) => Entity[]) | undefined;
 }

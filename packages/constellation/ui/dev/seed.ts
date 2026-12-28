@@ -1,4 +1,5 @@
-import type { Constellation } from "../../src/server/index.js";
+import { type Entity, applyChanges, entityRef, toEntities } from "../../src/index.js";
+import type { Constellation, ConstellationState } from "../../src/server/index.js";
 import { DRAFTS, LATER, PEOPLE, PUBLISHED } from "./sample.js";
 
 const ADMIN = "inger@example.com";
@@ -11,6 +12,13 @@ async function post<T>(app: Constellation, path: string, body: unknown): Promise
   return (await response.json()) as T;
 }
 
+/** Saves `entities` over what is there now. */
+async function save(app: Constellation, entities: Entity[]): Promise<{ drafts: unknown[] }> {
+  const { workspace, drafts } = (await (await app.fetch(new Request("http://localhost/api/state"))).json()) as ConstellationState;
+  const now = new Map(toEntities(applyChanges(workspace, drafts)).map((e) => [entityRef(e), e]));
+  return post(app, "/api/drafts", { items: entities.map((after) => ({ after, base: now.get(entityRef(after)) ?? null })) });
+}
+
 /** Publishes the sample data into an empty database and leaves a few drafts. `as` signs in as the given email. */
 export async function seed(as: (email: string) => Constellation): Promise<void> {
   const admin = as(ADMIN);
@@ -20,9 +28,9 @@ export async function seed(as: (email: string) => Constellation): Promise<void> 
   };
   if (Object.keys(state.workspace.projects).length > 0 || state.releases.length > 0) return;
   for (const person of PEOPLE) await post(admin, "/api/people", person);
-  const { drafts } = await post<{ drafts: unknown[] }>(admin, "/api/drafts", { items: PUBLISHED.map((after) => ({ after })) });
+  const { drafts } = await save(admin, PUBLISHED);
   await post(admin, "/api/publish", { drafts, note: "Sample data" });
-  const later = await post<{ drafts: unknown[] }>(admin, "/api/drafts", { items: LATER.map((after) => ({ after })) });
+  const later = await save(admin, LATER);
   await post(admin, "/api/publish", { drafts: later.drafts, note: "Reworded the Bookshop tone and returns rules" });
-  for (const { by, after } of DRAFTS) await post(as(by), "/api/drafts", { items: [{ after }] });
+  for (const { by, after } of DRAFTS) await save(as(by), [after]);
 }

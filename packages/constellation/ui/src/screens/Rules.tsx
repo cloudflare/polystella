@@ -221,7 +221,10 @@ function RuleEditor({
   isNew?: boolean;
   onDone: (ruleId?: string) => void;
 }) {
-  const { draft, save, act, remove, label } = useStore();
+  const { draft, edit, label } = useStore();
+  // What this form was opened with, so a save can tell whether someone changed the rule since.
+  const [opened, setOpened] = useState(isNew ? null : rule);
+  const base = opened && { kind: "rule" as const, value: opened };
   const [form, setForm] = useState(rule);
   const [termsText, setTermsText] = useState(rule.terms.join(", "));
   const [askRename, setAskRename] = useState(false);
@@ -253,15 +256,15 @@ function RuleEditor({
     setBusy(true);
     const value = detachOverrides ? { ...cleaned, ruleId: newId() } : cleaned;
     // A new rule id takes this rule's row out of the list, and this form with it, so it isn't shown until the server has answered.
-    const saved = detachOverrides
-      ? (await act("/api/drafts", { items: [{ after: { kind: "rule", value } }] })) !== null
-      : await save({ kind: "rule", value });
+    const saved = await edit([{ after: { kind: "rule", value }, base }], { hidden: detachOverrides });
     setBusy(false);
-    if (saved) onDone(value.ruleId);
+    if (!saved) return;
+    setOpened(value);
+    onDone(value.ruleId);
   };
 
   const deleteRule = async () => {
-    if (await remove(ruleRef(rule))) onDone();
+    if (await edit([{ ref: ruleRef(rule), after: null, base }])) onDone();
   };
 
   const onSave = () => {
@@ -334,6 +337,7 @@ function RuleEditor({
           variant="ghost"
           onClick={() => {
             if (isNew) return onDone();
+            setOpened(rule);
             setForm(rule);
             setTermsText(rule.terms.join(", "));
           }}

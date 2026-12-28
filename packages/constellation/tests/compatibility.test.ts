@@ -82,7 +82,7 @@ describe("requests and answers of version 1", () => {
       { kind: "rule", value: rule("r1", "tone", GLOBAL, "Be warm.", { send: "contains", terms: ["basket"] }) },
       { kind: "term", value: term("t1", at("shared", "fr-FR"), "Basket", "Panier", { ignoreCase: true, warnOnly: true }) },
     ];
-    const { drafts } = await post("/api/drafts", { items: entities.map((after) => ({ after })) });
+    const { drafts } = await post("/api/drafts", { items: entities.map((after) => ({ after, base: null })) });
     await post("/api/publish", { drafts, note: "" });
     for (const [name, ...permissions] of [
       ["translator", "translate"],

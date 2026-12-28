@@ -130,7 +130,10 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   draft with the version the person saw, checked inside the write: if one was
   stored again since, or is gone (which only discarding accepts), nothing is
   written (tested). So a publish holds only the versions the person's window
-  showed.
+  showed. Saving sends the text the person saw instead: if the entry says
+  something else now, nothing is written and they get both texts. What they
+  saw is only compared, never stored. An import has no such text, so it leaves
+  out entries that someone else has a different draft of (tested).
   Approving needs the same coverage; asking for changes needs
   coverage of the requested changes. Coverage counts every layer a change
   writes, including its earlier entry's.

@@ -2,10 +2,11 @@
 // built package with D1.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type ApprovalRequest, type Change, type Entity, deletionImpact, previewDigest } from "../../src/index.js";
+import { type ApprovalRequest, type Change, type Entity, deletionImpact, entityRef, previewDigest } from "../../src/index.js";
+import type { EntriesNow } from "../../src/server/handler.js";
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { saveDraft } from "../../src/server/store.js";
-import { GLOBAL, at, project, rule, term } from "../fixtures.js";
+import { GLOBAL, asSeenNow, at, project, rule, term } from "../fixtures.js";
 
 export interface SeenDraftsHost {
   createConstellation: typeof createConstellation;
@@ -19,6 +20,10 @@ const UNSEEN = /^This didn't go through, because some of these drafts changed or
 const PUBLISH = "/api/publish";
 const REQUEST = "/api/requests";
 const DISCARD = "/api/drafts/discard";
+const SAVE = "/api/drafts";
+const OLD_PAGE = "This page is from before an update. Reload it, then try again.";
+
+const textItem = (text: string, id = "tone") => ({ after: { kind: "rule", value: rule(id, id, GLOBAL, text) } satisfies Entity });
 
 export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): void {
   describe(`acting only on the drafts someone saw ${where}`, () => {
@@ -27,6 +32,8 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
     let email = ADMIN;
     /** Runs once, after a request read the drafts and before it writes. */
     let beforeWrite: (() => Promise<unknown>) | undefined;
+    /** Runs once, after a request wrote and before it reads what it answers. */
+    let afterWrite: (() => Promise<unknown>) | undefined;
 
     async function call(path: string, body?: unknown) {
       const init =
@@ -37,9 +44,9 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
     const state = async () => (await call("/api/state")).body;
     const save = async (id: string, text: string) => {
       const after: Entity = { kind: "rule", value: rule(id, id, GLOBAL, text) };
-      expect((await call("/api/drafts", { items: [{ after }] })).status).toBe(200);
+      expect((await call(SAVE, await asSeenNow({ items: [{ after }] }, state))).status).toBe(200);
     };
-    const saveEntity = async (after: Entity) => expect((await call("/api/drafts", { items: [{ after }] })).status).toBe(200);
+    const saveEntity = async (after: Entity) => expect((await call(SAVE, await asSeenNow({ items: [{ after }] }, state))).status).toBe(200);
     const textOf = (entity: Entity | null | undefined) => (entity?.kind === "rule" ? entity.value.instruction : undefined);
     const draftOf = async (id: string) => {
       const draft = (await state()).drafts.find((d) => d.ref === `rule:${id}`);
@@ -70,9 +77,15 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
           beforeWrite = undefined;
           await interfere?.();
           await real.batch(statements);
+          const follow = afterWrite;
+          afterWrite = undefined;
+          await follow?.();
         },
       };
-      app = host.createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), log: () => {} });
+      const formats = [
+        { id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] },
+      ];
+      app = host.createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), formats, log: () => {} });
     });
 
     beforeEach(async () => {
@@ -203,7 +216,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const before = await stored();
       expect(await call(path, { refs: ["rule:tone"], note: "" })).toMatchObject({
         status: 400,
-        body: { error: "This page is from before an update. Reload it, then try again." },
+        body: { error: OLD_PAGE },
       });
       for (const drafts of [["rule:tone"], [{ ref: "rule:tone" }], [{ ref: "rule:tone", version: 1 }]])
         expect((await call(path, { drafts })).status).toBe(400);
@@ -319,7 +332,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const entities = (text: string) =>
         Array.from({ length: 3000 }, (_, i): Entity => ({ kind: "rule", value: rule(`r${i}`, `r${i}`, GLOBAL, `${text} ${i}`) }));
       const saveAll = async (text: string) =>
-        expect((await call("/api/drafts", { items: entities(text).map((after) => ({ after })) })).status).toBe(200);
+        expect((await call(SAVE, { items: entities(text).map((after) => ({ after, base: null })) })).status).toBe(200);
       for (const path of [PUBLISH, REQUEST, DISCARD]) {
         await saveAll(path);
         const { drafts } = await state();
@@ -347,7 +360,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         expect((await call(PUBLISH, { drafts: first.drafts, note: "" })).status).toBe(200);
         await saveEntity({ kind: "term", value: term("basket", SHOP_DE, "Basket", "Warenkorb") });
         await saveEntity({ kind: "rule", value: rule("tone", "tone", GLOBAL, "Be warm.") });
-        expect((await call("/api/drafts", { items: [{ ref: "project:shop", after: null }] })).status).toBe(200);
+        expect((await call(SAVE, await asSeenNow({ items: [{ ref: "project:shop", after: null }] }, state))).status).toBe(200);
         return state();
       }
 
@@ -408,6 +421,10 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       await db.batch([
         { sql: "DROP TRIGGER drafts_version_new" },
         { sql: "DROP TRIGGER drafts_version_changed" },
+        { sql: "DROP INDEX entities_layer" },
+        { sql: "DROP INDEX drafts_layer" },
+        { sql: "ALTER TABLE entities DROP COLUMN layer" },
+        { sql: "ALTER TABLE drafts DROP COLUMN layer" },
         { sql: "ALTER TABLE drafts DROP COLUMN version" },
         { sql: "DELETE FROM schema_version WHERE version >= 17" },
       ]);
@@ -435,6 +452,328 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       } finally {
         app = old;
       }
+    });
+
+    describe("when a draft is stored between the reads and the write of", () => {
+      const ask = async (text: string) => {
+        await save("tone", text);
+        await call(REQUEST, { drafts: [await draftOf("tone")], note: "" });
+        return `${REQUEST}/${await pendingId()}`;
+      };
+      const texts = async () => {
+        const { before, after } = await draftOf("tone");
+        return [textOf(before), textOf(after)];
+      };
+
+      it.each(["withdraw", "return"])("%s, it stays on top of what comes back", async (action) => {
+        const request = await ask("Be warm.");
+        beforeWrite = () => save("tone", "Be brief.");
+        expect((await call(`${request}/${action}`, { comment: "" })).status).toBe(200);
+        expect(await texts()).toEqual([undefined, "Be brief."]);
+        expect((await state()).requests.map((r) => r.status)).not.toContain("pending");
+      });
+
+      it("approve, it stays and now replaces what was approved", async () => {
+        const request = await ask("Be warm.");
+        beforeWrite = () => save("tone", "Be brief.");
+        expect((await call(`${request}/approve`, {})).body.workspace.rules.map((r) => r.instruction)).toEqual(["Be warm."]);
+        expect(await texts()).toEqual(["Be warm.", "Be brief."]);
+      });
+
+      it("approve, and another publish lands too, both are kept", async () => {
+        const request = await ask("Be warm.");
+        await save("dates", "Write dates in full.");
+        const dates = [await draftOf("dates")];
+        beforeWrite = () => call(PUBLISH, { drafts: dates, note: "" });
+        expect((await call(`${request}/approve`, {})).status).toBe(200);
+        expect((await state()).workspace.rules.map((r) => r.instruction)).toEqual(["Write dates in full.", "Be warm."]);
+      });
+
+      it("a save, because it's published as it was seen, the save replaces the published text", async () => {
+        await save("tone", "Be warm.");
+        const drafts = [await draftOf("tone")];
+        beforeWrite = () => call(PUBLISH, { drafts, note: "" });
+        const base = textItem("Be warm.").after;
+        expect((await call(SAVE, { items: [{ ...textItem("Be brief."), base }] })).status).toBe(200);
+        expect(await texts()).toEqual(["Be warm.", "Be brief."]);
+      });
+
+      it.each(["withdraw", "return", "approve"])("%s three times in a row, it writes nothing", async (action) => {
+        const request = await ask("Be warm.");
+        let edits = 0;
+        const again = async () => {
+          await save("tone", `Edit ${++edits}.`);
+          beforeWrite = again;
+        };
+        beforeWrite = again;
+        const answer = await call(`${request}/${action}`, {});
+        beforeWrite = undefined;
+        expect(answer).toMatchObject({ status: 409, body: { error: expect.stringMatching(/^Others keep changing this/) as string } });
+        expect(edits).toBe(3);
+        expect(await texts()).toEqual([undefined, "Edit 3."]);
+        expect(await state()).toMatchObject({ workspace: { rules: [] }, requests: [{ status: "pending" }] });
+      });
+    });
+
+    describe("saving over the text someone saw", () => {
+      const send = async (...items: { after: Entity | null; ref?: string; base?: Entity | null }[]) =>
+        (await call(SAVE, { items })) as unknown as { status: number; body: EntriesNow & { error?: string } };
+      const CHANGED = "Someone else changed this since you opened it. Nothing was saved.";
+      const seen = (text: string, id?: string): Entity => textItem(text, id).after;
+
+      it("tells the second of two people, shows them the other text, and saves once they've seen it", async () => {
+        await save("tone", "Be warm.");
+        email = EDITOR;
+        await save("tone", "Be brief.");
+        email = ADMIN;
+        const before = await stored();
+        const theirs = await draftOf("tone");
+        expect(await send({ ...textItem("Be kind."), base: seen("Be warm.") })).toEqual({
+          status: 409,
+          body: { error: CHANGED, drafts: [theirs], gone: [], requestId: expect.any(String) as string },
+        });
+        expect(await stored()).toEqual(before);
+        const { status, body } = await send({ ...textItem("Be kind."), base: theirs.after });
+        expect(status).toBe(200);
+        expect(body).toEqual({ drafts: [await draftOf("tone")], gone: [] });
+        expect(textOf(body.drafts[0]?.after)).toBe("Be kind.");
+      });
+
+      it("tells the same person in another tab too, but not when both typed the same", async () => {
+        await save("tone", "Be warm.");
+        await save("tone", "Be brief.");
+        expect((await send({ ...textItem("Be kind."), base: seen("Be warm.") })).body.drafts).toMatchObject([{ by: ADMIN }]);
+        expect((await send({ ...textItem("Be brief."), base: seen("Be warm.") })).status).toBe(200);
+      });
+
+      it("gives the published text when the draft someone saw was discarded, and null when nothing is published", async () => {
+        await save("tone", "Be warm.");
+        await call(DISCARD, { drafts: [await draftOf("tone")] });
+        const base = seen("Be warm.");
+        expect((await send({ ...textItem("Be kind."), base })).body).toMatchObject({
+          drafts: [],
+          gone: [{ ref: "rule:tone", published: null }],
+        });
+        await save("tone", "Be brief.");
+        await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" });
+        const published = seen("Be brief.");
+        expect((await send({ ...textItem("Be kind."), base })).body).toMatchObject({ drafts: [], gone: [{ ref: "rule:tone", published }] });
+      });
+
+      it("tells someone who deletes a changed entry, and someone who changes a deleted one", async () => {
+        await save("tone", "Be warm.");
+        await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" });
+        await save("tone", "Be brief.");
+        expect((await send({ ref: "rule:tone", after: null, base: seen("Be warm.") })).status).toBe(409);
+        expect((await send({ ref: "rule:tone", after: null, base: seen("Be brief.") })).status).toBe(200);
+        expect((await send({ ...textItem("Be kind."), base: seen("Be brief.") })).body).toMatchObject({ drafts: [{ after: null }] });
+      });
+
+      it("saves all or nothing, and names only the entries that changed", async () => {
+        await save("tone", "Be warm.");
+        await save("tone", "Be brief.");
+        const before = await stored();
+        const { status, body } = await send(
+          { ...textItem("Write dates in full.", "dates"), base: null },
+          { ...textItem("Be kind."), base: seen("Be warm.") },
+        );
+        expect([status, body.drafts.map((d) => d.ref), body.gone]).toEqual([409, ["rule:tone"], []]);
+        expect(await stored()).toEqual(before);
+      });
+
+      it("tells someone about an edit that lands between its check and its write", async () => {
+        beforeWrite = () => save("tone", "Be brief.");
+        const { status, body } = await send({ ...textItem("Be kind."), base: null });
+        expect([status, textOf(body.drafts[0]?.after)]).toEqual([409, "Be brief."]);
+        expect(textOf((await draftOf("tone")).after)).toBe("Be brief.");
+      });
+
+      it("answers with what it stored when someone replaces it right after, so nothing overwrites or publishes theirs unseen", async () => {
+        afterWrite = () => save("tone", "Be brief.");
+        const { body } = await send({ ...textItem("Be kind."), base: null });
+        expect(textOf(body.drafts[0]?.after)).toBe("Be kind.");
+        await refused(PUBLISH, body.drafts);
+        expect((await send({ ...textItem("Be kinder."), base: body.drafts[0]?.after ?? null })).status).toBe(409);
+      });
+
+      it("answers that the draft is gone when a save puts the published text back", async () => {
+        await save("tone", "Be warm.");
+        await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" });
+        await save("tone", "Be brief.");
+        const published = seen("Be warm.");
+        expect((await send({ after: published, base: seen("Be brief.") })).body).toEqual({
+          drafts: [],
+          gone: [{ ref: "rule:tone", published }],
+        });
+      });
+
+      it("isn't a conflict with yourself after the server tidied a text, or for an entry from before a field was added", async () => {
+        const cart = (translation: string): Entity => ({
+          kind: "term",
+          value: { ...term("cart", at("shared", "de-DE"), "Cart", translation), warning: "" },
+        });
+        const first = await send({ after: cart("Korb "), base: null });
+        const base = first.body.drafts[0]?.after ?? null;
+        expect(base).toMatchObject({ value: { translation: "Korb " } });
+        expect(base).not.toEqual(cart("Korb "));
+        expect((await send({ after: cart("Warenkorb"), base })).status).toBe(200);
+        const { pattern: _pattern, ...old } = rule("old", "old", GLOBAL, "Be warm.");
+        const entity = { kind: "rule", value: old } as unknown as Entity;
+        await db.batch([
+          { sql: "INSERT INTO entities (ref, position, entity) VALUES ('rule:old', 1, ?)", params: [JSON.stringify(entity)] },
+        ]);
+        const shown = (await state()).workspace.rules[0];
+        if (!shown) throw new Error("The old rule isn't shown");
+        expect((await send({ ...textItem("Be brief.", "old"), base: { kind: "rule", value: shown } })).status).toBe(200);
+      });
+
+      it("tells a tab from before the update to reload", async () => {
+        expect(await send(textItem("Be warm."))).toMatchObject({ status: 400, body: { error: OLD_PAGE } });
+        expect((await state()).drafts).toEqual([]);
+      });
+
+      it("tells a tab from before the update to reload when only some items say what was seen, and stores nothing", async () => {
+        expect(await send({ ...textItem("Be warm."), base: null }, textItem("Be brief.", "other"))).toMatchObject({
+          status: 400,
+          body: { error: OLD_PAGE },
+        });
+        expect((await state()).drafts).toEqual([]);
+      });
+
+      it("isn't a conflict when someone else deleted the same entry", async () => {
+        await save("tone", "Be warm.");
+        await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" });
+        expect((await send({ ref: "rule:tone", after: null, base: seen("Be warm.") })).status).toBe(200);
+        const again = await send({ ref: "rule:tone", after: null, base: seen("Be warm.") });
+        expect([again.status, again.body.drafts.map((d) => d.after)]).toEqual([200, [null]]);
+      });
+
+      it("names the entries with a draft and the ones without, and answers for what was sent only", async () => {
+        await save("tone", "Be warm.");
+        await save("dates", "Write dates in full.");
+        await call(PUBLISH, { drafts: (await state()).drafts, note: "" });
+        email = EDITOR;
+        await save("tone", "Be brief.");
+        await save("extra", "Say it once.");
+        email = ADMIN;
+        await save("dates", "Write dates short.");
+        await call(PUBLISH, { drafts: [await draftOf("dates")], note: "" });
+        const before = await stored();
+        const items = [
+          { ...textItem("Be kind."), base: seen("Be warm.") },
+          { ...textItem("Write dates long.", "dates"), base: seen("Write dates in full.", "dates") },
+          { ...textItem("Be new.", "new"), base: null },
+        ];
+        const { status, body } = await send(...items);
+        expect([status, body.drafts.map((d) => d.ref), body.gone]).toEqual([
+          409,
+          ["rule:tone"],
+          [{ ref: "rule:dates", published: seen("Write dates short.", "dates") }],
+        ]);
+        expect(await stored()).toEqual(before);
+        const theirs = [body.drafts[0]?.after ?? null, body.gone[0]?.published ?? null, null];
+        const saved = await send(...items.map((item, i) => ({ ...item, base: theirs[i] ?? null })));
+        expect([saved.status, saved.body.drafts.map((d) => d.ref), saved.body.gone]).toEqual([
+          200,
+          ["rule:tone", "rule:dates", "rule:new"],
+          [],
+        ]);
+      });
+
+      describe("when a draft is stored between its reads and its write", () => {
+        const sneak =
+          (id: string, text: string, who = EDITOR) =>
+          async () => {
+            email = who;
+            await save(id, text);
+            email = ADMIN;
+          };
+
+        it("an import leaves out that entry, since it is someone else's by the time it writes", async () => {
+          const file = ["mine", "theirs"].map((id) => seen("From the file.", id));
+          beforeWrite = sneak("theirs", "Be brief.");
+          const { body } = await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify(file) });
+          expect([(body as unknown as { imported: number }).imported, (body as unknown as { conflicts: Entity[] }).conflicts]).toEqual([
+            1,
+            [file[1]],
+          ]);
+          expect((await state()).drafts.map((d) => [d.ref, textOf(d.after)])).toEqual([
+            ["rule:theirs", "Be brief."],
+            ["rule:mine", "From the file."],
+          ]);
+        });
+
+        it("an import three times in a row, it writes nothing", async () => {
+          let edits = 0;
+          const again = async () => {
+            await save("tone", `Edit ${++edits}.`);
+            beforeWrite = again;
+          };
+          beforeWrite = again;
+          const answer = await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify([seen("Imported.")]) });
+          beforeWrite = undefined;
+          expect(answer).toMatchObject({ status: 409, body: { error: expect.stringMatching(/^Others keep changing this/) as string } });
+          expect([edits, (await state()).drafts.map((d) => textOf(d.after))]).toEqual([3, ["Edit 3."]]);
+        });
+
+        it("a save that stays the same text, it saves again, and gives up after three times", async () => {
+          await save("tone", "Be warm.");
+          const base = seen("Be warm.");
+          let edits = 0;
+          beforeWrite = async () => {
+            edits++;
+            await save("tone", "Be warm.");
+          };
+          expect((await send({ ...textItem("Be kind."), base })).status).toBe(200);
+          expect([edits, textOf((await draftOf("tone")).after)]).toEqual([1, "Be kind."]);
+          edits = 0;
+          const keeps = async () => {
+            edits++;
+            await save("tone", "Be kind.");
+            beforeWrite = keeps;
+          };
+          beforeWrite = keeps;
+          const answer = await send({ ...textItem("Be brief."), base: seen("Be kind.") });
+          beforeWrite = undefined;
+          expect([answer.status, answer.body.error]).toEqual([409, expect.stringMatching(/^Others keep changing this/) as string]);
+          expect([edits, textOf((await draftOf("tone")).after)]).toEqual([3, "Be kind."]);
+        });
+      });
+
+      it("leaves someone else's drafts out of an import, also a deletion, and replaces your own", async () => {
+        const importAll = async (...entities: Entity[]) =>
+          (await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify(entities) }))
+            .body as ConstellationState & {
+            imported: number;
+            conflicts: Entity[];
+          };
+        await save("removed", "Say it once.");
+        await call(PUBLISH, { drafts: [await draftOf("removed")], note: "" });
+        await save("mine", "Be warm.");
+        email = EDITOR;
+        await save("theirs", "Be brief.");
+        await save("same", "Be clear.");
+        await send({ ref: "rule:removed", after: null, base: seen("Say it once.", "removed") });
+        email = ADMIN;
+        const file = ["mine", "theirs", "same", "removed", "new"].map((id) => seen(id === "same" ? "Be clear." : "From the file.", id));
+        const answer = await importAll(...file);
+        expect([answer.imported, answer.conflicts]).toEqual([3, [file[1], file[3]]]);
+        const saved = new Map(answer.drafts.map((d) => [d.ref, textOf(d.after)]));
+        expect(saved).toEqual(
+          new Map([
+            ["rule:mine", "From the file."],
+            ["rule:theirs", "Be brief."],
+            ["rule:same", "Be clear."],
+            ["rule:removed", undefined],
+            ["rule:new", "From the file."],
+          ]),
+        );
+        // What the web UI does next: asks about those, as someone who only knew what's published.
+        const before = new Map(answer.drafts.map((d) => [d.ref, d.before]));
+        const items = answer.conflicts.map((after) => ({ after, base: before.get(entityRef(after)) ?? null }));
+        const asked = await send(...items);
+        expect([asked.status, asked.body.drafts.map((d) => d.ref)]).toEqual([409, ["rule:theirs", "rule:removed"]]);
+      });
     });
   });
 }

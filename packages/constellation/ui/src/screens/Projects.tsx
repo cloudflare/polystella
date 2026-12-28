@@ -226,6 +226,8 @@ function ProjectSettings({ project }: { project: Project }) {
   const [name, setName] = useState(project.name);
   const [localesText, setLocalesText] = useState(project.locales.join(", "));
   const [sourceText, setSourceText] = useState(project.sourceLocale ?? "");
+  // The fields this form was opened with. The rest of the project has switches and forms of its own.
+  const [opened, setOpened] = useState(project);
   const { locales, localeError } = parseLocales(localesText);
   const { sourceLocale, sourceError } = parseSourceLocale(sourceText);
   const dropped = localeError ? [] : project.locales.filter((l) => !locales.includes(l));
@@ -317,6 +319,7 @@ function ProjectSettings({ project }: { project: Project }) {
           variant="ghost"
           disabled={!dirty}
           onClick={() => {
+            setOpened(project);
             setName(project.name);
             setLocalesText(project.locales.join(", "));
             setSourceText(project.sourceLocale ?? "");
@@ -328,10 +331,12 @@ function ProjectSettings({ project }: { project: Project }) {
           size="xs"
           variant="primary"
           disabled={!dirty || name.trim() === "" || Boolean(localeError) || sourceLocale === null || emptied.length > 0}
-          onClick={() =>
-            sourceLocale &&
-            void saveProject({ ...project, name: name.trim(), locales, sourceLocale, sources: trimSources(project.sources, locales) })
-          }
+          onClick={async () => {
+            if (!sourceLocale) return;
+            const next = { ...project, name: name.trim(), locales, sourceLocale, sources: trimSources(project.sources, locales) };
+            const seen = { ...project, name: opened.name, locales: opened.locales, sourceLocale: opened.sourceLocale };
+            if (await saveProject(next, seen)) setOpened(next);
+          }}
         >
           Save to draft
         </Button>

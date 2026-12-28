@@ -21,6 +21,9 @@ export const TOO_MANY_REQUESTS = "constellation: too many requests";
 /** The error message the database raises when a credential was already revoked. */
 export const REVOKED = "constellation: credential already revoked";
 
+const layerOf = (json: string, scope: string): string =>
+  ["project", "source", "locale"].map((part) => `json_extract(${json}, '${scope}.${part}')`).join(" || ':' || ");
+
 const MIGRATIONS: string[][] = [
   [
     `CREATE TABLE IF NOT EXISTS entities (ref TEXT PRIMARY KEY, position INTEGER NOT NULL, entity TEXT NOT NULL)`,
@@ -145,6 +148,15 @@ const MIGRATIONS: string[][] = [
      BEGIN UPDATE drafts SET version = lower(hex(randomblob(8))) WHERE ref = NEW.ref; END`,
     `CREATE TRIGGER IF NOT EXISTS drafts_version_changed AFTER UPDATE ON drafts WHEN NEW.version = OLD.version
      BEGIN UPDATE drafts SET version = lower(hex(randomblob(8))) WHERE ref = NEW.ref; END`,
+  ],
+  [
+    // The `scopeKey` of each row's layer, worked out from its JSON, so nothing has to write it. Indexed with ref, whose start is the
+    // entry's kind: a layer's on and off markers are found without reading its other entries.
+    `ALTER TABLE entities ADD COLUMN layer TEXT GENERATED ALWAYS AS (CASE json_extract(entity, '$.kind')
+       WHEN 'project' THEN json_extract(entity, '$.value.id') || ':all:global' ELSE ${layerOf("entity", "$.value.scope")} END) VIRTUAL`,
+    `CREATE INDEX entities_layer ON entities (layer, ref)`,
+    `ALTER TABLE drafts ADD COLUMN layer TEXT GENERATED ALWAYS AS (${layerOf("scope", "$")}) VIRTUAL`,
+    `CREATE INDEX drafts_layer ON drafts (layer, ref)`,
   ],
 ];
 

@@ -32,6 +32,7 @@ import {
   termsOverlap,
   translationsOf,
 } from "../../src/index.js";
+import type { EntriesNow } from "../../src/server/handler.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { builtInRules } from "./inflections";
 
@@ -230,7 +231,7 @@ export function inflectionLines(r: InflectionRules): string[] {
   ];
 }
 
-function linesOf(e: Entity): string[] {
+export function linesOf(e: Entity): string[] {
   if (e.kind === "rule") return [describeRule(e.value)];
   if (e.kind === "dnt") return [`${e.value.term}${flagsText(e.value)}`];
   if (e.kind === "term") return [termText(e.value)];
@@ -364,4 +365,25 @@ export function describeChange(change: Change, ws: Workspace): ChangeSummary {
       ? `Edited ${noun}`
       : `Removed ${noun}`;
   return { kind, title: titleOf(subject), diff };
+}
+
+/** Who changed the entry `ref` while someone was editing it, and what it says now: null when it is deleted. */
+export function otherText(
+  s: Pick<ConstellationState, "people" | "serviceAccounts" | "me">,
+  ref: string,
+  now: EntriesNow,
+): { who: string; text: Entity | null } {
+  const draft = now.drafts.find((d) => d.ref === ref);
+  if (draft) {
+    const did = draft.after ? "changed" : "deleted";
+    const who = draft.by === s.me.email ? `You ${did} this in another tab.` : `${personName(s, draft.by)} ${did} this.`;
+    return { who, text: draft.after };
+  }
+  const published = now.gone.find((g) => g.ref === ref)?.published ?? null;
+  return {
+    who: published
+      ? "It has no draft any more. This is what's published."
+      : "Its draft was discarded or deleted, and nothing is published.",
+    text: published,
+  };
 }

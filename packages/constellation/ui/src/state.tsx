@@ -5,6 +5,7 @@ import { ALL_LOCALES, ALL_SOURCES, type Entity, SHARED, type Scope, type Workspa
 import type { ConstellationState } from "../../src/server/index.js";
 import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
+import { type Conflict, ConflictDialog } from "./ConflictDialog";
 import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
 
 export { personName } from "./describe";
@@ -24,8 +25,11 @@ interface Store {
   setPublishOpen: (open: boolean) => void;
   error: string | null;
   setError: (error: string | null) => void;
-  /** Shows edits in the draft right away, then saves them. Resolves false after showing the error and undoing them. */
-  edit: (items: DraftItem[]) => Promise<boolean>;
+  /**
+   * Shows edits in the draft right away, unless `hidden`, then saves them. Resolves false after undoing them, because the
+   * save failed or because the person kept what someone else saved meanwhile.
+   */
+  edit: (items: DraftItem[], options?: { hidden?: boolean }) => Promise<boolean>;
   save: (...entities: Entity[]) => Promise<boolean>;
   remove: (...refs: string[]) => Promise<boolean>;
   /** POSTs to a route that answers with the full state. Resolves null after showing the error, or giving it to `failed`. */
@@ -62,6 +66,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [publishOpen, setPublishOpen] = useState(false);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [token, setToken] = useState(() => linkToken(location.hash));
+  const [conflict, setConflict] = useState<Conflict | null>(null);
   const [sync] = useState(() =>
     createSync({
       fetch: (path, init) => fetch(path, init),
@@ -74,6 +79,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (status === 401) void authStatus().then((found) => (found ? setAuth(found) : setError(message)));
         else setError(message);
       },
+      decide: (items, now) =>
+        new Promise((resolve) => {
+          const choose = (mine: boolean) => {
+            setConflict(null);
+            resolve(mine);
+          };
+          setConflict({ items, now, choose });
+        }),
     }),
   );
 
@@ -108,7 +121,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [sync]);
 
   const edit = useCallback(
-    async (items: DraftItem[]) => items.length === 0 || (await sync.write("/api/drafts", { items }, items)) !== null,
+    async (items: DraftItem[], options?: { hidden?: boolean }) => items.length === 0 || sync.save(items, options),
     [sync],
   );
 
@@ -184,13 +197,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     save: (...entities) => edit(entities.map((after) => ({ after }))),
     remove: (...refs) => edit(refs.map((ref) => ({ ref, after: null }))),
     act: <Extra extends object = object>(path: string, body: object = {}, failed?: (message: string) => void) =>
-      sync.write<ConstellationState & Extra>(path, body, [], failed),
+      sync.write<ConstellationState & Extra>(path, body, failed),
     post: (path, body) => sync.send(path, body),
     aside: sync.aside,
     read: sync.read,
     download,
   };
-  return <StoreContext value={store}>{children}</StoreContext>;
+  return (
+    <StoreContext value={store}>
+      {children}
+      <ConflictDialog conflict={conflict} />
+    </StoreContext>
+  );
 }
 
 export function useStore(): Store {
