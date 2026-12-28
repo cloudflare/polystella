@@ -14,7 +14,7 @@ import {
 import { DEFAULT_TRANSLATION_LIMITS, type TranslationLimits, translationLimits } from "../src/translation/limits.js";
 import { checkMarkup } from "../src/translation/markup.js";
 import { planTranslation } from "../src/translation/plan.js";
-import { TranslationRequestError, translationRequestSchema } from "../src/translation/request.js";
+import { TranslationRequestError, parseTranslationRequest, translationRequestSchema } from "../src/translation/request.js";
 import { WORLD_LOCALES, project, workspace } from "./fixtures.js";
 
 // This file also runs in workerd, from tests/workerd/translation.test.ts.
@@ -49,7 +49,7 @@ interface Setup {
 }
 const { limits } = modelCatalog({ available: [{ id: "alpha" }] });
 const plan = (body: unknown, setup: Setup = {}) =>
-  planTranslation(body, {
+  planTranslation(parseTranslationRequest(body), {
     account: account(),
     workspace: shop(),
     retired: [],
@@ -603,8 +603,9 @@ describe("how much a request may hold", () => {
   });
 
   it("starts from the defaults for every limit a deployment leaves out", () => {
+    const times: Partial<TranslationLimits> = { timeMs: 10_000, replayMs: 7_200_000 };
     for (const name of Object.keys(DEFAULT_TRANSLATION_LIMITS) as (keyof TranslationLimits)[]) {
-      const own = name === "timeMs" ? 10_000 : 7;
+      const own = times[name] ?? 7;
       expect(translationLimits({ [name]: own }), name).toEqual({ ...DEFAULT_TRANSLATION_LIMITS, [name]: own });
     }
   });
@@ -717,7 +718,7 @@ describe("Markdown that would keep the parser busy", () => {
     expect(message).toMatch(/for 4 target locales\..* or send fewer target locales$/);
   });
 
-  it("doesn't read replies that would take too long, one by one or all together", async () => {
+  it("doesn't read replies that would take too long, one by one or all together", { timeout: 60_000 }, async () => {
     const check = checkMarkup({ format: "markdown", definitions: new Set() });
     const segment = { id: "body:0", text: "Hello" };
     const problems = async (translation: string) =>

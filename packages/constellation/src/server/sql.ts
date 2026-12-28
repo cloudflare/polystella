@@ -126,6 +126,13 @@ const MIGRATIONS: string[][] = [
     // asked is the sources and models a refresh reads. Whoever moves next_at on does the refresh, whatever other copies do.
     `CREATE TABLE IF NOT EXISTS model_price_refreshes (asked TEXT PRIMARY KEY, started_at TEXT NOT NULL, next_at TEXT NOT NULL)`,
   ],
+  [
+    // One row per Idempotency-Key in use, named by a hash of its account, operation and key. answer is NULL while request_id runs
+    // and '' when it wasn't kept. Only request_id may fill or delete it. expires_at ends the lock, then the answer. bytes is the
+    // answer's size, in the index because every save adds them up.
+    `CREATE TABLE IF NOT EXISTS translation_replays (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, request_id TEXT NOT NULL, project TEXT NOT NULL, source TEXT NOT NULL, answer TEXT, bytes INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS translation_replays_expiry ON translation_replays (expires_at, bytes)`,
+  ],
   // What lists need of a request's changes, so they never read them. NULL for older requests: a rewrite could pass D1's limits.
   [`ALTER TABLE requests ADD COLUMN summary TEXT`],
 ];

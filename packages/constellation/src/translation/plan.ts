@@ -1,7 +1,9 @@
 import {
   type ContentFormat,
+  type ContentSource,
   FIELD_FORMATS,
   MAX_FIELDS,
+  type Project,
   type RetiredSource,
   type ServiceAccount,
   type Workspace,
@@ -15,14 +17,7 @@ import { MODEL_LIMIT_KEYS, type ModelLimits, type ModelRequest, isTimeout, limit
 import { TOO_MANY_FIELDS, fieldProblem } from "../server/parse.js";
 import { type ReadContent, oneLine, readContent } from "./content.js";
 import { type TranslationLimits, checkLimit } from "./limits.js";
-import {
-  type TranslationRequest,
-  TranslationRequestError,
-  type TranslationRequestErrorCode,
-  cut,
-  listed,
-  parseTranslationRequest,
-} from "./request.js";
+import { type TranslationRequest, TranslationRequestError, type TranslationRequestErrorCode, cut, listed } from "./request.js";
 
 /** Everything a translation needs to know about its request, checked and ready for the first AI call. */
 export interface TranslationPlan {
@@ -54,12 +49,35 @@ const MAX_EXPLAINED_FIELD = 60;
 /** Every locale's errors repeat the name of each text, so long names can make the answer fill the memory. */
 const MAX_NAME_CHARACTERS = 500_000;
 
+/** Where a request's content belongs, when the account may translate it there into every target. A refusal doesn't say what exists. */
+export function allowedSource(
+  account: ServiceAccount,
+  request: Pick<TranslationRequest, "project" | "source" | "targetLocales">,
+  workspace: Pick<Workspace, "projects">,
+  retired: RetiredSource[],
+): { project: Project; source: ContentSource } {
+  const resolved = resolveSource(account, "translate", request, workspace, retired);
+  const project = resolved && workspace.projects[resolved.project];
+  const source = project?.sources.find((s) => s.id === resolved?.source);
+  if (!project || !source) return refuseSource();
+
+  const usable = requestLocales(project, source.id).filter((locale) =>
+    accountCan(account, "translate", { project: project.id, source: source.id, locale }, retired),
+  );
+  // A grant can reach a source without covering a locale it uses; another answer would reveal that the source exists.
+  if (usable.length === 0) return refuseSource();
+  const unavailable = request.targetLocales.filter((locale) => !usable.includes(locale));
+  if (unavailable.length > 0)
+    refuse("TARGET_NOT_AVAILABLE", `This service account can't translate this content source into ${listed(unavailable)}`);
+  return { project, source };
+}
+
 /**
  * Checks a whole request or throws a `TranslationRequestError`. The order matters: what the caller sent, then what the
  * account may use, and only then checks whose answers depend on stored settings, so a refusal reveals nothing.
  */
 export function planTranslation(
-  body: unknown,
+  request: TranslationRequest,
   {
     account,
     workspace,
@@ -74,29 +92,16 @@ export function planTranslation(
     requestLimits: TranslationLimits;
   },
 ): TranslationPlan {
-  const request = parseTranslationRequest(body);
   const model = modelRequest(request.model, limits);
   const locales = request.targetLocales.length;
   checkLimit(requestLimits, "locales", locales, "target locales", "Send fewer target locales");
   if ((request.fields?.length ?? 0) > MAX_FIELDS) refuse("REQUEST_TOO_LARGE", `fields: ${TOO_MANY_FIELDS}`);
 
-  const resolved = resolveSource(account, "translate", request, workspace, retired);
-  const project = resolved && workspace.projects[resolved.project];
-  const source = project?.sources.find((s) => s.id === resolved?.source);
-  if (!project || !source) return refuseSource();
-
-  const defaultSourceLocale = sourceLocaleOf(project, source.id);
-  const usable = requestLocales(project, source.id).filter((locale) =>
-    accountCan(account, "translate", { project: project.id, source: source.id, locale }, retired),
-  );
-  // A grant can reach a source without covering a locale it uses; another answer would reveal that the source exists.
-  if (usable.length === 0) return refuseSource();
-  const unavailable = request.targetLocales.filter((locale) => !usable.includes(locale));
-  if (unavailable.length > 0)
-    refuse("TARGET_NOT_AVAILABLE", `This service account can't translate this content source into ${listed(unavailable)}`);
-
+  const { project, source } = allowedSource(account, request, workspace, retired);
   const sourceLocale =
-    request.sourceLocale ?? defaultSourceLocale ?? refuse("SOURCE_LOCALE_REQUIRED", "Set sourceLocale: this project has no source locale");
+    request.sourceLocale ??
+    sourceLocaleOf(project, source.id) ??
+    refuse("SOURCE_LOCALE_REQUIRED", "Set sourceLocale: this project has no source locale");
   if (request.targetLocales.includes(sourceLocale))
     refuse("SAME_LOCALE", `targetLocales can't include ${sourceLocale}, the locale the content is written in`);
 

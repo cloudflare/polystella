@@ -462,3 +462,79 @@ export const finishPriceRefresh = ({ asked, next }: { asked: string; next: numbe
   sql: "UPDATE model_price_refreshes SET next_at = ? WHERE asked = ?",
   params: [new Date(next).toISOString(), asked],
 });
+
+/** A request that has an `Idempotency-Key`: until `expiresAt` it runs alone, and once it has an `answer`, retries get that. */
+export interface StoredReplay {
+  /** A hash of the service account, the operation and the key. */
+  id: string;
+  /** A hash of the key and what the request asked for. */
+  fingerprint: string;
+  requestId: string;
+  project: string;
+  source: string;
+  /** The whole `TranslationResult` as JSON; null while the request runs, and empty when it was too large or found no room. */
+  answer: string | null;
+  expiresAt: number;
+}
+
+export async function loadReplay(db: SqlDatabase, id: string, now: number): Promise<StoredReplay | undefined> {
+  const [row] = await db.all("SELECT * FROM translation_replays WHERE id = ? AND expires_at > ?", [id, new Date(now).toISOString()]);
+  return (
+    row && {
+      id: text(row.id),
+      fingerprint: text(row.fingerprint),
+      requestId: text(row.request_id),
+      project: text(row.project),
+      source: text(row.source),
+      answer: textOrNull(row.answer),
+      expiresAt: Date.parse(text(row.expires_at)),
+    }
+  );
+}
+
+/** Whether this request gets the key: one statement, so of several at the same moment only one does. */
+export const claimReplay = async (db: SqlDatabase, r: Omit<StoredReplay, "answer">, now: number): Promise<boolean> =>
+  (
+    await db.all(
+      `INSERT INTO translation_replays (id, fingerprint, request_id, project, source, answer, expires_at) VALUES (?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, request_id = excluded.request_id, project = excluded.project,
+         source = excluded.source, answer = NULL, bytes = 0, expires_at = excluded.expires_at
+       WHERE translation_replays.expires_at <= ? RETURNING id`,
+      [r.id, r.fingerprint, r.requestId, r.project, r.source, new Date(r.expiresAt).toISOString(), new Date(now).toISOString()],
+    )
+  ).length > 0;
+
+/**
+ * Keeps an answer of `bytes`, or an empty one when all that haven't expired would then have more than `most`: false. One statement
+ * counts and writes, so saves at the same moment can't pass `most` together. Does nothing once another request has the key.
+ */
+export async function saveReplay(
+  db: SqlDatabase,
+  r: Pick<StoredReplay, "id" | "requestId" | "expiresAt"> & { answer: string; bytes: number },
+  most: number,
+  now: number,
+): Promise<boolean> {
+  const saved = await db.all(
+    `UPDATE translation_replays SET answer = CASE WHEN room.fits THEN ? ELSE '' END, bytes = CASE WHEN room.fits THEN ? ELSE 0 END,
+       expires_at = ?
+     FROM (SELECT COALESCE(SUM(bytes), 0) + ? <= ? AS fits FROM translation_replays WHERE expires_at > ?) AS room
+     WHERE id = ? AND request_id = ? RETURNING bytes`,
+    [r.answer, r.bytes, new Date(r.expiresAt).toISOString(), r.bytes, most, new Date(now).toISOString(), r.id, r.requestId],
+  );
+  return saved.every((row) => row.bytes === r.bytes);
+}
+
+export const freeReplay = (id: string, requestId: string): SqlStatement => ({
+  sql: "DELETE FROM translation_replays WHERE id = ? AND request_id = ? AND answer IS NULL",
+  params: [id, requestId],
+});
+
+/**
+ * Deletes a few expired rows: more than one per write, so they can't pile up, and never many at once. The newest go first: expired
+ * answers don't count in `saveReplay`, so large ones would fill the database while older, small ones are being deleted.
+ */
+export const sweepReplays = (now: number): SqlStatement => ({
+  sql: `DELETE FROM translation_replays
+        WHERE id IN (SELECT id FROM translation_replays WHERE expires_at <= ? ORDER BY expires_at DESC LIMIT 10)`,
+  params: [new Date(now).toISOString()],
+});

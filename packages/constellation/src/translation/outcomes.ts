@@ -11,7 +11,7 @@ export interface TranslationProblem {
    * fourth text of a Markdown document. Absent when it is about the whole locale.
    */
   segment?: string | undefined;
-  /** The glossary entries that were missed, only for callers that may read the glossary. */
+  /** The glossary entries that were missed. `withoutGlossary` leaves them out for callers that may not read the glossary. */
   details?: string[] | undefined;
 }
 
@@ -72,7 +72,6 @@ export function localeResult(
   { format, texts, write }: ReadContent,
   outcomes: ReadonlyMap<string, TranslationOutcome>,
   localeWarnings: TranslationProblem[],
-  mayReadGlossary: boolean,
 ): Omit<LocaleTranslation, "usage" | "cache"> {
   const errors: TranslationProblem[] = [];
   const warnings = [...localeWarnings];
@@ -83,12 +82,12 @@ export function localeResult(
     if (outcome?.status === "translated") {
       modelsUsed.add(outcome.modelId);
       translations.set(id, outcome.translation);
-      if (outcome.warnings) warnings.push(problem("GLOSSARY_MISMATCH", name, mayReadGlossary ? outcome.warnings : undefined));
+      if (outcome.warnings) warnings.push(problem("GLOSSARY_MISMATCH", name, outcome.warnings));
       continue;
     }
     const codes = outcome === undefined ? ["PROVIDER_ERROR"] : codesOf(outcome);
     // Core's reasons for several codes come in one list, where a provider's words can stand beside the glossary's.
-    const details = mayReadGlossary && codes.length === 1 && codes[0] === "GLOSSARY_MISMATCH" ? outcome?.reasons : undefined;
+    const details = codes.length === 1 && codes[0] === "GLOSSARY_MISMATCH" ? outcome?.reasons : undefined;
     errors.push(...codes.map((code) => problem(code, name, details)));
   }
   const content = translations.size === 0 ? undefined : written(write, translations);
@@ -106,6 +105,28 @@ function written(write: ReadContent["write"], translations: ReadonlyMap<string, 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * `result` for an account that may not read the glossary. It names what goes in, never what stays out, so a field added
+ * later is hidden from that account until it is listed here.
+ */
+export function withoutGlossary({ error, code, status, results, usage }: TranslationResult): TranslationResult {
+  const known = (problems: TranslationProblem[]): TranslationProblem[] =>
+    problems.map((p) => ({ code: p.code, message: p.message, segment: p.segment }));
+  const locales = Object.entries(results).map(([locale, r]): [string, LocaleTranslation] => [
+    locale,
+    {
+      status: r.status,
+      content: r.content,
+      modelsUsed: r.modelsUsed,
+      warnings: known(r.warnings),
+      errors: known(r.errors),
+      usage: r.usage,
+      cache: r.cache,
+    },
+  ]);
+  return { error, code, status, results: Object.fromEntries(locales), usage };
 }
 
 export function overallStatus(locales: LocaleTranslation[]): TranslationStatus {

@@ -354,9 +354,51 @@ no value.
   Keys in data have a limit too, because each is part of the path of every text
   below it, and so have these paths times the locales, because each locale's
   errors repeat them. The largest answer measured was 17 MB.
+- **Repeated requests:** with an `Idempotency-Key`, a request's answer is
+  stored and given again to the same service account for the same request. Of
+  several at once, one runs: one database statement decides. The account's
+  rights are checked before each repeat, on the project and source the first
+  request ran in, and glossary entries are left out again for an account
+  without `glossary:read`, by listing what it may see. A request that lost its
+  key, because it ran past its time limit and another took over, can't change
+  the other's answer. A crash or a failed save keeps the key locked until 10
+  seconds after the time limit; then one repeat runs and is paid for again.
+- **Stored text:** the answer holds translations, the parts of the content that
+  weren't translated, and the glossary entries that were missed. It is kept for
+  one hour by default (`translationLimits.replayMs`, up to 30 days) in the
+  database, not encrypted, so whoever can read the database can read it. After
+  that nobody gets it through the API, and later requests with a key that run a
+  translation delete it. Copies last longer: up to 30 days in D1's own history,
+  and possibly longer in the database file and the backups of a Node app. A
+  request without the header stores nothing.
+- **The key and the request** are stored only as SHA-256 hashes, and the
+  request's hash includes the key. With a random key, a leaked database can't
+  confirm a guess of a short text; with a guessable one, such as `order-1`, it
+  can. The key reaches neither the log nor an error.
+- **Stored answers have a limit together,** 100 MB for the whole installation
+  by default (`translationLimits.replayBytes`), so they can't fill the database,
+  which would stop drafts and publishing too. One has at most 1.9 MB. A larger
+  one, such as the 17 MB above, or one that finds no room is delivered but not
+  kept: only a mark, so that a repeat is refused and not paid for again without
+  anyone knowing. The statement that saves an answer also counts the others, so
+  saves at the same moment can't pass the limit together. Expired answers don't
+  count, but take space until later requests delete them.
+- **One account can use up that room** (code only). The new answers of all
+  others can't be repeated then, until older ones expire. About 50 of the
+  largest answers are enough, and they are cheap to make: a big file with one
+  selected text needs only one short model call per locale. A mark takes less
+  than 1 KB and isn't limited. An account can also find out how much room is
+  left, and so how much others store, but not what. Only accounts with
+  `translate` can do this, and disabling the account stops it.
+- **Requests with a key use up D1's daily reads** (code only). Each save reads
+  one small row for every key in use. On the Workers Free plan, about 450 such
+  requests an hour, all day, spend the 5 million rows a day on that alone. D1
+  then refuses every query until the next day, so drafts and publishing stop
+  too. The paid plan has no such daily limit.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
-[request checks](../packages/constellation/tests/translation.test.ts).
+[request checks](../packages/constellation/tests/translation.test.ts),
+[repeated requests](../packages/constellation/tests/translate-replay.test.ts).
 
 ### Identity and tokens (Constellation)
 
