@@ -210,7 +210,9 @@ The size leaves out the release files (R2, or the `snapshots` folder), backups a
 
 **Once it is full,** a save or publish answers `507`, the web app says that there is no room left, and the log has the database's own error. Small edits can still work for a while, because they fit into space that is left between older rows. Service accounts get the usual `500`.
 
-**Builds go on.** Glossary downloads and translation requests still work, with the same checks of keys and permissions, and new people can still open the app. Only the records of it are missing until there is room again: when a key was last used, which release was fetched, and a new person's entry in the list of people. The log record of each such request has the database's error.
+**Builds go on.** Glossary downloads and translation requests without an `Idempotency-Key` still work, with the same checks of keys and permissions, and new people can still open the app. Only the records of it are missing until there is room again: when a key was last used, which release was fetched, and a new person's entry in the list of people. The log record of each such request has the database's error.
+
+**A translation request [with an `Idempotency-Key`](#repeating-a-request)** needs room to store its key. Without it, the request answers `500` before any model is called, so nothing is paid. Answers that are already kept can still be repeated. If the room runs out during a translation, the caller still gets it.
 
 **A full disk on Node** does the same. With no space left at all, SQLite can't even create its temporary file, and may say `unable to open database file`. That error has other causes as well, so the app doesn't treat it as a full disk: people see "Something went wrong", and downloads, translations and first visits can fail too.
 

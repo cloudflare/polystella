@@ -422,7 +422,8 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   two numbers. On a full database, requests go on without the records of when a
   key was last used, which release was fetched and who visited first; every
   check of keys, accounts and grants still runs, and the request's log record
-  has the error.
+  has the error. A translation request with an `Idempotency-Key` stops before
+  any paid call instead, since its key can't be stored.
 - **Service accounts** call `/glossaries/*` and `/api/v1/*` with a
   credential: an API key sent as `Authorization: Bearer`, or a machine
   identity the deployment's `identity` verified and an admin linked to the
