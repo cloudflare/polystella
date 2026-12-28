@@ -697,13 +697,12 @@ async function assertReferencePages(packageInfo, files) {
 }
 
 // A typed key stays on the installation only while the policy allows nothing else, so any other change to it fails.
-const REFERENCE_POLICY =
-  "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
-
 // The browser blocks an inline script or style that changed after the policy was written, so each needs its hash.
 function assertPolicy(page, html) {
+  const expected =
+    "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
   const policy = /<meta http-equiv="content-security-policy" content="([^"]*)"/.exec(html)?.[1] ?? "";
-  if (policy.replace(/ ('sha256-[^']*'|(?=;))/g, "") !== REFERENCE_POLICY) {
+  if (policy.replace(/ ('sha256-[^']*'|(?=;))/g, "") !== expected) {
     throw new Error(`${page} has a security policy other than the expected one`);
   }
   for (const tag of ["script", "style"]) {
