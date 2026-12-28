@@ -670,6 +670,7 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/drafts`                                                | Save or delete entries in the shared draft.                                                                                                                                                                                          |
 | `POST /api/drafts/discard`                                        | Drop drafts.                                                                                                                                                                                                                         |
 | `POST /api/publish`                                               | Publish drafts in layers you have grants for. `movePins: [{ project, source }]` moves those pinned sources to the release this publish cuts for them, with the same grant as pinning.                                                |
+| `GET /api/requests/{id}`                                          | One pending request with all its changes; 404 when there is none, 409 once it's settled.                                                                                                                                             |
 | `POST /api/requests`, `/api/requests/{id}/{action}`               | Ask for approval; approve (with `confirm` once the preview changed), ask for changes, or withdraw.                                                                                                                                   |
 | `POST /api/projects/{project}/pin`                                | Pin one of its sources (`{ source, release }`) to a release, or follow latest (`release: null`); needs a grant covering that source with locale `*` (every locale; a grant for the All-locales layer is not enough).                 |
 | `POST /api/service-accounts`                                      | Create a service account from `{ name, grants, key? }`, each grant `{ project, source, locale, permissions }`, and `key` `{ name, expiresAt? }` (admins).                                                                            |
@@ -683,6 +684,8 @@ The workspace endpoints need a signed-in user, whoever the configured `identity`
 | `POST /api/model-prices/refresh`                                  | Read the price sources now; answers `{ failed }`, the sources that couldn't be read. Same grant; 429 with `retry-after` within a minute of the last read.                                                                            |
 | `GET /api/export`, `POST /api/import`                             | Run a format.                                                                                                                                                                                                                        |
 
+In the state, a request has no `changes`. It has `changeCount` and `scopes`, the layers it writes to, and the web app loads the changes when someone opens the request. Requests settled before this version was installed say `changeCount: 0` and no `scopes`. One that was pending then is read in full to work both out, one query for each on every load, until it's settled.
+
 With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing in each take two calls: `options` returns a challenge for the browser's passkey prompt, and `verify` checks the passkey's answer and sets the session cookie. These endpoints answer small JSON bodies of their own rather than the state, except `revoke`, which answers like a workspace write. They work without a session, except where noted:
 
 | Endpoint                                              | Does                                                                                                                                             |
@@ -693,6 +696,19 @@ With `passkeys()`, `/api/auth/*` signs people in. Creating a passkey and signing
 | `POST /api/auth/sign-out`                             | End the session.                                                                                                                                 |
 | `POST /api/auth/links`                                | Make a sign-in link (signed in; admins for anyone, others for themselves).                                                                       |
 | `POST /api/auth/revoke`                               | Remove someone's access (admins).                                                                                                                |
+
+### How much the state can hold
+
+Every page load and every edit reads the whole state. On Workers two limits apply to it: D1 stops a query whose result is over about 50 MB, and the Worker has 128 MB of memory for everything it loads. Pending requests count only with their summaries, so large ones don't add up. The other tables still load in full, and reach 50 MB at about:
+
+| Table             | Reaches 50 MB at about                                                             |
+| :---------------- | :--------------------------------------------------------------------------------- |
+| Published entries | 190,000 preferred translations, 84,000 rules, or 500 READMEs of the longest length |
+| Drafts            | 66,000 edited preferred translations, or four saves of 16 MB                       |
+| Releases          | 128,000, or 21,000 with the longest notes                                          |
+| Activity          | Never: the state has the latest 200                                                |
+
+These numbers are calculated from the size of a row, not measured on a deployed D1. The memory limit covers all of them together, so it can come first. The app doesn't stop you before either limit.
 
 ## Local development
 
