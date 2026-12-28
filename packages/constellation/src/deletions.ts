@@ -64,9 +64,9 @@ export function removalLabel(published: Workspace, r: RemovedScope): string {
 }
 
 /** What a removal reads: a ConstellationState fits as it is. */
-export interface DeletionState {
+export interface DeletionState<D extends Change = Change> {
   workspace: Workspace;
-  drafts: Change[];
+  drafts: D[];
   requests: RequestSummary[];
   reviews: ReviewFlag[];
   sourceDelivery: SourceDelivery[];
@@ -76,12 +76,12 @@ export interface DeletionState {
   modelSettings: LayerModelSettings[];
 }
 
-export interface DeletionImpact<E = Entity> {
+export interface DeletionImpact<E = Entity, D extends Change = Change> {
   removed: RemovedScope[];
   /** Published entries in the removed scope. The publish deletes them. */
   entries: E[];
   /** Drafts that touch the removed scope, apart from the changes being published. The publish discards them. */
-  drafts: Change[];
+  drafts: D[];
   /** Pending requests entirely inside the removed scope. The publish closes them with a reason. */
   closes: RequestSummary[];
   /** Pending requests partly inside it. Nothing publishes until they're withdrawn or sent back. */
@@ -111,12 +111,12 @@ export const modelSettingsKey = ({ scope, revision }: LayerModelSettings): strin
  * entries as `toEntities` orders them, `state.workspace` needs only the changed entries and their projects.
  */
 export function deletionImpact(state: DeletionState, changes: Change[], approving?: string | undefined): DeletionImpact | null;
-export function deletionImpact(
-  state: DeletionState,
+export function deletionImpact<D extends Change>(
+  state: DeletionState<D>,
   changes: Change[],
   approving: string | undefined,
   found: Pick<Change, "ref" | "scope">[],
-): DeletionImpact<Pick<Change, "ref" | "scope">> | null;
+): DeletionImpact<Pick<Change, "ref" | "scope">, D> | null;
 export function deletionImpact(
   state: DeletionState,
   changes: Change[],

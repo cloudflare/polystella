@@ -1,7 +1,8 @@
-import { type Change, type Entity, applyChanges, changeScopes, entityScope, toEntities, toWorkspace } from "../changes.js";
-import type { DeletionImpact } from "../deletions.js";
+import { type Change, type Entity, applyChanges, changeScopes, entityRef, entityScope, toEntities, toWorkspace } from "../changes.js";
+import { type DeletionImpact, type RemovedScope, inRemoved } from "../deletions.js";
 import { digestLines, digestOf, viewDiffs } from "../digest.js";
 import { SHARED, type Workspace, scopeKey } from "../model.js";
+import { type ReleasePlan, planReleases } from "../releases.js";
 import type { SqlDatabase } from "./sql.js";
 import { type PlacedEntry, loadEntries, loadEntriesOf, loadProjectIds, workspaceOf } from "./store.js";
 
@@ -29,15 +30,15 @@ export const loadChanged = (
  * SHARED for their own flags. `changed` is what `loadChanged` gives.
  */
 export async function reachedProjects(db: SqlDatabase, changes: Change[], changed: Workspace): Promise<string[]> {
-  const named = changes.flatMap(changeScopes).map((s) => s.project);
-  const { projects, layered } = named.includes(SHARED)
-    ? await loadProjectIds(db)
-    : { projects: Object.keys(changed.projects), layered: [] };
+  const named = new Set(changes.flatMap(changeScopes).map((s) => s.project));
+  const { projects, layered } = named.has(SHARED) ? await loadProjectIds(db) : { projects: Object.keys(changed.projects), layered: [] };
   const added = Object.keys(applyChanges(changed, changes).projects);
   // Added ones come before what deleted projects left, because an added one may have the id of such leftovers.
   const ids = [...projects, ...added, ...layered, ...named];
+  // `changed` can hold more than these changes: a preview reads it once for all picked drafts.
+  const reached = named.has(SHARED) ? ids : ids.filter((id) => named.has(id));
   // In an object, like a workspace's projects, because that lists ids that are whole numbers first.
-  return Object.keys(Object.fromEntries(ids.map((id) => [id, true])));
+  return Object.keys(Object.fromEntries(reached.map((id) => [id, true])));
 }
 
 /** One project and the shared lists, before and after some changes. Nothing else is needed for its releases, flags and fingerprint. */
@@ -71,6 +72,18 @@ export async function projectParts(db: SqlDatabase, changes: Change[], changed: 
       return part;
     },
   };
+}
+
+/**
+ * One project as publishing `changes` leaves it, and the releases it gets. The entries a removal deletes count too, because
+ * a release can come from them alone, so a preview and the publish both have to ask here.
+ */
+export function releasePart(part: ProjectPart, changes: Change[], removed: RemovedScope[]): { after: Workspace; plans: ReleasePlan[] } {
+  const cleanup = toEntities(part.after)
+    .filter((e) => e.kind !== "project" && inRemoved(removed, entityScope(e)))
+    .map((e): Change => ({ id: "", ref: entityRef(e), scope: entityScope(e), before: e, after: null, by: "", at: "" }));
+  const after = applyChanges(part.after, cleanup);
+  return { after, plans: planReleases(part.before, after, [...changes, ...cleanup]) };
 }
 
 /** `previewDigest`, one project after another. */

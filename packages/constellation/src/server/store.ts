@@ -269,6 +269,17 @@ export async function loadReleases(db: SqlDatabase, source?: { project: string; 
   }));
 }
 
+/** The number of the last release of each content source in `projects`, 0 for one without any. */
+export async function lastReleases(db: SqlDatabase, projects: string[]): Promise<(source: { project: string; source: string }) => number> {
+  if (projects.length === 0) return () => 0;
+  const rows = await db.all(
+    "SELECT project, source, MAX(number) AS number FROM releases WHERE project IN (SELECT value FROM json_each(?)) GROUP BY project, source",
+    [JSON.stringify([...new Set(projects)])],
+  );
+  const last = new Map(rows.map((r) => [`${text(r.project)}/${text(r.source)}`, Number(r.number)]));
+  return ({ project, source }) => last.get(`${project}/${source}`) ?? 0;
+}
+
 /** The release a content source serves: `asked`, else its pin, else its latest. `number` is null for the latest. */
 export async function loadServedRelease(
   db: SqlDatabase,

@@ -1,4 +1,5 @@
 import type { Change } from "./changes.js";
+import { compareText } from "./collate.js";
 import { type DeletionImpact, impactKey } from "./deletions.js";
 import { type Workspace, sourceLocales } from "./model.js";
 import type { GlossaryLine, SourceLocaleDiff } from "./preview.js";
@@ -20,7 +21,7 @@ function glossaryLines(ws: Workspace, project: string, source: string, locale: s
 }
 
 const byView = (a: SourceLocaleDiff, b: SourceLocaleDiff): number =>
-  a.project.localeCompare(b.project) || a.source.localeCompare(b.source) || a.locale.localeCompare(b.locale);
+  compareText(a.project, b.project) || compareText(a.source, b.source) || compareText(a.locale, b.locale);
 
 /** What turning `before` into `after` does to the views of the projects `reaches` picks, only those that change. */
 export function viewDiffs(before: Workspace, after: Workspace, reaches: (project: string) => boolean = () => true): SourceLocaleDiff[] {

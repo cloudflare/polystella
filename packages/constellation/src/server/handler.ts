@@ -42,16 +42,7 @@ import {
   serviceAccountRef,
   sourceLocales,
 } from "../model.js";
-import {
-  type DeletionImpact,
-  deletionImpact,
-  draftKey,
-  inRemoved,
-  modelSettingsKey,
-  rebaseOnto,
-  removalLabel,
-  removedScopes,
-} from "../deletions.js";
+import { draftKey, modelSettingsKey, rebaseOnto, removalLabel, removedScopes } from "../deletions.js";
 import {
   type DeploymentModels,
   type LayerModelSettings,
@@ -66,16 +57,7 @@ import {
   shownBreaks,
 } from "../models.js";
 import { sameEntry } from "../merge.js";
-import {
-  type Release,
-  buildBundle,
-  buildDefaultLocales,
-  defaultLocalesKey,
-  nextReleases,
-  planReleases,
-  releaseLabel,
-  sourceLabel,
-} from "../releases.js";
+import { type Release, buildBundle, buildDefaultLocales, defaultLocalesKey, nextReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
 import { type TranslationLimits, callTimes, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
@@ -103,8 +85,9 @@ import {
 import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
-import { digestOfParts, loadChanged, projectParts } from "./project-parts.js";
-import { loadDraftsIn, removalStatements } from "./removal.js";
+import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
+import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
+import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
 import { type RequestContext, type RequestLog, answerLogged, errorDetail } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
@@ -139,7 +122,6 @@ import {
   loadProject,
   loadRelated,
   loadReleases,
-  loadRemoved,
   loadRequest,
   loadRequests,
   loadRetiredSources,
@@ -321,12 +303,17 @@ const sameText = (a: Entity | null, b: Entity | null): boolean => JSON.stringify
 /** A Worker opens at most six connections at once, and waiting for the uploads one project after another took 3 times as long. */
 const UPLOADS_AT_ONCE = 6;
 
-type RemovalImpact = DeletionImpact<Pick<Change, "ref" | "scope">>;
-
 /** A write that failed because something it had read changed meanwhile. */
 class Raced extends HttpError {
   constructor(message: string) {
     super(409, message);
+  }
+}
+
+/** Nothing was published, because someone else published after the preview. The code tells it from drafts that changed. */
+class PublishedSince extends HttpError {
+  constructor() {
+    super(409, "Someone else published since you opened this. Check what it does now, then try again.", "PUBLISHED_SINCE");
   }
 }
 
@@ -462,6 +449,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const identity = typeof options.identity === "function" ? options.identity : sessionIdentity(db, options.identity);
   const formats = options.formats ?? builtInFormats;
   const admins = new Set(options.admins.map((email) => email.toLowerCase()));
+  const isAdmin = (email: string): boolean => admins.has(email);
   const catalog = options.models === undefined ? null : modelCatalog(options.models);
   if (options.translator && !catalog)
     throw new Error("[constellation] translator needs models, which lists the models it may be asked for");
@@ -654,32 +642,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function impactOf(published: Workspace, changes: Change[], approving?: string): Promise<RemovalImpact | null> {
     const removed = removedScopes(published, applyChanges(published, changes));
     if (removed.length === 0) return null;
-    const [entries, drafts, requests, reviews, sourceDelivery, people, serviceAccounts, modelSettingRows] = await Promise.all([
-      loadRemoved(db, removed),
-      loadDraftsIn(db, removed),
-      loadRequests(db),
-      loadReviews(db),
-      loadSourceDelivery(db),
-      loadPeople(db),
-      loadServiceAccounts(db),
-      loadModelSettings(db),
-    ]);
-    const everyone = people.map((p) => ({ ...p, admin: admins.has(p.email) }));
-    return deletionImpact(
-      {
-        workspace: published,
-        drafts,
-        requests,
-        reviews,
-        sourceDelivery,
-        people: everyone,
-        serviceAccounts,
-        modelSettings: modelSettingRows,
-      },
-      changes,
-      approving,
-      entries,
-    );
+    return impactIn(published, await loadRemovalState(db, removed, isAdmin), changes, approving);
   }
 
   async function blockedBy(requests: RequestSummary[]): Promise<string> {
@@ -696,7 +659,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
    * Removing a project, source or locale also deletes its entries and drafts and closes the requests inside it in the
    * same write ([`deletionImpact`](../deletions.ts)); a deleted source's id is retired.
    * `check.confirmed` is the preview digest the publisher saw: needed for a removal, and winning over an approved
-   * request's own (`requested`). `requestId` is the request being approved.
+   * request's own (`requested`). `requestId` is the request being approved. `check.previewed` is what a preview said about
+   * these drafts, and replaces the digest.
    */
   async function publish(
     me: Person,
@@ -704,10 +668,18 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     note: string,
     movePins: Set<string>,
     extra: (titles: string) => SqlStatement[],
-    check: { confirmed: string | undefined; requested?: string | undefined; requestId?: string | undefined },
+    check: {
+      confirmed: string | undefined;
+      requested?: string | undefined;
+      requestId?: string | undefined;
+      previewed?: { fingerprint: string; drafts: SeenDraft[] } | undefined;
+    },
   ) {
     // Read before everything else, so any publish that lands between two reads takes this number first and this one fails.
     const sequence = await lastPublish(db);
+    const { previewed } = check;
+    // One without a number, or with a later one, isn't from a preview: the comparison below refuses it.
+    if (previewed && Number(/^(\d+)\./.exec(previewed.fingerprint)?.[1]) < sequence) throw new PublishedSince();
     const [changed, retired] = await Promise.all([loadChanged(db, changes), loadRetiredSources(db)]);
     const published = workspaceOf(changed);
     assertCanPublish(me, changes, retired);
@@ -738,7 +710,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       if (impact.blocks.length > 0) throw new HttpError(409, await blockedBy(impact.blocks));
     }
     const parts = await projectParts(db, changes, changed);
-    if (check.requested !== undefined || impact) {
+    if (previewed) {
+      if ((await publishFingerprint(sequence, previewed.drafts, impact)) !== previewed.fingerprint)
+        throw new HttpError(
+          409,
+          impact
+            ? "What this removes changed since it was reviewed. Review the new preview and confirm again."
+            : "This isn't what the preview showed. Check the new preview, then try again.",
+        );
+    } else if (check.requested !== undefined || impact) {
       // Checked against the state this publish writes over; a publish landing after this read fails on `sequence`.
       const current = await digestOfParts(parts, impact);
       const confirmed = check.confirmed ?? check.requested;
@@ -768,20 +748,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       upload.catch(() => (failed = true));
     };
     for (const id of parts.projects) {
-      const { before, after: edited } = await parts.read(id);
-      const cleanup = toEntities(edited)
-        .filter((e) => e.kind !== "project" && impact !== null && inRemoved(impact.removed, entityScope(e)))
-        .map((e): Change => ({
-          id: crypto.randomUUID(),
-          ref: entityRef(e),
-          scope: entityScope(e),
-          before: e,
-          after: null,
-          by: me.email,
-          at,
-        }));
-      const after = applyChanges(edited, cleanup);
-      const plans = planReleases(before, after, [...changes, ...cleanup]);
+      const part = await parts.read(id);
+      const { before } = part;
+      const { after, plans } = releasePart(part, changes, impact?.removed ?? []);
       const earlier = (await Promise.all(plans.map((p) => loadReleases(db, p)))).flat();
       const created = nextReleases(earlier, plans, { note, by: me.email, at }).map((r): StoredRelease => ({
         ...r,
@@ -827,7 +796,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       by: me.email,
       at,
     };
-    await commit([
+    const written = commit([
       insertPublish(sequence + 1),
       // The removed scope's own entries are deleted by `removalStatements`, in one statement however many there are.
       ...publishEntities(changes, sequence + 1),
@@ -850,6 +819,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ...extra(title),
       ...(removal ? removalStatements(removal) : []),
     ]);
+    await written.catch(async (error: unknown) => {
+      if (previewed && error instanceof Raced && (await lastPublish(db)) !== sequence) throw new PublishedSince();
+      throw error;
+    });
   }
 
   /**
@@ -1057,15 +1030,36 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const seen = seenDrafts(body);
     const changes = await pickDrafts(seen);
     const note = noteOf(body);
+    const fingerprint = body.fingerprint === undefined ? undefined : string(body.fingerprint, "fingerprint", 100);
     await publish(
       me,
       changes,
       note,
       await movePinsOf(me, body),
       (names) => [...takeDrafts(seen, { mayBeGone: false }), event(me, "publish", `${me.name} published ${names}`, note)],
-      { confirmed: confirmOf(body) },
+      { confirmed: confirmOf(body), previewed: fingerprint === undefined ? undefined : { fingerprint, drafts: seen } },
     );
     return json(await state(me));
+  }
+
+  /** What a publish, an approval or a change to a project would do. It writes nothing, and a publish checks everything again. */
+  async function previewRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    const { drafts, request, project } = body;
+    if ([drafts, request, project].filter((asked) => asked !== undefined).length !== 1)
+      throw new HttpError(400, "Send one of drafts, request and project");
+    const context: PreviewContext = { db, me, isAdmin, models: catalog };
+    if (drafts !== undefined) {
+      const seen = seenDrafts(body);
+      // Read before everything else, so a publish that lands between two reads leaves a fingerprint that is too old.
+      const sequence = await lastPublish(db);
+      return json(await previewDrafts(context, sequence, await pickDrafts(seen), seen));
+    }
+    if (request !== undefined) return json(await previewRequest(context, await pendingRequest(id(request, "request"))));
+    const { id: projectId, after } = object(project, "project");
+    const next = after === null ? null : parseEntity({ kind: "project", value: after });
+    if (next && (next.kind !== "project" || next.value.id !== projectId))
+      throw new HttpError(400, "project.after must have the id in project.id");
+    return json({ removes: await previewProject(context, id(projectId, "project.id"), next?.kind === "project" ? next.value : null) });
   }
 
   /** Stores a pending request for `changes` with what it would publish now. Returns its id. */
@@ -1704,6 +1698,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return json(await state(me));
     }
     if (pathname === "/api/import") return importRoute(me, body);
+    if (pathname === "/api/preview") return previewRoute(me, body);
     if (pathname === "/api/publish") return publishRoute(me, body);
     if (pathname === "/api/requests") return requestRoute(me, body);
     if (pathname === "/api/people") return peopleRoute(me, body);
