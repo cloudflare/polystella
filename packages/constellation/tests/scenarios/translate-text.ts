@@ -766,7 +766,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
 
       calls = [];
       const gone = await translate(request, { signal: AbortSignal.abort() });
-      expect(gone).toMatchObject({ status: 499, record: { translation: { status: "cancelled", usage: { calls: 0, complete: true } } } });
+      expect([gone.status, gone.record.translation]).toEqual([499, { code: "CANCELLED" }]);
       expect(calls).toEqual([]);
     });
 
@@ -1490,12 +1490,12 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         try {
           let answered = false;
-          const began = Date.now();
+          const [began, before] = [Date.now(), calls.length];
           const answer = translate(...request).finally(() => (answered = true));
           while (!answered) {
             await new Promise((done) => realTimeout(done, 0));
-            // Without a timer it is storage that is waited for, which takes no time on this clock.
-            if (!answered && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+            // Until the first call it is storage that is waited for, which takes no time on this clock.
+            if (!answered && calls.length > before && vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
           }
           const seconds = (Date.now() - began) / 1000;
           const [first = 0] = sentAt;

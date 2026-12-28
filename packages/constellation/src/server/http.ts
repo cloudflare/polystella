@@ -1,3 +1,4 @@
+import type { Wait } from "../translation/setup.js";
 import { HttpError, object } from "./parse.js";
 
 export const json = (body: unknown, status = 200, headers: HeadersInit = {}): Response =>
@@ -15,14 +16,14 @@ export class BodyTooLargeError extends HttpError {
   }
 }
 
-async function readText(request: Request, max: number): Promise<string> {
+async function readText(request: Request, max: number, wait: Wait): Promise<string> {
   const reader = request.body?.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder();
   let text = "";
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await wait(() => reader.read());
     if (done) return text + decoder.decode();
     size += value.byteLength;
     if (size > max) throw new BodyTooLargeError(max);
@@ -30,12 +31,12 @@ async function readText(request: Request, max: number): Promise<string> {
   }
 }
 
-/** The body as a JSON object. Reading stops with a 413 as soon as it passes `max` bytes. */
-export async function readJson(request: Request, max = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
+/** The body as a JSON object. Reading stops with a 413 as soon as it passes `max` bytes. `wait` can end it earlier. */
+export async function readJson(request: Request, max = MAX_BODY_BYTES, wait: Wait = (step) => step()): Promise<Record<string, unknown>> {
   // A JSON content type forces a CORS preflight, so other sites can't post with the user's sign-in cookie.
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new HttpError(415, "Send JSON");
   try {
-    return object(JSON.parse(await readText(request, max)), "body");
+    return object(JSON.parse(await readText(request, max, wait)), "body");
   } catch (error) {
     // The host may have refused the body by a higher cap of its own, but this is the one the caller has to meet.
     if (error instanceof BodyTooLargeError && error.max > max) throw new BodyTooLargeError(max);

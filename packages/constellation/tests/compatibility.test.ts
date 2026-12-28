@@ -28,6 +28,11 @@ const create = conforming(createConstellation);
 
 describe("requests and answers of version 1", () => {
   let app: Constellation;
+  /** The clock jumps past a request's time, so its answer is a 504 without waiting for it. */
+  const passTime = (): void => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+  };
   const keys: Record<string, string> = {};
 
   afterEach(() => {
@@ -40,30 +45,31 @@ describe("requests and answers of version 1", () => {
       snapshots: memorySnapshots(),
       admins: ["inger@example.com"],
       identity: async () => ({ email: "inger@example.com" }),
-      models: { available: [{ id: "alpha", price: { inputPerMillion: 1, outputPerMillion: 2 } }] },
+      models: { available: [{ id: "alpha", price: { inputPerMillion: 1, outputPerMillion: 2 } }, { id: "slow-start" }] },
       log: () => {},
-      translator: (modelId) => ({
-        modelId,
-        async translate(_system, prompt, _signal, onResponse) {
-          if (prompt.includes("Unreachable")) throw new Error("Down");
-          // The clock jumps past the request's time, so the answer is a 504 without waiting for it.
-          if (prompt.includes("Slow")) {
-            vi.useFakeTimers({ toFake: ["Date"] });
-            vi.setSystemTime(Date.now() + 10 * 60_000);
-            throw new Error("Down");
-          }
-          onResponse?.({ inputTokens: 100, outputTokens: 10 });
-          return prompt
-            .split(/^@@([^@\n]+)@@$/m)
-            .slice(1)
-            .flatMap((id, i, parts) => {
-              if (i % 2 === 1) return [];
-              const text = (parts[i + 1] ?? "").trim();
-              return [`@@${id}@@\n${text.startsWith("Lose") ? "Perdu" : `FR: ${text}`}\n`];
-            })
-            .join("\n");
-        },
-      }),
+      translator: (modelId) => {
+        if (modelId === "slow-start") passTime();
+        return {
+          modelId,
+          async translate(_system, prompt, _signal, onResponse) {
+            if (prompt.includes("Unreachable")) throw new Error("Down");
+            if (prompt.includes("Slow")) {
+              passTime();
+              throw new Error("Down");
+            }
+            onResponse?.({ inputTokens: 100, outputTokens: 10 });
+            return prompt
+              .split(/^@@([^@\n]+)@@$/m)
+              .slice(1)
+              .flatMap((id, i, parts) => {
+                if (i % 2 === 1) return [];
+                const text = (parts[i + 1] ?? "").trim();
+                return [`@@${id}@@\n${text.startsWith("Lose") ? "Perdu" : `FR: ${text}`}\n`];
+              })
+              .join("\n");
+          },
+        };
+      },
     });
     const post = async (path: string, body: unknown) => {
       const headers = { "content-type": "application/json" };

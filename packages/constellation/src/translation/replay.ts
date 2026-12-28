@@ -3,6 +3,7 @@ import { type StoredReplay, claimReplay, freeReplay, loadReplay, saveReplay, swe
 import { sha256 } from "../sha256.js";
 import type { TranslationResult } from "./outcomes.js";
 import { type TranslationRequest, TranslationRequestError } from "./request.js";
+import type { Wait } from "./setup.js";
 import type { TranslationServices } from "./translate.js";
 
 /** How long after its time limit a request can still be busy with its answer. A key held longer belongs to one that crashed. */
@@ -89,7 +90,10 @@ function written(key: string, request: TranslationRequest): string {
   }
 }
 
-/** Only hashes of `key` are stored. The fingerprint holds it too, so a leaked one can't confirm a guess of a short text. */
+/**
+ * Only hashes of `key` are stored. The fingerprint holds it too, so a leaked one can't confirm a guess of a short text. `db` is the
+ * real one: `wait` ends with setup, and `save` and `free` come after it.
+ */
 export async function openReplayKey(
   { db, requestLimits, keepRunning }: Pick<TranslationServices, "db" | "requestLimits" | "keepRunning">,
   {
@@ -98,7 +102,8 @@ export async function openReplayKey(
     request,
     requestId,
     startedAt,
-  }: { key: string; account: string; request: TranslationRequest; requestId: string; startedAt: number },
+    wait,
+  }: { key: string; account: string; request: TranslationRequest; requestId: string; startedAt: number; wait: Wait },
 ): Promise<ReplayKey> {
   const [id, fingerprint] = await Promise.all([sha256(JSON.stringify([account, "translate", key])), sha256(written(key, request))]);
   const endsAt = startedAt + requestLimits.timeMs;
@@ -114,8 +119,8 @@ export async function openReplayKey(
     await Promise.race([done, timeIsUp]);
     clearTimeout(timer);
   }
-  const free = (): Promise<void> =>
-    untilTimeIsUp(inBackground(db.batch([freeReplay(id, requestId), sweepReplays(Date.now())]), "free the Idempotency-Key"));
+  const giveBack = (): Promise<void> => db.batch([freeReplay(id, requestId), sweepReplays(Date.now())]);
+  const FREE = "free the Idempotency-Key";
   async function keep(answer: string, bytes: number): Promise<void> {
     const most = requestLimits.replayBytes;
     const row = { id, requestId, answer, bytes, expiresAt: Date.now() + requestLimits.replayMs };
@@ -125,7 +130,7 @@ export async function openReplayKey(
 
   return {
     async holder() {
-      const row = await loadReplay(db, id, Date.now());
+      const row = await wait(() => loadReplay(db, id, Date.now()));
       if (row && row.fingerprint !== fingerprint)
         throw new TranslationRequestError(
           "IDEMPOTENCY_KEY_REUSED",
@@ -135,11 +140,15 @@ export async function openReplayKey(
     },
     async claim({ project, source }) {
       const row = { id, fingerprint, requestId, project, source, expiresAt: endsAt + LOCK_MARGIN_MS };
+      let written = Promise.resolve(false);
       try {
-        return await claimReplay(db, row, Date.now());
+        return await wait(() => (written = claimReplay(db, row, Date.now())));
       } catch (error) {
-        // The database may have written it all the same, and nothing will run under this claim.
-        void free();
+        // Nothing will run under this claim, but the database may have written it, or still will: only then can it be undone.
+        void inBackground(
+          written.catch(() => true).then((mayBeOurs) => (mayBeOurs ? giveBack() : undefined)),
+          FREE,
+        );
         throw error;
       }
     },
@@ -152,6 +161,6 @@ export async function openReplayKey(
       void inBackground(db.batch([sweepReplays(Date.now())]), "delete expired answers");
       return untilTimeIsUp(saved);
     },
-    free,
+    free: () => untilTimeIsUp(inBackground(giveBack(), FREE)),
   };
 }

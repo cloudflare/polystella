@@ -26,6 +26,7 @@ export type TranslationRequestErrorCode =
   | "REQUEST_IN_PROGRESS"
   | "IDEMPOTENCY_KEY_REUSED"
   | "ANSWER_NOT_KEPT"
+  | "DEADLINE_EXCEEDED"
   | "CANCELLED";
 
 /**

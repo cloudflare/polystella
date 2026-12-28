@@ -47,6 +47,7 @@ import {
 import { type TranslationPlan, allowedSource, planTranslation } from "./plan.js";
 import { keptResult, openReplayKey, stillRunning } from "./replay.js";
 import { TranslationRequestError, cut, idempotencyKey, listed, parseTranslationRequest } from "./request.js";
+import { type Setup, setUp } from "./setup.js";
 
 /** The settings for each call to one model. A limit left out isn't set anywhere, so the model's own default applies. */
 export type TranslatorLimits = Omit<ResolvedModelSettings, "chain" | "maxTokens"> & { maxTokens: number };
@@ -262,38 +263,31 @@ function guidance(
   };
 }
 
+interface TranslationInput {
+  account: ServiceAccount;
+  body: unknown;
+  /** As it was sent; null when it wasn't. */
+  idempotencyKey: string | null;
+  requestId: string;
+  startedAt: number;
+  signal: AbortSignal;
+  log: (record: TranslationRecord) => void;
+}
+
 /**
- * Checks and translates one request, with one published release for all its locales, or answers with what an earlier request
- * with its `Idempotency-Key` got. Throws a `TranslationRequestError` when the request is refused or cancelled; failed
- * translations are in the result. `log` gets at most one record.
+ * All a request does before its first paid call: its checks, its glossary and models, and taking its `Idempotency-Key`. Only
+ * the answer when an earlier request with that key has one.
  */
-export async function translateContent(
+async function prepareTranslation(
   services: TranslationServices,
-  {
-    account,
-    body,
-    idempotencyKey: header,
-    requestId,
-    startedAt,
-    signal,
-    log,
-  }: {
-    account: ServiceAccount;
-    body: unknown;
-    /** As it was sent; null when it wasn't. */
-    idempotencyKey: string | null;
-    requestId: string;
-    startedAt: number;
-    signal: AbortSignal;
-    log: (record: TranslationRecord) => void;
-  },
-): Promise<TranslationAnswer> {
-  const { db, catalog, requestLimits } = services;
-  const { lastCallAt, stopAt } = callTimes(startedAt, requestLimits);
+  { db, snapshots, wait }: Setup,
+  { account, body, idempotencyKey: header, requestId, startedAt, log }: TranslationInput,
+) {
+  const { catalog, requestLimits } = services;
   const key = idempotencyKey(header);
   const request = parseTranslationRequest(body);
   const replayKey =
-    key === undefined ? undefined : await openReplayKey(services, { key, account: account.id, request, requestId, startedAt });
+    key === undefined ? undefined : await openReplayKey(services, { key, account: account.id, request, requestId, startedAt, wait });
   const [projects, retired, settings, holder] = await Promise.all([
     loadProjects(db),
     loadRetiredSources(db),
@@ -312,14 +306,14 @@ export async function translateContent(
     return { replayOf: first.requestId, ...shown(result, first) };
   };
   // Before the other checks: a setting that changed since then must not refuse a retry.
-  if (holder) return replay(holder);
+  if (holder) return { answer: replay(holder) };
 
   const plan = planTranslation(request, { account, workspace, retired, limits: catalog.limits, requestLimits });
-  const { content, sourceLocale, targetLocales } = plan;
+  const { targetLocales } = plan;
   refuseUnavailableModel(catalog, settings, plan);
   const models = targetLocales.map((locale) => ({ locale, ...localeModels(services, settings, projects, plan, locale) }));
   const project = projects[plan.project];
-  const release = await loadPublishedRelease(services, plan, project && sourceLocaleOf(project, plan.source));
+  const release = await loadPublishedRelease({ db, snapshots }, plan, project && sourceLocaleOf(project, plan.source));
   const targets = models.map((target) => ({
     ...target,
     ...guidance(release, target.locale, plan),
@@ -328,6 +322,29 @@ export async function translateContent(
   let inputTokens = 0;
   for (const target of targets) inputTokens += await inputTokensOf(release, target, plan);
   checkLimit(requestLimits, "inputTokens", inputTokens, "input tokens in its prompts for all target locales, by estimate");
+
+  // After every check, so a refused request never takes the key.
+  if (replayKey && !(await replayKey.claim(plan))) {
+    const faster = await replayKey.holder();
+    // Already gone again when that request failed at once.
+    return { answer: faster ? replay(faster) : stillRunning(Date.now()) };
+  }
+  return { plan, release, targets, replayKey, shown };
+}
+
+/**
+ * Checks and translates one request, with one published release for all its locales, or answers with what an earlier request
+ * with its `Idempotency-Key` got. Throws a `TranslationRequestError` when the request is refused or cancelled, or when time runs
+ * out before its first call; failed translations are in the result. `log` gets at most one record.
+ */
+export async function translateContent(services: TranslationServices, input: TranslationInput): Promise<TranslationAnswer> {
+  const { catalog, requestLimits } = services;
+  const { startedAt, signal, log } = input;
+  const { lastCallAt, stopAt } = callTimes(startedAt, requestLimits);
+  const prepared = await setUp(services, stopAt, signal, (setup) => prepareTranslation(services, setup, input));
+  if ("answer" in prepared) return prepared.answer;
+  const { plan, release, targets, replayKey, shown } = prepared;
+  const { content, sourceLocale } = plan;
 
   // One gate per request, not one for the installation: on Workers a request whose caller left may never give its places back.
   const enter = createGate(MAX_CALLS_AT_ONCE, lastCallAt);
@@ -358,12 +375,6 @@ export async function translateContent(
   const stop = new AbortController();
   const running = AbortSignal.any([signal, stop.signal]);
   let translated: (readonly [string, LocaleTranslation])[];
-  // After every check, so a refused request never takes the key.
-  if (replayKey && !(await replayKey.claim(plan))) {
-    const faster = await replayKey.holder();
-    // Already gone again when that request failed at once.
-    return faster ? replay(faster) : stillRunning(Date.now());
-  }
   try {
     // The first paid call comes after this line.
     running.throwIfAborted();

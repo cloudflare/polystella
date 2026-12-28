@@ -11,7 +11,7 @@ import { ID } from "./parse.js";
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.1.0";
+const API_VERSION = "1.2.0";
 
 type Schema = Record<string, unknown>;
 
@@ -42,14 +42,15 @@ const REFUSAL_CODES: Record<TranslationRequestErrorCode, string> = {
   ANSWER_NOT_KEPT:
     "The first request with this Idempotency-Key finished and was paid for, but a repeat can't get its answer: it was too " +
     "large to keep, or all kept answers together had no room left, or it can't be read back. A new key translates and pays again.",
+  DEADLINE_EXCEEDED: "Time ran out before anything was sent to a model, so nothing was paid. Try again later.",
   CANCELLED: "The caller left before there was a result.",
 };
 
 const RESULT_CODE_MEANINGS: Record<TranslationResultCode, string> = {
   TRANSLATION_FAILED: "No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.",
   DEADLINE_EXCEEDED:
-    "Time ran out before any locale had usable text. When error says the model provider limits how much may be sent to it, try " +
-    "again later. Otherwise send fewer texts or locales at a time.",
+    "Time ran out before any locale had usable text. When error says that the model provider limits how much may be sent to it, or " +
+    "that nothing was sent to a model, try again later. Otherwise, or if it keeps happening, send fewer texts or locales at a time.",
   OUTPUT_TOO_LONG: "Every translation is longer than the model may write in one reply. Send shorter texts.",
   INVALID_CONTENT: "No message of the catalog is valid ICU.",
 };
@@ -80,7 +81,9 @@ const LIMITS: Record<keyof TranslationLimits, string> = {
   translations: "Texts × target locales.",
   documentBytes: "Bytes of the texts to translate × target locales. Catalogs have no such limit.",
   inputTokens: "Estimated tokens of all prompts for all target locales, before any retry.",
-  timeMs: "Milliseconds from the start of a request to its answer. What is finished by then is the answer.",
+  timeMs:
+    "Milliseconds from the start of a request to its answer. Signing in and reading the glossary count too. What is finished by " +
+    "then is the answer.",
   replayMs: "Milliseconds an answer is kept to give it again for the same Idempotency-Key.",
   replayBytes: "Bytes of all these kept answers together, in the whole installation. One that finds no room isn't kept.",
 };
@@ -256,7 +259,9 @@ const STATUS_MEANINGS: Record<number, string> = {
   499: "The caller left, so nobody reads this answer.",
   500: "The app couldn't translate. Don't retry blindly: a failed translation may have been paid for.",
   501: "Translation is off.",
-  504: "Time ran out before anything was translated. error says whether to send less or to try again later.",
+  504:
+    "Time ran out before anything was translated. error says whether to send less or to try again later. An answer without " +
+    "results ended before any call to a model, so nothing was paid.",
 };
 
 /** Every status a failed translation can have, from the codes the app maps to them. */

@@ -142,6 +142,8 @@ const deprecationHtml = page.deprecated
 
   {page.kind === "operation" && <ApiEndpointCard method={page.method} path={page.path} server={page.server} isWebhook={page.isWebhook} />}
 
+  {page.kind === "api" && !homeChunk && page.version && <p class="text-sm text-muted-foreground">Version {page.version}</p>}
+
   {!homeChunk && <PageActions markdownUrl={markdownUrl} />}
 </div>
 
