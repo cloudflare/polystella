@@ -368,9 +368,11 @@ no value.
   and a larger one, such as the 17 MB above, is not kept: only a mark that it
   was too large. Nothing limits how many an account makes: about 5,200 of the
   largest in one hour fill a D1 database of 10 GB, and about 260 one of 500 MB
-  on the free plan. They are cheap to make: a big file with one selected text
-  needs only one short model call per locale. Only accounts with `translate` can
-  do this, and disabling the account stops it.
+  on the free plan. A longer `replayMs` gives more time for that. A full
+  database takes no writes, so nobody could save drafts or publish either. They
+  are cheap to make: a big file with one selected text needs only one short
+  model call per locale. Only accounts with `translate` can do this, and
+  disabling the account stops it.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts),
