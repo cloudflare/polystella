@@ -24,6 +24,7 @@ import {
 } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import { grantLabel, personName, scopeLabel, titleOf } from "./describe";
+import { requestsCanName } from "./models";
 
 /** One kind of loss: a count people read first, then a few names behind an expander. */
 export interface ImpactLine {
@@ -165,11 +166,22 @@ export function impactLines(state: ConstellationState, changes: Change[], impact
     );
   }
   const sharedSettings = state.modelSettings.filter((r) => r.scope.project === SHARED && unused.includes(r.scope.locale));
-  if (sharedSettings.length > 0) {
+  const read = sharedSettings.filter((r) => requestsCanName(after, r.scope.locale));
+  if (read.length > 0) {
+    const locales = read.map((r) => r.scope.locale).join(", ");
     lines.push(
       line(
         "neutral",
-        `Model settings for ${sharedSettings.map((r) => scopeLabel(r.scope, projects)).join(", ")} stay stored, but apply nowhere while no project uses ${unused.length === 1 ? "that locale" : "those locales"}`,
+        `Model settings for ${read.map((r) => scopeLabel(r.scope, projects)).join(", ")} stay stored and still apply to translations into ${locales}, which content is written in`,
+      ),
+    );
+  }
+  const idle = sharedSettings.filter((r) => !read.includes(r));
+  if (idle.length > 0) {
+    lines.push(
+      line(
+        "neutral",
+        `Model settings for ${idle.map((r) => scopeLabel(r.scope, projects)).join(", ")} stay stored, but apply nowhere while no project uses ${idle.length === 1 ? "that locale" : "those locales"}`,
       ),
     );
   }
