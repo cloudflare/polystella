@@ -19,6 +19,7 @@ import { sqlite } from "../src/node/index.js";
 import { type SqlDatabase, type SqlRow, createConstellation, memorySnapshots, migrate, parseEntity } from "../src/server/index.js";
 import {
   insertCredential,
+  insertPublish,
   insertServiceAccount,
   loadDrafts,
   loadPerson,
@@ -27,11 +28,14 @@ import {
   loadRetiredSources,
   loadReviews,
   loadWorkspace,
+  publishEntities,
   raiseReview,
   saveDraft,
   saveModelSettings,
   savePerson,
+  workspaceOf,
 } from "../src/server/store.js";
+import { loadChanged, reachedProjects } from "../src/server/project-parts.js";
 import { sha256 } from "../src/sha256.js";
 import { at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
 import { Refused, namesOf, wholeDigest, wholePublish, wholeRecord } from "./whole-publish.js";
@@ -219,9 +223,10 @@ async function runSteps(seed: number, seen: Map<string, number>): Promise<void> 
   const grant = () => ({ project: pick([...PROJECTS, "*"]), source: "*", locale: pick(["*", "*", "de-DE"]) });
   await db.batch([
     {
-      // A later one with the same ref is left out.
-      sql: "INSERT INTO entities (ref, position, entity) SELECT value ->> 'ref', key + 1, value -> 'entity' FROM json_each(?) WHERE true ON CONFLICT DO NOTHING",
-      params: [JSON.stringify(start.map((entity) => ({ ref: entityRef(entity), entity })))],
+      // Places in another order than the rows, some shared by two. A later one with the same ref is left out.
+      sql: `INSERT INTO entities (ref, position, entity) SELECT value ->> 'ref', value ->> 'position', value -> 'entity'
+            FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`,
+      params: [JSON.stringify(start.map((entity) => ({ ref: entityRef(entity), entity, position: 1 + random(start.length * 4) })))],
     },
     savePerson({ email: ADMIN, name: "Inger", grants: [] }),
     savePerson({ email: EDITOR, name: "Roberta", grants: Array.from({ length: 3 }, grant) }),
@@ -452,6 +457,11 @@ describe("what publishing takes from other projects", () => {
         const response = await app.fetch(new Request("https://constellation.test/api/publish", { method: "POST", headers, body }));
         expect(response.status, await response.clone().text()).toBe(200);
       },
+      /** The projects that got a release, in the order the activity feed names them. */
+      async released() {
+        const [event] = await db.all("SELECT title FROM events WHERE type = 'publish' ORDER BY rowid DESC LIMIT 1");
+        return [...String(event?.title).matchAll(/Project (\w+)/g)].map(([, id]) => id);
+      },
       /** The instructions in a project's newest file for German, in order. */
       async rulesOf(id: string) {
         const release = (await loadReleases(db, { project: id, source: "default" })).at(-1);
@@ -466,11 +476,179 @@ describe("what publishing takes from other projects", () => {
   });
   const projects = ["blog", "shop"].map((id): Entity => ({ kind: "project", value: project(id, ["de-DE"]) }));
 
+  const named = (id: string, locales = ["de-DE"]): Entity => ({ kind: "project", value: project(id, locales, { name: `Project ${id}` }) });
+  const everywhere = at("shared", "global");
+  const german = at("shared", "de-DE");
+  const readme = (scope: Scope, body: string): Entity => ({ kind: "readme", value: { scope, body } });
+  const word: Entity = { kind: "term", value: term("w", at("blog", "de-DE"), "child", "Kind", { inflections: true }) };
+  const all = ["blog", "shop", "docs"];
+  // One for each kind of change, because a project left out gets no release and nobody is told.
+  it.each<[string, Entity | null, Entity | null, string[]]>([
+    ["a shared instruction", null, ruled("n", "tone", everywhere, "Warm"), all],
+    ["a shared instruction for one language", null, ruled("n", "tone", german, "Warm"), all],
+    ["a shared Do not translate entry", null, { kind: "dnt", value: dnt("n", everywhere, "Acme") }, all],
+    ["a shared preferred translation", null, { kind: "term", value: term("n", german, "cart", "Korb") }, all],
+    ["a shared entry turned off", null, { kind: "marker", value: marker("n", german, "dnt", "Shared", "off") }, all],
+    ["shared inflection rules", null, { kind: "inflection", value: inflection("de", { suffixes: [["", "en"]] }) }, all],
+    ["a deleted shared entry", { kind: "dnt", value: dnt("shared", everywhere, "Shared", { inflections: true }) }, null, all],
+    ["an entry that moves to the shared lists", word, { kind: "term", value: { ...word.value, scope: german } as never }, ["shop", "docs"]],
+    [
+      "an entry that moves out of the shared lists",
+      { kind: "dnt", value: dnt("shared", everywhere, "Shared", { inflections: true }) },
+      { kind: "dnt", value: dnt("shared", at("shop", "global"), "Shared", { inflections: true }) },
+      ["blog", "docs"],
+    ],
+    [
+      "an entry that moves to another project",
+      word,
+      { kind: "term", value: { ...word.value, scope: at("docs", "de-DE") } as never },
+      ["blog", "docs"],
+    ],
+    ["one project's entry", null, ruled("n", "tone", at("shop", "global"), "Warm"), ["shop"]],
+    ["one project's README", null, readme(at("shop", "global"), "Hi"), ["shop"]],
+    ["one project's settings", named("shop"), named("shop", ["de-DE", "ja-JP"]), ["shop"]],
+    ["a new project", null, named("new"), ["new"]],
+  ])("releases every project it reaches: %s", async (_what, before, after, reached) => {
+    const { publish, released } = await open(
+      ...all.map((id) => named(id)),
+      { kind: "dnt", value: dnt("shared", everywhere, "Shared", { inflections: true }) },
+      word,
+    );
+    await publish(before, after);
+    expect(await released()).toEqual(reached);
+  });
+
+  it("lists new projects before the ids that only have a deleted project's entries", async () => {
+    const db = sqlite();
+    await migrate(db);
+    const left = [ruled("l", "tone", at("a-b", "global"), "Warm"), ruled("m", "tone", at("a", "global"), "Warm"), named("z"), named("7")];
+    await db.batch(
+      publishEntities(
+        left.map((e) => change(null, e)),
+        1,
+      ),
+    );
+    const changes = [named("new"), named("a"), ruled("n", "tone", everywhere, "Warm")].map((e) => change(null, e));
+    const changed = workspaceOf(await loadChanged(db, changes));
+    expect(await reachedProjects(db, changes, changed)).toEqual(["7", "z", "new", "a", "a-b", "shared"]);
+    expect(await reachedProjects(db, changes.slice(0, 1), changed)).toEqual(["new"]);
+  });
+
   it("flags an entry a deleted project left behind when the shared rule below it changes", async () => {
     const shared = ruled("s", "tone", at("shared", "global"), "Warm");
     const { db, publish } = await open(...projects, shared, ruled("left", "tone", at("gone", "global"), "Brief"));
     await publish(shared, ruled("s", "tone", at("shared", "global"), "Kind"));
     expect((await loadReviews(db)).map(({ ref, reason }) => ({ ref, reason }))).toEqual([{ ref: "rule:left", reason: "changed" }]);
+  });
+
+  it.each(["publish", "requests"])(
+    "never uses what someone else's publish made old, whichever read that lands before: %s",
+    async (route) => {
+      const shared = ruled("s", "tone", everywhere, "Warm");
+      const answers: number[] = [];
+      // One round for each read. The last rounds land after the publish is written, while its answer is read.
+      for (let read = 0; answers.length === read; read++) {
+        const raw = sqlite();
+        await migrate(raw);
+        await raw.batch(
+          publishEntities(
+            [...all.map((id) => named(id)), shared].map((e) => change(null, e)),
+            1,
+          ),
+        );
+        await raw.batch([
+          insertPublish(1),
+          saveDraft(change(shared, ruled("s", "tone", everywhere, "Kind"))),
+          saveDraft(change(null, ruled("theirs", "length", everywhere, "Brief"))),
+        ]);
+        const drafts = await loadDrafts(raw);
+        const snapshots = memorySnapshots();
+        const send = (db: SqlDatabase, path: string, ref: string) => {
+          const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+          const picked = drafts.filter((d) => d.ref === ref).map((d) => ({ ref: d.ref, version: d.version }));
+          const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts: picked }) };
+          return app.fetch(new Request(`https://constellation.test/api/${path}`, init));
+        };
+        const edit = drafts.filter((d) => d.ref === "rule:s");
+        const early = await wholeDigest(raw, [ADMIN], edit);
+        let left = read;
+        const interrupted: SqlDatabase = {
+          ...raw,
+          async all(sql, params) {
+            if (left-- === 0) expect((await send(raw, "publish", "rule:theirs")).status).toBe(200);
+            return raw.all(sql, params);
+          },
+        };
+        const { status } = await send(interrupted, route, "rule:s");
+        if (left >= 0) break;
+        answers.push(status);
+        if (route === "requests") {
+          const [request] = await raw.all("SELECT preview FROM requests");
+          const digest = answers.includes(409) ? early : await wholeDigest(raw, [ADMIN], edit);
+          expect(request?.preview).toBe(status === 200 ? digest : undefined);
+          continue;
+        }
+        expect((await loadWorkspace(raw)).rules.map((r) => r.instruction)).toEqual([status === 200 ? "Kind" : "Warm", "Brief"]);
+        for (const id of all) {
+          const releases = await loadReleases(raw, { project: id, source: "default" });
+          const file = JSON.parse(snapshots.entries.get(releases.at(-1)?.snapshot ?? "") ?? "{}") as GlossaryBundle;
+          expect(releases.map((r) => r.number)).toEqual(status === 200 ? [1, 2] : [1]);
+          expect(file.locales["de-DE"]?.styleRules.map((r) => r.instruction)).toEqual([status === 200 ? "Kind" : "Warm", "Brief"]);
+        }
+      }
+      // Before it reads the publish number, in between, and after its write.
+      expect(answers.join(" ")).toMatch(/^(200 )+(409 ){5,}(200 ?)+$/);
+    },
+  );
+
+  it("checks again when another publish turns off the same entry in the same layer between two reads", async () => {
+    const answers: number[] = [];
+    for (let read = 0; answers.length === read; read++) {
+      const { db: raw } = await open(named("blog"), { kind: "dnt", value: dnt("shared", everywhere, "Shared") });
+      const off = (id: string): Entity => ({ kind: "marker", value: marker(id, at("blog", "global"), "dnt", "Shared", "off") });
+      await raw.batch([saveDraft(change(null, off("ours"))), saveDraft(change(null, off("theirs")))]);
+      const drafts = await loadDrafts(raw);
+      const send = (db: SqlDatabase, ref: string) => {
+        const identity = async () => ({ email: ADMIN });
+        const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
+        const picked = drafts.filter((d) => d.ref === ref).map((d) => ({ ref: d.ref, version: d.version }));
+        const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts: picked }) };
+        return app.fetch(new Request("https://constellation.test/api/publish", init));
+      };
+      let left = read;
+      const interrupted: SqlDatabase = {
+        ...raw,
+        async all(sql, params) {
+          if (left-- === 0) await send(raw, "marker:theirs");
+          return raw.all(sql, params);
+        },
+      };
+      const { status } = await send(interrupted, "marker:ours");
+      if (left >= 0) break;
+      answers.push(status);
+      expect((await loadWorkspace(raw)).markers).toHaveLength(1);
+    }
+    expect(answers.join(" ")).toMatch(/^(409 ){5,}(200 ?)+$/);
+  });
+
+  it("names the layers a removal needs rights for in the order of their entries: instructions, then Do not translate", async () => {
+    const { db } = await open(
+      named("blog", ["de-DE", "ja-JP"]),
+      { kind: "dnt", value: dnt("d", at("blog", "de-DE"), "Acme") },
+      ruled("r", "tone", at("blog", "ja-JP"), "Warm"),
+    );
+    await db.batch([
+      savePerson({ email: EDITOR, name: "Roberta", grants: [{ project: "blog", source: "*", locale: "global" }] }),
+      saveDraft(change(named("blog", ["de-DE", "ja-JP"]), null)),
+    ]);
+    const identity = async () => ({ email: EDITOR });
+    const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
+    const drafts = (await loadDrafts(db)).map(({ ref, version }) => ({ ref, version }));
+    const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts }) };
+    const response = await app.fetch(new Request("https://constellation.test/api/publish", init));
+    expect(await response.json()).toMatchObject({
+      error: "You can't publish to blog:all:ja-JP, blog:all:de-DE. Request approval instead.",
+    });
   });
 
   it("keeps the place of a rule that moves to another project", async () => {

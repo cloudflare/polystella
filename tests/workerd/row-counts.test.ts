@@ -10,7 +10,7 @@ import { GLOBAL, at, project, rule, term } from "../../packages/constellation/te
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
 
 /** What still costs more with every project. Take a line out once it doesn't, and never add one. */
-const STILL_GROWS: Action[] = ["open", "publish"];
+const STILL_GROWS: Action[] = ["open"];
 
 const ACTIONS = ["open", "save", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
@@ -81,22 +81,23 @@ async function addProjects(from: number, to: number): Promise<void> {
   ]);
 }
 
-/** Changes the first word, which has no draft yet, from what `opened` shows. */
-function saveWord(opened: { text: string }, translation: string) {
+/** Changes the first word of a project, which has no draft yet, from what `opened` shows. */
+function saveWord(opened: { text: string }, translation: string, id = "p0") {
   const { workspace } = JSON.parse(opened.text) as ConstellationState;
-  const before = workspace.terms.find((t) => t.id === "p0-de-DE-0");
+  const before = workspace.terms.find((t) => t.id === `${id}-de-DE-0`);
   return call("/api/drafts", {
     items: [{ after: { kind: "term", value: { ...before, translation } }, base: { kind: "term", value: before } }],
   });
 }
 
-/** Opens the app, then changes one published word and publishes it. */
-async function measure(translation: string): Promise<Record<Action, Cost>> {
+/** Opens the app, then changes one published word and publishes it. A publish answers with everything, which `open` measures. */
+async function measure(id: string, translation: string): Promise<Record<Action, Cost>> {
   const open = await call("/api/state");
-  const save = await saveWord(open, translation);
+  const save = await saveWord(open, translation, id);
   const { drafts } = JSON.parse(save.text) as ConstellationState;
   const publish = await call("/api/publish", { drafts });
-  return { open, save, publish };
+  const answer = await call("/api/state");
+  return { open, save, publish: { rows: publish.rows - answer.rows, written: publish.written, bytes: publish.bytes - answer.bytes } };
 }
 
 describe("what D1 reads and the app sends", () => {
@@ -106,9 +107,10 @@ describe("what D1 reads and the app sends", () => {
   beforeAll(async () => {
     await call("/api/state");
     await addProjects(0, 2);
-    few = await measure("Eins");
+    few = await measure("p0", "Eins");
     await addProjects(2, 10);
-    many = await measure("Zwei");
+    // In a project without a release yet, because a publish also reads the releases of the content source it changes.
+    many = await measure("p1", "Zwei");
   });
 
   it.each(ACTIONS)("%s costs the same however many projects there are, unless it's known not to", (action) => {

@@ -76,10 +76,10 @@ export interface DeletionState {
   modelSettings: LayerModelSettings[];
 }
 
-export interface DeletionImpact {
+export interface DeletionImpact<E = Entity> {
   removed: RemovedScope[];
   /** Published entries in the removed scope. The publish deletes them. */
-  entries: Entity[];
+  entries: E[];
   /** Drafts that touch the removed scope, apart from the changes being published. The publish discards them. */
   drafts: Change[];
   /** Pending requests entirely inside the removed scope. The publish closes them with a reason. */
@@ -107,14 +107,28 @@ export const modelSettingsKey = ({ scope, revision }: LayerModelSettings): strin
 
 /**
  * Everything publishing `changes` over `state.workspace` removes, or null when it removes nothing. `approving` is the
- * request being approved, which is never one of the requests it closes or that block it.
+ * request being approved, which is never one of the requests it closes or that block it. With `found`, the removed
+ * entries as `toEntities` orders them, `state.workspace` needs only the changed entries and their projects.
  */
-export function deletionImpact(state: DeletionState, changes: Change[], approving?: string | undefined): DeletionImpact | null {
+export function deletionImpact(state: DeletionState, changes: Change[], approving?: string | undefined): DeletionImpact | null;
+export function deletionImpact(
+  state: DeletionState,
+  changes: Change[],
+  approving: string | undefined,
+  found: Pick<Change, "ref" | "scope">[],
+): DeletionImpact<Pick<Change, "ref" | "scope">> | null;
+export function deletionImpact(
+  state: DeletionState,
+  changes: Change[],
+  approving?: string,
+  found?: Pick<Change, "ref" | "scope">[],
+): DeletionImpact | DeletionImpact<Pick<Change, "ref" | "scope">> | null {
   const published = state.workspace;
   const removed = removedScopes(published, applyChanges(published, changes));
   if (removed.length === 0) return null;
-  const entries = toEntities(published).filter((e) => e.kind !== "project" && inRemoved(removed, entityScope(e)));
-  const refs = new Set(entries.map(entityRef));
+  const own = found ? [] : toEntities(published).filter((e) => e.kind !== "project" && inRemoved(removed, entityScope(e)));
+  const entries = found ?? own.map((e) => ({ ref: entityRef(e), scope: entityScope(e) }));
+  const refs = new Set(entries.map((e) => e.ref));
   const publishing = new Set(changes.map(draftKey));
   const pending = state.requests.filter((r) => r.status === "pending" && r.id !== approving && r.scopes.some((s) => inRemoved(removed, s)));
   const closes = pending.filter((r) => r.scopes.every((s) => inRemoved(removed, s)));
@@ -124,11 +138,10 @@ export function deletionImpact(state: DeletionState, changes: Change[], approvin
       (r) => g.project === r.project && (r.source === "*" || g.source === r.source) && (r.locale === "*" || g.locale === r.locale),
     );
   const requires = new Map(
-    [...entries.map(entityScope), ...modelSettings.map((r) => r.scope), ...closes.flatMap((r) => r.scopes)].map((s) => [scopeKey(s), s]),
+    [...entries.map((e) => e.scope), ...modelSettings.map((r) => r.scope), ...closes.flatMap((r) => r.scopes)].map((s) => [scopeKey(s), s]),
   );
-  return {
+  const rest = {
     removed,
-    entries,
     drafts: state.drafts.filter((d) => !publishing.has(draftKey(d)) && touchesRemoved(removed, d)),
     closes,
     blocks: pending.filter((r) => !closes.includes(r)),
@@ -147,12 +160,13 @@ export function deletionImpact(state: DeletionState, changes: Change[], approvin
     ],
     requires: [...requires.values()],
   };
+  return found ? { ...rest, entries: found } : { ...rest, entries: own };
 }
 
 /** What the preview digest adds for a removal: what it deletes, closes and stops, by id, sorted by code unit like the rest. */
-export const impactKey = (i: DeletionImpact): string[][] => [
+export const impactKey = (i: DeletionImpact | DeletionImpact<Pick<Change, "ref" | "scope">>): string[][] => [
   i.removed.map((r) => `${r.project}:${r.source}:${r.locale}`).sort(),
-  i.entries.map(entityRef).sort(),
+  i.entries.map((e) => ("ref" in e ? e.ref : entityRef(e))).sort(),
   i.drafts.map(draftKey).sort(),
   i.closes.map((r) => r.id).sort(),
   i.blocks.map((r) => r.id).sort(),

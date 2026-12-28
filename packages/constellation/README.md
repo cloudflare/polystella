@@ -158,6 +158,8 @@ export default {
 }
 ```
 
+**On the Workers Free plan, a change to the shared lists fits about 190 projects** with one content source each, or about 120 with two: it can cut a release for every content source, and one request may make [1,000 calls to D1 and R2 together](https://developers.cloudflare.com/workers/platform/limits/#subrequests) there and 10,000 on the Paid plan. The [10 ms of CPU time](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) of the Free plan can run out sooner.
+
 ### On Node
 
 ```ts

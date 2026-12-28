@@ -1,8 +1,8 @@
 import type { RemovedScope } from "../deletions.js";
 import type { ActivityEvent } from "../model.js";
 import type { RequestSummary } from "../requests.js";
-import type { SqlStatement } from "./sql.js";
-import { deleteModelSettingsOf, insertEvent, withinRemoved } from "./store.js";
+import type { SqlDatabase, SqlStatement } from "./sql.js";
+import { type Draft, deleteModelSettingsOf, insertEvent, loadDrafts, withinRemoved } from "./store.js";
 
 const scopeWithin = (json: string, path: string): string =>
   withinRemoved(
@@ -15,6 +15,12 @@ const scopeWithin = (json: string, path: string): string =>
 const draftTouches = `(${scopeWithin("drafts.scope", "$")} OR ${scopeWithin("drafts.before", "$.value.scope")} OR ${scopeWithin("drafts.after", "$.value.scope")})`;
 const requestTouches = `EXISTS (SELECT 1 FROM json_each(requests.changes) AS c WHERE ${scopeWithin("c.value", "$.scope")}
   OR ${scopeWithin("c.value", "$.before.value.scope")} OR ${scopeWithin("c.value", "$.after.value.scope")})`;
+
+/** The drafts that touch `removed`. */
+export const loadDraftsIn = (db: SqlDatabase, removed: RemovedScope[]): Promise<Draft[]> => {
+  const scopes = JSON.stringify(removed);
+  return loadDrafts(db, `WHERE ${draftTouches}`, [scopes, scopes, scopes]);
+};
 
 export interface Removal {
   removed: RemovedScope[];
@@ -57,6 +63,8 @@ export function removalStatements(r: Removal): SqlStatement[] {
         JSON.stringify(r.readModelSettings),
       ],
     },
+    // shortcut: these two look at every entry of every project, 11,012 rows each to delete 1,100 where finding them by `layer`
+    // took 3,305. Removing things is rare; use the index once it isn't.
     {
       sql: `DELETE FROM reviews WHERE ref IN (SELECT ref FROM entities WHERE ${scopeWithin("entities.entity", "$.value.scope")})`,
       params: [scopes],

@@ -10,7 +10,7 @@ import type {
   SourceDelivery,
   Workspace,
 } from "../model.js";
-import type { RemovedScope } from "../deletions.js";
+import { type RemovedScope, inRemoved } from "../deletions.js";
 import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
 import { type RequestSummary, summarizeChanges } from "../requests.js";
@@ -38,6 +38,73 @@ const inOrder = (rows: SqlRow[], by: (a: SqlRow, b: SqlRow) => number): SqlRow[]
 export async function loadWorkspace(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Workspace> {
   const rows = await db.all(`SELECT rowid AS stored, position, entity FROM entities ${where}`, params);
   return toWorkspace(inOrder(rows, (a, b) => Number(a.position) - Number(b.position)).map((r) => json<Entity>(r.entity)));
+}
+
+/** A published entry with its place, so entries read apart can be put in one order. */
+export interface PlacedEntry {
+  ref: string;
+  position: number;
+  stored: number;
+  entity: Entity;
+}
+
+/** The published entries `where` picks, each with its place. */
+export const loadEntries = async (db: SqlDatabase, where: string, params: SqlValue[]): Promise<PlacedEntry[]> =>
+  (await db.all(`SELECT rowid AS stored, ref, position, entity FROM entities ${where}`, params)).map((r) => ({
+    ref: text(r.ref),
+    position: Number(r.position),
+    stored: Number(r.stored),
+    entity: json<Entity>(r.entity),
+  }));
+
+/** Picks a project's layers, or the shared ones, through the index on `layer`: ";" is the character after ":". */
+const LAYERS_OF = "layer >= ? || ':' AND layer < ? || ';'";
+
+/** Everything published in a project's layers and the project itself, or in the shared layers. */
+export const loadEntriesOf = (db: SqlDatabase, project: string): Promise<PlacedEntry[]> =>
+  loadEntries(db, `WHERE ${LAYERS_OF}`, [project, project]);
+
+/** `lists` together as one workspace, in the order `loadWorkspace` would give. An entry may be in several. */
+export const workspaceOf = (...lists: PlacedEntry[][]): Workspace =>
+  toWorkspace(
+    [...new Map(lists.flat().map((e) => [e.ref, e])).values()]
+      .sort((a, b) => a.position - b.position || a.stored - b.stored)
+      .map((e) => e.entity),
+  );
+
+/** The ids of all projects in order, and of everything with an entry in its layers: those, SHARED, and deleted projects that left some. */
+export async function loadProjectIds(db: SqlDatabase): Promise<{ projects: string[]; layered: string[] }> {
+  const [projects, layers] = await Promise.all([
+    db.all("SELECT rowid AS stored, position, substr(ref, 9) AS id FROM entities WHERE ref GLOB 'project:*'"),
+    // Jumps from one id's layers to the next id's, so it reads a few rows for each project however much they hold.
+    db.all(`WITH RECURSIVE ids(id) AS (
+              SELECT (SELECT substr(layer, 1, instr(layer, ':') - 1) FROM entities WHERE layer > '' ORDER BY layer LIMIT 1)
+              UNION ALL
+              SELECT (SELECT substr(layer, 1, instr(layer, ':') - 1) FROM entities WHERE layer >= ids.id || ';' ORDER BY layer LIMIT 1)
+              FROM ids WHERE ids.id IS NOT NULL
+            ) SELECT id FROM ids WHERE id IS NOT NULL`),
+  ]);
+  return {
+    projects: inOrder(projects, (a, b) => Number(a.position) - Number(b.position)).map((r) => text(r.id)),
+    layered: layers.map((r) => text(r.id)),
+  };
+}
+
+/** Which entries a removal deletes, without what they say, in the order `toEntities` has them. */
+export async function loadRemoved(db: SqlDatabase, removed: RemovedScope[]): Promise<Pick<Change, "ref" | "scope">[]> {
+  const kinds = ["rule", "dnt", "term", "readme", "marker", "inflection"];
+  const kindOf = (r: SqlRow): number => kinds.indexOf(text(r.ref).split(":")[0] ?? "");
+  const rows: SqlRow[] = [];
+  for (const project of new Set(removed.map((r) => r.project)))
+    rows.push(...(await db.all(`SELECT rowid AS stored, position, ref, layer FROM entities WHERE ${LAYERS_OF}`, [project, project])));
+  return inOrder(
+    rows.filter((r) => kindOf(r) >= 0),
+    (a, b) => kindOf(a) - kindOf(b) || Number(a.position) - Number(b.position),
+  ).flatMap((r) => {
+    const [project = "", source = "", locale = ""] = text(r.layer).split(":");
+    const scope = { project, source, locale };
+    return inRemoved(removed, scope) ? [{ ref: text(r.ref), scope }] : [];
+  });
 }
 
 /** One published project, without loading the rest of the workspace. */
@@ -77,6 +144,10 @@ export async function loadDrafts(db: SqlDatabase, where = "", params: SqlValue[]
   const rows = await db.all(`SELECT rowid AS stored, * FROM drafts ${where}`, params);
   return inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0)).map(toDraft);
 }
+
+/** The drafts of the entries `refs` names. */
+export const loadDraftsOf = (db: SqlDatabase, refs: string[]): Promise<Draft[]> =>
+  loadDrafts(db, "WHERE ref IN (SELECT value FROM json_each(?))", [JSON.stringify(refs)]);
 
 /**
  * The entries `refs` names and every on and off marker in the layers `markersIn` (scope keys), as published and as drafted.
