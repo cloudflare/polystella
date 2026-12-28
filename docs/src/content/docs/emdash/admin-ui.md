@@ -34,7 +34,7 @@ change it. An enabled row shows its fields as chips; **Edit** opens
 **Select all** and **Clear all**. Turning a collection on opens it too. The source is always the code-defined
 `catalogs.defaultLocale`; plugin settings display it but cannot change
 it. Only fields the collection schema marks as translatable and of a
-supported type (`string`, `text`, Portable Text, repeater) are offered.
+supported type (`string`, `text`, Portable Text, `blocks` or repeater) are offered.
 
 A selected repeater's chip shows how many of its `string`, `text`, and
 `image` subfields are picked, for example **FAQ · 2/3**; its caret opens
@@ -47,10 +47,9 @@ subfield turns the repeater off. The source entry is the source of
 truth: retranslating an existing translation replaces its whole
 repeater list with the translated source list, including items added or
 removed in the source. Use EmDash revisions to restore an earlier
-version. Images, blocks, SEO metadata, and
-images inside Portable Text are not translated yet; select, URL, slug,
-number, boolean, date, file, reference, and JSON fields hold no
-translatable text.
+version. The [content-editor panel](#content-editor-panel) has separate
+controls for blocks and SEO text. Standalone image, select, URL, slug,
+number, boolean, date, file, reference and JSON fields aren't offered here.
 
 Locales are shown by name and code, for example "French (fr)", in the
 browser's language.
@@ -388,8 +387,8 @@ the save is refused and the panel names the lock holder.
 
 On a source-locale entry, the panel creates missing translations
 instead. Tick one or more locales that have no entry yet (or
-**Select all**) and the fields to translate, then select **Create
-drafts**. The panel creates each draft in turn, as you, the same way
+**Select all**) and the fields to translate. The **Create** button names
+the target locale or the number of drafts. The panel creates each draft in turn, as you, the same way
 EmDash's own **Create translation** button does: it copies the source
 entry and slug and replaces the selected fields with their
 translations. With one locale and no warnings it opens the new draft;

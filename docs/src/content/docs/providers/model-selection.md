@@ -4,8 +4,14 @@ description: Single model id vs per-locale map; how model choice affects the cac
 aiGenerated: true
 ---
 
-The `provider.model` option is either a single model id or a per-
-locale map with a mandatory `default` key.
+In Astro and the catalog CLI, `provider.model` accepts a model ID or
+a per-locale map with a mandatory `default` key. The cache examples
+below apply to Astro's file translations.
+
+In [Core](/core/#use-a-live-model), pass a single `modelId` to the
+translator factory. You can use `resolveModelId(spec, "pt-PT")` from
+`@cloudflare/polystella-core` to look up a model in a map first.
+The [EmDash plugin](/emdash/configuration/) uses a server-defined list of allowed models.
 
 ## Single model
 

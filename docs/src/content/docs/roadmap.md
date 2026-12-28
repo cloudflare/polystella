@@ -1,72 +1,23 @@
 ---
 title: Roadmap
-description: Status of shipped + planned features.
+description: How PolyStella is developing beyond individual translation requests.
 aiGenerated: true
 ---
 
-PolyStella is in active pre-1.0 development. The table below
-reflects the current state.
+For functionality you can use in a particular version, see [capabilities and compatibility](/reference/compatibility/). The directions below have no promised release date.
 
-| Area                                                           | Status  |
-| -------------------------------------------------------------- | ------- |
-| Markdown adapter                                               | Shipped |
-| MDX adapter (frontmatter + body inline)                        | Shipped |
-| TOML adapter                                                   | Shipped |
-| JSON adapter                                                   | Shipped |
-| YAML adapter                                                   | Shipped |
-| Custom-loader adapter                                          | Shipped |
-| Workers AI provider                                            | Shipped |
-| Anthropic provider                                             | Shipped |
-| R2 cache + branch dispatch                                     | Shipped |
-| R2 bulk pre-list optimisation                                  | Shipped |
-| Token-aware translation batching                               | Shipped |
-| Per-batch document context                                     | Shipped |
-| Glossary (file + inline)                                       | Shipped |
-| Hand-translation overrides                                     | Shipped |
-| AI marker (frontmatter fields)                                 | Shipped |
-| Build report                                                   | Shipped |
-| Standalone routing + shims                                     | Shipped |
-| Locale-aware `Astro.locals` middleware                         | Shipped |
-| React hooks (`useTranslations`, `useLocalizedHref`)            | Shipped |
-| UI-strings collection + drift detection                        | Shipped |
-| UI-strings sync + AI-fill                                      | Shipped |
-| Nested catalog JSON format                                     | Shipped |
-| Catalog-only mode                                              | Shipped |
-| `polystella` CLI with subcommands                              | Shipped |
-| Shared catalog CLI subpath (`@cloudflare/polystella-core/cli`) | Shipped |
-| Low-level packages merged into core subpaths                   | Shipped |
-| EmDash plugin                                                  | Shipped |
-| `PermanentProviderError` + retry contract                      | Shipped |
-| `AbortSignal` threading                                        | Shipped |
-| End-to-end smoke test                                          | Shipped |
-| MDX JSX-children translation                                   | Planned |
-| OpenAPI preset                                                 | Planned |
-| Starlight mode                                                 | Planned |
-| `hreflang` sitemap generator                                   | Planned |
-| Public npm release                                             | Shipped |
+## Longer translation workloads
 
-## What "planned" doesn't mean
+A short request works well for a handful of labels. A large catalog translated into many locales may take longer than a client can keep a connection open. The plan is to let applications submit work, check progress, cancel and retry unfinished translations. The [API guide](/api/) covers requests supported in the current source.
 
-Items marked "planned" have a concrete design but no firm
-commitment on when they ship. If you want a planned item
-prioritised, file an issue on the GitHub repo with the use case.
+## A client for applications
 
-## Stable surfaces
+A typed client would let application developers work with translation requests and results without implementing each HTTP call themselves. Until a client is released, use the API contract supported by your installation.
 
-The following are considered stable enough that we'll deprecate
-before changing them:
+## Reuse and review
 
-- The `package.json` `exports` paths.
-- `Astro.locals.{t, lhref, getLocalizedEntry, getLocalizedCollection}`.
-- The `polystella` CLI subcommands + flags.
-- The R2 cache key formula.
-- The AI marker frontmatter fields.
+We are exploring how teams could review translations across revisions and reuse previously approved wording. This requires decisions about ownership, retention and when an earlier translation is still appropriate. [Caching and reuse](/concepts/reuse/) explains the difference between skipping identical work and using editorial history.
 
-The following are explicitly unstable pre-1.0:
+## Share a use case
 
-- Internal module paths under `src/`. Don't import from anywhere
-  not listed in `exports`.
-- The `runtime/custom-loader-runtime.ts` bridge shape (the
-  globalThis singleton). Subject to change without notice.
-- The exact error message text from validation failures (the
-  errors are stable; the wording isn't).
+[Open an issue](https://github.com/cloudflare/polystella/issues) with the format, publishing workflow and outcome you need. Include a small example with fictional content.

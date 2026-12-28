@@ -11,7 +11,7 @@
     "preview": "astro preview",
     "astro": "astro",
     "check": "astro check",
-    "prebuild": "tsx scripts/generate-config-ref.ts",
+    "prebuild": "tsx scripts/generate-config-ref.ts && tsx scripts/generate-vocabulary.ts",
     "check-exports": "tsx scripts/check-exports.ts",
     "check-examples": "tsx scripts/check-examples.ts",
     "deploy": "wrangler deploy"

@@ -1,12 +1,13 @@
 ---
 title: Batching
-description: "How translateBatch groups segments into LLM calls; batchInputTokenBudget."
+description: How Core groups segments into model requests and how to tune batch size in Astro.
 aiGenerated: true
 ---
 
-For small files the translator processes the entire file in a
-single LLM call. For larger files PolyStella splits segments into
-batches that fit under `batchInputTokenBudget`.
+[Core's `translateSegments`](/core/documents/) groups text into model
+requests. Pass `inputTokenBudget` to Core or set `provider.batchInputTokenBudget`
+in Astro. The configuration and cache examples below use Astro.
+Astro defaults to `maxRetries: 2`; direct Core calls default to `0`.
 
 ## Why batch
 
@@ -33,7 +34,7 @@ document order. The pipeline:
    `batchInputTokenBudget` ceiling.
 3. Each batch carries its own **document-context block** — the
    source-language values of `markdown.contextKeys` (typically
-   `title`, `excerpt`). This keeps terminology consistent across
+   `title`, `excerpt`). This keeps wording consistent across
    batches even when the file is split.
 4. Each Markdown body segment carries its **section headings**, so
    a section split across batches keeps them on every part (see
@@ -86,7 +87,7 @@ problems, and fails the file if it still misses; a warn-only miss, or one
 the check can't be sure of (a loose `matchInflections` match, or an
 inflected entry for a target language without inflection rules), is kept
 and logged. The other segments of the batch are kept. Resends count
-toward the batch's `maxRetries + 1` calls, so the default `maxRetries: 2`
+toward the batch's `maxRetries + 1` calls, so Astro's default `maxRetries: 2`
 allows up to two rounds of corrections and `maxRetries: 0` allows none.
 They happen only on cache misses.
 
@@ -113,7 +114,7 @@ instead, in order, and halves again if needed. Each batch may make
 smaller requests and resends with corrections all count, and the count
 never restarts for a half.
 Each half gets only the instructions its own text needs.
-For example, with the default `maxRetries: 2`, a batch of four
+For example, with `maxRetries: 2`, a batch of four
 segments that runs out can still succeed as two requests of two.
 
 The translation fails when there are no calls left for both halves,
@@ -153,7 +154,7 @@ With this config, every batch translating a `publications/*` file
 gets a system-prompt block like:
 
 ```text
-DOCUMENT CONTEXT (for terminology only; do not translate this block):
+DOCUMENT CONTEXT (for guidance only; do not translate this block):
 Title: Quantum advantage in shallow circuits
 Abstract: We demonstrate a separation between...
 ```
@@ -199,7 +200,7 @@ import { translateCatalogEntries } from "@cloudflare/polystella-core/catalog/tra
 
 const { translations } = await translateCatalogEntries({
   ...options,
-  documentContext: "Labels of the checkout page of a bakery.",
+  documentContext: "Labels on a bookshop checkout page.",
   callerInstructions: "Address the reader informally.",
 });
 ```
@@ -237,5 +238,5 @@ glossary's notes and style rules without `when`, the project context,
 the document context, the caller instructions and the output format are
 always sent.
 
-See ARCHITECTURE.md `#translation-batching` for the implementation
-detail.
+See [context and instructions](/concepts/guidance/) and the
+[batching implementation notes](https://github.com/cloudflare/polystella/blob/main/ARCHITECTURE.md#translation-batching).

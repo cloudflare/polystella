@@ -4,15 +4,13 @@ description: Cloudflare Workers AI as the translation provider.
 aiGenerated: true
 ---
 
-The Workers AI provider routes translation through Cloudflare's
-Workers AI inference platform. A natural choice when your site
-already runs on Cloudflare.
+Use [Core over HTTP](/core/#use-a-live-model) or a [Worker binding](#worker-binding).
+Astro and the catalog CLI use HTTP. The [EmDash plugin](/emdash/configuration/#provider)
+accepts either transport and takes environment variable names for HTTP credentials.
 
 ## Cloudflare setup
 
-PolyStella calls Workers AI from your build process through the REST
-API. You do not need a Worker binding; you need an account ID, API
-token, and model id.
+For HTTP, you need an account ID, API token and model ID.
 
 1. In the Cloudflare dashboard, open **Workers AI** and choose **Use
    REST API**.
@@ -32,11 +30,11 @@ token, and model id.
 4. Pick a model from the Workers AI model catalog. The examples use
    `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, which is a reasonable starting
    point for most projects.
-5. Add the provider block to `polystella.config.mjs` and keep the
+5. For Astro or the catalog CLI, add the provider block to `polystella.config.mjs` and keep the
    token out of source control. Pass only the raw token value;
    PolyStella adds the `Bearer` authorization header.
 
-Run `polystella translate --dry-run` first to verify PolyStella can
+With Astro, run `polystella translate --dry-run` first to verify PolyStella can
 load the project and plan the work without calling Workers AI. Then
 run a normal translation or `astro build` to make the first live
 provider call.
@@ -89,7 +87,7 @@ defaults.
 
 ## Models
 
-The model id is part of the cache key. Switching models is an
+The model id is part of Astro's cache key. Switching models is an
 explicit cache invalidation. For per-locale model selection (e.g.
 larger model for CJK locales):
 
@@ -206,7 +204,7 @@ include it in the `endpoint` value you configure.
 
 - **`maxTokens`** — max output tokens per call. Workers AI's
   default is ~256, which truncates multi-segment translations.
-  PolyStella's default is 8192.
+  Astro defaults to 8192. Pass `maxTokens: 8192` explicitly to Core factories.
 - **`temperature`**, **`timeoutMs`**, **`firstTokenTimeoutMs`**,
   **`idleTimeoutMs`** — see [Temperature](#temperature) and
   [Streamed replies and deadlines](#streamed-replies-and-deadlines).

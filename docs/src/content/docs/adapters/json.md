@@ -15,7 +15,7 @@ needs no field selection, and every string in it is a message.
 
 ## Selecting fields
 
-In the integration options (usually `polystella.config.mjs`), list
+In the Astro integration options (usually `polystella.config.mjs`), list
 key paths per glob:
 
 ```js
@@ -27,7 +27,8 @@ json: {
 }
 ```
 
-Calling Core directly, pass the same shape as `translatableKeys`:
+Calling [Core directly](/core/documents/), import `jsonAdapter` from
+`@cloudflare/polystella-core/adapters` and pass the same shape as `translatableKeys`:
 
 ```ts
 const segments = jsonAdapter.extractSegments(parsed, source, {
@@ -42,7 +43,7 @@ Astro integration skips such a file instead, as it always has.
 
 ## Path syntax
 
-The same syntax works for the [TOML](/adapters/toml/) and YAML adapters.
+The same syntax works for the [TOML](/adapters/toml/) and [YAML](/adapters/yaml/) adapters.
 
 - `title`, `meta.title` — a field, or a field inside an object.
 - `items[0]` — one array element.

@@ -21,17 +21,17 @@ doesn't own it; you only declare your locale set once.
 
 `polystella.config.mjs` exports a default object whose shape is the
 schema documented in the
-[full reference](/configuration/reference/). All fields are
-optional in the sense that the schema has defaults, but you'll
-need to set at minimum:
+[full reference](/configuration/reference/). Choose options for the work
+your site needs:
 
-- `provider` — credentials for Workers AI or Anthropic.
-- `r2` — credentials for the build cache (or omit for an
-  uncached, dev-only setup).
-- `markdown.keys` (or whichever adapter's `keys`) — which
-  frontmatter fields to translate.
+- `provider` enables live AI translation with Workers AI or Anthropic.
+- `r2` lets builds share cached translations. You can omit it and
+  still translate content locally or in CI.
+- `markdown.keys` selects frontmatter fields. Markdown body text is
+  included automatically.
+- `routes` selects [pages to serve at localized URLs](/routing/configuration/).
 
-A minimal config:
+For example, to translate book titles and cache results in R2:
 
 ```js
 // polystella.config.mjs
@@ -44,12 +44,12 @@ export default {
   },
   r2: {
     accountId: process.env.CF_ACCOUNT_ID,
-    bucket: "my-i18n-cache",
+    bucket: "bookshop-i18n-cache",
     accessKeyId: process.env.R2_ACCESS_KEY_ID,
     secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
   },
   markdown: {
-    keys: { "publications/**": ["title", "metaDescription"] },
+    keys: { "books/**/*.md": ["title"] },
   },
 };
 ```

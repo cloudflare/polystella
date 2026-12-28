@@ -4,28 +4,38 @@ description: Placeholders, plurals, select, ordinals and number/date formatting 
 aiGenerated: true
 ---
 
-Catalog strings are messages. A plain string stays plain; a string with
-placeholders uses ICU MessageFormat, written with **double outer braces**.
+A **translation catalog** maps keys to messages. The bookshop uses
+`basket.checkout` for “Go to checkout” in English and “Finalizar a compra”
+in European Portuguese (`pt-PT`). Translate the value and keep the key.
+If the file also holds application data such as a product ID or URL slug,
+see [JSON documents](/adapters/json/).
+
+## Placeholders
+
+The app fills in a placeholder when it displays the message. For example,
+`Hello, {{name}}!` becomes `Olá, {{name}}!` and the reader sees “Olá, Ana!”.
+The default syntax uses ICU MessageFormat with **double outer braces**.
 Every placeholder opens with `{{` and closes with `}}`. Branch bodies use
 single braces, and a placeholder inside a branch uses `{{ }}` again.
 
 ```json
 {
-  "careers": {
-    "roles": "{{count, plural, =0 {No open roles} one {# role} other {# roles}}}",
-    "showing": "Showing {{visible}} of {{total, plural, one {# role} other {# roles}}}",
-    "located": "{{count, plural, one {{{place}} has # role} other {{{place}} has # roles}}}",
-    "owner": "{{gender, select, female {Her team} male {His team} other {Their team}}}",
+  "basket": {
+    "checkout": "Go to checkout",
+    "books": "{{count, plural, =0 {No books} one {# book} other {# books}}}",
+    "showing": "Showing {{visible}} of {{total, plural, one {# book} other {# books}}}",
+    "located": "{{count, plural, one {{{place}} has # book} other {{{place}} has # books}}}",
+    "delivery": "{{method, select, pickup {Collect in store} other {Home delivery}}}",
     "rank": "{{n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}}",
-    "growth": "{{pct, number, ::percent}} more roles",
-    "posted": "Posted {{when, date, medium}}"
+    "discount": "{{pct, number, ::percent}} off",
+    "arrival": "Arrives {{when, date, medium}}"
   }
 }
 ```
 
 ```astro
-<p>{t("careers.showing", { visible: 3, total: 9 })}</p>
-<!-- Showing 3 of 9 roles -->
+<p>{t("basket.showing", { visible: 3, total: 9 })}</p>
+<!-- Showing 3 of 9 books -->
 ```
 
 Existing `{{name}}` strings keep working, and `{{ name }}` with spaces works
@@ -48,7 +58,7 @@ export default {
 ```json
 {
   "greeting": "Hello {name}",
-  "roles": "{count, plural, =0 {No open roles} one {# role} other {# roles}}"
+  "books": "{count, plural, =0 {No books} one {# book} other {# books}}"
 }
 ```
 
@@ -77,13 +87,14 @@ The rest of this page uses the default `{{name}}` syntax.
 Each language uses its own plural categories. Write exactly the categories
 the language uses, plus any exact `=N` branches:
 
-| Language | Categories                       |
-| :------- | :------------------------------- |
-| English  | one, other                       |
-| French   | one, many, other                 |
-| Polish   | one, few, many, other            |
-| Arabic   | zero, one, two, few, many, other |
-| Japanese | other                            |
+| Language                      | Categories                       |
+| :---------------------------- | :------------------------------- |
+| English                       | one, other                       |
+| European Portuguese (`pt-PT`) | one, many, other                 |
+| French                        | one, many, other                 |
+| Polish                        | one, few, many, other            |
+| Arabic                        | zero, one, two, few, many, other |
+| Japanese                      | other                            |
 
 `#` stands for the number, formatted for the locale (`1,200` in English,
 `1.200` in German). A branch does not have to contain `#`.
@@ -106,7 +117,7 @@ A single `'` before `{{` quotes the placeholder away: `l'{{company}}` renders
 as `l{{company}}`. `check-ui` reports it.
 
 Single `{` and `}` in plain text are literal. A literal `}` inside a branch
-must be quoted (`'{a}'`), and a literal `{{` is written `'{{'`.
+must be quoted (`'}'`), and a literal `{{` is written `'{{'`.
 
 ## Runtime behaviour
 

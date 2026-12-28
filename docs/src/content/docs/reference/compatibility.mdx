@@ -1,0 +1,36 @@
+---
+title: Capabilities and compatibility
+description: Match your installed package to the guides and check what can change between versions.
+aiGenerated: true
+---
+
+import core from "../../../../../packages/core/package.json";
+import astro from "../../../../../packages/astro/package.json";
+import emdash from "../../../../../packages/emdash/package.json";
+
+These guides follow the repository. The source versions below can be ahead of the packages on npm. Check your lockfile and the [release notes](https://github.com/cloudflare/polystella/releases) before adopting a new option.
+
+| Package                          | Source version   | Where it runs                                                                                        |
+| -------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------- |
+| [Core](/core/)                   | {core.version}   | Application code using Web APIs. CLI helpers require Node.js.                                        |
+| [Astro](/astro/)                 | {astro.version}  | Astro build, command line and site runtime helpers                                                   |
+| [EmDash](/emdash/)               | {emdash.version} | EmDash server, admin interface and catalog CLI                                                       |
+| [Constellation](/constellation/) | Private          | A separate installation built from source. Check its [API](/api/) independently of package versions. |
+
+## What can I use together?
+
+- Core includes [Markdown](/adapters/markdown/), [MDX](/adapters/mdx/), [JSON](/adapters/json/), [YAML](/adapters/yaml/) and [TOML](/adapters/toml/) adapters. Each integration decides which fields to translate.
+- [Workers AI](/providers/workers-ai/) and [Anthropic](/providers/anthropic/) have built-in transports. An installation can restrict available models.
+- [Astro configuration](/configuration/) includes build caching, route generation, overrides and content collections. These options apply to Astro projects.
+- Astro and EmDash share [catalog commands](/cli/). For the commands available in the plugin, see [EmDash CLI](/emdash/cli/).
+
+## Stable surfaces
+
+PolyStella is pre-1.0. The project aims to deprecate the following before changing them:
+
+- Published [package exports](/reference/exports/).
+- `Astro.locals.t`, `lhref`, `getLocalizedEntry` and `getLocalizedCollection`.
+- `polystella` subcommands and flags.
+- The Astro R2 cache key formula and AI marker frontmatter fields.
+
+Internal `src/` imports, the custom loader's runtime bridge and exact error wording can change. Use public exports and machine-readable error codes. Review [breaking changes](/reference/breaking-changes/) before upgrading.

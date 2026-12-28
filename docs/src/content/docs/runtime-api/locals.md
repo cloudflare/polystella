@@ -37,8 +37,8 @@ Locale-prefix an internal URL. Idempotent — already-prefixed URLs
 pass through.
 
 ```astro
-<a href={lhref("/publications")}>...</a>
-<!-- → /pt-BR/publications -->
+<a href={lhref("/books/")}>...</a>
+<!-- → /pt-PT/books/ -->
 
 <a href={lhref("https://cloudflare.com")}>...</a>
 <!-- → https://cloudflare.com (external, unchanged) -->
@@ -46,8 +46,8 @@ pass through.
 <a href={lhref("#section")}>...</a>
 <!-- → #section (anchor-only, unchanged) -->
 
-<a href={lhref("/pt-BR/publications")}>...</a>
-<!-- → /pt-BR/publications (already prefixed, unchanged) -->
+<a href={lhref("/pt-PT/books/")}>...</a>
+<!-- → /pt-PT/books/ (already prefixed, unchanged) -->
 ```
 
 Paths matching `noPrefixUrls` in your config are also left alone.
@@ -57,18 +57,18 @@ Paths matching `noPrefixUrls` in your config are also left alone.
 Read one entry, returning the locale-appropriate version.
 
 ```ts
-const entry = await getLocalizedEntry("publications", "Davidson2018");
+const entry = await getLocalizedEntry("books", "atlantic");
 if (!entry) return Astro.redirect("/404");
 
 const isTranslated = entry.isLocalized; // boolean
-const sourceLocale = entry.locale; // "pt-BR" if translated, "en-US" if fallback
+const sourceLocale = entry.locale; // "pt-PT" if translated, "en-US" if fallback
 ```
 
 The returned `LocalizedEntry` shape extends Astro's entry with two
 fields:
 
 - **`isLocalized`** — `true` when the per-locale sibling collection
-  had this entry; `false` when fallback to source happened.
+  had this entry; `false` for a source lookup or fallback.
 - **`locale`** — the locale this entry represents.
 
 ### `getLocalizedCollection<C>(collection: C, filter?: (entry) => boolean): Promise<LocalizedEntry<...>[]>`
@@ -76,7 +76,7 @@ fields:
 Read a whole collection. Each entry is `LocalizedEntry`-shaped.
 
 ```ts
-const activePeople = await getLocalizedCollection("people", ({ data }) => data.type === "active");
+const translatedBooks = await getLocalizedCollection("books", (book) => book.isLocalized);
 ```
 
 The filter receives the merged shape, so it can branch on
@@ -84,13 +84,10 @@ The filter receives the merged shape, so it can branch on
 
 ## What "locale" means here
 
-`Astro.currentLocale` is Astro's request-scoped locale, derived
-from the URL's `[lang]` segment when present, otherwise from the
-client's `Accept-Language`, otherwise the configured default.
-
-PolyStella's middleware uses this same value. The "request's
-locale" in the local-bound functions above is whatever
-`Astro.currentLocale` resolves to for this request.
+PolyStella's middleware reads `Astro.currentLocale`. For example,
+`/pt-PT/books/` uses `pt-PT`. When the locale is undefined, the helpers
+use the configured default. A visitor's preferred language is a separate
+Astro property.
 
 ## Opting out
 
