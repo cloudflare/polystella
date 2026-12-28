@@ -1055,7 +1055,7 @@
           },
           "code": {
             "type": "string",
-            "description": "New codes may be added, so accept others. Known codes:\n\n- `TRANSLATION_FAILED`: No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.\n- `DEADLINE_EXCEEDED`: Time ran out before any locale had usable text. When error says the model provider limits how much may be sent to it, try again later. Otherwise send fewer texts or locales at a time.\n- `OUTPUT_TOO_LONG`: Every translation is longer than the model may write in one reply. Send shorter texts.\n- `INVALID_CONTENT`: No message of the catalog is valid ICU.",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `TRANSLATION_FAILED`: No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.\n- `DEADLINE_EXCEEDED`: Time ran out before any locale had usable text. When error says that the model provider limits how much may be sent to it, or that nothing was sent to a model, try again later. Otherwise, or if it keeps happening, send fewer texts or locales at a time.\n- `OUTPUT_TOO_LONG`: Every translation is longer than the model may write in one reply. Send shorter texts.\n- `INVALID_CONTENT`: No message of the catalog is valid ICU.",
             "x-extensible-enum": [
               "TRANSLATION_FAILED",
               "DEADLINE_EXCEEDED",

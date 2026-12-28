@@ -1434,8 +1434,20 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         signInTakes(lastCallAt + 1);
         const tooSlow = await run("too-slow");
         expect(tooSlow.elapsed).toBe(stopAt);
-        expect(tooSlow.done).toMatchObject({ status: 504, answer: { code: "DEADLINE_EXCEEDED", usage: { calls: 0 } } });
+        expect(tooSlow.done).toMatchObject({
+          status: 504,
+          answer: {
+            error:
+              "Time ran out before anything was translated. Nothing was sent to a model. Try again later, or send fewer texts if it keeps happening",
+            code: "DEADLINE_EXCEEDED",
+            usage: { calls: 0 },
+          },
+        });
         expect(calledAt).toHaveLength(2);
+        // The key is free again, so trying again later works with the same one.
+        provider = (text, target) => `${target}: ${text}`;
+        const later = await send(request, "too-slow");
+        expect([later.status, later.answer.status, later.answer.replayOf]).toEqual([200, "success", undefined]);
       });
 
       it("starts one new migration for one that hangs, whatever becomes of the old one", async () => {

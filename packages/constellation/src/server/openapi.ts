@@ -49,8 +49,8 @@ const REFUSAL_CODES: Record<TranslationRequestErrorCode, string> = {
 const RESULT_CODE_MEANINGS: Record<TranslationResultCode, string> = {
   TRANSLATION_FAILED: "No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.",
   DEADLINE_EXCEEDED:
-    "Time ran out before any locale had usable text. When error says the model provider limits how much may be sent to it, try " +
-    "again later. Otherwise send fewer texts or locales at a time.",
+    "Time ran out before any locale had usable text. When error says that the model provider limits how much may be sent to it, or " +
+    "that nothing was sent to a model, try again later. Otherwise, or if it keeps happening, send fewer texts or locales at a time.",
   OUTPUT_TOO_LONG: "Every translation is longer than the model may write in one reply. Send shorter texts.",
   INVALID_CONTENT: "No message of the catalog is valid ICU.",
 };

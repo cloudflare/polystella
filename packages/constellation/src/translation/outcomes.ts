@@ -196,7 +196,9 @@ export function failure(locales: LocaleTranslation[], calls: readonly ProviderCa
     const isLimited = calls.length > 0 && calls.every(({ error }) => error === "http_429");
     const advice = isLimited
       ? "The model provider limits how much may be sent to it. Try again later"
-      : "Send fewer texts or locales at a time";
+      : calls.length === 0
+        ? "Nothing was sent to a model. Try again later, or send fewer texts if it keeps happening"
+        : "Send fewer texts or locales at a time";
     return { error: `Time ran out before anything was translated. ${advice}`, code: "DEADLINE_EXCEEDED" };
   }
   return { error: "Nothing could be translated. Each locale's errors say why", code: "TRANSLATION_FAILED" };
