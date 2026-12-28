@@ -176,9 +176,19 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   an entry exists. It withdraws only its own pending requests, and asking it
   for changes closes the request without drafting anything. It can have at
   most 20 requests that are pending or less than an hour old, checked inside
-  the insert, because every workspace read loads pending and recent requests
-  in full. This slows how fast one account fills those reads, but doesn't cap
-  their total size, the same as for signed-in people.
+  the insert, because every workspace read lists them. That list holds only
+  each request's note, number of changes and layers, so large requests can't
+  make the app too big to load.
+- Anyone signed in can save drafts, and every workspace read loads them all, so
+  all drafts together are limited to 10 MB as stored, counted inside the write
+  so saves at the same moment can't pass it together. Whatever would add more is
+  refused whole: saves, deletions, imports, and requests whose changes would go
+  back to the drafts, which stay pending. Discarding, publishing and approving
+  always work, so a full draft can be cleared (tested). Published entries,
+  which need a publisher, have no limit.
+- A pending request's changes open for everyone signed in, with or without
+  grants, the same people who see the drafts. Service accounts and signed-out
+  callers get the same 401 whether or not the request exists (tested).
 
 Tests: [EmDash batch](../packages/emdash/tests/batch.test.ts),
 [EmDash entry](../packages/emdash/tests/translate-entry.test.ts),

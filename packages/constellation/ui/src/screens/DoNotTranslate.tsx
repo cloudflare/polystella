@@ -29,7 +29,7 @@ import { differingFlags } from "../describe";
 import { type EntryRow, dntRows, offCount, rowKey, visibleRows } from "../glossary-view";
 import { MatchingDialog, MatchingSection } from "../MatchingControls";
 import { newId, saveFile, useStore } from "../state";
-import { Card, EntryStateButton, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
+import { Card, DialogError, EntryStateButton, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "exceptions" | "warnings";
 
@@ -350,6 +350,7 @@ function AddTermsDialog({
             )}
           </div>
         ) : null}
+        <DialogError />
         <div className="mt-5 flex items-center justify-end gap-2">
           <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
           <Button

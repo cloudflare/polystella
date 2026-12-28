@@ -1025,8 +1025,12 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     });
 
     it("keeps its data and takes keys after an upgrade from the schema without translation_replays", async () => {
-      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
-      await store.batch([{ sql: "DROP TABLE translation_replays" }, { sql: "DELETE FROM schema_version WHERE version >= 15" }]);
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+      await store.batch([
+        { sql: "DROP TABLE translation_replays" },
+        { sql: "ALTER TABLE requests DROP COLUMN summary" },
+        { sql: "DELETE FROM schema_version WHERE version >= 15" },
+      ]);
       const kept = await dataRows();
       expect(kept.service_accounts).not.toHaveLength(0);
       expect(kept.credentials).not.toHaveLength(0);
@@ -1035,7 +1039,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       const upgraded = build();
       await upgraded.fetch(new Request(`${ORIGIN}/api/state`));
       expect(await dataRows()).toEqual(kept);
-      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
       expect(await store.all("SELECT name FROM sqlite_master WHERE name GLOB 'translation_replays*' ORDER BY name")).toEqual([
         { name: "translation_replays" },
         { name: "translation_replays_expiry" },

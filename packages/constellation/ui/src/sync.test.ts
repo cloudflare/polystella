@@ -188,6 +188,52 @@ describe("sync", () => {
     expect(errors).toEqual([]);
   });
 
+  it("reads beside the line without reloading, and reloads after throwing a failed read's error", async () => {
+    const { server, sync, errors } = await setup();
+    const save = sync.write("/api/drafts", {}, saveRule("a"));
+    await flush();
+    const opened = sync.read("/api/requests/r1");
+    await flush();
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "GET /api/requests/r1"]);
+    await server.answer(ok(state("a")));
+    await save;
+    await server.answer(new Response(JSON.stringify({ id: "r1", changes: [] })));
+    expect(await opened).toEqual({ id: "r1", changes: [] });
+    await flush();
+    expect(server.calls).toHaveLength(3);
+
+    const closed = sync.read("/api/requests/r1").catch((e: unknown) => e);
+    await server.answer(failure(409, "This request is already closed"));
+    expect(await closed).toMatchObject({ message: "This request is already closed", status: 409 });
+    await flush();
+    expect(server.calls.at(-1)).toBe("GET /api/state");
+    expect(errors).toEqual([]);
+  });
+
+  it("gives a failed write's error to its own handler instead of showing it, and still reloads", async () => {
+    const { server, sync, errors } = await setup();
+    const own: string[] = [];
+    const approved = sync.write("/api/requests/r1/approve", {}, [], (message) => own.push(message));
+    await server.answer(failure(409, "This request is already closed"));
+    expect(await approved).toBeNull();
+    await flush();
+    expect(server.calls.at(-1)).toBe("GET /api/state");
+    expect(own).toEqual(["This request is already closed"]);
+    expect(errors).toEqual([]);
+  });
+
+  it("takes back the drafts of a refused save even when its error goes to its own handler", async () => {
+    const { server, sync, errors, shownDrafts } = await setup();
+    const own: string[] = [];
+    const saved = sync.write("/api/drafts", {}, saveRule("a"), (message) => own.push(message));
+    expect(shownDrafts()).toEqual(["rule:a"]);
+    await server.answer(failure(413, "There is no room for this in the drafts."));
+    expect(await saved).toBeNull();
+    expect(shownDrafts()).toEqual([]);
+    expect(own).toEqual(["There is no room for this in the drafts."]);
+    expect(errors).toEqual([]);
+  });
+
   it("doesn't count a request beside the line as unsaved work, and lets an edit go at once", async () => {
     const { server, sync } = await setup();
     const refetch = sync.aside("/api/model-prices/refresh", {});

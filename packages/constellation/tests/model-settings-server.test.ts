@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  type ApprovalRequest,
   type DeploymentModels,
   type Entity,
   type ModelSettings,
@@ -720,7 +721,7 @@ describe("model settings in a removal", () => {
     expect((await stateOf()).modelSettings.map((r) => r.scope)).toEqual([MOBILE_DE]);
 
     const state = await stateOf();
-    const changes = asked?.changes ?? [];
+    const changes = ((await call("GET", `/api/requests/${asked?.id}`)).body as unknown as ApprovalRequest).changes;
     const confirm = await previewDigest(state.workspace, changes, deletionImpact(state, changes, asked?.id));
     expect(confirm).not.toBe(asked?.preview);
     expect((await call("POST", `/api/requests/${asked?.id}/approve`, { confirm })).status).toBe(200);

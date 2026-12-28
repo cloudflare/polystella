@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ALL_LOCALES,
+  type ApprovalRequest,
   type ContentSource,
   type Entity,
   type GlossaryFormat,
@@ -478,6 +479,9 @@ const fetchBundle = (path: string, token?: string) => call("GET", path, undefine
 const readGrant = (projectId: string, source = "default") => [{ project: projectId, source, locale: "*", permissions: ["glossary:read"] }];
 
 /** A service account with one key, as "Create read token" makes it. */
+/** A pending request's changes, which the state leaves out. */
+const changesOf = async (id: string | undefined) => ((await call("GET", `/api/requests/${id}`)).body as unknown as ApprovalRequest).changes;
+
 async function createAccount(name: string, grants: unknown[]) {
   const { status, body } = await call("POST", "/api/service-accounts", { name, grants, key: { name: "First key" } });
   expect(status).toBe(200);
@@ -1079,7 +1083,7 @@ describe("content sources", () => {
     const [request] = (asked.body as unknown as ConstellationState).requests;
     user = ADMIN;
     const { workspace, releases } = await stateOf();
-    expect(previewChanges(workspace, request?.changes ?? []).map((d) => [d.source, d.locale, d.removed, d.added])).toEqual([
+    expect(previewChanges(workspace, await changesOf(request?.id)).map((d) => [d.source, d.locale, d.removed, d.added])).toEqual([
       ["mobile", "de-DE", [{ list: "preferredTranslations", source: "basket", entry: "Warenkorb" }], []],
     ]);
     expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status).toBe(200);
@@ -1146,7 +1150,7 @@ describe("content sources", () => {
       const { workspace, releases, ...rest } = await stateOf();
       const request = requestOf({ workspace, releases, ...rest } as ConstellationState);
       // Guides now matches the project, and Legal no longer does; Help center follows the project, so it stays as it is.
-      expect(previewChanges(workspace, request?.changes ?? []).map((d) => [d.source, d.removed.length, d.added.length])).toEqual([
+      expect(previewChanges(workspace, await changesOf(request?.id)).map((d) => [d.source, d.removed.length, d.added.length])).toEqual([
         ["guides", 0, 2],
         ["legal", 2, 0],
       ]);
@@ -1194,12 +1198,13 @@ describe("content sources", () => {
       expect((await stateOf()).releases).toEqual(published.releases);
       expect(requestOf(await stateOf())?.id).toBe(request?.id);
 
-      const lines = previewChanges(published.workspace, request?.changes ?? []).map((d) => [
+      const changes = await changesOf(request?.id);
+      const lines = previewChanges(published.workspace, changes).map((d) => [
         d.source,
         d.added.flatMap((l) => (l.list === "preferredTranslations" ? [l.source] : [])),
       ]);
       expect(lines).toContainEqual(["guides", ["shelf"]]);
-      const confirm = await previewDigest(published.workspace, request?.changes ?? [], null);
+      const confirm = await previewDigest(published.workspace, changes, null);
       expect((await call("POST", `/api/requests/${request?.id}/approve`, { confirm })).status).toBe(200);
       expect(await german("guides", key)).toMatchObject({ shelf: "Regal", basket: "Warenkorb" });
     });
@@ -2040,6 +2045,7 @@ describe("source grants", () => {
     const [request] = (requested.body as unknown as ConstellationState).requests;
     user = APPROVER;
     const before = await stateOf();
+    const changes = await changesOf(request?.id);
     for (const action of ["approve", "return"]) {
       const refused = await call("POST", `/api/requests/${request?.id}/${action}`, { comment: "No" });
       expect(refused.status, action).toBe(403);
@@ -2048,7 +2054,7 @@ describe("source grants", () => {
     const after = await stateOf();
     expect(after.workspace).toEqual(before.workspace);
     expect(after.requests).toEqual(before.requests);
-    expect(after.requests[0]?.changes).toEqual(request?.changes);
+    expect(await changesOf(request?.id)).toEqual(changes);
 
     user = ADMIN;
     await setGrants([{ project: "blog", source: "*", locale: "*" }], APPROVER.email);
@@ -2093,7 +2099,7 @@ describe("source grants", () => {
     user = APPROVER;
     // The approver's new grant lies inside the deleted source, so what the deletion stops changed: confirm it.
     const now = await stateOf();
-    const changes = request?.changes ?? [];
+    const changes = await changesOf(request?.id);
     const confirm = await previewDigest(now.workspace, changes, deletionImpact(now, changes, request?.id));
     expect(confirm).not.toBe(request?.preview);
     expect((await call("POST", `/api/requests/${request?.id}/approve`, { confirm })).status).toBe(200);
@@ -2327,7 +2333,7 @@ describe("source grants", () => {
       user = APPROVER;
       // Bob's request and Carol's draft arrived after the deletion was requested, so the approver confirms them.
       const seen = await stateOf();
-      const changes = deletion?.changes ?? [];
+      const changes = await changesOf(deletion?.id);
       const impact = deletionImpact(seen, changes, deletion?.id);
       expect(impact?.closes.map((r) => r.id)).toEqual([edit?.id]);
       expect(impact?.drafts.map((d) => d.by)).toEqual([CAROL.email]);
@@ -2420,7 +2426,7 @@ describe("approval previews", () => {
     const state = requested.body as unknown as ConstellationState;
     const [request] = state.requests;
     if (!request) throw new Error("no request");
-    return { request, workspace: state.workspace };
+    return { request: { ...request, changes: await changesOf(request.id) }, workspace: state.workspace };
   }
 
   it("stores what the request would publish when it was made", async () => {
@@ -2461,7 +2467,8 @@ describe("approval previews", () => {
     expect(after.releases).toEqual(before.releases);
     expect(after.events).toEqual(before.events);
     expect(after.requests).toEqual(before.requests);
-    expect(after.requests[0]).toMatchObject({ status: "pending", changes: request.changes, preview: request.preview });
+    expect(after.requests[0]).toMatchObject({ status: "pending", preview: request.preview });
+    expect(await changesOf(request.id)).toEqual(request.changes);
 
     // The new diff replaces Einkaufswagen, not Warenkorb.
     const now = previewChanges(before.workspace, request.changes);
@@ -2483,7 +2490,8 @@ describe("approval previews", () => {
     const [request] = (requested.body as unknown as ConstellationState).requests;
     if (!request) throw new Error("no request");
     user = ADMIN;
-    expect(previewChanges((requested.body as unknown as ConstellationState).workspace, request.changes)[0]?.added).toContainEqual({
+    const changes = await changesOf(request.id);
+    expect(previewChanges((requested.body as unknown as ConstellationState).workspace, changes)[0]?.added).toContainEqual({
       list: "inflectionRules",
       rule: { language: "en", words: ["child", "children"] },
     });
@@ -2492,7 +2500,7 @@ describe("approval previews", () => {
     const refused = await call("POST", `/api/requests/${request.id}/approve`, {});
     expect(refused.status).toBe(409);
     expect(refused.body.error).toMatch(/inflection rules changed/);
-    const confirm = await previewDigest((await stateOf()).workspace, request.changes);
+    const confirm = await previewDigest((await stateOf()).workspace, changes);
     expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm })).status).toBe(200);
   });
 
@@ -2664,7 +2672,7 @@ describe("service accounts", () => {
     const id = String((await submit(ci.key, [add({ kind: "term", value: flagged }), add({ kind: "dnt", value: dntEntry })])).body.id);
     const [request] = (await stateOf()).requests;
     expect(request?.id).toBe(id);
-    expect(request?.changes.map((c) => c.after?.value)).toEqual([flagged, dntEntry]);
+    expect((await changesOf(id)).map((c) => c.after?.value)).toEqual([flagged, dntEntry]);
 
     for (const [value, field] of [
       [{ ...flagged, ignoreCase: "yes" }, /term.ignoreCase/],
@@ -2795,9 +2803,11 @@ describe("service accounts", () => {
         by: `service-account:${ci.id}`,
         note: "From CI",
         status: "pending",
-        changes: [{ ref: "term:www-cart" }, { ref: "term:blog-cart", after: null }],
+        changeCount: 2,
+        scopes: [WWW_DE, BLOG_DE],
       },
     ]);
+    expect(await changesOf(String(answer.body.id))).toMatchObject([{ ref: "term:www-cart" }, { ref: "term:blog-cart", after: null }]);
     expect(after.events[0]).toMatchObject({ by: `service-account:${ci.id}`, title: "WWW CI (service account) asked to publish 2 changes" });
 
     // The people routes' checks still apply: no-ops, unknown deletes, layer moves, missing sources, counts and sizes.
@@ -2872,6 +2882,7 @@ describe("service accounts", () => {
     const credentialsBefore = (await stateOf()).credentials;
     const peoplePaths = [
       ["GET", "/api/state", undefined],
+      ["GET", `/api/requests/${id}`, undefined],
       ["POST", "/api/drafts", { items: [add({ kind: "rule", value: rule("s", "s", WWW_DE, "x") })] }],
       ["POST", "/api/publish", { refs: ["rule:r"] }],
       ["POST", "/api/requests", { refs: ["rule:r"] }],
@@ -2912,6 +2923,7 @@ describe("service accounts", () => {
         expect((await call("POST", path, {}, headers)).status, `${path} as ${as ? "identity" : "key"}`).toBe(404);
       }
       expect((await call("GET", "/api/v1/requests", undefined, headers)).status).toBe(404);
+      expect((await call("GET", `/api/v1/requests/${id}`, undefined, headers)).status).toBe(404);
     }
 
     user = ADMIN;
@@ -3094,7 +3106,7 @@ describe("service accounts", () => {
       add({ kind: "rule", value: rule("d", "d", WWW_DE, "second") }),
     ]);
     expect(answer.status).toBe(200);
-    const changes = (await stateOf()).requests[0]?.changes ?? [];
+    const changes = await changesOf(String(answer.body.id));
     expect(changes.filter((c) => c.ref === "rule:d")).toHaveLength(1);
   });
 
@@ -3274,8 +3286,9 @@ describe("service accounts", () => {
       status: 403,
       body: { error: "This service account can't draft term:left" },
     });
-    expect((await submit(everywhere.key, [deletion])).status).toBe(200);
-    expect((await stateOf()).requests.map((r) => r.changes.map((c) => c.ref))).toEqual([["term:left"]]);
+    const accepted = await submit(everywhere.key, [deletion]);
+    expect(accepted.status).toBe(200);
+    expect((await changesOf(String(accepted.body.id))).map((c) => c.ref)).toEqual(["term:left"]);
   });
 
   it("refuses a second marker for one entry in one layer, in a request, against what's published and when approving", async () => {

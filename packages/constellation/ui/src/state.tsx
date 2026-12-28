@@ -28,12 +28,18 @@ interface Store {
   edit: (items: DraftItem[]) => Promise<boolean>;
   save: (...entities: Entity[]) => Promise<boolean>;
   remove: (...refs: string[]) => Promise<boolean>;
-  /** POSTs to a route that answers with the full state. Resolves null after showing the error. */
-  act: <Extra extends object = object>(path: string, body?: object) => Promise<(ConstellationState & Extra) | null>;
+  /** POSTs to a route that answers with the full state. Resolves null after showing the error, or giving it to `failed`. */
+  act: <Extra extends object = object>(
+    path: string,
+    body?: object,
+    failed?: (message: string) => void,
+  ) => Promise<(ConstellationState & Extra) | null>;
   /** POSTs to a route that answers with something else, then reloads the state. */
   post: <T>(path: string, body: object) => Promise<T | null>;
   /** Like `post`, but later edits don't wait for it, and it throws its error instead of showing it. */
   aside: <T>(path: string, body: object) => Promise<T>;
+  /** GETs something the state leaves out. Throws its error, after which the state reloads. */
+  read: <T>(path: string) => Promise<T>;
   download: (url: string) => Promise<void>;
 }
 
@@ -177,9 +183,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     edit,
     save: (...entities) => edit(entities.map((after) => ({ after }))),
     remove: (...refs) => edit(refs.map((ref) => ({ ref, after: null }))),
-    act: <Extra extends object = object>(path: string, body: object = {}) => sync.write<ConstellationState & Extra>(path, body),
+    act: <Extra extends object = object>(path: string, body: object = {}, failed?: (message: string) => void) =>
+      sync.write<ConstellationState & Extra>(path, body, [], failed),
     post: (path, body) => sync.send(path, body),
     aside: sync.aside,
+    read: sync.read,
     download,
   };
   return <StoreContext value={store}>{children}</StoreContext>;

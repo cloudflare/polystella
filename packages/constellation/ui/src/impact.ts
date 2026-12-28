@@ -1,7 +1,6 @@
 import {
   ALL_LOCALES,
   ALL_SOURCES,
-  type ApprovalRequest,
   type Change,
   type DeletionImpact,
   type Project,
@@ -44,7 +43,7 @@ const line = (tone: ImpactLine["tone"], text: string, all: string[] = []): Impac
 });
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-export const requestLabel = (state: ConstellationState, r: ApprovalRequest): string =>
+export const requestLabel = (state: ConstellationState, r: ConstellationState["requests"][number]): string =>
   `${personName(state, r.by)}'s request${r.note ? ` “${r.note}”` : ""} from ${r.at.slice(0, 10)}`;
 
 /** "Discarded by deleting the source Shop · Mobile app", or "… by removing de-DE from Shop". */

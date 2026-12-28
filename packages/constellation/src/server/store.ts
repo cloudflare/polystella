@@ -13,6 +13,7 @@ import type {
 import type { RemovedScope } from "../deletions.js";
 import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
+import { type RequestSummary, summarizeChanges } from "../requests.js";
 import type { ReviewFlag } from "../reviews.js";
 import type { StoredPrice } from "./prices.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
@@ -69,6 +70,42 @@ export const saveDraft = (c: Change): SqlStatement => ({
         ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
+
+/** How much all drafts together may take, as stored. The state loads them all, and a Worker has 128 MB for everything. */
+export const MAX_DRAFT_BYTES = 10_000_000;
+
+const DRAFT_BYTES = ["ref", "id", "scope", "before", "after", "by", "at"]
+  .map((column) => `COALESCE(LENGTH(CAST(${column} AS BLOB)), 0)`)
+  .join(" + ");
+
+export const draftBytes = async (db: SqlDatabase): Promise<number> =>
+  Number((await db.all(`SELECT COALESCE(SUM(${DRAFT_BYTES}), 0) AS bytes FROM drafts`))[0]?.bytes);
+
+/** What the database's message names when `writeDrafts` fails for lack of room; no other write leaves this column empty. */
+export const NO_DRAFT_ROOM = "drafts.id";
+
+/**
+ * Saves each ref's draft, or drops it without one. Unless this makes the drafts smaller, the whole batch fails when they'd
+ * take more than MAX_DRAFT_BYTES. It counts inside the batch, so two saves at once can't pass the limit together.
+ */
+export function writeDrafts(drafts: [ref: string, draft: Change | undefined][]): SqlStatement[] {
+  const saves = drafts.flatMap(([, draft]) => (draft ? [saveDraft(draft)] : []));
+  const encoder = new TextEncoder();
+  const bytes = saves.flatMap((s) => s.params ?? []).reduce<number>((sum, p) => sum + encoder.encode(String(p ?? "")).length, 0);
+  return [
+    {
+      // A draft without an id breaks NOT NULL, which stops the batch.
+      sql: `INSERT INTO drafts (ref) SELECT 'full' FROM (
+              SELECT COALESCE(SUM(${DRAFT_BYTES}), 0) AS stored,
+                COALESCE(SUM(CASE WHEN ref IN (SELECT value FROM json_each(?)) THEN ${DRAFT_BYTES} END), 0) AS replaced
+              FROM drafts
+            ) WHERE ? > replaced AND stored - replaced + ? > ?`,
+      params: [JSON.stringify(drafts.map(([ref]) => ref)), bytes, bytes, MAX_DRAFT_BYTES],
+    },
+    ...drafts.flatMap(([ref, draft]) => (draft ? [] : [{ sql: "DELETE FROM drafts WHERE ref = ?", params: [ref] }])),
+    ...saves,
+  ];
+}
 
 /** Writes a published change. New entities go last, so they keep the order they were published in. */
 export const publishEntity = (c: Change): SqlStatement =>
@@ -257,12 +294,11 @@ export const raiseReview = (r: ReviewFlag): SqlStatement => ({
 
 export const clearReview = (ref: string): SqlStatement => ({ sql: "DELETE FROM reviews WHERE ref = ?", params: [ref] });
 
-const toRequest = (r: SqlRow): ApprovalRequest => ({
+const toRequest = (r: SqlRow): Omit<ApprovalRequest, "changes"> => ({
   id: text(r.id),
   by: text(r.by),
   at: text(r.at),
   note: text(r.note),
-  changes: json(r.changes),
   status: text(r.status) as ApprovalRequest["status"],
   settledBy: textOrNull(r.settled_by),
   settledAt: textOrNull(r.settled_at),
@@ -270,18 +306,51 @@ const toRequest = (r: SqlRow): ApprovalRequest => ({
   preview: text(r.preview),
 });
 
-export const loadRequests = async (db: SqlDatabase, id?: string): Promise<ApprovalRequest[]> =>
-  (id === undefined
-    ? await db.all(
-        "SELECT * FROM requests WHERE status = 'pending' OR id IN (SELECT id FROM requests ORDER BY at DESC LIMIT 200) ORDER BY at DESC",
-      )
-    : await db.all("SELECT * FROM requests WHERE id = ?", [id])
-  ).map(toRequest);
+/** One request with its changes. */
+export async function loadRequest(db: SqlDatabase, id: string): Promise<ApprovalRequest | null> {
+  const [row] = await db.all("SELECT * FROM requests WHERE id = ?", [id]);
+  return row ? { ...toRequest(row), changes: json(row.changes) } : null;
+}
+
+/** `summarizeChanges` in SQL. A project's value has no scope, but its change has the same one. */
+const SUMMARY_FROM_CHANGES = `(
+  SELECT json_object('changeCount', json_array_length(requests.changes), 'scopes', json_group_array(json(scope))) FROM (
+    SELECT DISTINCT s.value AS scope FROM json_each(requests.changes) AS c,
+      json_each(json_array(c.value -> '$.scope', c.value -> '$.before.value.scope', c.value -> '$.after.value.scope')) AS s
+    WHERE s.value IS NOT NULL))`;
+
+/**
+ * Every pending request and the 200 newest, without their changes: a result with those could pass D1's 50 MB. A request
+ * stored before summaries were gets its own here until it's settled; nothing reads a settled one's.
+ */
+export async function loadRequests(db: SqlDatabase): Promise<RequestSummary[]> {
+  const rows = await db.all(
+    `SELECT id, by, at, note, status, settled_by, settled_at, comment, preview,
+       CASE WHEN summary IS NULL AND status = 'pending' THEN ${SUMMARY_FROM_CHANGES} ELSE summary END AS summary FROM requests
+     WHERE status = 'pending' OR id IN (SELECT id FROM requests ORDER BY at DESC LIMIT 200) ORDER BY at DESC`,
+  );
+  return rows.map((row) => ({
+    ...toRequest(row),
+    ...(jsonOrNull<ReturnType<typeof summarizeChanges>>(row.summary) ?? summarizeChanges([])),
+  }));
+}
 
 export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
-  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, settled_by = excluded.settled_by, settled_at = excluded.settled_at, comment = excluded.comment`,
-  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment, r.preview],
+  params: [
+    r.id,
+    r.by,
+    r.at,
+    r.note,
+    JSON.stringify(r.changes),
+    r.status,
+    r.settledBy,
+    r.settledAt,
+    r.comment,
+    r.preview,
+    JSON.stringify(summarizeChanges(r.changes)),
+  ],
 });
 
 export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>
