@@ -103,6 +103,41 @@ ${Object.entries(LIMITS)
 /** No project, content source or model: no two installations share those. */
 const EXAMPLE_REQUEST = { content: "Save your changes before you leave.", sourceLocale: "en", targetLocales: ["pt-PT"] };
 
+const EXAMPLE_USAGE = { calls: 1, inputTokens: 412, cachedInputTokens: 0, outputTokens: 18, reasoningTokens: 0, complete: true };
+
+/** What EXAMPLE_REQUEST gets back. The model's id is made up, as every installation offers its own. */
+const EXAMPLE_ANSWER = {
+  requestId: "2f1c8a4e-7b1d-4c6a-9e2f-5a0d3b8c1e47",
+  status: "success",
+  results: {
+    "pt-PT": {
+      status: "success",
+      content: "Guarde as suas alterações antes de sair.",
+      modelsUsed: ["example-model"],
+      warnings: [],
+      errors: [],
+      usage: EXAMPLE_USAGE,
+      cache: { hits: 0, misses: 1, bypassed: 0 },
+    },
+  },
+  usage: EXAMPLE_USAGE,
+};
+
+/** A made-up content source's bundle. */
+const EXAMPLE_BUNDLE = {
+  project: "example-project",
+  source: "default",
+  release: 3,
+  locales: {
+    "pt-PT": {
+      version: "2",
+      doNotTranslate: ["Acme"],
+      preferredTranslations: { changes: "alterações" },
+      styleRules: [{ category: "tone", instruction: "Address the reader formally." }],
+    },
+  },
+} satisfies GlossaryBundle;
+
 const text = (description?: string): Schema => ({ type: "string", ...(description === undefined ? {} : { description }) });
 const list = (items: Schema, description?: string): Schema => ({
   type: "array",
@@ -183,10 +218,10 @@ const bundle = {
 
 const requestIdHeader = { "X-Request-Id": { $ref: "#/components/headers/X-Request-Id" } };
 
-const answer = (description: string, schema: Schema, headers: Schema = {}) => ({
+const answer = (description: string, schema: Schema, headers: Schema = {}, example?: object) => ({
   description,
   headers: { ...requestIdHeader, ...headers },
-  content: { "application/json": { schema } },
+  content: { "application/json": { schema, ...(example ? { example } : {}) } },
 });
 
 const STATUS_MEANINGS: Record<number, string> = {
@@ -241,7 +276,7 @@ function bundleOperation(operationId: string, summary: string, parameters: Schem
       security: serviceAccount,
       parameters: [idPath("project", "The project's id."), idPath("source", "The content source's id."), ...parameters],
       responses: {
-        200: answer("The glossaries of every locale of the content source.", ref("GlossaryBundle")),
+        200: answer("The glossaries of every locale of the content source.", ref("GlossaryBundle"), {}, EXAMPLE_BUNDLE),
         401: answer("No valid service account key or machine identity.", ref("Error")),
         404: answer("No such glossary for this account, or no such release.", ref("Error")),
         410: answer("The content source was deleted. Only accounts that could read it get this.", ref("Error")),
@@ -288,6 +323,8 @@ export function openapiDocument(statusOf: Record<TranslationRequestErrorCode | T
             200: answer(
               "At least one locale has content. Some texts can still have failed: read each locale's status.",
               ref("TranslationAnswer"),
+              {},
+              EXAMPLE_ANSWER,
             ),
             401: answer("No valid service account key or machine identity.", ref("Error")),
             415: answer("Send the body as application/json.", ref("Error")),

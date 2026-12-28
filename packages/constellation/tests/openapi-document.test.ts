@@ -5,6 +5,7 @@ import { createConstellation, memorySnapshots } from "../src/server/index.js";
 import { sqlite } from "../src/node/index.js";
 import { parseTranslationRequest } from "../src/translation/request.js";
 import openapi from "../openapi.json" with { type: "json" };
+import { problemsOf } from "./scenarios/conforming.js";
 
 async function served(): Promise<Record<string, unknown>> {
   const app = createConstellation({ db: sqlite(), snapshots: memorySnapshots(), admins: [], identity: async () => null, log: () => {} });
@@ -47,6 +48,21 @@ describe("the OpenAPI document", () => {
   it("has an example request that the translate route takes", () => {
     const { example } = openapi.paths["/api/v1/translate"].post.requestBody.content["application/json"];
     expect(parseTranslationRequest(example)).toMatchObject(example);
+  });
+
+  it("has example answers that fit their schemas", async () => {
+    const { paths } = (await served()) as typeof openapi;
+    for (const [method, path, answer] of [
+      ["post", "/api/v1/translate", paths["/api/v1/translate"].post],
+      ["get", "/glossaries/bookshop/default.json", paths["/glossaries/{project}/{source}.json"].get],
+      ["get", "/glossaries/bookshop/default@3.json", paths["/glossaries/{project}/{source}@{release}.json"].get],
+    ] as const) {
+      const { example } = answer.responses["200"].content["application/json"];
+      const body = "requestBody" in answer ? JSON.stringify(answer.requestBody.content["application/json"].example) : null;
+      const sent = new Request(`https://constellation.test${path}`, { method, body });
+      const headers = { "x-request-id": "requestId" in example ? example.requestId : "any" };
+      expect(await problemsOf(sent, Response.json(example, { headers })), path).toEqual([]);
+    }
   });
 
   it("closes no list of codes, which would break clients on a new one", async () => {

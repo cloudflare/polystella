@@ -57,6 +57,42 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TranslationAnswer"
+                },
+                "example": {
+                  "requestId": "2f1c8a4e-7b1d-4c6a-9e2f-5a0d3b8c1e47",
+                  "status": "success",
+                  "results": {
+                    "pt-PT": {
+                      "status": "success",
+                      "content": "Guarde as suas alterações antes de sair.",
+                      "modelsUsed": [
+                        "example-model"
+                      ],
+                      "warnings": [],
+                      "errors": [],
+                      "usage": {
+                        "calls": 1,
+                        "inputTokens": 412,
+                        "cachedInputTokens": 0,
+                        "outputTokens": 18,
+                        "reasoningTokens": 0,
+                        "complete": true
+                      },
+                      "cache": {
+                        "hits": 0,
+                        "misses": 1,
+                        "bypassed": 0
+                      }
+                    }
+                  },
+                  "usage": {
+                    "calls": 1,
+                    "inputTokens": 412,
+                    "cachedInputTokens": 0,
+                    "outputTokens": 18,
+                    "reasoningTokens": 0,
+                    "complete": true
+                  }
                 }
               }
             }
@@ -448,6 +484,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GlossaryBundle"
+                },
+                "example": {
+                  "project": "example-project",
+                  "source": "default",
+                  "release": 3,
+                  "locales": {
+                    "pt-PT": {
+                      "version": "2",
+                      "doNotTranslate": [
+                        "Acme"
+                      ],
+                      "preferredTranslations": {
+                        "changes": "alterações"
+                      },
+                      "styleRules": [
+                        {
+                          "category": "tone",
+                          "instruction": "Address the reader formally."
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -568,6 +626,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GlossaryBundle"
+                },
+                "example": {
+                  "project": "example-project",
+                  "source": "default",
+                  "release": 3,
+                  "locales": {
+                    "pt-PT": {
+                      "version": "2",
+                      "doNotTranslate": [
+                        "Acme"
+                      ],
+                      "preferredTranslations": {
+                        "changes": "alterações"
+                      },
+                      "styleRules": [
+                        {
+                          "category": "tone",
+                          "instruction": "Address the reader formally."
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
