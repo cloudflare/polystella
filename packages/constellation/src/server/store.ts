@@ -466,11 +466,11 @@ export const freeReplay = (id: string, requestId: string): SqlStatement => ({
 });
 
 /**
- * Deletes a few expired rows: more than one per write, so they can't pile up, and never many at once. The largest go first, since
- * expired answers don't count in `saveReplay` and would fill the database behind many small ones.
+ * Deletes a few expired rows: more than one per write, so they can't pile up, and never many at once. The newest go first: expired
+ * answers don't count in `saveReplay`, so large ones would fill the database while older, small ones are being deleted.
  */
 export const sweepReplays = (now: number): SqlStatement => ({
   sql: `DELETE FROM translation_replays
-        WHERE id IN (SELECT id FROM translation_replays WHERE expires_at <= ? ORDER BY bytes DESC LIMIT 10)`,
+        WHERE id IN (SELECT id FROM translation_replays WHERE expires_at <= ? ORDER BY expires_at DESC LIMIT 10)`,
   params: [new Date(now).toISOString()],
 });

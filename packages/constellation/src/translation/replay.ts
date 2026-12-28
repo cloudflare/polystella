@@ -20,8 +20,8 @@ export interface ReplayKey {
   /** Takes a key that nobody has, or whose time is over. Of several requests at once, one gets it. */
   claim(ranIn: { project: string; source: string }): Promise<boolean>;
   /**
-   * Keeps `result` for retries, or only that there was one when it is too large or finds no room. Like `free`, it never rejects, sends its write
-   * at once and is over by the request's time limit.
+   * Keeps `result` for retries, or only that there was one when it is too large or finds no room. Like `free`, it never rejects,
+   * sends its write at once and is over by the request's time limit.
    */
   save(result: TranslationResult): Promise<void>;
   /** Gives the key back, so that a retry runs. */

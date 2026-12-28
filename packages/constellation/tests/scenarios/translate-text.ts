@@ -1790,6 +1790,9 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         [{ timeMs: "60000" }, "timeMs must be"],
         [{ replayMs: 3_599_999 }, "replayMs must be a whole number from 3600000 to 2592000000"],
         [{ replayMs: 2_592_000_001 }, "replayMs must be"],
+        [{ replayBytes: 0 }, "replayBytes must be a whole number from 1 to"],
+        [{ replayBytes: 1.5 }, "replayBytes must be"],
+        [{ replayBytes: "100" }, "replayBytes must be"],
         [{ size: 1 }, "size is not a limit"],
       ] as const)
         expect(() => build({ translationLimits: bad as object }), JSON.stringify(bad)).toThrow(message);

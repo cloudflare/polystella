@@ -371,13 +371,19 @@ no value.
   kept: only a mark, so that a repeat is refused and not paid for again without
   anyone knowing. The statement that saves an answer also counts the others, so
   saves at the same moment can't pass the limit together. Expired answers don't
-  count, but take space until later requests delete them, the largest first.
+  count, but take space until later requests delete them.
 - **One account can use up that room** (code only). The new answers of all
   others can't be repeated then, until older ones expire. About 50 of the
   largest answers are enough, and they are cheap to make: a big file with one
   selected text needs only one short model call per locale. A mark takes less
-  than 1 KB and isn't limited. Only accounts with `translate` can do this, and
-  disabling the account stops it.
+  than 1 KB and isn't limited. An account can also find out how much room is
+  left, and so how much others store, but not what. Only accounts with
+  `translate` can do this, and disabling the account stops it.
+- **Requests with a key use up D1's daily reads** (code only). Each save reads
+  one small row for every key in use. On the Workers Free plan, about 450 such
+  requests an hour, all day, spend the 5 million rows a day on that alone. D1
+  then refuses every query until the next day, so drafts and publishing stop
+  too. The paid plan has no such daily limit.
 
 Tests: [translating text](../packages/constellation/tests/translate-text.test.ts),
 [request checks](../packages/constellation/tests/translation.test.ts),
