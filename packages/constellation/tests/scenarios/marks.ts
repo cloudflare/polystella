@@ -301,7 +301,6 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
 
     it("never sends a project draft that is gone under the mark of a layer without it, when it's saved and discarded between two reads", async () => {
       const blog = (name: string): Entity => ({ kind: "project", value: project("blog", ["ja-JP", "de-DE"], { name }) });
-      const layer = scopeKey(entityScope(blog("")));
       const own = word("own", "自", at("blog", "ja-JP", "default"));
       let seen = 0;
       for (let first = 0; first < 8; first++) {
