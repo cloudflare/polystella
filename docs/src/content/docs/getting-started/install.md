@@ -1,36 +1,32 @@
 ---
-title: Install
-description: How to install PolyStella in your Astro project.
+title: Install PolyStella for Astro
+description: Check Astro compatibility and install the integration and its CLI.
 aiGenerated: true
 ---
 
-PolyStella is an Astro integration. It runs at build time, talks to
-Cloudflare R2 for caching, and stays out of your hosting layer
-entirely — the output is regular static-Astro bytes.
+From the root of an existing Astro site, run:
+
+```sh
+pnpm add @cloudflare/polystella-astro
+pnpm exec polystella --version
+```
+
+The package includes the `polystella` CLI. If you use the retired
+`@cloudflare/polystella` package, replace it and update your imports,
+including subpaths such as `@cloudflare/polystella-astro/content`.
 
 ## Compatibility
 
-- **Astro 7.0+** as a peer dependency.
-- **Node 22.12+** for the standalone `polystella` CLI.
-- **Cloudflare R2** for build cache. No other storage backend is
-  supported today.
-- **Workers AI** or **Anthropic** as the translation provider.
-  Adding a new provider is a discrete extension; see the [provider
-  pages](/providers/workers-ai/) for the current contract.
+The Astro integration declares `astro` **`^7.0.10`** as a peer. Use a
+Node.js version supported by your installed Astro release. React is optional;
+the [React hooks](/runtime-api/react-hooks/) support React 17, 18 and 19.
+Check the versions in this project with `pnpm list astro @cloudflare/polystella-astro`.
+Compare them with the [source versions](/reference/compatibility/).
+The [EmDash plugin](/emdash/quick-start/) has its own version and peers.
 
-## Installation
+You can render local catalogs and preview translation work without credentials.
+For AI translation, configure [Workers AI](/providers/workers-ai/) or
+[Anthropic](/providers/anthropic/). [Cloudflare R2](/concepts/r2-cache/)
+is optional and lets builds share cached content translations.
 
-Install from npm:
-
-```bash
-pnpm add @cloudflare/polystella-astro
-```
-
-`@cloudflare/polystella` is retired and deprecated on npm. Existing projects
-should replace it with `@cloudflare/polystella-astro` and rewrite imports.
-
-## After install
-
-Continue with the [quick start](/getting-started/quick-start/) for
-the four-file project setup, or read the [mental model](/getting-started/mental-model/)
-first if you'd rather understand what's about to happen.
+Continue with the [Astro quick start](/getting-started/quick-start/).

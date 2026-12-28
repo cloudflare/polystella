@@ -33,7 +33,10 @@ const prevNext = await getPrevNext(currentSlug, {
 // Pass `collection` so versioned pages (docs-<v>) get version-prefixed
 // breadcrumb hrefs — parity with the getSidebar call above.
 const breadcrumbs = await getBreadcrumbs(currentSlug, { collection: entry.collection });
-const editUrl = await getEditUrl(entry);
+const editUrl =
+  entry.id === "getting-started/vocabulary"
+    ? "https://github.com/cloudflare/polystella/edit/main/UBIQUITOUS_LANGUAGE.md"
+    : await getEditUrl(entry);
 // Frontmatter wins; git is the fallback.
 const lastUpdated = entry.data.lastUpdated ?? (await getLastUpdated(entry));
 // `tocOn` already implies `tableOfContents !== false`, but TS can't carry

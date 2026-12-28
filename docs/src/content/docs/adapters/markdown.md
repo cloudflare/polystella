@@ -4,10 +4,10 @@ description: "Translating .md files: frontmatter keys, body inline text, interna
 aiGenerated: true
 ---
 
-The Markdown adapter handles `.md` files via Satteri by default. Use
-`markdown.parser: "remark"` as a legacy compatibility escape hatch if a
-site depends on the old `remark-parse` + `remark-frontmatter` +
-`remark-gfm` edge-case behaviour.
+[Core's `markdownAdapter`](/core/documents/) uses Remark by default.
+Pass frontmatter selections as `translatableKeys`. Astro uses Satteri
+by default and accepts `markdown.parser: "remark"` for compatibility.
+The configuration, caching and URL rewriting below belong to Astro.
 
 ## What it translates
 
@@ -19,7 +19,7 @@ site depends on the old `remark-parse` + `remark-frontmatter` +
 - **Body inline text** — every text node inside paragraphs,
   headings, lists, blockquotes, and table cells. Inline formatting
   (`**bold**`, `_italic_`, `` `code` ``, `[link](url)`) is preserved
-  via byte-splice; only the text content goes to the model.
+  when translations are applied. Inline Markdown can be part of the prompt.
 
 ## What it doesn't translate
 
@@ -57,7 +57,7 @@ markdown: {
   (e.g. `heroImage: /images/...` becomes `heroImage: /pt-BR/images/...`).
 - **`contextKeys`** — frontmatter scalars whose source-language
   values are inserted as topical framing in the per-batch document-
-  context block. Used to keep terminology consistent across batches
+  context block. Used to keep wording consistent across batches
   for long documents. May overlap with `keys`.
 
 ## Body link rewriting

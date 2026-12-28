@@ -9,7 +9,11 @@ The TOML adapter translates structured data files like
 values. The adapter walks the parsed tree and translates exactly
 the keys you configure.
 
-## Configuration
+In [Core](/core/documents/), import `tomlAdapter` from
+`@cloudflare/polystella-core/adapters` and pass the field selections as
+`translatableKeys`. Astro adds URL rewriting and configuration checks.
+
+## Astro configuration
 
 ```js
 toml: {
@@ -43,22 +47,9 @@ The [JSON adapter page](/adapters/json/) covers the full syntax.
 
 ## Round-trip behaviour
 
-The adapter uses `smol-toml` for parsing and stringification. The
-stringifier preserves:
-
-- Key order in tables.
-- Inline table vs standard table.
-- Single-quoted vs double-quoted strings (where it can determine
-  the original form).
-
-It does NOT preserve:
-
-- Comments. Translation strips them.
-- Trailing whitespace at the end of lines.
-
-If you have TOML files with significant comments, consider whether
-they should live in TOML (which is a config format) or in another
-format that handles comments better.
+The adapter uses `smol-toml` to parse and serialize the values.
+Keep your source file: comments disappear and table layout, quoting
+and whitespace can change in the translated output.
 
 ## Same-glob `keys` / `urls` conflict
 

@@ -1,76 +1,66 @@
 import { defineConfig } from "astro/config";
 import icon from "astro-icon";
 import nimbus, { defineConfig as defineNimbusConfig } from "@cloudflare/nimbus-docs";
-import polystellaPackage from "../packages/astro/package.json";
 
 const nimbusConfig = defineNimbusConfig({
   site: "https://polystella-docs.pcx-team.workers.dev",
   title: "PolyStella",
-  description: "AI-driven content localization for Astro",
+  description: "Translate content and interface messages with Astro, EmDash, Core and Constellation.",
   locale: "en",
   github: "https://github.com/cloudflare/polystella",
   editPattern: "https://github.com/cloudflare/polystella/edit/main/docs/{path}",
   socialImageAlt: "PolyStella documentation preview",
-  versions: { current: polystellaPackage.version, others: [] },
   review: { enabled: false },
   api: [{ collection: "api", spec: "../packages/constellation/openapi.json" }],
   sidebar: {
     items: [
       {
         label: "Getting started",
-        items: ["getting-started/install", "getting-started/quick-start", "getting-started/mental-model"],
+        items: ["getting-started/choose", "getting-started/vocabulary"],
       },
       {
         label: "Concepts",
         items: [
-          "concepts/how-it-works",
-          "concepts/r2-cache",
+          "concepts/translation",
+          "concepts/guidance",
           "concepts/glossaries",
-          "concepts/overrides",
           "concepts/catalog-messages",
+          "concepts/validation",
+          "concepts/reuse",
+        ],
+      },
+      {
+        label: "Astro",
+        items: [
+          "astro",
+          "getting-started/install",
+          "getting-started/quick-start",
+          "getting-started/mental-model",
+          "astro/translate-content",
+          "astro/translate-interface",
+          "configuration",
+          "concepts/how-it-works",
           "concepts/mode-boundary",
+          "concepts/r2-cache",
+          "concepts/overrides",
           "concepts/runtime-bridge",
           "concepts/ai-marker",
+          "adapters/custom-loader",
+          { label: "Routing", items: ["routing/configuration", "routing/shims"] },
+          {
+            label: "Runtime API",
+            items: ["runtime-api/locals", "runtime-api/middleware", "runtime-api/explicit-imports", "runtime-api/react-hooks"],
+          },
+          { label: "Deployment and CI", items: ["operations/ci", "operations/branch-dispatch", "operations/preview-isolation"] },
         ],
       },
       {
-        label: "Configuration",
-        items: ["configuration", "configuration/reference"],
-      },
-      {
-        label: "Adapters",
-        items: ["adapters/markdown", "adapters/mdx", "adapters/toml", "adapters/json", "adapters/custom-loader"],
-      },
-      {
-        label: "Providers",
-        items: [
-          "providers/workers-ai",
-          "providers/anthropic",
-          "providers/model-selection",
-          "providers/batching",
-          "providers/permanent-errors",
-        ],
-      },
-      {
-        label: "Routing",
-        items: ["routing/shims", "routing/configuration"],
-      },
-      {
-        label: "Runtime API",
-        items: ["runtime-api/locals", "runtime-api/middleware", "runtime-api/explicit-imports", "runtime-api/react-hooks"],
-      },
-      {
-        label: "CLI",
-        items: ["cli", "cli/translate", "cli/check-ui", "cli/sync-ui", "cli/translate-ui", "cli/audit-mdx"],
-      },
-      {
-        label: "Operations",
-        items: ["operations/ci", "operations/branch-dispatch", "operations/preview-isolation"],
-      },
-      {
-        label: "EmDash plugin",
+        label: "EmDash",
         items: [
           "emdash",
+          "emdash/quick-start",
+          "emdash/translate-content",
+          "emdash/translate-interface",
           "emdash/configuration",
           "emdash/admin-ui",
           "emdash/catalog-overrides",
@@ -79,16 +69,69 @@ const nimbusConfig = defineNimbusConfig({
           "emdash/cli",
         ],
       },
-      { label: "Cookbook", autogenerate: { directory: "cookbook" } },
+      {
+        label: "Constellation",
+        items: [
+          "constellation",
+          "constellation/setup",
+          "constellation/projects",
+          "constellation/glossary",
+          "constellation/permissions",
+          "constellation/models",
+        ],
+      },
+      {
+        label: "Core",
+        items: [
+          "core",
+          "core/documents",
+          "core/catalogs",
+          "core/extending",
+          { label: "Content adapters", items: ["adapters/markdown", "adapters/mdx", "adapters/toml", "adapters/json", "adapters/yaml"] },
+        ],
+      },
+      {
+        label: "Providers",
+        items: [
+          "providers",
+          "providers/workers-ai",
+          "providers/anthropic",
+          "providers/model-selection",
+          "providers/batching",
+          "providers/permanent-errors",
+        ],
+      },
+      {
+        label: "Translation API",
+        items: [
+          "api",
+          "api/translate",
+          "api/limits",
+          "api/errors",
+          "api/idempotency",
+          { label: "Constellation API reference", link: "/api-reference/" },
+        ],
+      },
+      {
+        label: "Reference",
+        items: [
+          "reference/compatibility",
+          "configuration/reference",
+          {
+            label: "CLI",
+            items: ["cli", "cli/translate", "cli/check-ui", "cli/sync-ui", "cli/translate-ui", "cli/audit-mdx"],
+          },
+          "reference/exports",
+          "reference/breaking-changes",
+        ],
+      },
+      { label: "Guides and recipes", autogenerate: { directory: "cookbook" } },
       {
         label: "Troubleshooting",
         autogenerate: { directory: "troubleshooting" },
       },
-      {
-        label: "Reference",
-        items: ["reference/exports", "reference/breaking-changes", { label: "Constellation API", link: "/api-reference/" }],
-      },
       "roadmap",
+      "contributing",
     ],
   },
 });

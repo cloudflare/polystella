@@ -4,10 +4,12 @@ description: "Translating .mdx files — JSX, props, static data, and limits."
 aiGenerated: true
 ---
 
-The MDX adapter reuses the Markdown adapter but parses `.mdx` with
-Satteri by default, so imports, exports, JSX, and expressions are
-recognised as first-class syntax instead of raw Markdown text. Use
-`markdown.parser: "remark"` to force the legacy `remark-mdx` path.
+[Core's `markdownAdapter`](/core/documents/) switches to MDX when you
+pass a `.mdx` path to `parse`. It uses Remark by default. Pass the same
+normalized `mdxRules` to extraction and application when using custom rules.
+
+Astro defaults to Satteri and also supports `markdown.parser: "remark"`.
+The configuration, Starlight recipe and audit command below are Astro features.
 
 ## What Translates Automatically
 

@@ -1,96 +1,48 @@
 ---
 title: Standalone shims
-description: How PolyStella generates locale-prefixed route shims that re-render source pages.
+description: Understand how one Astro template serves the default and locale-prefixed URLs.
 aiGenerated: true
 ---
 
-In standalone mode, PolyStella owns the routing layer for locale-
-prefixed URLs. It does this via generated **route shims** — small
-Astro files that import a source page and re-export its
-`getStaticPaths` expanded over the locale set.
+A route shim is a generated Astro page that renders your original page
+under a locale-prefixed URL. PolyStella creates one shim per distinct
+page matched by [`routes`](/routing/configuration/).
 
 ## What a shim looks like
 
-For a source page `src/pages/publications/[slug].astro`, PolyStella
-generates something like:
+For `src/pages/books.astro` with `en-US` as the default and `pt-PT` as
+the target, the shim imports the books page and generates a `lang`
+parameter for `pt-PT`. The integration registers it at `/[lang]/books`.
 
-```astro
----
-// .astro/polystella-shims/route-0.astro
-import SourcePage, { getStaticPaths as sourceGetStaticPaths } from "../../src/pages/publications/[slug].astro";
+For a dynamic page like `src/pages/books/[slug].astro`, the shim calls
+the source page's `getStaticPaths()` without arguments. It combines
+each result with every target locale:
 
-const locales = ["pt-BR", "ja-JP"];
+| Source params          | Additional params                     | Additional URL           |
+| ---------------------- | ------------------------------------- | ------------------------ |
+| `{ slug: "atlantic" }` | `{ slug: "atlantic", lang: "pt-PT" }` | `/pt-PT/books/atlantic/` |
 
-export async function getStaticPaths() {
-  const sourcePaths = await sourceGetStaticPaths();
-  return sourcePaths.flatMap((sp) =>
-    locales.map((lang) => ({
-      params: { ...sp.params, lang },
-      props: sp.props,
-    })),
-  );
-}
----
-
-<SourcePage />
-```
-
-…and registers it at `/[lang]/publications/[slug]` via
-`injectRoute`.
-
-The result: a request to `/pt-BR/publications/foo` renders the same
-source page template against the `pt-BR` locale entry.
+If the source returns no paths, the shim has no slugs to render.
 
 ## Why per-shim imports matter
 
-Each shim's `imports` list is part of the route configuration:
-
-```js
-// polystella.config.mjs
-export default {
-  routes: [
-    {
-      source: "src/pages/publications/[slug].astro",
-      imports: ["../styles/global.css"],
-    },
-  ],
-  routesImports: ["../styles/global.css"], // applied to EVERY shim
-};
-```
-
-Astro's per-route `<link rel="stylesheet">` injection only follows
-direct first-degree imports of the route module. A shim that
-renders a source page via `<SourcePage />` does NOT inherit the
-source's transitive CSS — Astro doesn't traverse `getStaticPaths`
-re-exports for asset hints.
-
-The fix: import the CSS from the shim itself. `routesImports`
-applies a global list to every shim; the per-route `imports` adds
-extras. Both produce real first-degree imports that Astro's link-
-injection step picks up.
+If a localized page loses its styles, add the stylesheet directly to
+the shim using `routesImports` or the route's `imports`. Use
+[project-relative paths](/routing/configuration/#routesimports).
 
 ## Static-shim cleanup
 
-PolyStella nukes `<cacheDir>/polystella-shims/` at the start of
-every build before regenerating. This means renaming a source page
-removes the stale shim cleanly; you don't end up with phantom
-routes pointing at deleted files.
+The integration clears `<cacheDir>/polystella-shims/` before generating
+the next set of pages. Make changes in the source template or configuration.
 
 ## Source vs shim — who renders?
 
-The source page is what Astro routes to at the unprefixed URL
-(`/publications/foo`). The shim is what Astro routes to at the
-locale-prefixed URL (`/pt-BR/publications/foo`).
-
-Both render the same source page template. The difference is the
-content the template sees — `Astro.locals.getLocalizedEntry` reads
-from the per-locale sibling collection in the prefixed case.
-
-This means source-page template code never has to special-case
-"am I being rendered for a locale?". The `getLocalizedEntry`
-indirection handles that.
+The original template renders both `/books/` and `/pt-PT/books/`. Use
+`Astro.locals.getLocalizedEntry("books", "atlantic")` in that template
+to choose the matching entry. A direct lookup in the `books` collection
+always reads the source. See [Astro.locals](/runtime-api/locals/).
 
 ## What happens in Starlight mode
 
-Nothing here — Starlight mode (planned) will defer routing to
-Starlight entirely. The shim mechanism is standalone-mode-specific.
+The current integration rejects `mode: "starlight"`. Omit `mode` or
+choose `"standalone"` for the routing described here.

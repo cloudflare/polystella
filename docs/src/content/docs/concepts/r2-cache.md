@@ -1,19 +1,19 @@
 ---
-title: R2 cache
+title: The Astro R2 cache
 description: How translations are content-addressed and cached in Cloudflare R2.
 aiGenerated: true
 ---
 
-PolyStella's R2 cache is the load-bearing piece of the whole
-pipeline. It's why incremental builds are essentially free; it's
-why preview branches can ride on main's translations; it's why
-local builds can't accidentally overwrite production.
+When the bookshop builds its Portuguese returns article on a new machine,
+Astro can fetch an earlier translation from Cloudflare R2 and skip the
+model call. [File overrides](/concepts/overrides/) and matching local
+copies take priority. See [translation reuse](/concepts/reuse/) for
+the difference between a cache and translation memory.
 
 ## Cache key
 
-<a id="cache-key"></a>
-
-R2 keys are content-addressed:
+The R2 key identifies the locale, file path and version of the translation
+inputs. PolyStella computes that version as a hash:
 
 ```text
 hash = sha256(body + selectedFrontmatterValues + glossaryHash + modelId + optionalExtractionPolicyHash)
@@ -44,10 +44,6 @@ Inputs:
 - `noPrefixUrls` and other URL-rewriting config — applied
   post-cache, so changing them doesn't re-translate.
 
-This is **Invariant 1** in `ARCHITECTURE.md`. Any change to the
-formula is a cache-wide invalidation. Treat its stability as part
-of the public contract.
-
 ## Key format
 
 ```text
@@ -57,7 +53,7 @@ of the public contract.
 Examples:
 
 ```text
-i18n/pt-BR/blog/hello-world.md#a3f2b1c8....md
+i18n/pt-PT/help/returns.md#a3f2b1c8....md
 previews/feature-xyz/i18n/ja-JP/authors/alice.md#1234....md
 ```
 
@@ -69,7 +65,9 @@ key parsing.
 
 <a id="branch-dispatch"></a>
 
-Three logical writers, distinguished by env-var signals:
+Your [branch configuration](/operations/branch-dispatch/) decides which
+prefixes a build can read and write. For example, you can use environment
+variables to separate local builds, production and previews:
 
 | Mode             | Detection                           | `r2.prefix`                         | `readFallbackPrefixes` | `readOnly` | Behaviour                                                   |
 | :--------------- | :---------------------------------- | :---------------------------------- | :--------------------- | :--------- | :---------------------------------------------------------- |
@@ -82,17 +80,15 @@ Three logical writers, distinguished by env-var signals:
 misses against the primary `prefix`. First hit wins; bytes are
 returned verbatim and **not** promoted into the primary prefix.
 
-A developer's local build cannot overwrite production. Preview
-branches stay isolated until they merge.
+Set `r2.readOnly: true` to prevent local builds from writing or pruning
+production translations. A cache miss can still call the model. See
+[preview isolation](/operations/preview-isolation/) for branch setup.
 
 ## Bulk pre-list
 
-<a id="bulk-pre-list"></a>
-
-Before the worker pool starts, `runTranslationPass` issues one
-`r2.list(prefix + locale + "/")` per locale and populates an
-in-memory `Set<string>` of every cached key. Per-pair cache checks
-become O(1) lookups instead of HTTP round-trips.
+Before processing files, PolyStella lists keys for each prefix and
+locale. It can then identify missing translations in memory without
+asking R2 about every file.
 
 Disable via `r2.bulkListOnStart: false` for caches with 10k+ keys
 per locale where the list cost dominates. The default is `true`.
@@ -112,21 +108,6 @@ entirely.
 
 ## Why R2?
 
-Content-addressed translation caching has hard requirements that
-ruled out cheaper alternatives:
-
-- **Strong consistency** for the `(key, value)` mapping — needed
-  so two CI runs starting from the same source produce the same
-  translation.
-- **Cross-region availability** — Workers Builds runs everywhere;
-  the cache has to be reachable everywhere.
-- **Cheap PUTs and GETs at small object sizes** — typical entry is
-  a few KB.
-- **Native to the Workers ecosystem** — every other piece of the
-  stack already speaks R2.
-
-KV would work for small projects but its read/write cost model
-breaks down at the scale of a large content corpus (thousands of
-files × multiple locales). D1 would be possible but adds row-level
-overhead we don't need. Workers KV is wrong-sized; D1 is the wrong
-shape; R2 fits the workload.
+Local staging helps repeated builds in one workspace. R2 lets a fresh
+[CI build](/operations/ci/) reuse the same translations even when the
+previous build's local files are gone.
