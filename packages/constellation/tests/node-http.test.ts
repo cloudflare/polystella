@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { type NodeHandlerOptions, nodeHandler, sqlite } from "../src/node/index.js";
 import { type Constellation, createConstellation, devIdentity, memorySnapshots, passkeys } from "../src/server/index.js";
+import { TRANSLATION_STATUS } from "../src/server/handler.js";
 import openapi from "../openapi.json" with { type: "json" };
 import { GLOBAL } from "./fixtures.js";
 import { problemsOf } from "./scenarios/conforming.js";
@@ -365,6 +366,28 @@ describe("nodeHandler", () => {
     const retry = await call("/api/v1/translate", { ...init, body, port });
     expect(JSON.parse(retry.body)).toMatchObject({ status: "success" });
     expect(retry.body).not.toContain("replayOf");
+  });
+
+  it("answers a translation request over a socket as app.fetch does, whether it translates or refuses", async () => {
+    const translation = await translationApp(["fr-FR"], () => ({
+      modelId: "alpha",
+      translate: async (_system, prompt) => `@@1@@\nTraduit : ${prompt.split(/^@@1@@$/m)[1]?.trim()}\n`,
+    }));
+    const port = await listen({ app: translation.app });
+    for (const [targetLocale, status] of [
+      ["fr-FR", 200],
+      ["de-DE", TRANSLATION_STATUS.TARGET_NOT_AVAILABLE],
+    ] as const) {
+      // Characters of more than one byte, so both directions have to decode them.
+      const body = { content: "Café « déjà » 📚", targetLocales: [targetLocale] };
+      const direct = await translation.translate(body);
+      const sent = await call("/api/v1/translate", { ...translation.request(body), port });
+      const { requestId: _directId, ...expected } = (await direct.json()) as Record<string, unknown>;
+      const { requestId, ...answer } = JSON.parse(sent.body) as Record<string, unknown>;
+      expect([direct.status, sent.status]).toEqual([status, status]);
+      expect(answer).toEqual(expected);
+      expect(requestId).toBe(sent.headers["x-request-id"]);
+    }
   });
 
   it("keeps every Set-Cookie header, sees the configured origin, and hides internal errors", async () => {
