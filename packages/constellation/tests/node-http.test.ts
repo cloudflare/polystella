@@ -7,7 +7,9 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { type NodeHandlerOptions, nodeHandler, sqlite } from "../src/node/index.js";
 import { type Constellation, createConstellation, devIdentity, memorySnapshots, passkeys } from "../src/server/index.js";
+import openapi from "../openapi.json" with { type: "json" };
 import { GLOBAL } from "./fixtures.js";
+import { problemsOf } from "./scenarios/conforming.js";
 import { translationApp } from "./translate-app.js";
 
 const ORIGIN = "https://glossary.test";
@@ -292,6 +294,40 @@ describe("nodeHandler", () => {
       expect(head).toMatchObject({ status: 200, body: "" });
       expect(head.headers["x-request-id"]).not.toBe(res.headers["x-request-id"]);
     }
+  });
+
+  describe("what the OpenAPI document says", () => {
+    /** An answer of `call`, as a `Response` for `problemsOf`. */
+    const asResponse = ({ status, headers, body }: Awaited<ReturnType<typeof call>>): Response =>
+      new Response(body, {
+        status,
+        headers: Object.entries(headers).flatMap(([name, value]) => (typeof value === "string" ? [[name, value]] : [])),
+      });
+
+    it("serves the document, also to HEAD, the same as openapi.json", async () => {
+      const path = "/api/v1/openapi.json";
+      const res = await call(path);
+      expect(res.status).toBe(200);
+      expect(res.headers["content-type"]).toMatch(/^application\/json/);
+      expect(res.headers["x-request-id"]).toEqual(expect.any(String));
+      expect(JSON.parse(res.body)).toEqual(openapi);
+      const head = await call(path, { method: "HEAD" });
+      expect(head).toMatchObject({ status: 200, body: "" });
+      expect(head.headers["content-type"]).toBe(res.headers["content-type"]);
+      expect(head.headers["x-request-id"]).toEqual(expect.any(String));
+    });
+
+    it("answers a body over the cap as the document says", async () => {
+      const translation = await translationApp(["fr-FR"], () => ({ modelId: "alpha", translate: async () => "" }));
+      const port = await listen({ app: translation.app, maxBodyBytes: 100 });
+      const path = "/api/v1/translate";
+      const init = translation.request({ content: "x".repeat(1000), targetLocales: ["fr-FR"] });
+      const res = await call(path, { ...init, port });
+      expect(res.status).toBe(413);
+      expect(JSON.parse(res.body)).toMatchObject({ code: "REQUEST_TOO_LARGE", requestId: res.headers["x-request-id"] });
+      const sent = new Request(`${ORIGIN}${path}`, init);
+      expect(await problemsOf(sent, asResponse(res))).toEqual([]);
+    });
   });
 
   it("answers HEAD on API paths without a body", async () => {

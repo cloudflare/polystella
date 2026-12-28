@@ -31,6 +31,7 @@ const ROUTES = [
   "/health",
   "/ready",
   "/glossaries/{project}/{source}.json",
+  "/api/v1/openapi.json",
   "/api/v1/translate",
   "/api/v1/requests",
   "/api/v1/requests/{id}/withdraw",
