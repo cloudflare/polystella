@@ -203,6 +203,23 @@ describe("a pending request's changes", () => {
     expect(reads.largest).toBeLessThan(2_500_000);
   });
 
+  it("are limited together with their summary, which the database stores in the same row", async () => {
+    const asked = (source: (i: number) => string) =>
+      Array.from({ length: 1_500 }, (_, i) => addRule(`big-${i}`, at("shop", "de-DE", source(i)), "x".repeat(880)));
+    const layers = asked((i) => `source-${1_000 + i}`);
+    const size = new TextEncoder().encode(JSON.stringify(layers)).length;
+    expect(size).toBeLessThan(1_900_000);
+    for (const [changes, status] of [
+      [layers, 413],
+      [asked(() => "source-1000"), 200],
+    ] as const) {
+      expect(JSON.stringify(changes)).toHaveLength(size);
+      await db.batch([{ sql: "DELETE FROM drafts" }, ...changes.map(saveDraft)]);
+      const refs = changes.map((c) => c.ref);
+      expect((await call("POST", "/api/requests", { refs })).status).toBe(status);
+    }
+  });
+
   it("don't open through the routes that settle them", async () => {
     for (const action of ["approve", "return", "withdraw"]) expect((await call("GET", `${path}/${action}`)).status, action).toBe(404);
     expect((await stateOf()).requests).toMatchObject([{ id: "r-1", status: "pending" }]);

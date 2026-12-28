@@ -77,7 +77,7 @@ import {
   releaseLabel,
   sourceLabel,
 } from "../releases.js";
-import { REQUEST_CLOSED, type RequestSummary } from "../requests.js";
+import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
 import { type TranslationLimits, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
@@ -830,7 +830,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   /** Stores a pending request for `changes` with what it would publish now. Returns its id. */
   async function submitRequest(by: Actor, published: Workspace, changes: Change[], note: string, extra: SqlStatement[]): Promise<string> {
     // D1 rejects rows over 2 MB; non-ASCII text can take 3 bytes per character.
-    if (new TextEncoder().encode(JSON.stringify(changes)).length > 1_900_000) {
+    if (new TextEncoder().encode(JSON.stringify([changes, summarizeChanges(changes)])).length > 1_900_000) {
       throw new HttpError(413, "These changes are too big for one request. Split them into smaller requests.");
     }
     const request: ApprovalRequest = {
