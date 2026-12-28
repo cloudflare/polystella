@@ -95,8 +95,9 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     };
 
     const db: SqlDatabase = {
-      all: (sql, params) => {
+      all: async (sql, params) => {
         statements.push(sql);
+        await beforeWrite(sql);
         return whileBusy(store.all(sql, params));
       },
       batch: async (batch) => {
@@ -220,6 +221,25 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         await Promise.all(names.map(async ({ name }) => [String(name), await store.all(`SELECT * FROM "${String(name)}"`)])),
       );
     }
+
+    /** A row as the app would have left it, for a database in a state that would take many requests to reach. */
+    const plant = (id: string, { answer = "{}", bytes = 0, expiresAt }: { answer?: string | null; bytes?: number; expiresAt: number }) => ({
+      sql: "INSERT INTO translation_replays VALUES (?, 'f', 'r', 'bookshop', 'default', ?, ?, ?)",
+      params: [id, answer, bytes, new Date(expiresAt).toISOString()],
+    });
+    const clearRows = () => store.batch([{ sql: "DELETE FROM translation_replays" }]);
+    /** The bytes of the answer to `body`, as stored. Leaves no row behind. */
+    async function sizeOf(body: object): Promise<number> {
+      await send(body, "size");
+      const [row] = await rows();
+      await clearRows();
+      return Number(row?.bytes);
+    }
+    /** Ends only the locks of requests that still run, so kept answers stay. */
+    const endLocks = () =>
+      store.batch([{ sql: "UPDATE translation_replays SET expires_at = ? WHERE answer IS NULL", params: [new Date().toISOString()] }]);
+    const expiredCount = async (): Promise<number> =>
+      (await store.all("SELECT COUNT(*) AS n FROM translation_replays WHERE expires_at <= ?", [new Date().toISOString()]))[0]?.n as number;
 
     beforeAll(async () => {
       ({ db: store, snapshots } = host.storage());
@@ -489,17 +509,18 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(calls).toHaveLength(4);
 
       const old = Array.from({ length: 15 }, (_, i) => ({
-        sql: "INSERT INTO translation_replays VALUES (?, 'f', 'r', 'bookshop', 'default', '{}', ?)",
-        params: [`old-${i}`, new Date(Date.now() - (i + 1) * 1000).toISOString()],
+        sql: "INSERT INTO translation_replays VALUES (?, 'f', 'r', 'bookshop', 'default', '{}', ?, ?)",
+        params: [`old-${i}`, i, new Date(Date.now() - (15 - i) * 1000).toISOString()],
       }));
       await store.batch([{ sql: "DELETE FROM translation_replays" }, ...old]);
       await send(HELLO, "a");
+      // The newest go first.
       expect((await rows()).map((r) => r.id).filter((id) => String(id).startsWith("old-"))).toEqual([
-        "old-4",
-        "old-3",
-        "old-2",
-        "old-1",
         "old-0",
+        "old-1",
+        "old-2",
+        "old-3",
+        "old-4",
       ]);
       await send(HELLO, "b");
       expect(await rows()).toHaveLength(2);
@@ -541,6 +562,248 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       await endAt(Date.now());
       expect((await repeat()).status).toBe(200);
       expect(calls).toHaveLength(4);
+      expect(printedLines()).toBe("");
+    });
+
+    it("keeps answers while there is room for all of them, and only says so about the rest until some expire", async () => {
+      await send(HELLO, "first");
+      const [{ bytes, answer }] = (await rows()) as [Record<string, unknown>];
+      expect(bytes).toBe(new TextEncoder().encode(String(answer)).length);
+      const twoAnswers = 2 * Number(bytes);
+      expect((await send(HELLO, "second", { on: build({ translationLimits: { replayBytes: twoAnswers - 1 } }) })).status).toBe(200);
+      expect((await rows()).map((r) => r.bytes).sort()).toEqual([0, bytes]);
+      expect(printedLines()).toContain("Didn't keep the answer for request");
+      printed.mockClear();
+
+      const on = build({ translationLimits: { replayBytes: twoAnswers } });
+      expect((await send(HELLO, "third", { on })).status).toBe(200);
+      expect(printedLines()).toBe("");
+      // The room is shared, so the answers of one account can leave none for another.
+      const other = await createAccount(grant(["translate"]));
+      const over = await send(HELLO, "fourth", { on, as: other.secret });
+      expect(over).toMatchObject({ status: 200, answer: { status: "success", results: { "fr-FR": { content: "fr-FR: Hello" } } } });
+      expect(printedLines()).toBe(
+        `Didn't keep the answer for request ${over.answer.requestId}: all kept answers may have ${twoAnswers} bytes together (replayBytes)`,
+      );
+      const paid = calls.length;
+      const refused = await send(HELLO, "fourth", { on, as: other.secret });
+      expect(refused).toMatchObject({ status: 409, retryAfter: null, answer: { code: "ANSWER_NOT_KEPT" } });
+      expect(refused.answer.error).toContain(`${over.answer.requestId}, finished and was paid for`);
+      expect(refused.answer.error).toContain("too large to keep, or there was no room for it");
+      for (const key of ["first", "third"]) expect((await send(HELLO, key, { on })).answer).toHaveProperty("replayOf");
+      expect(calls).toHaveLength(paid);
+
+      await endAt(Date.now());
+      await send(HELLO, "fifth", { on });
+      expect((await send(HELLO, "fifth", { on })).answer).toHaveProperty("replayOf");
+      expect(calls).toHaveLength(paid + 1);
+    });
+
+    it("never keeps more than there is room for when several requests finish at once", async () => {
+      await send(HELLO, "size");
+      const bytes = Number((await rows())[0]?.bytes);
+      await endAt(Date.now());
+      const on = build({ translationLimits: { replayBytes: 3 * bytes } });
+      const all = await Promise.all(Array.from({ length: 8 }, (_, i) => send(HELLO, `at-once-${i}`, { on })));
+      expect(all.map(({ status }) => status)).toEqual(Array(8).fill(200));
+      expect((await rows()).map((r) => r.bytes).sort()).toEqual([...Array(5).fill(0), ...Array(3).fill(bytes)]);
+    });
+
+    it("lets drafts, publishing and requests without a key go on when all the room is used up", async () => {
+      expect((await send(HELLO, "before")).status).toBe(200);
+      await store.batch([plant("full", { bytes: DEFAULT_TRANSLATION_LIMITS.replayBytes, expiresAt: Date.now() + HOUR })]);
+      const scope = { project: "outlet", source: "all", locale: "fr-FR" };
+      await publish(
+        { after: project("outlet") },
+        { after: { kind: "term", value: { id: "mug", scope, source: "Mug", translation: "Tasse" } } },
+      );
+
+      provider = (text) => (text.includes("Mug") ? "Un mug" : text);
+      const outlet = { project: "outlet", content: "A Mug\n\nHello", targetLocales: ["fr-FR"] };
+      const plain = await send(outlet, undefined);
+      expect(plain).toMatchObject({ status: 200, record: { translation: { release: 1 } } });
+      expect(plain.answer.results["fr-FR"]?.warnings.concat(plain.answer.results["fr-FR"].errors)).toMatchObject([
+        { code: "GLOSSARY_MISMATCH" },
+      ]);
+      expect(await rows()).toHaveLength(2);
+
+      expect((await send(HELLO, "after")).status).toBe(200);
+      expect(printedLines()).toContain("Didn't keep the answer for request");
+      expect((await send(HELLO, "before")).answer).toHaveProperty("replayOf");
+      expect((await send(HELLO, "after")).answer.code).toBe("ANSWER_NOT_KEPT");
+    });
+
+    it("counts the new answer of a key that another request took over, and not the old one", async () => {
+      const bytes = await sizeOf(HELLO);
+      const on = build({ translationLimits: { replayBytes: 2 * bytes } });
+      await send(HELLO, "k", { on });
+      await endAt(Date.now());
+      const retry = slowProvider();
+      const taken = send(HELLO, "k", { on });
+      await retry.asked;
+      expect(await rows()).toMatchObject([{ answer: null, bytes: 0 }]);
+      provider = (text, target) => `${target}: ${text}`;
+
+      // With the old size still counted, the second of these would find no room.
+      await send(HELLO, "x", { on });
+      await send(HELLO, "y", { on });
+      expect(printedLines()).toBe("");
+      expect((await rows()).map((r) => r.bytes).sort()).toEqual([0, bytes, bytes]);
+      retry.answer("fr-FR: Hello");
+      const { answer } = await taken;
+      expect(printedLines()).toBe(
+        `Didn't keep the answer for request ${answer.requestId}: all kept answers may have ${2 * bytes} bytes together (replayBytes)`,
+      );
+      expect((await send(HELLO, "k", { on })).answer.code).toBe("ANSWER_NOT_KEPT");
+    });
+
+    it("does nothing, and says nothing, when a late first run saves after another request took the key", async () => {
+      const bytes = await sizeOf(HELLO);
+      const on = build({ translationLimits: { replayBytes: bytes } });
+      async function lateAndRetry(key: string) {
+        const first = slowProvider();
+        const late = send(HELLO, key, { on });
+        await first.asked;
+        await endLocks();
+        const second = slowProvider();
+        const retry = send(HELLO, key, { on });
+        await second.asked;
+        first.answer("fr-FR: Hello");
+        const finished = await late;
+        await Promise.all(background);
+        const [lock] = await store.all(
+          "SELECT * FROM translation_replays WHERE id IN (SELECT id FROM translation_replays WHERE answer IS NULL)",
+        );
+        expect(lock).toMatchObject({ answer: null, bytes: 0 });
+        expect(lock?.request_id).not.toBe(finished.answer.requestId);
+        second.answer("fr-FR: Hello");
+        return { finished, retried: await retry };
+      }
+
+      // Room for one answer: if the late run's size counted, the retry would find none.
+      const empty = await lateAndRetry("a");
+      expect([empty.finished.status, empty.retried.status]).toEqual([200, 200]);
+      expect(printedLines()).toBe("");
+      expect((await rows()).map((r) => [r.request_id, r.bytes])).toEqual([[empty.retried.answer.requestId, bytes]]);
+
+      // No room left: the late run is the one that says nothing, the request that has the key says so.
+      const full = await lateAndRetry("b");
+      expect(printed.mock.calls).toHaveLength(1);
+      expect(printedLines()).toContain(full.retried.answer.requestId);
+      expect(printedLines()).not.toContain(full.finished.answer.requestId);
+    });
+
+    it("answers, and still clears expired answers, when the save is refused", async () => {
+      await store.batch([0, 1, 2].map((i) => plant(`old-${i}`, { bytes: i, expiresAt: Date.now() - HOUR })));
+      beforeWrite = (sql) => (sql.startsWith("UPDATE translation_replays") ? Promise.reject(new Error("disk is full")) : undefined);
+      const { status, answer } = await send(HELLO, "k");
+      await Promise.all(background);
+      expect([status, answer.status]).toEqual([200, "success"]);
+      expect(printed.mock.calls).toHaveLength(1);
+      expect(printedLines()).toContain(`Couldn't keep the answer for request ${answer.requestId}: Error: disk is full`);
+      expect(await rows()).toMatchObject([{ request_id: answer.requestId, answer: null }]);
+    });
+
+    it("keeps and repeats the answer when clearing expired answers fails, and doesn't wait for it", async () => {
+      const clearing = (sql: string) => sql.includes("ORDER BY expires_at DESC");
+      await store.batch([plant("old", { bytes: 1, expiresAt: Date.now() - HOUR })]);
+      beforeWrite = (sql) => (clearing(sql) ? Promise.reject(new Error("busy")) : undefined);
+      const first = await send(HELLO, "k");
+      await Promise.all(background);
+      expect(printed.mock.calls).toHaveLength(1);
+      expect(printedLines()).toContain(`Couldn't delete expired answers for request ${first.answer.requestId}: Error: busy`);
+      expect((await rows()).map((r) => r.id)).toContain("old");
+      beforeWrite = () => undefined;
+      expect((await send(HELLO, "k")).answer.replayOf).toBe(first.answer.requestId);
+
+      let release: () => void = () => undefined;
+      const hung = new Promise<void>((resolve) => (release = resolve));
+      beforeWrite = (sql) => (clearing(sql) ? hung : undefined);
+      try {
+        expect((await send(HELLO, "other")).status).toBe(200);
+        expect((await send(HELLO, "other")).answer).toHaveProperty("replayOf");
+      } finally {
+        release();
+      }
+      expect(calls).toHaveLength(2);
+    });
+
+    it("counts bytes, not characters, and the limit is exact", async () => {
+      const body = { ...HELLO, content: `${"語".repeat(40)}🚀é` };
+      await send(body, "size");
+      const [row] = await rows();
+      const stored = String(row?.answer);
+      const bytes = new TextEncoder().encode(stored).length;
+      expect(row?.bytes).toBe(bytes);
+      expect(bytes).toBeGreaterThan(stored.length + 80);
+
+      for (const [most, fits] of [
+        [bytes, true],
+        [bytes - 1, false],
+        [stored.length, false],
+      ] as const) {
+        await clearRows();
+        printed.mockClear();
+        const on = build({ translationLimits: { replayBytes: most } });
+        expect((await send(body, `limit-${most}`, { on })).status).toBe(200);
+        expect(
+          (await rows()).map((r) => r.bytes),
+          `${most}`,
+        ).toEqual([fits ? bytes : 0]);
+        expect(printedLines() === "", `${most}`).toBe(fits);
+        // With nothing left, even a small answer finds no room.
+        if (fits) expect((await send(HELLO, "more", { on })).status).toBe(200);
+        if (fits) expect((await rows()).map((r) => r.bytes).sort()).toEqual([0, bytes]);
+      }
+    });
+
+    it("clears expired answers before older ones, also marks and crashed locks, and never a live answer or lock", async () => {
+      const gone = Date.now() - HOUR;
+      const later = Date.now() + HOUR;
+      await store.batch([
+        ...Array.from({ length: 24 }, (_, i) => plant(`small-${i}`, { bytes: i + 1, expiresAt: gone })),
+        ...Array.from({ length: 3 }, (_, i) => plant(`large-${i}`, { bytes: 1_000_000, expiresAt: gone + 1_000 })),
+        ...Array.from({ length: 8 }, (_, i) => plant(`mark-${i}`, { answer: "", expiresAt: gone })),
+        ...Array.from({ length: 8 }, (_, i) => plant(`crashed-${i}`, { answer: null, expiresAt: gone })),
+        plant("live", { bytes: 5_000_000, expiresAt: later }),
+        plant("running", { answer: null, expiresAt: later }),
+      ]);
+      const counts: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        await send(HELLO, `steady-${i}`);
+        await Promise.all(background);
+        counts.push(await expiredCount(), (await rows()).length);
+        if (i === 0) expect((await rows()).filter((r) => String(r.id).startsWith("large-"))).toEqual([]);
+      }
+      // Ten go per request, and each request adds one row of its own.
+      expect(counts).toEqual([33, 36, 23, 27, 13, 18, 3, 9, 0, 7]);
+      expect((await rows()).map((r) => r.id)).toEqual(expect.arrayContaining(["live", "running"]));
+    });
+
+    it.each([
+      ["text", { content: "Hello\n\nBasket" }],
+      ["markdown", { format: "markdown", fields: ["title"], content: "---\ntitle: Basket\n---\n\n# Hello\n\nBasket" }],
+      ["mdx", { format: "mdx", fields: ["title"], content: "---\ntitle: Basket\n---\n\n<Note>Hello</Note>\n" }],
+      ["json", { format: "json", fields: ["a", "list.*"], content: { a: "Basket", n: 1, none: null, list: ["Hello", "Bad {{x}}"] } }],
+      ["yaml", { format: "yaml", fields: ["a", "list.*"], content: "a: Basket\nlist: [Hello, 'Bad {{x}}']\n" }],
+      ["toml", { format: "toml", fields: ["a", "b"], content: 'a = "Basket"\nb = "Hello"\nn = 1\n' }],
+      ["catalog", { format: "catalog", content: { a: "Basket", g: { b: "Hello", c: "Bad {{x}}" } } }],
+    ])("reads back a %s answer with glossary details and a locale that failed", async (_format, rest) => {
+      await setGrants(account, [grant(["translate", "glossary:read"])]);
+      provider = (words, target) => {
+        if (target === "pt-PT") throw new Error(PROVIDER_WORDS);
+        return words.includes("Bad") ? "Cassé" : words.includes("Basket") ? "Votre sac" : `${target}: ${words}`;
+      };
+      const body = { ...HELLO, targetLocales: ["fr-FR", "pt-PT"], ...rest };
+      const first = await send(body, "k");
+      expect(first).toMatchObject({ status: 200, answer: { status: "partial" } });
+      expect(first.answer.results["pt-PT"]).not.toHaveProperty("content");
+      expect(first.text).toContain("Panier");
+      const paid = calls.length;
+      const again = await send(body, "k");
+      expect(again.answer.replayOf).toBe(first.answer.requestId);
+      expect(bare(again)).toBe(bare(first));
+      expect(calls).toHaveLength(paid);
       expect(printedLines()).toBe("");
     });
 
@@ -753,6 +1016,12 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(later.answer).not.toHaveProperty("replayOf");
     });
 
+    const damaged = (part: object) =>
+      JSON.stringify({
+        status: "success",
+        usage: {},
+        results: { "fr-FR": { status: "success", content: "STORED-WORDS", warnings: [], errors: [], ...part } },
+      });
     it.each([
       ["a cut-off answer", `{"status":"success","results":{"fr-FR":{"content":"STORED-WORDS`],
       ["null", "null"],
@@ -760,6 +1029,12 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       ["a list", `["STORED-WORDS"]`],
       ["a text", `"STORED-WORDS"`],
       ["results that aren't there", `{"status":"success","results":null,"note":"STORED-WORDS"}`],
+      ["a list of results", `{"status":"success","usage":{},"results":["STORED-WORDS"]}`],
+      ["a locale without a result", `{"status":"success","usage":{},"results":{"fr-FR":null},"note":"STORED-WORDS"}`],
+      ["a locale that lost its parts", `{"status":"success","usage":{},"results":{"fr-FR":{"content":"STORED-WORDS"}}}`],
+      ["a warning that is empty", damaged({ warnings: [null] })],
+      ["an error without a code", damaged({ errors: [{ message: "STORED-WORDS" }] })],
+      ["results without a status", `{"usage":{},"results":{},"note":"STORED-WORDS"}`],
     ])("refuses clearly, without a half answer or a call, when the stored answer is %s", async (_what, stored) => {
       const { requestId } = (await send(HELLO, "k")).answer;
       for (const permissions of [["translate"], ["translate", "glossary:read"]] as Permission[][]) {
