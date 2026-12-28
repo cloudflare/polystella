@@ -130,8 +130,14 @@ function Review({ list, listError, load, onDone, onClose }: ReviewProps) {
     () => (ticked.size === 0 ? null : JSON.stringify({ drafts: seen(drafts.filter((d) => ticked.has(d.ref))) })),
     [drafts, ticked],
   );
+  // When the list is behind, so are the names, pins and rights, which come from the state.
+  const catchUp = useCallback(async () => {
+    const now = await load();
+    void reload();
+    return now;
+  }, [load, reload]);
   // While it publishes, the window keeps showing what the person confirmed.
-  const preview = usePreview<DraftsPreview>(busy ? null : body, { list: { now: list, load } });
+  const preview = usePreview<DraftsPreview>(busy ? null : body, { list: { now: list, load: catchUp } });
   const answer = (body === null && !busy ? null : preview.last) ?? NOTHING;
   const { publish, request, ...shown } = answer;
   const discarded = useMemo(() => new Map(shown.discarded.flatMap(({ why, refs }) => refs.map((ref) => [ref, why]))), [shown.discarded]);
@@ -153,7 +159,7 @@ function Review({ list, listError, load, onDone, onClose }: ReviewProps) {
     return project ? sourceLabel(project, p.source) : keyOf(p);
   };
 
-  const onBehind = useCallback(() => void load(), [load]);
+  const onBehind = useCallback(() => void catchUp(), [catchUp]);
   const discard = async (d: Seen) => {
     setBusy(true);
     setError(null);
