@@ -322,6 +322,7 @@ class Raced extends HttpError {
 }
 
 /** Runs `attempt`, which must read everything it writes over, again when that changed before its write. */
+// shortcut: each lost approval leaves its unused bundle files in storage, delete them once that takes real space.
 async function retryRaced<T>(attempt: () => Promise<T>): Promise<T> {
   for (let left = 2; ; left--) {
     try {

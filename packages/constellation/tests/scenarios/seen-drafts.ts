@@ -632,6 +632,114 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         expect((await state()).drafts).toEqual([]);
       });
 
+      it("tells a tab from before the update to reload when only some items say what was seen, and stores nothing", async () => {
+        expect(await send({ ...textItem("Be warm."), base: null }, textItem("Be brief.", "other"))).toMatchObject({
+          status: 400,
+          body: { error: OLD_PAGE },
+        });
+        expect((await state()).drafts).toEqual([]);
+      });
+
+      it("isn't a conflict when someone else deleted the same entry", async () => {
+        await save("tone", "Be warm.");
+        await call(PUBLISH, { drafts: [await draftOf("tone")], note: "" });
+        expect((await send({ ref: "rule:tone", after: null, base: seen("Be warm.") })).status).toBe(200);
+        const again = await send({ ref: "rule:tone", after: null, base: seen("Be warm.") });
+        expect([again.status, again.body.drafts.map((d) => d.after)]).toEqual([200, [null]]);
+      });
+
+      it("names the entries with a draft and the ones without, and answers for what was sent only", async () => {
+        await save("tone", "Be warm.");
+        await save("dates", "Write dates in full.");
+        await call(PUBLISH, { drafts: (await state()).drafts, note: "" });
+        email = EDITOR;
+        await save("tone", "Be brief.");
+        await save("extra", "Say it once.");
+        email = ADMIN;
+        await save("dates", "Write dates short.");
+        await call(PUBLISH, { drafts: [await draftOf("dates")], note: "" });
+        const before = await stored();
+        const items = [
+          { ...textItem("Be kind."), base: seen("Be warm.") },
+          { ...textItem("Write dates long.", "dates"), base: seen("Write dates in full.", "dates") },
+          { ...textItem("Be new.", "new"), base: null },
+        ];
+        const { status, body } = await send(...items);
+        expect([status, body.drafts.map((d) => d.ref), body.gone]).toEqual([
+          409,
+          ["rule:tone"],
+          [{ ref: "rule:dates", published: seen("Write dates short.", "dates") }],
+        ]);
+        expect(await stored()).toEqual(before);
+        const theirs = [body.drafts[0]?.after ?? null, body.gone[0]?.published ?? null, null];
+        const saved = await send(...items.map((item, i) => ({ ...item, base: theirs[i] ?? null })));
+        expect([saved.status, saved.body.drafts.map((d) => d.ref), saved.body.gone]).toEqual([
+          200,
+          ["rule:tone", "rule:dates", "rule:new"],
+          [],
+        ]);
+      });
+
+      describe("when a draft is stored between its reads and its write", () => {
+        const sneak =
+          (id: string, text: string, who = EDITOR) =>
+          async () => {
+            email = who;
+            await save(id, text);
+            email = ADMIN;
+          };
+
+        it("an import leaves out that entry, since it is someone else's by the time it writes", async () => {
+          const file = ["mine", "theirs"].map((id) => seen("From the file.", id));
+          beforeWrite = sneak("theirs", "Be brief.");
+          const { body } = await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify(file) });
+          expect([(body as unknown as { imported: number }).imported, (body as unknown as { conflicts: Entity[] }).conflicts]).toEqual([
+            1,
+            [file[1]],
+          ]);
+          expect((await state()).drafts.map((d) => [d.ref, textOf(d.after)])).toEqual([
+            ["rule:theirs", "Be brief."],
+            ["rule:mine", "From the file."],
+          ]);
+        });
+
+        it("an import three times in a row, it writes nothing", async () => {
+          let edits = 0;
+          const again = async () => {
+            await save("tone", `Edit ${++edits}.`);
+            beforeWrite = again;
+          };
+          beforeWrite = again;
+          const answer = await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify([seen("Imported.")]) });
+          beforeWrite = undefined;
+          expect(answer).toMatchObject({ status: 409, body: { error: expect.stringMatching(/^Others keep changing this/) as string } });
+          expect([edits, (await state()).drafts.map((d) => textOf(d.after))]).toEqual([3, ["Edit 3."]]);
+        });
+
+        it("a save that stays the same text, it saves again, and gives up after three times", async () => {
+          await save("tone", "Be warm.");
+          const base = seen("Be warm.");
+          let edits = 0;
+          beforeWrite = async () => {
+            edits++;
+            await save("tone", "Be warm.");
+          };
+          expect((await send({ ...textItem("Be kind."), base })).status).toBe(200);
+          expect([edits, textOf((await draftOf("tone")).after)]).toEqual([1, "Be kind."]);
+          edits = 0;
+          const keeps = async () => {
+            edits++;
+            await save("tone", "Be kind.");
+            beforeWrite = keeps;
+          };
+          beforeWrite = keeps;
+          const answer = await send({ ...textItem("Be brief."), base: seen("Be kind.") });
+          beforeWrite = undefined;
+          expect([answer.status, answer.body.error]).toEqual([409, expect.stringMatching(/^Others keep changing this/) as string]);
+          expect([edits, textOf((await draftOf("tone")).after)]).toEqual([3, "Be kind."]);
+        });
+      });
+
       it("leaves someone else's drafts out of an import, also a deletion, and replaces your own", async () => {
         const importAll = async (...entities: Entity[]) =>
           (await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify(entities) }))

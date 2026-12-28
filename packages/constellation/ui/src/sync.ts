@@ -169,19 +169,17 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
     return result;
   }
 
-  /** `items` with the text each one's person saw. Their own hidden edits count as seen. */
+  /** `items` with the text each one's person saw. Their own edits on their way count as seen, also hidden ones. */
   function seenItems(items: DraftItem[]): SeenItem[] {
-    const shown =
-      confirmed && items.some((i) => i.base === undefined)
-        ? withLocalEdits(
-            confirmed,
-            onTheirWay.flatMap((e) => e.items),
-          )
-        : null;
+    const mine = onTheirWay.flatMap((e) => e.items);
+    const shown = confirmed && items.some((i) => i.base === undefined) ? withLocalEdits(confirmed, mine) : null;
     const texts = new Map((shown ? toEntities(applyChanges(shown.workspace, shown.drafts)) : []).map((e) => [entityRef(e), e]));
     return items.map((item) => {
       const ref = item.after ? entityRef(item.after) : "ref" in item ? item.ref : "";
-      return { ref, after: item.after, base: item.base === undefined ? (texts.get(ref) ?? null) : item.base };
+      if (item.base === undefined) return { ref, after: item.after, base: texts.get(ref) ?? null };
+      // A form saved again before its first save is answered still names the text from before the first.
+      const base = mine.reduce((seen, i) => (i.ref === ref && sameText(i.base, seen) ? i.after : seen), item.base);
+      return { ref, after: item.after, base };
     });
   }
 

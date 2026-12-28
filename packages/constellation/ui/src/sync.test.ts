@@ -335,6 +335,25 @@ describe("saving over the text someone saw", () => {
     expect(asked).toEqual([]);
   });
 
+  it("isn't a conflict with yourself when a form saves again before its earlier saves are answered", async () => {
+    const { server, sync, asked } = await setup(published());
+    const base = text("Published.");
+    const saves = ["One. ", "Two.", "Three."].map((t) => sync.save([{ after: text(t), base }]));
+    for (const t of ["One.", "Two.", "Three."]) await server.answer(answers(entries([draft(t)])));
+    expect(await Promise.all(saves)).toEqual([true, true, true]);
+    expect(server.bodies.slice(1).map(seenIn)).toEqual([[base], [text("One.")], [text("Two.")]]);
+    expect(asked).toEqual([]);
+  });
+
+  it("asks about a hidden edit too, and shows theirs when that's kept", async () => {
+    const { server, sync, asked, shownTexts } = await setup(published());
+    const save = sync.save([{ after: text("Mine.") }], { hidden: true });
+    await server.answer(conflict([draft("Theirs.", BOB)]));
+    asked[0]?.choose(false);
+    expect(await save).toBe(false);
+    expect([shownTexts(), sync.pending()]).toEqual([["Theirs."], false]);
+  });
+
   it("compares a second quick edit with the text from before the first when the first fails", async () => {
     const { server, sync } = await setup(published());
     const first = sync.save([{ after: text("One.") }]);
@@ -416,6 +435,77 @@ describe("saving over the text someone saw", () => {
     expect(seenIn(server.bodies[2])).toEqual([text("Theirs."), null]);
     await server.answer(answers(entries([draft("Mine."), draftOf("new")])));
     expect(await save).toBe(true);
+  });
+
+  it("puts the edit back, shows the error and reloads when the network fails after choosing mine", async () => {
+    const { server, sync, asked, errors, shownTexts } = await setup(published());
+    const save = sync.save([{ after: text("Mine.") }]);
+    await server.answer(conflict([draft("Theirs.", BOB)]));
+    asked[0]?.choose(true);
+    await server.answer(new TypeError("Failed to fetch"));
+    expect(await save).toBe(false);
+    expect(server.calls).toEqual(["GET /api/state", "POST /api/drafts", "POST /api/drafts", "GET /api/state"]);
+    await server.answer(ok({ ...published(), drafts: [draft("Theirs.", BOB)] }));
+    expect([shownTexts(), errors, sync.pending()]).toEqual([["Theirs."], ["Failed to fetch"], false]);
+  });
+
+  it("compares a third queued edit with the text from before the second, when the first was tidied and the second fails", async () => {
+    const { server, sync } = await setup(published());
+    const first = sync.save([{ after: text("One. ") }]);
+    const second = sync.save([{ after: text("Two.") }]);
+    const third = sync.save([{ after: text("Three.") }]);
+    await server.answer(answers(entries([draft("One.")])));
+    await server.answer(failure(400, "rule.instruction is too long"));
+    await server.answer(answers(entries([draft("Three.")])));
+    expect([await first, await second, await third]).toEqual([true, false, true]);
+    expect(server.bodies.slice(1, 4).map(seenIn)).toEqual([[text("Published.")], [text("One.")], [text("One.")]]);
+  });
+
+  it("holds a write and a send behind a choice, and runs them after the save went through", async () => {
+    const { server, sync, asked } = await setup(published());
+    const save = sync.save([{ after: text("Mine.") }]);
+    await server.answer(conflict([draft("Theirs.", BOB)]));
+    const publishing = sync.write("/api/publish", {});
+    const sending = sync.send("/api/import", {});
+    await flush();
+    expect(server.calls).toHaveLength(2);
+    asked[0]?.choose(true);
+    await server.answer(answers(entries([draft("Mine.")])));
+    await save;
+    await server.answer(ok(published()));
+    await publishing;
+    await server.answer(new Response("{}"));
+    await sending;
+    expect(server.calls.slice(2)).toEqual(["POST /api/drafts", "POST /api/publish", "POST /api/import", "GET /api/state"]);
+  });
+
+  describe("when some entries have a draft and some don't", () => {
+    const ruleText = (id: string, instruction: string): Entity => ({ kind: "rule", value: rule(id, id, GLOBAL, instruction) });
+    const two = (): DraftItem[] => [{ after: text("Mine.") }, { after: ruleText("b", "Mine b.") }];
+    const both = () => ({
+      ...state(),
+      workspace: workspace({ rules: [rule("a", "a", GLOBAL, "Published."), rule("b", "b", GLOBAL, "Published b.")] }),
+    });
+
+    it("shows each as the server says, with the draft or what's published, once theirs are kept", async () => {
+      const { server, sync, asked, shownTexts } = await setup(both());
+      const save = sync.save(two());
+      await server.answer(conflict([draft("Theirs.", BOB)], [{ ref: "rule:b", published: ruleText("b", "Changed b.") }]));
+      expect(asked[0]?.items.map((i) => i.ref)).toEqual(["rule:a", "rule:b"]);
+      asked[0]?.choose(false);
+      expect(await save).toBe(false);
+      expect(shownTexts()?.sort()).toEqual(["Changed b.", "Theirs."]);
+    });
+
+    it("sends each again over what the server says it is, also when that's nothing published", async () => {
+      const { server, sync, asked } = await setup(both());
+      const save = sync.save(two());
+      await server.answer(conflict([draft("Theirs.", BOB)], [{ ref: "rule:b", published: null }]));
+      asked[0]?.choose(true);
+      await server.answer(answers(entries([draft("Mine.")])));
+      await save;
+      expect(seenIn(server.bodies[2])).toEqual([text("Theirs."), null]);
+    });
   });
 
   it("keeps a hidden edit off the screen until it's saved, but counts it as unsaved work", async () => {

@@ -153,7 +153,7 @@ function LocaleTerms() {
     const kept = (await edit(asked)) ? 0 : asked.length;
     const count = answer.imported + asked.length - kept;
     setImported(
-      `Imported ${count} ${count === 1 ? "entry" : "entries"} from ${file.name} as drafts.${kept > 0 ? ` Left out ${kept} that someone else changed.` : ""}`,
+      `Imported ${count} ${count === 1 ? "entry" : "entries"} from ${file.name} as drafts.${kept > 0 ? ` ${kept} left out.` : ""}`,
     );
   };
 
