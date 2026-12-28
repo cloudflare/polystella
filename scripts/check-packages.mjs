@@ -2,6 +2,7 @@
 // @ts-check
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -687,8 +688,23 @@ async function assertReferencePages(packageInfo, files) {
   }
   for (const [file, { contents }] of files) {
     if (!file.startsWith("package/dist/ui/reference/") || !file.endsWith(".html")) continue;
-    if (!contents.toString("utf8").includes('<head><meta http-equiv="content-security-policy"')) {
+    const html = contents.toString("utf8");
+    if (!html.includes('<head><meta http-equiv="content-security-policy"')) {
       throw new Error(`${packageInfo.name}: ${file.slice("package/".length)} has no security policy`);
+    }
+    assertInlineHashes(`${packageInfo.name}: ${file.slice("package/".length)}`, html);
+  }
+}
+
+// The browser blocks an inline script or style that changed after the policy was written, so each needs its hash.
+function assertInlineHashes(page, html) {
+  const policy = /<meta http-equiv="content-security-policy" content="([^"]*)"/.exec(html)?.[1] ?? "";
+  for (const tag of ["script", "style"]) {
+    const directive = policy.split("; ").find((part) => part.startsWith(`${tag}-src `)) ?? "";
+    for (const [, body] of html.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "g"))) {
+      if (body && !directive.includes(`'sha256-${createHash("sha256").update(body).digest("base64")}'`)) {
+        throw new Error(`${page} has an inline ${tag} without its hash in the security policy`);
+      }
     }
   }
 }

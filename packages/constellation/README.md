@@ -674,7 +674,7 @@ Its `info.version` is the version of the API's description, not of this package.
 
 ### API reference
 
-Every installation shows the OpenAPI document as pages at `/reference/`, with **Try it** to send requests from the browser. A key typed there goes only to your installation. The browser keeps it only if you tick **Remember in this tab**; what you put in the other fields, including text to translate, stays in that tab until you close it.
+Every installation shows the OpenAPI document as pages at `/reference/`, with **Try it** to send requests from the browser. A key typed there goes only to your installation. The browser keeps it only if you tick **Remember in this tab**; what you put in the other fields, including text to translate, stays in that tab until you close it. A duplicated tab starts with a copy of both, and signing out of the web app removes neither, so on a shared computer press **Clear** and close the tab.
 
 The reference is static pages, like the web app. Behind Cloudflare Access only people who can sign in see it; with passkey sign-in, anyone who can open the app can read it. To turn it off, pass `reference: false` to `nodeHandler`, or on Workers add `"/reference"` and `"/reference/*"` to `run_worker_first`. It then answers `404`.
 
