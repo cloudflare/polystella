@@ -46,6 +46,14 @@ describe("a content source's form", () => {
     expect(save(nested, { format: "mdx", fields: "" })).toEqual({ source: { ...GUIDES, format: "mdx" } });
   });
 
+  it("asks for wildcards when there are more than 50 fields", () => {
+    const fields = Array.from({ length: 51 }, (_, i) => `k${i}`);
+    expect(save(GUIDES, { format: "json", fields: fields.join("\n") })).toEqual({
+      errors: { fields: "Use at most 50 fields. One with a wildcard, such as products.*.name, covers many texts." },
+    });
+    expect(save(GUIDES, { format: "json", fields: [...fields.slice(1), "k1"].join("\n") })).toHaveProperty("source");
+  });
+
   it("names the line and PolyStella's reason for a field it can't read", () => {
     expect(save(GUIDES, { format: "json", fields: "title\na.**.b", sourceLocale: "french" })).toEqual({
       errors: {

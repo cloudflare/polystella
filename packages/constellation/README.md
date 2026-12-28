@@ -431,24 +431,105 @@ A number outside the deployment's [`limits`](#model-settings) is refused with th
 
 **Costs.** `usage` counts every call that was sent, with retries, failed calls and fallback models. A text gets up to three calls, or five when the chain has more than two models. `complete` is `false` when a call reported no tokens (a timeout, say), so the totals are too low. `estimatedCostUsd` is tokens × the [list price](#model-prices), and is left out when a model has no price or the counts aren't complete. At most four calls run at once per request. **A low `model.maxTokens` means more calls,** because each holds fewer texts, and every call pays for `instructions` and `context.document` again: with 256, a large catalog can cost many times more.
 
-| Status | `code`                                                                                                                                                                                                                 | What to do                                                                                         |
-| :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
-| `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.                                    |
-| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                                             |
-| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`, `MODEL_NOT_AVAILABLE`                                                                                                                                                  | Use a source and locales the account may translate, and a model that is allowed there.             |
-| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names, or shorten what it says to. A paragraph splits at a blank line. |
-| `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                                                   |
-| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                          |
-| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                               |
-| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                                                       |
+| Status | `code`                                                                                                                                                                                                                 | What to do                                                                                               |
+| :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| `200`  |                                                                                                                                                                                                                        | At least one locale has `content`. Read each locale's `status`.                                          |
+| `400`  | `INVALID_REQUEST`, `UNKNOWN_OPTION`, `SOURCE_LOCALE_REQUIRED`, `SAME_LOCALE`, `FORMAT_REQUIRED`, `OPTION_NOT_ALLOWED`, `INVALID_FIELDS`, `FIELDS_REQUIRED`, `INVALID_HINTS`, `INVALID_CONTENT`, `NOTHING_TO_TRANSLATE` | Change the request. `error` says what.                                                                   |
+| `403`  | `SOURCE_NOT_AVAILABLE`, `TARGET_NOT_AVAILABLE`, `MODEL_NOT_AVAILABLE`                                                                                                                                                  | Use a source and locales the account may translate, and a model that is allowed there.                   |
+| `413`  | `REQUEST_TOO_LARGE`                                                                                                                                                                                                    | Send less at a time. `error` names the [limit](#limits-of-a-translation-request).                        |
+| `413`  | `SEGMENT_TOO_LARGE`, `OUTPUT_TOO_LONG`                                                                                                                                                                                 | Split the text that `error` names, or shorten what it says to. A paragraph splits at a blank line.       |
+| `499`  | `CANCELLED`                                                                                                                                                                                                            | The caller left.                                                                                         |
+| `500`  | `TRANSLATION_FAILED`                                                                                                                                                                                                   | No locale has usable text. The body still has `results` with every error.                                |
+| `500`  | `MODEL_SETTINGS_INVALID`, `GLOSSARY_UNAVAILABLE`                                                                                                                                                                       | Someone who runs the app has to fix it. Nothing was sent to a model.                                     |
+| `501`  | `TRANSLATION_OFF`                                                                                                                                                                                                      | The app has no `translator`.                                                                             |
+| `504`  | `DEADLINE_EXCEEDED`                                                                                                                                                                                                    | [Time ran out](#limits-of-a-translation-request) before any locale had usable text. Send less at a time. |
 
-**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause.
+**Don't retry every `5xx` blindly.** `TRANSLATION_FAILED` can mean that the model kept missing a glossary entry, and each retry pays for all its calls again. Retry when every error is `PROVIDER_ERROR`, after a pause. After `DEADLINE_EXCEEDED`, the same request would run out of time again.
+
+**Behind Cloudflare, an app on Node can lose the body of a `504`.** Cloudflare may put [its own error page](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504/) in its place, so the caller sees the status but not why. The app's log still has the record with `DEADLINE_EXCEEDED`. A partial result is a normal `200` and isn't affected.
 
 PolyStella marks each text in its prompt with a line such as `@@1@@`. A text with a line that is one of the request's own markers is refused with `INVALID_CONTENT`. Other lines of that form, such as the diff header `@@ -1,3 +1,3 @@`, must come back as they were.
 
-**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`. A Worker hears about it from compatibility date `2026-11-17`, or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; `nodeHandler` doesn't pass it on yet, so there the calls run to their end.
+### Limits of a translation request
 
-**Not limited yet:** the size of the content beyond one model call per text, the number of requests or locales, spending, and the time for a whole request. Until then, give `translate` only to callers you trust with your provider's bill.
+The deployment sets them with `translationLimits`; one that is left out keeps its default, and a bad one stops the app at startup. A caller can't raise or lower them.
+
+```ts
+createConstellation({
+  // …
+  translationLimits: { timeMs: 110_000 },
+});
+```
+
+| Limit           | Default | What it counts                                                                                                                                                                                               |
+| :-------------- | :------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `texts`         | 1,000   | Texts to translate: paragraphs, messages or selected values.                                                                                                                                                 |
+| `translations`  | 1,000   | Texts × target locales.                                                                                                                                                                                      |
+| `documentBytes` | 50,000  | Bytes of the texts to translate × target locales, so a page with 25 KB of text into two locales. Code and markup around them don't count, and catalogs have no such limit.                                   |
+| `timeMs`        | 50,000  | Milliseconds from when the app starts on the request to its answer. On Node that is once the whole body has arrived. At least 10,000.                                                                        |
+| `locales`       | 30      | Target locales.                                                                                                                                                                                              |
+| `inputTokens`   | 250,000 | Estimated tokens of all prompts for all locales, before any retry. The glossary, `instructions` and `context.document` count again in every call. A safety net, mainly for catalogs with very long messages. |
+| `bytes`         | 250,000 | The body of the request. At most 16 MB.                                                                                                                                                                      |
+| `values`        | 25,000  | Everything in JSON, YAML, TOML or a catalog: lists, objects, texts, numbers and the rest. A YAML alias counts in full wherever it is used.                                                                   |
+| `depth`         | 32      | Lists and objects inside each other. Deeper content is refused with `INVALID_CONTENT`.                                                                                                                       |
+
+A request over a limit is refused with `REQUEST_TOO_LARGE` before any call. `error` names the limit, what was sent and what is allowed. Send fewer locales, or split the content.
+
+These are limits of one request. How many requests an account sends, and what they cost together, isn't limited yet, so give `translate` only to callers you trust with your provider's bill.
+
+**A few fixed limits protect the app itself.** Some content is slow to read, whatever its size, so it is refused before it is read:
+
+| Content                                                   | Most allowed                                                                                                                                 |
+| :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| Markdown and MDX                                          | 100,000 characters outside code blocks, and an estimate of the time to read them, for the page and each target locale's result together.     |
+| Markers of lists, quotes and footnotes                    | 32 at the start of one line                                                                                                                  |
+| Keys in JSON, YAML, TOML or a catalog                     | 2,000,000 characters. A key counts again for every text below it.                                                                            |
+| Names of the texts, such as a key with all keys above it  | 500,000 characters in all, counted once for each target locale, because each locale's errors repeat them. Only the texts to translate count. |
+| Fields saved for a content source, or sent with a request | 50                                                                                                                                           |
+
+Long to read are very long paragraphs, tables or HTML without an empty line, lists with thousands of items, and data or code in MDX, which is read again from its start at each `}`. Code blocks hardly count. Two kinds do: in Markdown, a block on the line of a list's marker or indented by four or more spaces, and in MDX, code below an `export` or a component over several lines, because only a JavaScript parser could tell where it ends. Of 1,568 real README files, changelogs and docs pages with up to 50 KB of text, two were refused, both generated API references of 76 and 128 KB. Splitting such a page helps, or an empty line between its blocks.
+
+**When time runs out,** calls stop 5 seconds before `timeMs`, and what is finished then is the answer. The rest fails with `DEADLINE_EXCEEDED`. Locales are translated in the order you list them, so short time leaves the first ones whole. A locale whose model only times out goes behind the others.
+
+**Why 50 seconds:** the answer comes in one piece at the end, so everything between the caller and the app has to wait longer than `timeMs`. The default stays below the shortest of these:
+
+| Between the caller and the app         | Gives up after                                                                             | Change it with                             |
+| :------------------------------------- | :----------------------------------------------------------------------------------------- | :----------------------------------------- |
+| NGINX                                  | [60 seconds](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout) | `proxy_read_timeout`                       |
+| Cloudflare in front of your own server | [125 seconds](https://developers.cloudflare.com/fundamentals/reference/connection-limits/) | The zone's settings, on an Enterprise plan |
+| The caller's HTTP client               | Its own timeout                                                                            | Its own settings                           |
+
+Raise `timeMs` only after raising those.
+
+**What fits in 50 seconds** depends on the model. The default sizes come from a test with real models on Workers AI on 24 December 2026, with real UI texts and documentation pages:
+
+| Request                       | Time                                                                                                   |
+| :---------------------------- | :----------------------------------------------------------------------------------------------------- |
+| 1,000 texts into one language | 26–27 s with DeepSeek V4.1 Flash (3 runs, measured inside a larger request)                            |
+| 500 translations              | 27 s with Llama 3.3 70B (1 run), so about 800 to 900 in the time limit (an estimate)                   |
+| 5,000 translations            | Not finished: about 1,650 came back in 50 s with DeepSeek V4.1 Flash (2 runs)                          |
+| A page of 20.8 KB             | 15–17 s into one language, 30–32 s into two (3 runs each), so 30–35 s for 50 KB into one (an estimate) |
+
+A slower model finishes less than the default sizes. New apps start with Llama 3.3 70B, where a request with the full 1,000 translations may come back partly done. At most four calls run at once, so at a steady speed 16 calls finish in the time limit when each takes 10 s, and 4 when it takes 30 s. Those were counted with **fake models that only wait** (`pnpm --filter @cloudflare/polystella-constellation bench`). Measure yours: `durationMs` and `usage.calls` in the [log](#request-ids-and-logs) show what fitted.
+
+**Your provider can have a lower limit of its own.** Workers AI allows [20 calls a minute](https://developers.cloudflare.com/workers-ai/platform/limits/#paid-models) for a model that needs the paid plan, such as DeepSeek, which is about 500 short texts, or 50 with prepaid AI Gateway credits. Other text models, such as Llama 3.3 70B, get 300. When a provider answers with a rate limit (`429`, or the Workers AI binding's own code for it), no new call of the request starts for about 1 second, whatever its locale or model, then for 2, 4 and at most 8 seconds while the limit lasts. A refused call still counts as one of the text's calls, so a small request fails after a few seconds and a large one keeps what is finished.
+
+**Sending the same request again starts over and pays for the finished texts again,** because nothing is stored yet. Send only the locales and texts that are missing.
+
+**A chain of models needs a short first-token timeout.** Each model is called twice before the next one takes over, all in the same time. When the first model hangs and the second needs 12 seconds (also run with fake models):
+
+| The first model is given up on after | What happens                                                                             |
+| :----------------------------------- | :--------------------------------------------------------------------------------------- |
+| 10 s                                 | It is called at 0 s and 10 s, the second model at 21 s, and the answer is there at 33 s. |
+| 20 s                                 | The second model is called at 41 s and cut off at 45 s: nothing.                         |
+| 60 s                                 | The first call is cut off at 45 s: nothing.                                              |
+
+Set the first-token timeout in the [model settings](#model-settings). It only works for models whose replies are streamed; for others, set the total timeout.
+
+**When the caller leaves,** calls still waiting are never sent and running ones are cancelled. The log record is made at once, with the running calls counted and `complete` set to `false`.
+
+- **On Node,** `nodeHandler` notices when the connection closes. If you call `toRequest` yourself, pass it a signal that you abort then. A proxy in front has to close its own connection too; NGINX does.
+- **On Workers,** the platform cancels the request and its calls. The app hears of it, and logs it, from compatibility date `2026-11-17` or with the [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) flag; without either there is no log record. This was tested once on the open-source Workers runtime (workerd), with a connection that was reset. There, a connection that was closed normally went unnoticed and the calls ran to their end. `wrangler dev` never passed either on, and production hasn't been tested.
 
 ## Model settings
 
@@ -558,7 +639,7 @@ A [translation](#translating-text) adds `translation`: the project, source and r
 
 The app puts no bodies, query strings, translated or glossary text, keys, cookies, headers or email addresses in a record. An error's message is whatever your storage or sign-in reported, so the masking is a safety net there, not a promise. To send records somewhere else, pass `log: (record) => …` to `createConstellation`. Keep it quick: it runs before the answer is sent, and it isn't awaited, so on Workers work it starts and leaves running may be cut off.
 
-On Node, errors the host answers before the app sees the request (a body over the size cap, or a full URL as the target) have no ID and no record.
+A body over 16 MB is refused with `413`. On Node, `nodeHandler` takes a lower cap as `maxBodyBytes`. It answers one kind of request itself, without an ID or a record: a full URL as the target, which never leads to one of the app's routes.
 
 ### Health and readiness
 

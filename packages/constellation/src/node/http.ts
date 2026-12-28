@@ -1,9 +1,11 @@
 import { Buffer } from "node:buffer";
+import { once } from "node:events";
 import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { BodyTooLargeError, MAX_BODY_BYTES } from "../server/http.js";
 import { type Constellation, HttpError } from "../server/index.js";
 
 const UI = fileURLToPath(new URL("../ui/", import.meta.url));
@@ -29,26 +31,47 @@ function urlOf(req: IncomingMessage, origin: string): URL {
   return new URL(`${new URL(origin).origin}${target}`);
 }
 
-/** A node:http request as a fetch Request on `origin`, with the body capped at `maxBodyBytes`. */
-export async function toRequest(req: IncomingMessage, origin: string, maxBodyBytes = 16 * 1024 * 1024): Promise<Request> {
+/** The whole body, or undefined once it is over `max` bytes; the rest stays unread. */
+async function readBody(req: IncomingMessage, max: number): Promise<Buffer<ArrayBuffer> | undefined> {
+  if (Number(req.headers["content-length"]) > max) return undefined;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Destroying the request would close the socket that still has to carry the refusal.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += (chunk as Buffer).length;
+    if (size > max) return undefined;
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * A node:http request as a fetch Request on `origin`. Reading a body over `maxBodyBytes` fails with a 413 `HttpError`, so
+ * the app refuses it like any other request. Abort `signal` when the caller leaves: it becomes the request's own.
+ */
+export async function toRequest(
+  req: IncomingMessage,
+  origin: string,
+  maxBodyBytes = MAX_BODY_BYTES,
+  signal?: AbortSignal | undefined,
+): Promise<Request> {
   const url = urlOf(req, origin);
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) headers.append(name, item);
   }
   const method = req.method ?? "GET";
-  if (method === "GET" || method === "HEAD") return new Request(url, { method, headers });
-  const tooLarge = () => new HttpError(413, `Send at most ${maxBodyBytes} bytes`);
-  if (Number(req.headers["content-length"]) > maxBodyBytes) throw tooLarge();
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > maxBodyBytes) throw tooLarge();
-    chunks.push(chunk as Buffer);
-  }
-  return new Request(url, { method, headers, body: Buffer.concat(chunks) });
+  // `duplex` is what lets the refusal below be a stream; the DOM's own type leaves it out.
+  const init: RequestInit & { duplex: "half" } = { method, headers, duplex: "half", ...(signal ? { signal } : {}) };
+  if (method === "GET" || method === "HEAD") return new Request(url, init);
+  const body = await readBody(req, maxBodyBytes);
+  if (body) return new Request(url, { ...init, body });
+  const refused = new ReadableStream({ start: (stream) => stream.error(new BodyTooLargeError(maxBodyBytes)) });
+  return new Request(url, { ...init, body: refused });
 }
+
+/** How long a refused upload may go on after its answer, before the connection closes. */
+const UPLOAD_STOP_MS = 2_000;
 
 /** Writes a fetch Response to a node:http response. */
 export async function send(res: ServerResponse, response: Response): Promise<void> {
@@ -58,8 +81,16 @@ export async function send(res: ServerResponse, response: Response): Promise<voi
   });
   const cookies = response.headers.getSetCookie();
   if (cookies.length > 0) res.setHeader("set-cookie", cookies);
-  const body = Buffer.from(await response.arrayBuffer());
-  res.end(res.req.method === "HEAD" ? undefined : body);
+  const body = res.req.method === "HEAD" ? undefined : Buffer.from(await response.arrayBuffer());
+  if (res.req.complete) return void res.end(body);
+  // The body was over the cap and is still arriving. Closing at once would reset the connection before most clients read
+  // the answer, so it goes out first and the upload is thrown away for a moment.
+  res.setHeader("connection", "close");
+  res.setHeader("content-length", body?.length ?? 0);
+  res.write(body ?? "");
+  res.req.resume();
+  await once(res.req, "close", { signal: AbortSignal.timeout(UPLOAD_STOP_MS) }).catch(() => undefined);
+  res.end();
 }
 
 function sendError(res: ServerResponse, status: number, message: string): void {
@@ -74,6 +105,7 @@ export interface NodeHandlerOptions {
   origin: string;
   /** The web app's directory; defaults to the packaged dist/ui. */
   ui?: string | undefined;
+  /** The largest request body in bytes. It can only lower the app's own cap of 16 MB, so a higher value changes nothing. */
   maxBodyBytes?: number | undefined;
 }
 
@@ -101,7 +133,12 @@ export function nodeHandler({
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { pathname } = urlOf(req, origin);
     if (pathname.startsWith("/api/") || pathname.startsWith("/glossaries/") || pathname === "/health" || pathname === "/ready") {
-      return send(res, await app.fetch(await toRequest(req, origin, maxBodyBytes)));
+      const caller = new AbortController();
+      res.once("close", () => {
+        if (!res.writableFinished) caller.abort();
+      });
+      const request = await toRequest(req, origin, maxBodyBytes, caller.signal);
+      return send(res, await app.fetch(request));
     }
     const asset = pathname.startsWith("/assets/");
     const file =

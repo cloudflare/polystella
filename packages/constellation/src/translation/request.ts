@@ -18,6 +18,7 @@ export type TranslationRequestErrorCode =
   | "INVALID_HINTS"
   | "INVALID_CONTENT"
   | "NOTHING_TO_TRANSLATE"
+  | "REQUEST_TOO_LARGE"
   | "SEGMENT_TOO_LARGE"
   | "TRANSLATION_OFF"
   | "MODEL_SETTINGS_INVALID"
@@ -94,7 +95,7 @@ export const translationRequestSchema = z.strictObject({
     .array(z.string())
     .optional()
     .describe(
-      "The property paths to translate, such as products.*.name, or ** for every text. They replace the content source's own for this request. " +
+      "The property paths to translate, such as products.*.name, or ** for every text; at most 50. They replace the content source's own for this request. " +
         "json, yaml and toml need them from one of the two; in markdown and mdx they pick top-level front matter fields. " +
         "A path the content doesn't have is skipped, and so is a number, true, false or null. " +
         "In json, yaml and toml a path that ends in a name or a position and finds a list or an object is refused: add .** for every text in it. " +

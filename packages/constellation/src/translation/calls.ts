@@ -12,12 +12,14 @@ import {
   usageFor,
 } from "@cloudflare/polystella-core";
 import type { ModelCatalog } from "../models.js";
-import type { createGate } from "./gate.js";
+import type { Leave } from "./gate.js";
 import { hasStrayMarker, losesFence } from "./text.js";
 
 /** One call sent to a provider. It counts from the moment it is sent, so a call nobody waited for still has its unknown cost. */
 export interface ProviderCall {
   modelId: string;
+  /** True once a reply came, whether or not it can be used. */
+  answered?: true | undefined;
   /** What the provider reported; absent while it hasn't. */
   info?: ProviderResponseInfo | undefined;
   /** A fixed name for what went wrong, never the provider's words. */
@@ -64,6 +66,8 @@ function errorKind(error: unknown): string {
   if (!(error instanceof Error)) return "other";
   if (error.name === "ProviderTimeoutError") return "timeout";
   if ("_tag" in error && error._tag === "IncompleteReplyError") return "incomplete_reply";
+  // The Workers AI binding gives its own code instead of an HTTP status. These are its rate and capacity limits.
+  if (/^(?:3021|3036|3040): /.test(error.message)) return "http_429";
   // Core's transports put the HTTP status only in the message, ahead of the provider's own text.
   const status = /^\[polystella\] [\w ]{1,40} request failed: (\d{3})\b/.exec(error.message)?.[1];
   return status === undefined ? "other" : `http_${status}`;
@@ -71,7 +75,10 @@ function errorKind(error: unknown): string {
 
 /** What the calls for one target locale share. */
 export interface CallScope {
-  enter: ReturnType<typeof createGate>;
+  /** Waits for one of the request's places and resolves to the function that gives it back. */
+  enter: (signal: AbortSignal | undefined) => Promise<Leave>;
+  /** No call starts from this time on, in epoch milliseconds. */
+  lastCallAt: number;
   calls: ProviderCall[];
   /** What a provider refused for good, by prompt, or by model when it doesn't have the model. */
   refused: Map<string, Error>;
@@ -97,15 +104,18 @@ async function untilAborted<T>(reply: Promise<T>, signal: AbortSignal | undefine
  * `inner` behind the request's gate, with every call counted under `modelId`, the id settings and prices use.
  * Core's own counts won't do: they include calls that never left the gate and miss those of a permanent error.
  */
-export const meteredTranslator = (inner: Translator, modelId: string, { enter, calls, refused }: CallScope): Translator => ({
+export const meteredTranslator = (inner: Translator, modelId: string, { enter, lastCallAt, calls, refused }: CallScope): Translator => ({
   modelId,
   async translate(systemPrompt, userPrompt, signal, onResponse) {
     const leave = await enter(signal);
+    const call: ProviderCall = { modelId };
     try {
       signal?.throwIfAborted();
       const known = refused.get(modelId) ?? refused.get(userPrompt);
       if (known) throw known;
-      const call: ProviderCall = { modelId };
+      // Batches and locales stop by timers of their own. The first to stop would pass its place to one that doesn't know yet
+      // that time is up, whose call is cut off at once and still paid, and so on. So late ones only wait for their timer.
+      if (Date.now() >= lastCallAt) await untilAborted(new Promise<never>(() => undefined), signal);
       calls.push(call);
       try {
         const sent = inner.translate(systemPrompt, userPrompt, signal, (info) => {
@@ -113,6 +123,7 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, c
           onResponse?.(info);
         });
         const reply = await untilAborted(sent, signal);
+        call.answered = true;
         // The tag is how Core recognizes a reply it should discard and ask for again.
         if (hasStrayMarker(reply, userPrompt) || losesFence(reply, userPrompt))
           throw Object.assign(new Error("Core would misread the reply"), { _tag: "IncompleteReplyError" });
@@ -128,7 +139,7 @@ export const meteredTranslator = (inner: Translator, modelId: string, { enter, c
         throw refusal;
       }
     } finally {
-      leave();
+      leave(call.error === "http_429" ? "rate limited" : call.answered && "answered");
     }
   },
 });

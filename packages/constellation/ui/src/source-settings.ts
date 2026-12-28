@@ -2,6 +2,7 @@ import {
   type ContentFormat,
   type ContentSource,
   FIELD_FORMATS,
+  MAX_FIELDS,
   type MessageSyntax,
   type Project,
   type Workspace,
@@ -9,7 +10,7 @@ import {
   languageOf,
   sourceLocaleOf,
 } from "../../src/index.js";
-import { canonicalLocale, fieldProblem } from "../../src/server/parse.js";
+import { TOO_MANY_FIELDS, canonicalLocale, fieldProblem } from "../../src/server/parse.js";
 import { plural } from "./describe";
 
 /** A content source as its row edits it. Text for a setting the format can't use is kept, so switching back restores it. */
@@ -51,8 +52,9 @@ export function sourceFromForm(id: string, form: SourceForm): { source: ContentS
     const problem = line === "" ? null : fieldProblem(line, form.format);
     if (problem) errors.fields ??= `Line ${i + 1}: ${problem}`;
   }
-  if (Object.keys(errors).length > 0) return { errors };
   const fields = [...new Set(lines.filter(Boolean))];
+  if (fields.length > MAX_FIELDS) errors.fields ??= `${TOO_MANY_FIELDS}.`;
+  if (Object.keys(errors).length > 0) return { errors };
   return {
     source: {
       id,

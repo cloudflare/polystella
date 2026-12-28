@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { type IncomingHttpHeaders, type Server, createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { Agent, type IncomingHttpHeaders, type Server, createServer, request } from "node:http";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { type NodeHandlerOptions, nodeHandler, sqlite } from "../src/node/index.js";
 import { type Constellation, createConstellation, devIdentity, memorySnapshots, passkeys } from "../src/server/index.js";
 import { GLOBAL } from "./fixtures.js";
+import { translationApp } from "./translate-app.js";
 
 const ORIGIN = "https://glossary.test";
 // The UI sits next to a secret file that traversal attempts must never reach.
@@ -133,15 +134,116 @@ describe("nodeHandler", () => {
     expect(res.headers["content-type"]).toMatch(/^application\/json/);
   });
 
-  it("refuses bodies over the cap with 413", async () => {
-    const port = await listen({ maxBodyBytes: 100 });
-    const res = await call("/api/drafts", {
-      port,
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "x".repeat(1000),
+  it("refuses a body over the cap like any other request, whether or not its length is known", async () => {
+    const statuses: number[] = [];
+    const logging = createConstellation({
+      db: sqlite(),
+      snapshots: memorySnapshots(),
+      identity: devIdentity({ email: "a@example.com" }),
+      admins: ["a@example.com"],
+      log: ({ status }) => statuses.push(status),
     });
-    expect(res.status).toBe(413);
+    const port = await listen({ app: logging, maxBodyBytes: 100 });
+    const json = { "content-type": "application/json" };
+    // Larger than what the sockets hold, so a client cut off too early never sees the answer.
+    const body = "x".repeat(20_000_000);
+    for (const headers of [json, { ...json, "transfer-encoding": "chunked" }]) {
+      const res = await call("/api/drafts", { port, method: "POST", headers, body });
+      expect(res.status).toBe(413);
+      expect(res.headers.connection).toBe("close");
+      expect(JSON.parse(res.body)).toEqual({
+        error: "The request has more than 100 bytes. Send less at a time",
+        requestId: res.headers["x-request-id"],
+      });
+    }
+    expect(statuses).toEqual([413, 413]);
+    const fits = await call("/api/drafts", { port, method: "POST", headers: json, body: JSON.stringify("x".repeat(98)) });
+    expect(fits.status).toBe(400);
+  });
+
+  it("closes the connection of an upload that goes on after it was refused", async () => {
+    const port = await listen({ maxBodyBytes: 100 });
+    const headers = { "content-type": "application/json", "transfer-encoding": "chunked" };
+    const req = request({ host: "127.0.0.1", port, path: "/api/drafts", method: "POST", headers });
+    const upload = setInterval(() => req.write("x".repeat(1000)), 20);
+    const closed = new Promise<void>((done) => req.on("error", () => undefined).on("close", done));
+    const status = await new Promise((done) => req.on("response", (res) => done(res.resume().statusCode)));
+    expect(status).toBe(413);
+    await closed;
+    clearInterval(upload);
+  });
+
+  it("closes a refused upload that stops sending without closing, as it closes one that never stops", async () => {
+    const port = await listen({ maxBodyBytes: 100 });
+    const server = servers.at(-1) as Server;
+    const head = "POST /api/drafts HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\ncontent-length: 100000000\r\n\r\n";
+    const started = Date.now();
+    const closing = Array.from({ length: 5 }, async () => {
+      const socket = connect(port, "127.0.0.1").on("error", () => undefined);
+      let answer = "";
+      socket.on("data", (chunk) => (answer += String(chunk)));
+      socket.write(head + "x".repeat(1000));
+      await new Promise((done) => socket.on("close", done));
+      expect(answer.startsWith("HTTP/1.1 413")).toBe(true);
+    });
+    await Promise.all(closing);
+    // It waits for the rest of the upload for a moment, and no longer.
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(await new Promise((done) => server.getConnections((_, count) => done(count)))).toBe(0);
+  });
+
+  it("never cancels a request whose caller is still there, on a connection that serves many", async () => {
+    const signals: AbortSignal[] = [];
+    const stub = {
+      async fetch(request: Request) {
+        signals.push(request.signal);
+        return new Response(await request.text());
+      },
+    } as Constellation;
+    const port = await listen({ app: stub });
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const sockets = new Set<unknown>();
+    for (let i = 0; i < 20; i++) {
+      const echoed = await new Promise<string>((done, fail) => {
+        const req = request({ host: "127.0.0.1", port, path: "/api/echo", method: "POST", agent }, (res) => {
+          sockets.add(res.socket);
+          let body = "";
+          res.setEncoding("utf8").on("data", (chunk: string) => (body += chunk));
+          res.on("end", () => done(body));
+        });
+        req.on("error", fail).end(`body ${i}`);
+      });
+      expect(echoed).toBe(`body ${i}`);
+    }
+    await new Promise((done) => setTimeout(done, 20));
+    agent.destroy();
+    expect(sockets.size).toBe(1);
+    expect(signals.map((signal) => signal.aborted)).toEqual(Array<boolean>(20).fill(false));
+  });
+
+  it("cancels a translation's calls and starts no more when the caller hangs up", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    let fourth: () => void = () => undefined;
+    const full = new Promise<void>((done) => (fourth = done));
+    const locales = ["cs-CZ", "da-DK", "el-GR", "fi-FI", "hu-HU", "sv-SE"];
+    const translation = await translationApp(locales, () => ({
+      modelId: "alpha",
+      translate: (_system, _prompt, signal) => {
+        signals.push(signal);
+        if (signals.length === 4) fourth();
+        return new Promise((_, fail) => signal?.addEventListener("abort", () => fail(signal.reason as Error)));
+      },
+    }));
+    const { body, ...init } = translation.request({ content: "Hello", targetLocales: locales });
+    const port = await listen({ app: translation.app });
+    const req = request({ host: "127.0.0.1", port, path: "/api/v1/translate", ...init });
+    req.on("error", () => undefined).end(body);
+    await full;
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false, false, false, false]);
+    req.destroy();
+    await vi.waitFor(() => expect(translation.records).toMatchObject([{ status: "cancelled", usage: { calls: 4, complete: false } }]));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true, true]);
   });
 
   it("keeps every Set-Cookie header, sees the configured origin, and hides internal errors", async () => {
