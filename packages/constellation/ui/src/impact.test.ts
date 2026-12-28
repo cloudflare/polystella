@@ -277,9 +277,16 @@ describe("impactLines", () => {
     const lines = impactLines(s, [dropWww], impact);
     expect(lines.find((l) => l.text.startsWith("Deletes the model settings"))?.items).toEqual(["Website · fr-FR · Max output tokens 1024"]);
     expect(lines.map((l) => l.text).filter((text) => text.startsWith("Model settings for"))).toEqual([
-      "Model settings for Shared · fr-FR stay stored and still apply to translations into fr-FR, which content is written in",
+      "Model settings for Shared · fr-FR stay stored and still apply to translations into fr-FR, because some content is written in it",
       "Model settings for Shared · nl-NL stay stored, but apply nowhere while no project uses that locale",
     ]);
+    const both = state({
+      ...s,
+      workspace: workspace({ projects: { shop: shop({ sources: [{ ...DEFAULT, sourceLocale: "nl-NL" }, ...sources.slice(1)] }), www } }),
+    });
+    expect(impactLines(both, [dropWww], impact).map((l) => l.text)).toContain(
+      "Model settings for Shared · fr-FR, Shared · nl-NL stay stored and still apply to translations into fr-FR, nl-NL, because some content is written in them",
+    );
   });
 
   it("says a locale's grants work again only when the removal keeps their project and source", () => {

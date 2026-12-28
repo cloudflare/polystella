@@ -172,7 +172,7 @@ export function impactLines(state: ConstellationState, changes: Change[], impact
     lines.push(
       line(
         "neutral",
-        `Model settings for ${read.map((r) => scopeLabel(r.scope, projects)).join(", ")} stay stored and still apply to translations into ${locales}, which content is written in`,
+        `Model settings for ${read.map((r) => scopeLabel(r.scope, projects)).join(", ")} stay stored and still apply to translations into ${locales}, because some content is written in ${read.length === 1 ? "it" : "them"}`,
       ),
     );
   }
