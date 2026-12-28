@@ -6,8 +6,14 @@ import type { SqlDatabase } from "./sql.js";
 import { type PlacedEntry, loadEntries, loadEntriesOf, loadProjectIds, workspaceOf } from "./store.js";
 
 /** What the checks of `changes` look at: the entries they change, those entries' projects, and the markers beside a changed one. */
-export const loadChanged = (db: SqlDatabase, changes: Change[]): Promise<PlacedEntry[]> => {
-  const refs = [...changes.map((c) => c.ref), ...changes.flatMap(changeScopes).map((s) => `project:${s.project}`)];
+export const loadChanged = (
+  db: SqlDatabase,
+  changes: (Pick<Change, "ref" | "after"> & Partial<Pick<Change, "scope" | "before">>)[],
+): Promise<PlacedEntry[]> => {
+  const scopes = changes.flatMap(({ scope, before, after }) =>
+    [scope ?? [], ...[before, after].map((e) => (e ? entityScope(e) : []))].flat(),
+  );
+  const refs = [...changes.map((c) => c.ref), ...scopes.map((s) => `project:${s.project}`)];
   const markersIn = changes.flatMap((c) => (c.after?.kind === "marker" ? [scopeKey(c.after.value.scope)] : []));
   return loadEntries(
     db,

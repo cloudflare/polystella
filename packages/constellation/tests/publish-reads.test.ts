@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type ApprovalRequest,
   type Change,
   type Entity,
   type GlossaryBundle,
   type Person,
+  type Project,
   type Scope,
   accountCan,
   entityRef,
@@ -16,7 +18,15 @@ import {
   touchesRemoved,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import { type SqlDatabase, type SqlRow, createConstellation, memorySnapshots, migrate, parseEntity } from "../src/server/index.js";
+import {
+  type SqlDatabase,
+  type SqlRow,
+  type SqlStatement,
+  createConstellation,
+  memorySnapshots,
+  migrate,
+  parseEntity,
+} from "../src/server/index.js";
 import {
   insertCredential,
   insertPublish,
@@ -30,6 +40,7 @@ import {
   loadWorkspace,
   publishEntities,
   raiseReview,
+  retireSource,
   saveDraft,
   saveModelSettings,
   savePerson,
@@ -45,7 +56,7 @@ const EDITOR = "roberta@example.com";
 const KEY = `cst_${"k".repeat(43)}`;
 const LOCALES = ["de-DE", "ja-JP", "fr-FR"];
 /** Ids whose layers sort in another order than the ids do, and ones an object lists before all others. */
-const PROJECTS = ["blog", "a", "a-b", "a_b", "2024", "7"];
+const PROJECTS = ["blog", "a", "a-b", "a_b", "2024", "7", "20", "A"];
 /** `SEEDS=2000 vitest run tests/publish-reads.test.ts` looks further than CI does. */
 const SEEDS = Number(process.env.SEEDS ?? 100);
 
@@ -657,5 +668,304 @@ describe("what publishing takes from other projects", () => {
     await publish(moving, ruled("m", "tone", at("shop", "global"), "Warm"));
     expect(await rulesOf("shop")).toEqual(["Warm", "Brief"]);
     expect(await rulesOf("blog")).toEqual([]);
+  });
+});
+
+describe("cases the random workspaces rarely reach, against the same calculation", () => {
+  const admin: Person = { email: ADMIN, name: "Inger", grants: [{ project: "*", source: "*", locale: "*" }] };
+  const key = (r: { project?: unknown; source?: unknown }) => `${String(r.project)}/${String(r.source)}`;
+  const proj = (id: string, extra: Partial<Project> = {}): Entity => ({
+    kind: "project",
+    value: project(id, ["de-DE"], { name: `Project ${id}`, ...extra }),
+  });
+  const ruled = (id: string, scope: Scope, instruction: string, ruleId = id): Entity => ({
+    kind: "rule",
+    value: rule(id, ruleId, scope, instruction),
+  });
+  const global = (id: string) => at(id, "global");
+
+  async function world(entities: Entity[], extra: SqlStatement[] = []) {
+    const db = sqlite();
+    await migrate(db);
+    const snapshots = memorySnapshots();
+    await db.batch([
+      // Places below publish 1's, which no publish number has yet.
+      ...publishEntities(
+        entities.map((e) => change(null, e)),
+        0,
+      ),
+      savePerson({ email: ADMIN, name: "Inger", grants: [] }),
+      ...extra,
+    ]);
+    const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+    const call = async (path: string, body: object, headers: Record<string, string> = {}) => {
+      const init = { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) };
+      const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
+      return { status: response.status, body: (await response.json()) as { error?: string; id?: string } };
+    };
+
+    /** Publishes (or approves) `changes` through the route, and checks what it leaves against the calculation that reads everything. */
+    async function agree(
+      changes: Change[],
+      {
+        approving,
+        confirm = true,
+        movePins = [],
+      }: { approving?: ApprovalRequest; confirm?: boolean; movePins?: { project: string; source: string }[] } = {},
+    ) {
+      if (!approving) await db.batch(changes.map(saveDraft));
+      const naming = (await loadDrafts(db))
+        .filter((d) => changes.some((c) => c.ref === d.ref))
+        .map(({ ref, version }) => ({ ref, version }));
+      const confirmed = confirm ? await wholeDigest(db, [ADMIN], changes, approving?.id) : undefined;
+      const check = { confirmed, ...(approving ? { requested: approving.preview, requestId: approving.id } : {}) };
+      const expected = await wholePublish(db, [ADMIN], admin, changes, "note", check).catch((error: unknown) => error);
+      const before = await everything(db);
+      const retiredBefore = await loadRetiredSources(db);
+      const body = { drafts: naming, note: "note", confirm: confirmed, movePins };
+      const answer = approving ? await call(`/api/requests/${approving.id}/approve`, body) : await call("/api/publish", body);
+      if (expected instanceof Refused) {
+        expect([answer.status, answer.body.error]).toEqual([expected.status, expected.message]);
+        expect(await everything(db)).toEqual(before);
+        return expected;
+      }
+      if (expected instanceof Error) throw expected;
+      const result = expected as Awaited<ReturnType<typeof wholePublish>>;
+      expect(answer.body.error).toBeUndefined();
+      expect(toEntities(await loadWorkspace(db))).toEqual(plain(result.entities));
+      const after = await everything(db);
+      const releases = after.releases?.slice(before.releases?.length) ?? [];
+      const added = releases.map(({ at: _at, snapshot: _snapshot, locales, dropped, ...r }) => ({
+        ...r,
+        locales: JSON.parse(String(locales)),
+        dropped: JSON.parse(String(dropped)),
+      }));
+      expect(added).toEqual(result.releases);
+      const files = releases.map((r) => [
+        key(r),
+        [snapshots.entries.get(String(r.snapshot)), snapshots.entries.get(String(r.snapshot).replace(/\.json$/, ".default.json"))],
+      ]);
+      expect(Object.fromEntries(files)).toEqual(result.files);
+      expect(new Set((await loadRetiredSources(db)).map(key))).toEqual(new Set([...retiredBefore.map(key), ...result.retired]));
+      const flags = new Map((before.reviews ?? []).map((r) => [r.ref, r.reason]));
+      for (const c of changes) flags.delete(c.ref);
+      for (const r of result.raised) flags.set(r.ref, r.reason);
+      for (const e of result.impact?.entries ?? []) flags.delete(entityRef(e));
+      expect(new Map((after.reviews ?? []).map((r) => [r.ref, r.reason]))).toEqual(flags);
+      const gone = new Set(result.retired);
+      const moved = (before.source_delivery ?? [])
+        .filter((d) => !gone.has(key(d)))
+        .map((d) => {
+          const release = result.releases.find((r) => key(r) === key(d) && movePins.some((p) => key(p) === key(d)));
+          return [key(d), d.pin === null || !release ? d.pin : release.number];
+        });
+      expect((after.source_delivery ?? []).map((d) => [key(d), d.pin])).toEqual(moved);
+      return result;
+    }
+    return { db, snapshots, call, agree };
+  }
+
+  it("approves a removal a service account asked for, with the fingerprint it was asked with", async () => {
+    const account = {
+      id: "ci",
+      name: "CI",
+      disabled: false,
+      grants: [{ project: "*", source: "*", locale: "*", permissions: ["glossary:draft" as const] }],
+    };
+    const credential = {
+      id: "k",
+      account: "ci",
+      kind: "key" as const,
+      name: "k",
+      subject: null,
+      createdAt: "",
+      createdBy: "",
+      lastUsedAt: "2099-01-01",
+      expiresAt: null,
+      revokedAt: null,
+    };
+    const { db, call, agree } = await world(
+      [
+        proj("blog"),
+        proj("shop"),
+        ruled("b", global("blog"), "Warm"),
+        ruled("s", global("shop"), "Brief"),
+        ruled("all", at("shared", "global"), "Kind"),
+      ],
+      [insertServiceAccount(account), insertCredential(credential, await sha256(KEY))],
+    );
+    const items = [{ ref: "project:shop", after: null }];
+    const asked = await wholeRecord(db, "service-account:ci", items, (scope, retired) =>
+      accountCan(account, "glossary:draft", scope, retired),
+    );
+    const preview = await wholeDigest(db, [ADMIN], asked);
+    const answer = await call("/api/v1/requests", { items }, { authorization: `Bearer ${KEY}` });
+    expect(answer.status, answer.body.error).toBe(200);
+    const request = await loadRequest(db, answer.body.id ?? "");
+    expect(request?.preview).toBe(preview);
+    expect(texts(request?.changes ?? [])).toEqual(texts(asked));
+    // Without a confirmation of its own, the approval is checked against the request's.
+    const result = await agree(request?.changes ?? [], { approving: request as ApprovalRequest, confirm: false });
+    expect(result).not.toBeInstanceOf(Refused);
+    expect((await loadWorkspace(db)).projects.shop).toBeUndefined();
+    expect((await loadWorkspace(db)).rules.map((r) => r.id)).toEqual(["b", "all"]);
+  });
+
+  it("asks for and approves a publish that touches exactly two projects", async () => {
+    const [b, s, d] = [ruled("b", global("blog"), "Warm"), ruled("s", global("shop"), "Brief"), ruled("d", global("docs"), "Kind")];
+    const { db, call, agree } = await world([proj("blog"), proj("shop"), proj("docs"), b, s, d]);
+    const changes = [change(b, ruled("b", global("blog"), "Cold")), change(s, ruled("s", global("shop"), "Short"))];
+    await db.batch(changes.map(saveDraft));
+    const preview = await wholeDigest(db, [ADMIN], changes);
+    const drafts = (await loadDrafts(db)).map(({ ref, version }) => ({ ref, version }));
+    expect((await call("/api/requests", { drafts, note: "two" })).status).toBe(200);
+    const [row] = await db.all("SELECT id, preview FROM requests");
+    expect(row?.preview).toBe(preview);
+    const request = await loadRequest(db, String(row?.id));
+    const result = await agree(request?.changes ?? [], { approving: request as ApprovalRequest });
+    expect((result as { releases: { project: string }[] }).releases.map((r) => r.project)).toEqual(["blog", "shop"]);
+  });
+
+  it("moves pins across several projects when one publish changes a shared rule, deletes a project and adds another", async () => {
+    const shared = ruled("s", at("shared", "global"), "Warm");
+    const pins = ["blog", "shop", "docs"].map((id) => ({
+      sql: "INSERT INTO source_delivery (project, source, pin) VALUES (?, ?, 1)",
+      params: [id, "default"],
+    }));
+    const { db, agree } = await world([proj("blog"), proj("shop"), proj("docs"), shared, ruled("x", global("shop"), "Brief")], pins);
+    const kind = ruled("s", at("shared", "global"), "Kind");
+    await agree([change(shared, kind)]);
+    const movePins = ["blog", "shop", "docs", "new"].map((project) => ({ project, source: "default" }));
+    const result = await agree(
+      [
+        change(kind, ruled("s", at("shared", "global"), "Brief")),
+        change(proj("shop"), null),
+        change(null, proj("new")),
+        change(null, ruled("n", global("new"), "Hi")),
+      ],
+      { movePins },
+    );
+    expect(result).not.toBeInstanceOf(Refused);
+    const delivery = await db.all("SELECT project, pin FROM source_delivery ORDER BY project");
+    expect(delivery).toEqual([
+      { project: "blog", pin: 2 },
+      { project: "docs", pin: 2 },
+    ]);
+  });
+
+  it.each<[string, (blog: Entity, without: Entity) => Change[], boolean]>([
+    ["only the source", (blog, without) => [change(blog, without)], false],
+    [
+      "with the entries in it deleted and another edited",
+      (blog, without) => [
+        change(blog, without),
+        change(ruled("m", at("blog", "de-DE", "mobile"), "Warm"), null),
+        change(ruled("d", global("blog"), "Brief"), ruled("d", global("blog"), "Long")),
+      ],
+      false,
+    ],
+    [
+      "with an entry in it edited",
+      (blog, without) => [
+        change(blog, without),
+        change(ruled("m", at("blog", "de-DE", "mobile"), "Warm"), ruled("m", at("blog", "de-DE", "mobile"), "Cold")),
+      ],
+      true,
+    ],
+    [
+      "with an entry added to it",
+      (blog, without) => [change(blog, without), change(null, ruled("n", at("blog", "de-DE", "mobile"), "New"))],
+      true,
+    ],
+  ])("removes a source %s", async (_what, build, refused) => {
+    const sources = [
+      { id: "default", name: "Default" },
+      { id: "mobile", name: "Mobile" },
+    ];
+    const blog = proj("blog", { sources });
+    const { agree } = await world(
+      [blog, ruled("m", at("blog", "de-DE", "mobile"), "Warm"), ruled("d", global("blog"), "Brief")],
+      [{ sql: "INSERT INTO source_delivery (project, source, pin) VALUES ('blog', 'mobile', 1)", params: [] }],
+    );
+    const result = await agree(build(blog, proj("blog", { sources: sources.slice(0, 1) })));
+    expect(result instanceof Refused).toBe(refused);
+  });
+
+  it.each<[string, (legacy: Entity) => Change[], boolean]>([
+    ["the first shared rule, when there are none", () => [change(null, ruled("s", at("shared", "global"), "Warm"))], false],
+    ["an entry in a project that doesn't exist", () => [change(null, ruled("g", global("ghost"), "Warm"))], true],
+    ["a project with the id of a deleted one", () => [change(null, proj("gone"))], true],
+    [
+      "a project that has no source locale yet",
+      (legacy) => [change(legacy, proj("legacy", { name: "Renamed", sourceLocale: undefined }))],
+      false,
+    ],
+    ["an empty project", () => [change(proj("blog"), null)], false],
+  ])("publishes %s", async (_what, build, refused) => {
+    const legacy = proj("legacy", { sourceLocale: undefined });
+    const { agree } = await world([legacy, proj("blog")], [retireSource({ project: "gone", source: "default" })]);
+    expect((await agree(build(legacy))) instanceof Refused).toBe(refused);
+  });
+
+  it("lists the layers of ids that are prefixes of each other, and of deleted projects, in the right order", async () => {
+    const ids = ["a", "a-b", "a_b", "20", "2024", "A", "0"];
+    const leftovers = ["a-c", "2", "B"].map((id) => ruled(`left-${id}`, global(id), "Old", "tone"));
+    const shared = ruled("s", at("shared", "global"), "Warm", "tone");
+    const { agree } = await world([
+      ...ids.map((id) => proj(id)),
+      ...leftovers,
+      ...ids.map((id): Entity => ({ kind: "dnt", value: dnt(`r-${id}`, global(id), `Own ${id}`) })),
+      shared,
+    ]);
+    // "B" is both new and left behind: it is listed with the new ones, after "zz".
+    const result = await agree([
+      change(shared, ruled("s", at("shared", "global"), "Kind", "tone")),
+      change(null, proj("zz")),
+      change(null, proj("B")),
+      change(null, proj("2")),
+    ]);
+    expect((result as { releases: { project: string }[] }).releases.map((r) => r.project)).toEqual([
+      "0",
+      "2",
+      "20",
+      "2024",
+      "a",
+      "a-b",
+      "a_b",
+      "A",
+      "zz",
+      "B",
+    ]);
+  });
+
+  it("holds one project's entries at a time: it writes a project's files before it reads the next project", async () => {
+    const ids = ["a", "a-b", "a_b", "2024"];
+    const shared = ruled("s", at("shared", "global"), "Warm");
+    const { db: raw } = await world([...ids.map((id) => proj(id)), shared]);
+    const log: string[] = [];
+    const db: SqlDatabase = {
+      ...raw,
+      async all(sql, params) {
+        if (/FROM entities\s*$/.test(sql.trim())) log.push("read everything");
+        if (sql.includes("layer >= ? ||")) log.push(`read ${String(params?.[0])}`);
+        return raw.all(sql, params);
+      },
+    };
+    const snapshots = {
+      ...memorySnapshots(),
+      async put(file: string) {
+        log.push(`write ${file.split("/")[1]}`);
+      },
+    };
+    const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+    await raw.batch([saveDraft(change(shared, ruled("s", at("shared", "global"), "Kind")))]);
+    const drafts = (await loadDrafts(raw)).map(({ ref, version }) => ({ ref, version }));
+    const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts }) };
+    expect((await app.fetch(new Request("https://constellation.test/api/publish", init))).status).toBe(200);
+    // Only the answer, which shows everything, reads it all; the publish itself is over by then.
+    expect(log.indexOf("read everything")).toBeGreaterThan(log.lastIndexOf("write 2024"));
+    const steps = log.slice(0, log.indexOf("read everything")).filter((line, i, all) => line !== all[i - 1]);
+    // The shared entries are read once, then each project's in turn, and its two files come before the next read.
+    expect(steps).toEqual(["read shared", ...["2024", "a", "a-b", "a_b"].flatMap((id) => [`read ${id}`, `write ${id}`])]);
   });
 });

@@ -1080,7 +1080,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const items = itemsOf(body);
     const note = noteOf(body);
     const sequence = await lastPublish(db);
-    const [{ published }, retired] = await Promise.all([withRelated(items), loadRetiredSources(db)]);
+    const [changed, retired] = await Promise.all([loadChanged(db, items), loadRetiredSources(db)]);
+    const published = workspaceOf(changed);
     const actor = actorOf(caller);
     const changes = recordItems(published, retired, [], actor.email, items, (ref, change) => {
       // Missing entries and layers outside the grants get the same answer.

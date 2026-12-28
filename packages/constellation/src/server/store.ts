@@ -92,13 +92,13 @@ export async function loadProjectIds(db: SqlDatabase): Promise<{ projects: strin
 
 /** Which entries a removal deletes, without what they say, in the order `toEntities` has them. */
 export async function loadRemoved(db: SqlDatabase, removed: RemovedScope[]): Promise<Pick<Change, "ref" | "scope">[]> {
-  const kinds = ["rule", "dnt", "term", "readme", "marker", "inflection"];
-  const kindOf = (r: SqlRow): number => kinds.indexOf(text(r.ref).split(":")[0] ?? "");
+  const places: Record<Entity["kind"], number> = { project: 0, rule: 1, dnt: 2, term: 3, readme: 4, marker: 5, inflection: 6 };
+  const kindOf = (r: SqlRow): number => places[text(r.ref).split(":")[0] as Entity["kind"]];
   const rows: SqlRow[] = [];
   for (const project of new Set(removed.map((r) => r.project)))
     rows.push(...(await db.all(`SELECT rowid AS stored, position, ref, layer FROM entities WHERE ${LAYERS_OF}`, [project, project])));
   return inOrder(
-    rows.filter((r) => kindOf(r) >= 0),
+    rows.filter((r) => kindOf(r) !== places.project),
     (a, b) => kindOf(a) - kindOf(b) || Number(a.position) - Number(b.position),
   ).flatMap((r) => {
     const [project = "", source = "", locale = ""] = text(r.layer).split(":");
@@ -239,7 +239,7 @@ export function writeDrafts(drafts: [ref: string, draft: Change | undefined][]):
 
 /**
  * Writes the changes of publish `number`, in order. An edited entry keeps its place and a new one goes last: a publish has
- * far fewer than a million changes, so these positions are above every earlier publish's without looking for the highest.
+ * far fewer than a million changes (`MAX_DRAFT_BYTES`), so these positions are above every earlier publish's without looking for the highest.
  */
 export const publishEntities = (changes: Change[], number: number): SqlStatement[] =>
   changes.map((c, i) =>
