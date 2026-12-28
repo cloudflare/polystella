@@ -692,13 +692,20 @@ async function assertReferencePages(packageInfo, files) {
     if (!html.includes('<head><meta http-equiv="content-security-policy"')) {
       throw new Error(`${packageInfo.name}: ${file.slice("package/".length)} has no security policy`);
     }
-    assertInlineHashes(`${packageInfo.name}: ${file.slice("package/".length)}`, html);
+    assertPolicy(`${packageInfo.name}: ${file.slice("package/".length)}`, html);
   }
 }
 
+// A typed key stays on the installation only while the policy allows nothing else, so any other change to it fails.
+const REFERENCE_POLICY =
+  "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
+
 // The browser blocks an inline script or style that changed after the policy was written, so each needs its hash.
-function assertInlineHashes(page, html) {
+function assertPolicy(page, html) {
   const policy = /<meta http-equiv="content-security-policy" content="([^"]*)"/.exec(html)?.[1] ?? "";
+  if (policy.replace(/ ('sha256-[^']*'|(?=;))/g, "") !== REFERENCE_POLICY) {
+    throw new Error(`${page} has a security policy other than the expected one`);
+  }
   for (const tag of ["script", "style"]) {
     const directive = policy.split("; ").find((part) => part.startsWith(`${tag}-src `)) ?? "";
     for (const [, body] of html.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "g"))) {
