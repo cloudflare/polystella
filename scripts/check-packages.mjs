@@ -678,12 +678,14 @@ function assertTarball(packageInfo, files) {
   }
 }
 
-// The API reference is built apart from the package, so a new operation must not be left without its page.
+// The API reference is built apart from the package, so no operation or named type may be left without its page. A type's page
+// is the only place that shows the fields inside a map, such as one locale's result.
 async function assertReferencePages(packageInfo, files) {
   const openapi = JSON.parse(await readFile(path.join(packageInfo.directory, packageInfo.openapi), "utf8"));
   const operations = Object.values(openapi.paths).flatMap((methods) => Object.values(methods).map(({ operationId }) => operationId));
-  for (const operationId of operations.filter(Boolean)) {
-    const page = `dist/ui/reference/${operationId}/index.html`;
+  const types = Object.keys(openapi.components.schemas).map((name) => `schemas/${name}`);
+  for (const name of [...operations.filter(Boolean), ...types]) {
+    const page = `dist/ui/reference/${name}/index.html`;
     if (!files.has(`package/${page}`)) throw new Error(`${packageInfo.name}: ${page} is missing`);
   }
   for (const [file, { contents }] of files) {
