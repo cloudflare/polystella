@@ -361,7 +361,7 @@ no value.
   and possibly longer in the database file and the backups of a Node app. A
   request without the header stores nothing.
 - **The key and the request** are stored only as SHA-256 hashes, and the
-  request's includes the key. With a random key, a leaked database can't
+  request's hash includes the key. With a random key, a leaked database can't
   confirm a guess of a short text; with a guessable one, such as `order-1`, it
   can. The key reaches neither the log nor an error.
 - **Stored answers can fill the database** (code only). One has at most 1.9 MB,
