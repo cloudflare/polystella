@@ -2,11 +2,11 @@
 // built package with D1.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type ApprovalRequest, type Change, type Entity, deletionImpact, entityRef, previewDigest } from "../../src/index.js";
+import { type ApprovalRequest, type Entity, entityRef } from "../../src/index.js";
 import type { EntriesNow } from "../../src/server/handler.js";
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { saveDraft } from "../../src/server/store.js";
-import { GLOBAL, asSeenNow, at, project, rule, term } from "../fixtures.js";
+import { GLOBAL, asSeenNow, at, project, rule, term, previewing } from "../fixtures.js";
 
 export interface SeenDraftsHost {
   createConstellation: typeof createConstellation;
@@ -85,7 +85,14 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const formats = [
         { id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] },
       ];
-      app = host.createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), formats, log: () => {} });
+      app = previewing(host.createConstellation)({
+        db,
+        snapshots,
+        admins: [ADMIN],
+        identity: async () => ({ email }),
+        formats,
+        log: () => {},
+      });
     });
 
     beforeEach(async () => {
@@ -348,10 +355,6 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
 
     describe("removals", () => {
       const SHOP_DE = at("shop", "de-DE");
-      const confirmOf = async (drafts: Change[]) => {
-        const now = await state();
-        return previewDigest(now.workspace, drafts, deletionImpact(now, drafts));
-      };
       /** A published project with a term, then drafts that remove it, edit the term and set a rule. */
       async function removing() {
         await saveEntity({ kind: "project", value: project("shop", ["de-DE"]) });
@@ -368,9 +371,6 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         const all = (await removing()).drafts;
         // The term draft is inside the removed scope: it isn't published, the removal discards it.
         const seen = all.filter((d) => d.ref !== "term:basket");
-        const confirm = await confirmOf(seen);
-        // The server computes it from drafts without versions.
-        expect(await confirmOf(seen.map(({ version: _version, ...change }) => change))).toBe(confirm);
         const before = await stored();
         // Someone else's edit inside the removed scope, which the draft route would refuse once the removal is a draft.
         const inside = all.find((d) => d.ref === "term:basket");
@@ -382,7 +382,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
           after: { kind: "term", value: term("basket", SHOP_DE, "Basket", "Korb!") },
         });
         beforeWrite = () => (ref === "rule:tone" ? save("tone", "Be brief.") : db.batch([edited]));
-        expect((await call(PUBLISH, { drafts: seen, note: "", confirm })).status).toBe(409);
+        expect((await call(PUBLISH, { drafts: seen, note: "" })).status).toBe(409);
         const now = await state();
         expect([now.workspace, now.releases, now.retiredSources, now.requests]).toEqual([
           before.workspace,
@@ -393,7 +393,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         expect(now.drafts.map((d) => d.ref).sort()).toEqual(["project:shop", "rule:tone", "term:basket"]);
         // Looking again, the new drafts go through, and the removal takes the term draft with it.
         const fresh = (await state()).drafts.filter((d) => d.ref !== "term:basket");
-        expect((await call(PUBLISH, { drafts: fresh, note: "", confirm: await confirmOf(fresh) })).status).toBe(200);
+        expect((await call(PUBLISH, { drafts: fresh, note: "" })).status).toBe(200);
         expect(await state()).toMatchObject({ drafts: [], workspace: { projects: {} } });
       });
     });
@@ -428,7 +428,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         { sql: "ALTER TABLE drafts DROP COLUMN version" },
         { sql: "DELETE FROM schema_version WHERE version >= 17" },
       ]);
-      const upgraded = host.createConstellation({
+      const upgraded = previewing(host.createConstellation)({
         db,
         snapshots: host.storage().snapshots,
         admins: [ADMIN],

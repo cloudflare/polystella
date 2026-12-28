@@ -22,15 +22,18 @@ export class HttpError extends Error {
     readonly status: number,
     /** What the entries of a refused save say now, when someone else changed them. */
     readonly now?: EntriesNow | undefined,
+    /** Tells apart refusals the app answers differently, such as `PUBLISHED_SINCE`. */
+    readonly code?: string | undefined,
   ) {
     super(message);
   }
 }
 
 async function errorOf(response: Response): Promise<HttpError> {
-  const body = (await response.json().catch(() => null)) as Partial<EntriesNow & { error: unknown }> | null;
+  const body = (await response.json().catch(() => null)) as Partial<EntriesNow & { error: unknown; code: unknown }> | null;
   const message = typeof body?.error === "string" ? body.error : `${response.status} ${response.statusText}`;
-  return new HttpError(message, response.status, body?.drafts && body.gone ? { drafts: body.drafts, gone: body.gone } : undefined);
+  const now = body?.drafts && body.gone ? { drafts: body.drafts, gone: body.gone } : undefined;
+  return new HttpError(message, response.status, now, typeof body?.code === "string" ? body.code : undefined);
 }
 
 export const errorMessage = async (response: Response): Promise<string> => (await errorOf(response)).message;
@@ -79,6 +82,8 @@ function withEntries(state: ConstellationState, { drafts, gone }: EntriesNow): C
   };
 }
 
+export type Failed = (message: string, error: unknown) => void;
+
 export interface SyncOptions {
   fetch: (path: string, init?: RequestInit) => Promise<Response>;
   /** Gets the state to draw: the server's latest answer with edits still on their way on top. */
@@ -92,23 +97,28 @@ export interface SyncOptions {
 export interface Sync {
   /** Fetches the state. Calls made while one is still waiting in line share it. `quiet` keeps errors off screen. */
   load: (quiet?: boolean) => Promise<boolean>;
+  /** Fetches the state and resolves to it, or to null when that failed. */
+  reload: () => Promise<ConstellationState | null>;
   /**
    * Saves `items` to the shared draft. They show right away, unless `hidden`, and roll back when the save is refused or
    * the person keeps someone else's text; then it resolves false.
    */
   save: (items: DraftItem[], options?: { hidden?: boolean }) => Promise<boolean>;
   /** POSTs to a route that answers with the full state. Its error goes to `failed` when given. */
-  write: <T extends ConstellationState>(path: string, body: object, failed?: (message: string) => void) => Promise<T | null>;
+  write: <T extends ConstellationState>(path: string, body: object, failed?: Failed) => Promise<T | null>;
   /** POSTs to a route that answers with something else, then reloads the state. */
   send: <T>(path: string, body: object) => Promise<T | null>;
   /** Like `send`, for something slow that changes no edit: nothing waits for it, and it throws its error instead of showing it. */
   aside: <T>(path: string, body: object) => Promise<T>;
   /** GETs something the state leaves out. Nothing waits for it, and it throws its error, after which the state reloads. */
   read: <T>(path: string) => Promise<T>;
+  /** POSTs a question, which changes nothing. It counts every edit made before it, nothing waits for it, and it throws its error. */
+  ask: <T>(path: string, body: object, signal?: AbortSignal) => Promise<T>;
   /** True while a write hasn't been answered or a person hasn't chosen between two texts; closing the page now would drop it. */
   pending: () => boolean;
 }
 
+const NEWER_PAGE = "Constellation is being updated. Reload this page in a moment, then try again.";
 // A request that never answers would hold every later edit in line, shown as saved but never sent.
 const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -123,17 +133,23 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
   let issued = 0;
   let applied = 0;
   let waitingLoad: Promise<boolean> | null = null;
+  /** The last loaded state and its text. */
+  let loaded: { text: string; state: ConstellationState } | null = null;
 
-  async function call<T>(path: string, body?: object): Promise<T> {
-    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  async function request(path: string, body?: object, stop?: AbortSignal): Promise<Response> {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const signal = stop ? AbortSignal.any([timeout, stop]) : timeout;
     const init: RequestInit =
       body === undefined
         ? { signal }
         : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal };
     const response = await fetch(path, init);
     if (!response.ok) throw await errorOf(response);
-    return (await response.json()) as T;
+    return response;
   }
+
+  const call = async <T>(path: string, body?: object, stop?: AbortSignal): Promise<T> =>
+    (await (await request(path, body, stop)).json()) as T;
 
   function inLine<T>(task: () => Promise<T>): Promise<T> {
     const result = queue.then(task);
@@ -158,7 +174,10 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
     const seq = ++issued;
     const result = inLine(async () => {
       waitingLoad = null;
-      accept(seq, await call<ConstellationState>("/api/state"));
+      const text = await (await request("/api/state")).text();
+      // Coming back to the tab loads it again. The same state object redraws nothing, so an open preview isn't worked out again.
+      if (loaded?.text !== text) loaded = { text, state: JSON.parse(text) as ConstellationState };
+      accept(seq, loaded.state);
       draw();
       return true;
     }).catch((e: unknown) => {
@@ -247,7 +266,7 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
   async function write<T extends ConstellationState>(
     path: string,
     body: object,
-    failed: (message: string) => void = fail,
+    failed: Failed = (message) => fail(message),
   ): Promise<T | null> {
     const batch = { items: [], hidden: true };
     onTheirWay.push(batch);
@@ -257,7 +276,7 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
       accept(seq, answer);
       return answer;
     } catch (e) {
-      failed(messageOf(e));
+      failed(messageOf(e), e);
       // The reload's own error would hide the reason this write failed.
       void load(true);
       return null;
@@ -287,5 +306,16 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
       throw e;
     });
 
-  return { load, save, write, send, aside, read, pending: () => onTheirWay.length > 0 };
+  const ask = async <T>(path: string, body: object, signal?: AbortSignal): Promise<T> => {
+    await queue;
+    signal?.throwIfAborted();
+    return call<T>(path, body, signal).catch((e: unknown) => {
+      // Only a server older than this page doesn't know the route.
+      throw e instanceof HttpError && e.message === "Not found" ? new HttpError(NEWER_PAGE, e.status) : e;
+    });
+  };
+
+  const reload = async () => ((await load(true)) ? confirmed : null);
+
+  return { load, reload, save, write, send, aside, read, ask, pending: () => onTheirWay.length > 0 };
 }

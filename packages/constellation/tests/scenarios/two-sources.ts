@@ -15,7 +15,7 @@ import type {
   createConstellation,
 } from "../../src/server/index.js";
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
-import { asSeenNow } from "../fixtures.js";
+import { asSeenNow, previewing } from "../fixtures.js";
 
 export interface LoadedBundle {
   glossaries: Map<string, Glossary>;
@@ -172,14 +172,14 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
     return state();
   };
 
-  /** What the publish and approval dialogs send to confirm what they showed. */
+  /** What the approval sends to confirm what it showed. */
   async function digestOf(changes: ApprovalRequest["changes"]): Promise<string> {
     const current = await state();
     return host.model.previewDigest(current.workspace, changes, host.model.deletionImpact(current, changes));
   }
   async function publish(by: SignedInUser, refs?: string[]): Promise<Answer> {
     const drafts = (await state()).drafts.filter((d) => refs?.includes(d.ref) ?? true);
-    return call(by, "POST", "/api/publish", { drafts, note: "", confirm: await digestOf(drafts) });
+    return call(by, "POST", "/api/publish", { drafts, note: "" });
   }
   const publishAll = async (by: SignedInUser = ADMIN) => ok(await publish(by));
 
@@ -247,7 +247,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
 
   beforeAll(async () => {
     const { db, snapshots } = host.storage();
-    app = host.createConstellation({
+    app = previewing(host.createConstellation)({
       db,
       snapshots,
       identity: async () => signedIn,

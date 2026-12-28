@@ -1,4 +1,4 @@
-import { Badge, Banner, Button, ClipboardText, Dialog, DropdownMenu, Text } from "@cloudflare/kumo";
+import { Badge, Banner, Button, ClipboardText, Dialog, DropdownMenu, Loader, Text } from "@cloudflare/kumo";
 import {
   ArrowCounterClockwiseIcon,
   DownloadSimpleIcon,
@@ -8,7 +8,7 @@ import {
   WarningCircleIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { type ReactNode, useEffect } from "react";
+import { type ComponentProps, type ReactNode, useEffect } from "react";
 import {
   ALL_LOCALES,
   type ListKind,
@@ -116,6 +116,29 @@ export function ErrorBanner({ className = "" }: { className?: string }) {
       />
     </div>
   ) : null;
+}
+
+/** A button that does nothing while `waiting` or `disabled`, but keeps the focus, which Kumo's own `disabled` and `loading` drop. */
+export function WaitButton({
+  waiting,
+  disabled = false,
+  onClick,
+  className = "",
+  ...props
+}: ComponentProps<typeof Button> & { waiting: boolean }) {
+  const off = waiting || disabled;
+  return (
+    <Button
+      {...props}
+      className={off ? `cursor-default opacity-50 ${className}` : className}
+      icon={waiting ? <Loader size={14} /> : undefined}
+      aria-disabled={off}
+      aria-busy={waiting}
+      onClick={(e) => {
+        if (!off) onClick?.(e);
+      }}
+    />
+  );
 }
 
 /** For a dialog that saves, which covers the page's own error. Opening it clears an earlier one, closing it its own. */

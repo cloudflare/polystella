@@ -9,7 +9,6 @@ import {
 } from "@cloudflare/polystella-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { deletionImpact, previewDigest } from "../../src/index.js";
 import type { Entity, Permission, Project } from "../../src/index.js";
 import type {
   Constellation,
@@ -23,7 +22,7 @@ import type {
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
 import { MAX_BODY_BYTES } from "../../src/server/http.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
-import { asSeenNow } from "../fixtures.js";
+import { asSeenNow, previewing } from "../fixtures.js";
 
 export interface TranslateTextHost {
   createConstellation: typeof createConstellation;
@@ -147,7 +146,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     let logged: Logged[];
 
     const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
-      host.createConstellation({
+      previewing(host.createConstellation)({
         db,
         snapshots,
         admins: [ADMIN],
@@ -191,13 +190,6 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     async function publish(...entities: Entity[]): Promise<ConstellationState> {
       const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
       return admin("/api/publish", { drafts, note: "" });
-    }
-    /** `publish` for a change that removes something, which the server wants confirmed with the digest of its preview. */
-    async function publishRemoval(...entities: Entity[]): Promise<void> {
-      const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
-      const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
-      const confirm = await previewDigest(state.workspace, drafts, deletionImpact(state, drafts));
-      await admin("/api/publish", { drafts, note: "", confirm });
     }
     const pin = (id: string, release: number | null) => admin(`/api/projects/${id}/pin`, { source: "default", release });
     async function setModels(scope: ReturnType<typeof at>, settings: object | null): Promise<void> {
@@ -519,7 +511,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       await publish(shelf("en-GB", ["es-ES", "nl-NL"]));
       await setModels(shared, { maxTokens: 1024 });
       // The only project listing nl-NL drops it, but its texts are now written in Dutch.
-      await publishRemoval(shelf("nl-NL"));
+      await publish(shelf("nl-NL"));
       const request = { project: "shelf", content: "Hello", sourceLocale: "en-GB" };
       const into = async (target: string) => {
         calls = [];
@@ -529,7 +521,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(await into("nl-NL")).toEqual({ code: undefined, maxTokens: 1024 });
       expect(await into("es-ES")).toEqual({ code: undefined, maxTokens: 8192 });
       // Written in English instead, nothing can name nl-NL any more, so the stored row applies nowhere.
-      await publishRemoval(shelf("en-GB"));
+      await publish(shelf("en-GB"));
       expect(await into("nl-NL")).toEqual({ code: "TARGET_NOT_AVAILABLE", maxTokens: undefined });
       await setModels(shared, null);
     });

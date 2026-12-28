@@ -16,6 +16,7 @@ import {
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
+import { previewing } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
 const JSON_BODY = { "content-type": "application/json" };
@@ -53,7 +54,7 @@ const binding = {
 };
 
 function app(db: SqlDatabase, snapshots: SnapshotStore, extra: Partial<ConstellationOptions> = {}): Constellation {
-  return createConstellation({
+  return previewing(createConstellation)({
     db,
     snapshots,
     admins: [ADMIN],

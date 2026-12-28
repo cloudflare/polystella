@@ -4,6 +4,7 @@ import {
   type Change,
   type DeletionImpact,
   type Project,
+  type Release,
   type RemovedScope,
   SHARED,
   type Scope,
@@ -14,19 +15,25 @@ import {
   changeScopes,
   deletionImpact,
   entityScope,
+  latestRelease,
   modelSettingsSummary,
+  planReleases,
+  previewChanges,
   projectRemovals,
   removalLabel,
   scopeKey,
   sourceLabel,
   touchesRemoved,
-} from "../../src/index.js";
-import type { ConstellationState } from "../../src/server/index.js";
-import { grantLabel, personName, scopeLabel, titleOf } from "./describe";
-import { requestsCanName } from "./models";
+} from "../src/index.js";
+import { grantLabel, personName, scopeLabel, titleOf } from "../src/labels.js";
+import type { ConstellationState } from "../src/server/index.js";
+import type { Draft } from "../ui/src/ticks.js";
+import { requestsCanName } from "../ui/src/models.js";
+import type { PublishSummary, SourceRow } from "../ui/src/summary.js";
 
-/** A pending change with the version the server last gave it. */
-export type Draft = ConstellationState["drafts"][number];
+// The referee for previews: how the app worked everything out while it held every entry and draft. It doesn't use the
+// server's own code for reading and summing up, but both build on the same core, such as `deletionImpact`: a mistake in there
+// needs a test of its own. Don't make it faster, and don't use it in the app.
 
 /** One kind of loss: a count people read first, then a few names behind an expander. */
 export interface ImpactLine {
@@ -221,22 +228,6 @@ export interface PublishPlan {
   requestImpact: DeletionImpact | null;
 }
 
-/**
- * What became of the drafts on screen when the publish dialog opened, and of those ticked since (`ticks`, by ref). A tick
- * is for the version it was given to, so a draft that changes loses it until someone ticks what it says now.
- */
-export function followDrafts(drafts: Draft[], opened: Draft[], ticks: ReadonlyMap<string, Draft>) {
-  const refs = new Set(drafts.map((d) => d.ref));
-  const now = new Set(drafts.map((d) => `${d.ref}\n${d.version}`));
-  const differs = [...opened, ...ticks.values()].filter((d) => refs.has(d.ref) && !now.has(`${d.ref}\n${d.version}`));
-  return {
-    ticked: new Set(drafts.filter((d) => ticks.get(d.ref)?.version === d.version).map((d) => d.ref)),
-    changed: new Set(differs.map((d) => d.ref)),
-    /** Ticked drafts someone else published, discarded or sent for approval. */
-    gone: [...ticks.values()].filter((d) => !refs.has(d.ref)),
-  };
-}
-
 /** What the publish dialog sends for the drafts in `ticked`, and what that removes. */
 export function publishPlan(state: ConstellationState, ticked: ReadonlySet<string>): PublishPlan {
   const { me, workspace: published, retiredSources: retired } = state;
@@ -291,4 +282,48 @@ export function proposedRemoval(
   // The saved draft replaces this project's current one.
   const impact = deletionImpact({ ...state, drafts: state.drafts.filter((d) => d.ref !== change.ref) }, [change]);
   return impact && { change, impact };
+}
+
+/** One row per content source of every project the changes reach, so a publisher sees each source's outcome first. */
+export function summarizeSources(published: Workspace, changes: Change[], releases: Release[]): PublishSummary {
+  const after = applyChanges(published, changes);
+  const diffs = previewChanges(published, changes);
+  const plans = planReleases(published, after, changes);
+  const projects = [...new Set([...Object.keys(published.projects), ...Object.keys(after.projects)])];
+  const rows: SourceRow[] = [];
+  const unchanged: string[] = [];
+  for (const id of projects) {
+    const now = after.projects[id];
+    const before = published.projects[id];
+    const config = now ?? before;
+    if (!config) continue;
+    // A source can come, go or change its settings without changing any glossary line, but its row still matters.
+    const sameSources = JSON.stringify(now?.sources) === JSON.stringify(before?.sources);
+    if (!plans.some((p) => p.project === id) && !diffs.some((d) => d.project === id) && now && sameSources) {
+      unchanged.push(now.name);
+      continue;
+    }
+    const sources = [...(now?.sources ?? []), ...(before?.sources ?? []).filter((s) => !now?.sources.some((n) => n.id === s.id))];
+    for (const source of sources) {
+      const old = before?.sources.find((s) => s.id === source.id);
+      const plan = plans.find((p) => p.project === id && p.source === source.id);
+      rows.push({
+        project: id,
+        source: source.id,
+        name: sources.length > 1 ? `${config.name} · ${source.name}` : config.name,
+        diffs: diffs.filter((d) => d.project === id && d.source === source.id),
+        release:
+          plan && now
+            ? {
+                number: latestRelease(releases, id, source.id) + 1,
+                locales: plan.locales,
+                dropped: plan.dropped,
+              }
+            : null,
+        deleted: !now?.sources.some((s) => s.id === source.id),
+        settings: old !== undefined && JSON.stringify(old) !== JSON.stringify(source),
+      });
+    }
+  }
+  return { rows, unchanged };
 }

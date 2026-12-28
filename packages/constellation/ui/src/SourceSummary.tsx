@@ -1,8 +1,10 @@
-import { Badge, Collapsible } from "@cloudflare/kumo";
-import type { ReactNode } from "react";
+import { Badge, Banner, Button, Collapsible, Loader } from "@cloudflare/kumo";
+import { WarningCircleIcon } from "@phosphor-icons/react";
+import { type ReactNode, useRef } from "react";
 import { glossaryDiff } from "./describe";
 import { type PublishSummary, outcome } from "./summary";
 import { Diff, plural } from "./ui";
+import type { Preview } from "./usePreview";
 
 /** Leads publish and approval screens: one line per content source, with its entry changes behind an expander. */
 export function SourceSummary({ summary, open = false }: { summary: PublishSummary; open?: boolean }) {
@@ -35,6 +37,58 @@ export function SourceSummary({ summary, open = false }: { summary: PublishSumma
     </div>
   );
 }
+
+/**
+ * Around everything drawn from `preview`: says when it's still being worked out or failed, and dims an answer that's out of
+ * date. Screen readers hear `result` once the answer is there.
+ */
+export function PreviewArea({ preview, result, children }: { preview: Preview<unknown>; result: string; children: ReactNode }) {
+  const area = useRef<HTMLDivElement>(null);
+  const { last, waiting, error } = preview;
+  return (
+    <div ref={area} tabIndex={-1} className="outline-none">
+      {/* Outside the busy part, whose messages a screen reader may hold back. */}
+      <div role="status" className={waiting && !last ? "" : "sr-only"}>
+        {waiting ? (
+          <p className="flex items-center gap-2 px-5 py-3 text-sm text-kumo-subtle">
+            {last ? null : <Loader size="sm" />} {WORKING_IT_OUT}
+          </p>
+        ) : error ? null : (
+          result
+        )}
+      </div>
+      {error ? (
+        <Banner
+          className="my-2"
+          size="sm"
+          variant="error"
+          role="alert"
+          icon={<WarningCircleIcon />}
+          title="Couldn't work out what this does"
+          description={error}
+          action={
+            <Button
+              size="sm"
+              onClick={() => {
+                // This button goes away with the error, and the focus shouldn't go with it.
+                area.current?.focus();
+                preview.retry();
+              }}
+            >
+              Try again
+            </Button>
+          }
+        />
+      ) : null}
+      {/* Delayed, so a quick answer doesn't make the screen blink. */}
+      <div aria-busy={waiting} className={`transition-opacity ${waiting || error ? "opacity-50 delay-200" : ""}`}>
+        {last || !(waiting || error) ? children : null}
+      </div>
+    </div>
+  );
+}
+
+export const WORKING_IT_OUT = "Working out what this publishes…";
 
 export function Expander({ label, defaultOpen = false, children }: { label: string; defaultOpen?: boolean; children: ReactNode }) {
   return (

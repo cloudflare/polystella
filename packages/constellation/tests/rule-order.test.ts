@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { type Entity, type GlossaryBundle, type Scope, buildDefaultLocales, previewChanges, previewDigest } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { GLOBAL, SHARED_DE, at, change, project, rule, workspace } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, at, change, project, rule, workspace, previewing } from "./fixtures.js";
 
 const ruled = (id: string, ruleId: string, scope: Scope): Entity => ({
   kind: "rule",
@@ -19,7 +19,7 @@ const ruled = (id: string, ruleId: string, scope: Scope): Entity => ({
 async function releasedBefore() {
   const db = sqlite();
   const snapshots = memorySnapshots();
-  const app = createConstellation({
+  const app = previewing(createConstellation)({
     db,
     snapshots,
     admins: ["a@example.com"],

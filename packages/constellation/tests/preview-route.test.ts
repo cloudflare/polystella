@@ -20,7 +20,7 @@ import {
   toEntities,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import type { DraftsPreview, RemovalPreview, RequestPreview, SourcesPreview } from "../src/server/preview.js";
+import type { DraftsPreview, RemovalPreview, RequestPreview } from "../src/server/preview.js";
 import {
   type ConstellationState,
   type SqlDatabase,
@@ -50,8 +50,9 @@ import {
   requestLabel,
   uncoveredLayers,
   whoCanPublish,
-} from "../ui/src/impact.js";
-import { type PublishSummary, summarizeSources } from "../ui/src/summary.js";
+  summarizeSources,
+} from "./app-calculation.js";
+import { type PublishSummary, summaryOf as rowsOf } from "../ui/src/summary.js";
 import { at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
@@ -211,29 +212,8 @@ async function world(seed: number, crowded = false) {
   return { db, random, pick, some, newProject, requests };
 }
 
-/** The preview's sources in the shape of the app's own calculation, with every line in its place. */
-function asSummary({ sources, lines, unchanged }: SourcesPreview, state: ConstellationState): PublishSummary {
-  const names = new Map(unchanged.map((u) => [u.project, u.name]));
-  const rows = sources.map((row) => ({
-    ...row,
-    diffs: row.diffs.map((d) => ({
-      project: row.project,
-      source: row.source,
-      locale: d.locale,
-      removed: d.removed.map((i) => lines[i]),
-      added: d.added.map((i) => lines[i]),
-    })),
-  }));
-  return plain({
-    rows,
-    unchanged: Object.values(state.workspace.projects)
-      .filter((p) => !rows.some((r) => r.project === p.id))
-      .map((p) => names.get(p.id) ?? p.name),
-  }) as PublishSummary;
-}
-
 /**
- * What the app shows today, apart from two things where the publish is right and the app isn't. A new project whose id is a
+ * What the app showed when it worked this out itself, apart from two things where the publish is right and the app isn't. A new project whose id is a
  * whole number comes first. And the entries a removal deletes count for the releases, which only matters to one that names
  * no language.
  */
@@ -306,7 +286,7 @@ describe("a preview, compared with what the app works out from everything", () =
         expect(byRef(preview.request?.drafts ?? []), where).toEqual(byRef(needsApproval));
         expect(new Map(preview.discarded.flatMap(({ why, refs }) => refs.map((ref) => [ref, why]))), where).toEqual(plan.discarded);
         expect(preview.conflicts, where).toEqual(findConflicts(published, chosen).map((c) => c.ref));
-        expect(asSummary(preview, state), where).toEqual(summary);
+        expect(plain(rowsOf(preview, state.workspace.projects)), where).toEqual(summary);
         expect(preview.publish?.removes ?? null, where).toEqual(plain(removalOf(state, direct, impact)));
         expect(preview.request?.removes ?? null, where).toEqual(plain(removalOf(state, needsApproval, requestImpact)));
         expect(preview.request?.needs ?? [], where).toEqual(
@@ -335,7 +315,7 @@ describe("a preview, compared with what the app works out from everything", () =
         expect(preview.error, where).toBeUndefined();
         expect(preview.confirm, where).toBe(await previewDigest(published, request.changes, impact));
         expect(preview.moved, where).toBe(true);
-        expect(asSummary(preview, state), where).toEqual(summary);
+        expect(plain(rowsOf(preview, state.workspace.projects)), where).toEqual(summary);
         expect(preview.removes, where).toEqual(plain(removalOf(state, request.changes, impact)));
         expect(preview.conflicts, where).toEqual(findConflicts(published, request.changes).map((c) => c.ref));
         count("a request that removes something", impact !== null);
@@ -795,6 +775,14 @@ describe("publishing what a preview showed, after something changed", () => {
     ["a number that only starts like one", (right) => right.replace(/^\d+/, "1b"), undefined],
     ["nothing before the dot", (right) => right.replace(/^\d+/, ""), undefined],
     ["nothing", () => "", undefined],
+    ["a negative number", (right) => right.replace(/^\d+/, "-1"), undefined],
+    ["NaN", (right) => right.replace(/^\d+/, "NaN"), undefined],
+    ["Infinity", (right) => right.replace(/^\d+/, "Infinity"), undefined],
+    ["a number too big to be exact", (right) => right.replace(/^\d+/, "99999999999999999999"), undefined],
+    ["the right number written with zeros in front", (right) => `00${right}`, undefined],
+    ["the right one with a space after it", (right) => `${right} `, undefined],
+    ["the right one in capitals", (right) => right.toUpperCase(), undefined],
+    ["the right one with more after it", (right) => `${right}.x`, undefined],
   ])("refuses a fingerprint from %s, and says that someone published only for a lower number", async (_what, sent, code) => {
     const { db, snapshots, call, drafts, preview } = await opened([blog, ...rest], edit);
     await db.batch([{ sql: "INSERT INTO publishes (number) VALUES (1), (2)" }]);
@@ -808,10 +796,63 @@ describe("publishing what a preview showed, after something changed", () => {
     expect(snapshots.entries.size).toBe(0);
   });
 
-  it("refuses a fingerprint that isn't text, and publishes without one as before", async () => {
-    const { call, drafts } = await opened([blog, ...rest], edit);
+  it("refuses a publish without a fingerprint, or with one that isn't text, and writes nothing", async () => {
+    const { db, call, drafts } = await opened([blog, ...rest], edit);
+    const before = await everything(db);
+    // As a tab from before previews sends it, also when it confirms a removal.
+    for (const old of [{}, { confirm: "a".repeat(64) }]) {
+      const answer = await call("/api/publish", { drafts: await drafts(), note: "", ...old });
+      expect([answer.status, answer.body.error]).toEqual([400, "This page is from before an update. Reload it, then try again."]);
+    }
     expect((await call("/api/publish", { drafts: await drafts(), fingerprint: 5 })).status).toBe(400);
-    expect((await call("/api/publish", { drafts: await drafts() })).status).toBe(200);
+    expect(await everything(db)).toEqual(before);
+  });
+
+  it.each([[null], [["2.x"]], [{}], [true], ["a".repeat(101)]])(
+    "refuses the fingerprint %j with a 400, and writes nothing",
+    async (fingerprint) => {
+      const { db, snapshots, call, drafts } = await opened([blog, ...rest], edit);
+      const before = await everything(db);
+      const answer = await call("/api/publish", { drafts: await drafts(), fingerprint });
+      expect([answer.status, answer.body.error]).toEqual([400, expect.stringMatching(/^fingerprint must be a string of at most 100/)]);
+      expect(await everything(db)).toEqual(before);
+      expect(snapshots.entries.size).toBe(0);
+      // 100 characters are text the server compares, and not the same as the preview's.
+      expect((await call("/api/publish", { drafts: await drafts(), fingerprint: "a".repeat(100) })).status).toBe(409);
+    },
+  );
+
+  it("refuses the fingerprint of more drafts than are sent", async () => {
+    const { db, call, drafts, preview } = await opened([blog, ...rest], edit, other);
+    const { publish } = await preview();
+    const before = await everything(db);
+    const answer = await call("/api/publish", { drafts: await drafts("term:own"), fingerprint: publish?.fingerprint });
+    expect([answer.status, answer.body.error]).toEqual([409, expect.stringMatching(/^This isn't what the preview showed/)]);
+    expect(await everything(db)).toEqual(before);
+  });
+
+  it("says no to a person who may not publish the drafts, even with their exact fingerprint", async () => {
+    const { db, drafts, preview } = await opened([blog, ...rest], edit, other);
+    const { publish } = await preview("term:other");
+    const before = await everything(db);
+    // Roberta may publish the blog only, and this is in the shop.
+    const snapshots = memorySnapshots();
+    const asRoberta = signedIn(db, EDITOR, snapshots);
+    const answer = await asRoberta("/api/publish", { drafts: await drafts("term:other"), fingerprint: publish?.fingerprint });
+    expect(answer.status).toBe(403);
+    expect(await everything(db)).toEqual(before);
+    expect(snapshots.entries.size).toBe(0);
+  });
+
+  it("lets only one of two identical publishes sent at once through", async () => {
+    const { db, drafts, preview } = await opened([blog, ...rest], edit);
+    const { publish } = await preview();
+    const body = { drafts: await drafts(), fingerprint: publish?.fingerprint };
+    const answers = await Promise.all([1, 2].map(() => signedIn(db)("/api/publish", body)));
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
+    // The one that lost may have uploaded files nothing refers to, but it takes no publish number and cuts no release.
+    expect(await db.all("SELECT number FROM publishes")).toHaveLength(1);
+    expect(await db.all("SELECT number FROM releases WHERE project = 'blog' AND source = 'default'")).toHaveLength(1);
   });
 
   /** `raw`, running `meanwhile` before its read number `nth`. `reached` tells whether there was one. */
@@ -851,13 +892,38 @@ describe("publishing what a preview showed, after something changed", () => {
     expect(outcomes.join(" ")).toMatch(/^(valid )+(PUBLISHED_SINCE ?){6,}$/);
   });
 
+  it("keeps a failed write's own error when someone else published meanwhile", async () => {
+    const { db: raw, call, preview } = await opened([blog, ...rest], edit, other);
+    const { publish } = await preview("term:own");
+    const theirs = (await preview("term:other")).publish;
+    let armed = true;
+    const db: SqlDatabase = {
+      all: (sql, params) => raw.all(sql, params),
+      async batch(statements) {
+        if (armed && statements.some((st) => st.sql.includes("INSERT INTO publishes"))) {
+          armed = false;
+          expect((await call("/api/publish", { ...theirs })).status).toBe(200);
+          throw new Error("disk I/O error");
+        }
+        return raw.batch(statements);
+      },
+    };
+    const answer = await signedIn(db)("/api/publish", { ...publish });
+    expect([answer.status, answer.body.code]).toEqual([500, undefined]);
+    const [own] = await raw.all("SELECT entity FROM entities WHERE ref = 'term:own'");
+    expect(String(own?.entity).includes("Kosten")).toBe(false);
+  });
+
   it("says that someone else published, too, when that lands between two reads of the publish or right before its write", async () => {
     const outcomes: string[] = [];
     for (let read = 0; outcomes.length === read; read++) {
-      const { db: raw, call, drafts, preview } = await opened([blog, ...rest], edit, other);
+      const { db: raw, call, preview } = await opened([blog, ...rest], edit, other);
       const { publish } = await preview("term:own");
-      const theirs = { drafts: await drafts("term:other") };
-      const { db, reached } = interrupted(raw, read, async () => expect((await call("/api/publish", theirs)).status).toBe(200));
+      const theirs = async () => {
+        const other = (await preview("term:other")).publish;
+        expect((await call("/api/publish", { ...other })).status).toBe(200);
+      };
+      const { db, reached } = interrupted(raw, read, theirs);
       const answer = await signedIn(db)("/api/publish", { ...publish });
       if (!reached()) break;
       outcomes.push(answer.status === 200 ? "published" : (answer.body.code ?? "refused"));
@@ -1112,7 +1178,9 @@ describe("what a preview says about the things around a removal", () => {
       const { call } = await opened(entries, change(before, after));
       const body = await likeTheApp(call);
       const { body: state } = await call("/api/state");
-      expect(asSummary(body, state), what).toEqual(summaryOf(state, state.drafts, deletionImpact(state, state.drafts)));
+      expect(plain(rowsOf(body, state.workspace.projects)), what).toEqual(
+        summaryOf(state, state.drafts, deletionImpact(state, state.drafts)),
+      );
       expect(
         body.sources.map((s) => [s.source, s.deleted, s.settings, s.release?.number]),
         what,

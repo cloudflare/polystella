@@ -3,7 +3,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 
 import openapi from "../../openapi.json" with { type: "json" };
-import { type Entity, INFLECTION_SCOPE, deletionImpact, previewDigest } from "../../src/index.js";
+import { type Entity, INFLECTION_SCOPE } from "../../src/index.js";
 import type {
   Constellation,
   ConstellationOptions,
@@ -13,7 +13,7 @@ import type {
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
-import { asSeenNow } from "../fixtures.js";
+import { asSeenNow, previewing } from "../fixtures.js";
 import { conforming } from "./conforming.js";
 
 export interface OpenApiHost {
@@ -71,7 +71,7 @@ const ENTITIES: Entity[] = [
 ];
 
 export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
-  const create = conforming(host.createConstellation);
+  const create = previewing(conforming(host.createConstellation));
 
   describe(`the OpenAPI document and the answers it describes ${where}`, () => {
     let db: SqlDatabase;
@@ -101,10 +101,7 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
     const publish = async (...entities: Entity[]) => {
       const read = async () => (await (await get("/api/state")).json()) as ConstellationState;
       await post("/api/drafts", await asSeenNow({ items: entities.map((after) => ({ after })) }, read));
-      const state = await read();
-      // A removal is published with the digest of its preview, as the publish dialog does.
-      const confirm = await previewDigest(state.workspace, state.drafts, deletionImpact(state, state.drafts));
-      await post("/api/publish", { drafts: state.drafts, note: "", confirm });
+      await post("/api/publish", { drafts: (await read()).drafts, note: "" });
     };
     const account = async (name: string, permission: string) => {
       const grants = [{ project: "bookshop", source: "*", locale: "*", permissions: [permission] }];

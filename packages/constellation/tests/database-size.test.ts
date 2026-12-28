@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { d1 } from "../src/cloudflare.js";
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
-import { GLOBAL, asSeenNow, project, rule, term } from "./fixtures.js";
+import { GLOBAL, asSeenNow, project, rule, term, previewing } from "./fixtures.js";
 import { defineDatabaseSizeScenario } from "./scenarios/database-size.js";
 import { translationApp } from "./translate-app.js";
 
@@ -13,7 +13,7 @@ defineDatabaseSizeScenario({ createConstellation, storage: () => ({ db: sqlite()
 
 /** An app on `db`, called as Inger, its admin, or with a key. */
 function appOn(db = sqlite()) {
-  const app = createConstellation({
+  const app = previewing(createConstellation)({
     db,
     snapshots: memorySnapshots(),
     identity: async () => ({ email: "inger@example.com", name: "Inger" }),
@@ -63,7 +63,7 @@ describe("a database that is really full", () => {
 describe("passkey sign-in without room", () => {
   it("answers signed-out callers like any other error", async () => {
     const db = sqlite();
-    const app = createConstellation({
+    const app = previewing(createConstellation)({
       db: {
         all: (sql, params) => db.all(sql, params),
         batch: (s) => (full ? Promise.reject(new Error("database or disk is full")) : db.batch(s)),

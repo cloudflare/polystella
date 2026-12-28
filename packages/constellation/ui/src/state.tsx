@@ -6,7 +6,7 @@ import type { ConstellationState } from "../../src/server/index.js";
 import { scopeLabel } from "./describe";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type Conflict, ConflictDialog } from "./ConflictDialog";
-import { type DraftItem, createSync, errorMessage, messageOf } from "./sync";
+import { type DraftItem, type Failed, type Sync, createSync, errorMessage, messageOf } from "./sync";
 
 export { personName } from "./describe";
 
@@ -33,17 +33,15 @@ interface Store {
   save: (...entities: Entity[]) => Promise<boolean>;
   remove: (...refs: string[]) => Promise<boolean>;
   /** POSTs to a route that answers with the full state. Resolves null after showing the error, or giving it to `failed`. */
-  act: <Extra extends object = object>(
-    path: string,
-    body?: object,
-    failed?: (message: string) => void,
-  ) => Promise<(ConstellationState & Extra) | null>;
+  act: <Extra extends object = object>(path: string, body?: object, failed?: Failed) => Promise<(ConstellationState & Extra) | null>;
   /** POSTs to a route that answers with something else, then reloads the state. */
   post: <T>(path: string, body: object) => Promise<T | null>;
   /** Like `post`, but later edits don't wait for it, and it throws its error instead of showing it. */
   aside: <T>(path: string, body: object) => Promise<T>;
   /** GETs something the state leaves out. Throws its error, after which the state reloads. */
   read: <T>(path: string) => Promise<T>;
+  ask: Sync["ask"];
+  reload: Sync["reload"];
   download: (url: string) => Promise<void>;
 }
 
@@ -196,11 +194,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     edit,
     save: (...entities) => edit(entities.map((after) => ({ after }))),
     remove: (...refs) => edit(refs.map((ref) => ({ ref, after: null }))),
-    act: <Extra extends object = object>(path: string, body: object = {}, failed?: (message: string) => void) =>
+    act: <Extra extends object = object>(path: string, body: object = {}, failed?: Failed) =>
       sync.write<ConstellationState & Extra>(path, body, failed),
     post: (path, body) => sync.send(path, body),
     aside: sync.aside,
     read: sync.read,
+    ask: sync.ask,
+    reload: sync.reload,
     download,
   };
   return (

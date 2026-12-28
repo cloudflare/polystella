@@ -14,7 +14,7 @@ import {
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft, saveRequest, withinRemoved } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term, fingerprintOf, previewing } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -36,7 +36,7 @@ let db: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
 
 const appOn = (database: SqlDatabase) =>
-  createConstellation({ db: database, snapshots: memorySnapshots(), identity: async () => user, admins: [ADMIN.email] });
+  previewing(createConstellation)({ db: database, snapshots: memorySnapshots(), identity: async () => user, admins: [ADMIN.email] });
 
 beforeEach(() => {
   user = ADMIN;
@@ -66,16 +66,16 @@ const termAt = (id: string, scope: Scope): Entity => ({ kind: "term", value: ter
 const setGrants = (person: { email: string; name: string }, grants: Scope[]) =>
   call("POST", "/api/people", { ...person, grants: grants.map((g) => ({ ...g, source: g.source === "all" ? "*" : g.source })) });
 
-/** What the publish dialog shows for `refs`, and the digest it sends to confirm it. */
+/** What publishing `refs` removes, and the fingerprint of its preview. */
 async function preview(refs: string[]) {
   const state = await stateOf();
   const changes = state.drafts.filter((d) => refs.includes(d.ref));
   const impact = deletionImpact(state, changes);
-  return { impact, confirm: await previewDigest(state.workspace, changes, impact) };
+  return { impact, fingerprint: await fingerprintOf(app, changes) };
 }
 
-async function publish(refs: string[], confirm?: string) {
-  return call("POST", "/api/publish", { refs, confirm: confirm ?? (await preview(refs)).confirm });
+async function publish(refs: string[], fingerprint?: string) {
+  return call("POST", "/api/publish", { refs, fingerprint });
 }
 
 async function request(refs: string[], note = "") {
@@ -146,21 +146,6 @@ describe("removing a locale", () => {
     const state = await stateOf();
     expect([...state.workspace.terms].filter((t) => t.scope.project === "shop" && t.scope.locale === "de-DE")).toEqual([]);
     expect((await draft(termAt("again", SHOP_DE))).status).toBe(200);
-  });
-
-  it("needs a confirmation of what it removes, and not for other publishes", async () => {
-    await seed();
-    await draft({ kind: "project", value: shop({ locales: ["ja-JP"] }) });
-    const unconfirmed = await call("POST", "/api/publish", { refs: ["project:shop"] });
-    expect(unconfirmed).toEqual({
-      status: 409,
-      body: {
-        error: "This removes things, so it needs a confirmation of its preview first. Review what this removes and confirm it.",
-      },
-    });
-    expect(ids(await stateOf())).toContain("shop-de");
-    await draft(termAt("plain", SHOP_JA));
-    expect((await call("POST", "/api/publish", { refs: ["term:plain"] })).status).toBe(200);
   });
 
   it("is blocked by a request spanning a removed and a kept language, and closes one entirely inside", async () => {
@@ -391,10 +376,10 @@ describe("a removal that changes under its preview", () => {
   it("asks to confirm again, for a direct publish and an approval", async () => {
     await seed();
     await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
-    const { confirm } = await preview(["project:shop"]);
+    const { fingerprint } = await preview(["project:shop"]);
     // Someone pins the source meanwhile.
     await call("POST", "/api/projects/shop/pin", { source: "mobile", release: 1 });
-    const stale = await publish(["project:shop"], confirm);
+    const stale = await publish(["project:shop"], fingerprint);
     expect(stale).toEqual({
       status: 409,
       body: { error: "What this removes changed since it was reviewed. Review the new preview and confirm again." },
@@ -443,7 +428,7 @@ describe("a removal that changes under its preview", () => {
       app = appOn(db);
       await seed();
       await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
-      const { confirm } = await preview(["project:shop"]);
+      const { fingerprint } = await preview(["project:shop"]);
       const before = await stateOf();
       let armed = true;
       // Lands right after the publish read the drafts and requests it removes.
@@ -459,7 +444,7 @@ describe("a removal that changes under its preview", () => {
         batch: (statements) => db.batch(statements),
       };
       app = appOn(racing);
-      const raced = await call("POST", "/api/publish", { drafts: before.drafts, confirm });
+      const raced = await call("POST", "/api/publish", { drafts: before.drafts, fingerprint });
       expect(raced.status, arrival.sql).toBe(409);
       expect(raced.body.error).toMatch(/changed while this was being published/);
       app = appOn(db);
@@ -473,7 +458,7 @@ describe("a removal that changes under its preview", () => {
   it("goes ahead when a draft lands outside it during the publish", async () => {
     await seed();
     await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
-    const { confirm } = await preview(["project:shop"]);
+    const { fingerprint } = await preview(["project:shop"]);
     const outside: Change = {
       id: "o",
       ref: "term:o",
@@ -495,7 +480,7 @@ describe("a removal that changes under its preview", () => {
       },
       batch: (statements) => db.batch(statements),
     });
-    expect((await publish(["project:shop"], confirm)).status).toBe(200);
+    expect((await publish(["project:shop"], fingerprint)).status).toBe(200);
     expect((await stateOf()).drafts.map((d) => d.ref)).toEqual(["term:o"]);
   });
 
@@ -507,7 +492,7 @@ describe("a removal that changes under its preview", () => {
     await draft({ kind: "term", value: term("mobile-de", MOBILE_DE, "mobile-de", "Zweite") });
     user = ADMIN;
     await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
-    const { impact, confirm } = await preview(["project:shop"]);
+    const { impact, fingerprint } = await preview(["project:shop"]);
     expect(impact?.closes.map((r) => r.id)).toEqual([asked?.id]);
     let armed = true;
     app = appOn({
@@ -531,7 +516,7 @@ describe("a removal that changes under its preview", () => {
       },
       batch: (statements) => db.batch(statements),
     });
-    const raced = await publish(["project:shop"], confirm);
+    const raced = await publish(["project:shop"], fingerprint);
     expect(raced.status).toBe(409);
     app = appOn(db);
     const state = await stateOf();
@@ -662,11 +647,11 @@ describe("removal at scale", () => {
     });
     await db.batch(rows);
     await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
-    const { impact, confirm } = await preview(["project:shop"]);
+    const { impact, fingerprint } = await preview(["project:shop"]);
     expect(impact?.entries).toHaveLength(3002);
     const batches: { sql: string; params?: unknown[] }[][] = [];
     app = appOn({ all: (sql, params) => db.all(sql, params), batch: (s) => (batches.push(s), db.batch(s)) });
-    expect((await publish(["project:shop"], confirm)).status).toBe(200);
+    expect((await publish(["project:shop"], fingerprint)).status).toBe(200);
     const write = batches.at(-1) ?? [];
     expect(write.length).toBeLessThan(30);
     expect(Math.max(...write.map((s) => s.params?.length ?? 0))).toBeLessThanOrEqual(100);
@@ -684,7 +669,7 @@ describe("a service account's request racing a removal", () => {
     });
     const bearer = { authorization: `Bearer ${String((body.key as { secret: string }).secret)}` };
     await draft({ kind: "project", value: shop({ sources: [DEFAULT] }) });
-    const { confirm } = await preview(["project:shop"]);
+    const { fingerprint } = await preview(["project:shop"]);
     const before = await stateOf();
     let armed = true;
     const racing: SqlDatabase = {
@@ -694,7 +679,7 @@ describe("a service account's request racing a removal", () => {
         if (armed && statements.some((st) => st.sql.includes("INSERT INTO requests"))) {
           armed = false;
           app = appOn(db);
-          expect((await publish(["project:shop"], confirm)).status).toBe(200);
+          expect((await publish(["project:shop"], fingerprint)).status).toBe(200);
         }
         return db.batch(statements);
       },

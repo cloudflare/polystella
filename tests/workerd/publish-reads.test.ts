@@ -13,8 +13,8 @@ import {
   publishEntities,
   saveDraft,
 } from "../../packages/constellation/src/server/store.js";
-import { GLOBAL, at, change, project, rule } from "../../packages/constellation/tests/fixtures.js";
-import { wholeDigest, wholePublish } from "../../packages/constellation/tests/whole-publish.js";
+import { GLOBAL, at, change, fingerprintOf, project, rule } from "../../packages/constellation/tests/fixtures.js";
+import { wholePublish } from "../../packages/constellation/tests/whole-publish.js";
 
 // D1 stores bound numbers as it likes and answers rows in its own order, so a publish is compared with the calculation that reads everything.
 const ADMIN = "inger@example.com";
@@ -47,8 +47,7 @@ it("publishes on D1 what the calculation that reads everything says, with places
   await db.batch(changes.map(saveDraft));
   const drafts = (await loadDrafts(db)).map(({ ref, version }) => ({ ref, version }));
   const me = { email: ADMIN, name: "Inger", grants: [{ project: "*", source: "*", locale: "*" }] };
-  const confirm = await wholeDigest(db, [ADMIN], changes);
-  const expected = await wholePublish(db, [ADMIN], me, changes, "note", { confirmed: confirm });
+  const expected = await wholePublish(db, [ADMIN], me, changes, "note", { asPreviewed: true });
   const releasesBefore = (await loadReleases(db)).length;
   const app = createConstellation({
     db,
@@ -58,7 +57,7 @@ it("publishes on D1 what the calculation that reads everything says, with places
     log: () => {},
   });
   const movePins = ["blog", "shop", "docs", "new"].map((project) => ({ project, source: "default" }));
-  const body = JSON.stringify({ drafts, note: "note", confirm, movePins });
+  const body = JSON.stringify({ drafts, note: "note", fingerprint: await fingerprintOf(app, drafts), movePins });
   const headers = { "content-type": "application/json" };
   const response = await app.fetch(new Request("https://constellation.test/api/publish", { method: "POST", body, headers }));
   expect(response.status, await response.clone().text()).toBe(200);
@@ -90,7 +89,8 @@ it("finishes a publish that reads and stores many projects, with uploads and rea
   const drafts = (await loadDrafts(db)).map(({ ref, version }) => ({ ref, version }));
   const identity = async () => ({ email: ADMIN });
   const app = createConstellation({ db, snapshots: r2(env.SNAPSHOTS), admins: [ADMIN], identity, log: () => {} });
-  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts }) };
+  const body = JSON.stringify({ drafts, fingerprint: await fingerprintOf(app, drafts) });
+  const init = { method: "POST", headers: { "content-type": "application/json" }, body };
   const response = await app.fetch(new Request("https://constellation.test/api/publish", init));
   expect(response.status, await response.clone().text()).toBe(200);
   const released = (await loadReleases(db)).filter((r) => r.project.startsWith("many-"));

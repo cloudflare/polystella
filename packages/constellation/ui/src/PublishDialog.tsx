@@ -1,24 +1,18 @@
 import { Badge, Banner, Button, Checkbox, Dialog, Input, Loader } from "@cloudflare/kumo";
 import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useMemo, useState } from "react";
-import {
-  applyChanges,
-  canDeliver,
-  findConflicts,
-  latestRelease,
-  planReleases,
-  previewDigest,
-  releaseLabel,
-  sourceLabel,
-} from "../../src/index.js";
+import { releaseLabel, sourceLabel } from "../../src/index.js";
+import type { DraftsPreview } from "../../src/server/preview.js";
 import { describeChange } from "./describe";
-import { type Draft, followDrafts, layersOf, publishPlan, uncoveredLayers } from "./impact";
+import { NOTHING, pinWarnings, publishShown } from "./preview";
 import { RemovalImpact } from "./RemovalImpact";
-import { Expander, SourceSummary } from "./SourceSummary";
+import { Expander, PreviewArea, SourceSummary, WORKING_IT_OUT } from "./SourceSummary";
 import { personName, useStore } from "./state";
-import { summarizeSources } from "./summary";
+import { summaryOf } from "./summary";
 import { UNSAVED } from "./sync";
-import { DialogError, Diff, ScopeBadge, plural } from "./ui";
+import { type Draft, followDrafts } from "./ticks";
+import { DialogError, Diff, ScopeBadge, WaitButton, plural } from "./ui";
+import { usePreview } from "./usePreview";
 
 export function PublishDialog() {
   const { server, publishOpen, setPublishOpen } = useStore();
@@ -50,8 +44,7 @@ const listed = (titles: string[]): string =>
 const seen = (drafts: Draft[]) => drafts.map(({ ref, version }) => ({ ref, version }));
 
 function PublishBody({ onClose }: { onClose: () => void }) {
-  const { server, draft, act, setTab, setError } = useStore();
-  const me = server.me;
+  const { server, draft, act, ask, reload, setTab, setError } = useStore();
   const published = server.workspace;
   const [opened] = useState(server.drafts);
   const [ticks, setTicks] = useState(() => new Map(server.drafts.map((c) => [c.ref, c])));
@@ -65,32 +58,40 @@ function PublishBody({ onClose }: { onClose: () => void }) {
 
   const summaries = useMemo(() => new Map(server.drafts.map((c) => [c.ref, describeChange(c, draft)])), [server.drafts, draft]);
   const { ticked, changed, gone } = useMemo(() => followDrafts(server.drafts, opened, ticks), [server.drafts, opened, ticks]);
-  const retired = server.retiredSources;
-  const { chosen, direct, needsApproval, discarded, impact, requestImpact } = useMemo(() => publishPlan(server, ticked), [server, ticked]);
-  const { plans, summary, conflicts } = useMemo(() => {
-    // What publishing now releases; when everything needs approval, what the approval would release.
-    const previewed = direct.length > 0 ? direct : chosen;
-    return {
-      plans: planReleases(published, applyChanges(published, previewed), previewed),
-      summary: summarizeSources(published, previewed, server.releases),
-      conflicts: findConflicts(published, chosen),
-    };
-  }, [chosen, direct, published, server.releases]);
-  const blocked = (impact?.blocks.length ?? 0) > 0;
+  const body = ticked.size === 0 ? null : JSON.stringify({ drafts: seen(server.drafts.filter((c) => ticked.has(c.ref))) });
+  // While it publishes, the window keeps showing what the person confirmed.
+  const preview = usePreview<DraftsPreview>(busy ? null : body);
+  const { publish, request, ...shown } = (body === null && !busy ? null : preview.last) ?? NOTHING;
+  const discarded = useMemo(() => new Map(shown.discarded.flatMap(({ why, refs }) => refs.map((ref) => [ref, why]))), [shown.discarded]);
+  const needsApproval = new Set(request?.drafts.map((d) => d.ref));
+  const chosen = server.drafts.filter((c) => ticked.has(c.ref) && !discarded.has(c.ref));
+  const conflicts = server.drafts.filter((c) => shown.conflicts.includes(c.ref));
+  const summary = useMemo(() => summaryOf(shown, published.projects), [shown.sources, shown.lines, shown.unchanged, published.projects]);
+  const releases = shown.sources.flatMap(({ project, source, release }) => (release ? [{ project, source, number: release.number }] : []));
+  const pinned = useMemo(() => pinWarnings(shown.sources, server), [shown.sources, server]);
+  const blocked = (publish?.removes?.blockedBy.length ?? 0) > 0;
   const titlesOf = (changes: Draft[]) => changes.map((c) => (summaries.get(c.ref) ?? describeChange(c, draft)).title);
+  const action =
+    chosen.length === 0
+      ? "Nothing ticked"
+      : blocked
+        ? "Blocked by a pending request"
+        : request
+          ? publish
+            ? `Publish ${publish.drafts.length}, request ${request.drafts.length}`
+            : "Request approval"
+          : releases.length > 0
+            ? `Publish ${plural(releases.length, "release")}`
+            : "Publish";
   const defaultNote = listed(titlesOf(chosen));
   const toCheck = server.drafts.filter((c) => changed.has(c.ref) && !ticked.has(c.ref) && !discarded.has(c.ref));
   const releaseNote = note ?? defaultNote.slice(0, NOTE_LIMIT);
   const authors = [...new Set(server.drafts.map((c) => personName(server, c.by)))].join(" and ");
-  const pinOf = (project: string, source: string) =>
-    server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
-  const canMove = (project: string, source: string) => canDeliver(me.grants, project, source, retired);
   const keyOf = (p: { project: string; source: string }) => `${p.project}/${p.source}`;
   const nameOf = (p: { project: string; source: string }) => {
     const project = draft.projects[p.project] ?? published.projects[p.project];
     return project ? sourceLabel(project, p.source) : keyOf(p);
   };
-  const pinned = plans.filter((p) => pinOf(p.project, p.source) !== null);
 
   if (done) {
     return (
@@ -124,29 +125,39 @@ function PublishBody({ onClose }: { onClose: () => void }) {
   };
 
   const submit = async () => {
+    const answer = preview.current;
+    if (!answer || body === null) return;
     setBusy(true);
     setError(null);
     const outcomes = partDone === null ? [] : [partDone];
-    if (direct.length > 0) {
-      const names = plans
-        .map((p) => releaseLabel(draft, { ...p, number: latestRelease(server.releases, p.project, p.source) + 1 }))
-        .join(" and ");
-      const movePins = plans.filter((p) => moveSources.includes(keyOf(p))).map(({ project, source }) => ({ project, source }));
-      // Confirms the removal shown above; the server refuses it if that changed meanwhile.
-      let confirm: string | undefined;
-      try {
-        confirm = impact ? await previewDigest(published, direct, impact) : undefined;
-      } catch (e) {
-        setError(`Couldn't check what this removes: ${e instanceof Error ? e.message : String(e)}`);
+    if (answer.publish) {
+      const movePins = releases.filter((r) => moveSources.includes(keyOf(r))).map(({ project, source }) => ({ project, source }));
+      const left = new Set<string>();
+      const send = async ({ publish: part }: DraftsPreview) => {
+        let refused: unknown = null;
+        const told = { drafts: part?.drafts, fingerprint: part?.fingerprint, note: releaseNote, movePins };
+        const after = await act("/api/publish", told, (_message, error) => (refused = error));
+        for (const { ref } of after?.drafts ?? []) left.add(ref);
+        return refused;
+      };
+      const lookAgain = async () => {
+        const now = await reload();
+        const again = now && (await ask<DraftsPreview>("/api/preview", JSON.parse(body) as object).catch(() => null));
+        return again && { answer: again, pins: pinWarnings(again.sources, now) };
+      };
+      const refused = await publishShown({ answer, pins: pinned }, send, lookAgain);
+      if (refused !== null) {
+        setError(refused);
         return setBusy(false);
       }
-      if (!(await act("/api/publish", { drafts: seen(direct), note: releaseNote, movePins, confirm }))) return setBusy(false);
+      const names = releases.map((r) => releaseLabel(draft, r)).join(" and ");
       outcomes.push(names ? `Published ${names}` : "Published");
-      untick([...direct, ...(impact?.drafts ?? [])]);
+      // What a removal discarded went with it. The rest is still a draft, and still ticked.
+      untick([...answer.publish.drafts, ...[...discarded.keys()].filter((ref) => !left.has(ref)).map((ref) => ({ ref }))]);
       setPartDone(outcomes.join(". "));
     }
-    if (needsApproval.length > 0) {
-      if (!(await act("/api/requests", { drafts: seen(needsApproval), note: releaseNote }))) return setBusy(false);
+    if (answer.request) {
+      if (!(await act("/api/requests", { drafts: answer.request.drafts, note: releaseNote }))) return setBusy(false);
       outcomes.push("Request sent to a publisher");
     }
     setBusy(false);
@@ -172,23 +183,22 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         <Dialog.Close render={<Button variant="ghost" shape="square" size="sm" icon={<XIcon />} aria-label="Close" />} />
       </div>
 
-      <Section title={direct.length > 0 ? "What this publishes" : "What this publishes once approved"}>
-        <SourceSummary summary={summary} />
-        {pinned.length > 0 ? (
-          <Expander
-            label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
-          >
-            {pinned.map((p) => {
-              const next = latestRelease(server.releases, p.project, p.source) + 1;
-              return (
+      <PreviewArea preview={preview} result={action}>
+        <Section title={publish ? "What this publishes" : "What this publishes once approved"}>
+          <SourceSummary summary={summary} />
+          {pinned.length > 0 ? (
+            <Expander
+              label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
+            >
+              {pinned.map((p) => (
                 <div key={keyOf(p)} className="flex items-start gap-2 py-1 text-sm">
                   <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
                   <div>
-                    {nameOf(p)} is pinned to {pinOf(p.project, p.source)}, so it won't get release {next} on its own.
-                    {canMove(p.project, p.source) && direct.length > 0 ? (
+                    {nameOf(p)} is pinned to {p.pin}, so it won't get release {p.next} on its own.
+                    {p.movable && publish ? (
                       <div className="mt-1">
                         <Checkbox
-                          label={`Move ${nameOf(p)} to ${next} after publishing`}
+                          label={`Move ${nameOf(p)} to ${p.next} after publishing`}
                           checked={moveSources.includes(keyOf(p))}
                           onCheckedChange={(on) =>
                             setMoveSources((prev) => (on ? [...prev, keyOf(p)] : prev.filter((s) => s !== keyOf(p))))
@@ -198,27 +208,27 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                     ) : null}
                   </div>
                 </div>
-              );
-            })}
-          </Expander>
-        ) : null}
-        <p className="mt-2 flex gap-2 rounded-lg bg-kumo-info-tint px-3 py-2 text-xs text-kumo-info">
-          <InfoIcon size={14} className="mt-px shrink-0" />
-          Only content translated during project builds re-translates by itself. UI strings and content translated outside a build keep
-          their current translations until someone re-runs them.
-        </p>
-      </Section>
+              ))}
+            </Expander>
+          ) : null}
+          <p className="mt-2 flex gap-2 rounded-lg bg-kumo-info-tint px-3 py-2 text-xs text-kumo-info">
+            <InfoIcon size={14} className="mt-px shrink-0" />
+            Only content translated during project builds re-translates by itself. UI strings and content translated outside a build keep
+            their current translations until someone re-runs them.
+          </p>
+        </Section>
 
-      {impact ? (
-        <Section title="What this removes">
-          <RemovalImpact changes={direct} impact={impact} />
-        </Section>
-      ) : null}
-      {requestImpact ? (
-        <Section title="What this removes once approved">
-          <RemovalImpact changes={needsApproval} impact={requestImpact} />
-        </Section>
-      ) : null}
+        {publish?.removes ? (
+          <Section title="What this removes">
+            <RemovalImpact removes={publish.removes} />
+          </Section>
+        ) : null}
+        {request?.removes ? (
+          <Section title="What this removes once approved">
+            <RemovalImpact removes={request.removes} />
+          </Section>
+        ) : null}
+      </PreviewArea>
 
       <Section title="Changes">
         {conflicts.length > 0 ? (
@@ -249,7 +259,7 @@ function PublishBody({ onClose }: { onClose: () => void }) {
                   <span className="font-medium">{summary?.title}</span>
                   <Badge variant="neutral">{summary?.kind}</Badge>
                   <ScopeBadge scope={c.scope} />
-                  {needsApproval.includes(c) ? <Badge variant="purple">Needs a publisher</Badge> : null}
+                  {needsApproval.has(c.ref) ? <Badge variant="purple">Needs a publisher</Badge> : null}
                   {isChanged ? <Badge variant="warning">Changed since you opened this</Badge> : null}
                   {discardedBy ? <Badge variant="warning">{discardedBy}</Badge> : null}
                   {conflicts.includes(c) ? <Badge variant="warning">Published over</Badge> : null}
@@ -282,14 +292,14 @@ function PublishBody({ onClose }: { onClose: () => void }) {
         <p className="mt-1.5 text-xs text-kumo-subtle">Shown in each source's release history and in the README revision history.</p>
       </Section>
 
-      {needsApproval.length > 0 ? (
+      {request ? (
         <div className="px-5 pb-3">
           <Banner
             size="sm"
             icon={<InfoIcon />}
-            title={direct.length > 0 ? "Some of these need a publisher" : "This needs a publisher"}
-            description={`You can't publish ${uncoveredLayers(server, me.grants, layersOf(needsApproval, requestImpact)).join(", ")}. ${
-              direct.length > 0
+            title={publish ? "Some of these need a publisher" : "This needs a publisher"}
+            description={`You can't publish ${request.needs.join(", ")}. ${
+              publish
                 ? "Those changes go to a publisher for approval with the same note; the rest publish now."
                 : "Sending asks a publisher to approve all ticked changes."
             }`}
@@ -340,19 +350,14 @@ function PublishBody({ onClose }: { onClose: () => void }) {
           </span>
           <span className="flex-1" />
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={chosen.length === 0 || busy || blocked} loading={busy} onClick={() => void submit()}>
-            {chosen.length === 0
-              ? "Nothing ticked"
-              : blocked
-                ? "Blocked by a pending request"
-                : direct.length === 0
-                  ? "Request approval"
-                  : needsApproval.length > 0
-                    ? `Publish ${direct.length}, request ${needsApproval.length}`
-                    : plans.length > 0
-                      ? `Publish ${plural(plans.length, "release")}`
-                      : "Publish"}
-          </Button>
+          <WaitButton
+            variant="primary"
+            disabled={chosen.length === 0 || blocked || preview.error !== null}
+            waiting={busy || preview.waiting}
+            onClick={() => void submit()}
+          >
+            {preview.waiting ? WORKING_IT_OUT : action}
+          </WaitButton>
         </div>
       </div>
     </>
