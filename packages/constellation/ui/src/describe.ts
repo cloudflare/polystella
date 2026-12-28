@@ -45,6 +45,16 @@ export const personName = (s: Pick<ConstellationState, "people" | "serviceAccoun
 
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** "415.2 MB of 500 MB", or only the first without a maximum. */
+export function databaseText({ usedBytes, maxBytes }: { usedBytes: number; maxBytes: number | null }): string {
+  const size = (bytes: number): string => {
+    // From here on, MB would round to 1000.
+    const [value, unit] = bytes < 999.95e6 ? [bytes / 1e6, "MB"] : [bytes / 1e9, "GB"];
+    return `${Math.max(0.1, Math.round(value * 10) / 10)} ${unit}`;
+  };
+  return maxBytes === null ? size(usedBytes) : `${size(usedBytes)} of ${size(maxBytes)}`;
+}
+
 export const projectName = (projects: Projects, id: string): string => projects[id]?.name ?? id;
 
 export const sourceName = (projects: Projects, project: string, id: string): string =>

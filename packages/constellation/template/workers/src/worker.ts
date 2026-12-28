@@ -74,6 +74,8 @@ export default {
       modelPrices: env.AI && { workersAI: { binding: env.AI } },
       translator: translator(env),
       waitUntil,
+      // What one D1 database holds on the Workers Free plan. On Workers Paid, set 10_000_000_000.
+      maxDatabaseBytes: 500_000_000,
     });
     return app.fetch(request);
   },
