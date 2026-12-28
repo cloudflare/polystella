@@ -115,11 +115,12 @@ async function oldInstallation(db: SqlDatabase) {
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
   const { key } = (await post(before, "/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
   expect((await translate(before, key.secret)).status).toBe(200);
-  // What the version before this one had: no price tables, and a schema one behind.
+  // What the version before the price tables had: nothing that came with or after them.
   await db.batch([
     { sql: "DROP TABLE model_prices" },
     { sql: "DROP TABLE model_price_refreshes" },
-    { sql: "DELETE FROM schema_version WHERE version = 14" },
+    { sql: "ALTER TABLE requests DROP COLUMN summary" },
+    { sql: "DELETE FROM schema_version WHERE version >= 14" },
   ]);
   return { snapshots, key: key.secret, rows: () => rowsOf(db) };
 }
@@ -153,7 +154,7 @@ describe("an installation from before the price tables", () => {
     expect(await tables(db)).toEqual(["model_price_refreshes", "model_prices"]);
     expect(await db.all("SELECT * FROM model_prices")).toEqual([]);
     expect(await db.all("SELECT * FROM model_price_refreshes")).toEqual([]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
   });
 
   it("upgrades with modelPrices, keeps every row and its settings, and prices alpha only after the first answer", async () => {
@@ -205,7 +206,7 @@ describe("an installation from before the price tables", () => {
     await Promise.all(refreshes.splice(0));
     expect(await old.rows()).toEqual(kept);
     expect((await Promise.all(apps.map((one) => translate(one, old.key)))).map((r) => r.status)).toEqual([200, 200]);
-    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 14 }]);
+    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 15 }]);
     expect(await tables(first)).toEqual(["model_price_refreshes", "model_prices"]);
     // One claim, one saved price, even though both asked.
     expect(await first.all("SELECT model, source FROM model_prices")).toEqual([{ model: "alpha", source: "workers-ai" }]);

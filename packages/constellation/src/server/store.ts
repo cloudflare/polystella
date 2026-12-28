@@ -286,7 +286,8 @@ export async function loadRequests(db: SqlDatabase): Promise<RequestSummary[]> {
   for (const row of rows) {
     const request = toRequest(row);
     let summary = jsonOrNull<ReturnType<typeof summarizeChanges>>(row.summary);
-    // Stored before summaries were. One at a time, so only one request's changes are in memory; nothing reads a settled one's.
+    // Stored before summaries were: one extra query on every load until it's settled. One after another, so two large
+    // requests are never in memory together. Nothing reads a settled one's.
     if (!summary && request.status === "pending") summary = summarizeChanges((await loadRequest(db, request.id))?.changes ?? []);
     requests.push({ ...request, ...(summary ?? summarizeChanges([])) });
   }
