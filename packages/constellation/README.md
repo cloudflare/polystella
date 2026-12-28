@@ -224,11 +224,20 @@ The size leaves out the release files (R2, or the `snapshots` folder), backups a
 
 #### Making room
 
-1. **Discard drafts nobody needs,** in the web app. This also works once the database has reached its limit. On a full disk, free some space outside the app first: deleting needs a little room too, here and in step 3.
+1. **Discard drafts nobody needs,** in the web app. This also works once the database has reached its limit. On a full disk, free some space outside the app first: deleting needs a little room too, here and in steps 3 and 4.
 2. **Raise the limit:** the Workers Paid plan, or a larger disk. Then raise `maxDatabaseBytes`.
-3. **Delete old requests and activity.** The app never deletes them itself, and a request keeps every entry it asked to change.
+3. **Delete the answers kept for an `Idempotency-Key`.** They can take 100 MB, and for a while more. No entry, draft or release is lost with them.
+4. **Delete old requests and activity.** The app never deletes them itself, and a request keeps every entry it asked to change.
 
-**Make a backup before the third step, because it can't be undone. It removes the record of who changed and approved what.** On Node, see "Back up" in your app's README. On D1:
+**For step 3,** run this. It leaves the keys of requests that still run, so that no repeat can start beside them:
+
+```sql
+DELETE FROM translation_replays WHERE answer IS NOT NULL;
+```
+
+A repeat of a request whose answer was deleted translates and pays again. To keep less from then on, lower [`replayBytes`](#limits-of-a-translation-request). A lower `replayMs` helps only if you raised it, since one hour is both its default and the least it can be.
+
+**Make a backup before step 4, because it can't be undone. It removes the record of who changed and approved what.** On Node, see "Back up" in your app's README. On D1:
 
 ```sh
 npx wrangler d1 export <database name> --remote --output backup.sql
@@ -241,7 +250,7 @@ DELETE FROM requests WHERE status <> 'pending' AND settled_at < '2026-07-01';
 DELETE FROM events WHERE at < '2026-07-01';
 ```
 
-Run each with `npx wrangler d1 execute <database name> --remote --command "…"`, or on Node with `sqlite3 data/constellation.sqlite "…"`. D1 stops a statement that deletes too much at once, so start with an early date there and move it forward. On Node the file keeps its size, and new data uses the free space in it.
+Run each statement with `npx wrangler d1 execute <database name> --remote --command "…"`, or on Node with `sqlite3 data/constellation.sqlite "…"`. D1 stops a statement that deletes too much at once, so in step 4 start with an early date there and move it forward. On Node the file keeps its size, and new data uses the free space in it.
 
 ## Sign-in
 

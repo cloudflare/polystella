@@ -6,6 +6,7 @@ import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
 import { GLOBAL, project, rule, term } from "./fixtures.js";
 import { defineDatabaseSizeScenario } from "./scenarios/database-size.js";
+import { translationApp } from "./translate-app.js";
 
 // tests/workerd/database-size.test.ts runs the same scenario on the built package with D1 and R2.
 defineDatabaseSizeScenario({ createConstellation, storage: () => ({ db: sqlite(), snapshots: memorySnapshots() }) }, "on Node");
@@ -108,10 +109,48 @@ describe("d1", () => {
 
 describe("the README's SQL for making room", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const statements = [...readme.matchAll(/^DELETE FROM .+;$/gm)].map(([sql]) => sql);
+  const statements = [...readme.matchAll(/^DELETE FROM .+;$/gm)].map(([sql]) => ({ sql }));
+
+  it("deletes kept answers, and leaves the key of a request that still runs", async () => {
+    let finish: (reply: string) => void = () => undefined;
+    let calls = 0;
+    const db = sqlite();
+    const { app, request } = await translationApp(
+      ["de-DE"],
+      () => ({
+        modelId: "alpha",
+        translate: () => (++calls === 2 ? new Promise<string>((done) => (finish = done)) : Promise.resolve("@@1@@\nHallo\n")),
+      }),
+      { db },
+    );
+    const send = async (key: string) => {
+      const { headers, ...init } = request({ content: "Hello", targetLocales: ["de-DE"] });
+      const response = await app.fetch(
+        new Request("https://constellation.test/api/v1/translate", { ...init, headers: { ...headers, "idempotency-key": key } }),
+      );
+      return { status: response.status, body: (await response.json()) as { code?: string; replayOf?: string } };
+    };
+    await send("kept");
+    expect((await send("kept")).body.replayOf).toBeDefined();
+    const running = send("running");
+    await vi.waitFor(() => expect(calls).toBe(2));
+
+    const [sql] = statements.filter((s) => s.sql.includes("translation_replays"));
+    await db.batch(sql ? [sql] : []);
+
+    expect(await db.all("SELECT answer FROM translation_replays")).toEqual([{ answer: null }]);
+    expect((await send("running")).body.code).toBe("REQUEST_IN_PROGRESS");
+    expect(calls).toBe(2);
+    finish("@@1@@\nHallo\n");
+    expect((await running).status).toBe(200);
+    expect((await send("running")).body.replayOf).toBeDefined();
+    // The cost the README names: a repeat of a deleted answer runs, and pays, again.
+    expect((await send("kept")).body.replayOf).toBeUndefined();
+    expect(calls).toBe(3);
+  });
 
   it("deletes closed requests and activity from before its date, and nothing the app needs", async () => {
-    expect(statements).toHaveLength(2);
+    expect(statements).toHaveLength(3);
     const { db, call, state, save } = appOn();
     await save({ kind: "project", value: project("blog", ["de-DE"]) }, { kind: "rule", value: rule("voice", "voice", GLOBAL, "Be warm.") });
     await call("/api/publish", { refs: ["project:blog", "rule:voice"] });
@@ -143,7 +182,7 @@ describe("the README's SQL for making room", () => {
     await db.batch([{ sql: "UPDATE events SET at = '2999-01-01T00:00:00.000Z' WHERE at <> '2020-01-01T00:00:00.000Z'" }]);
     const before = await state();
 
-    await db.batch(statements.map((sql) => ({ sql })));
+    await db.batch(statements);
 
     const after = await state();
     expect(after.requests.map((r) => r.id).sort()).toEqual([pending, recent].sort());
