@@ -18,7 +18,7 @@ import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 import { buildBatchPromptFor, splitToPromptCeiling, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { isPermanentProviderError } from "./translator.js";
-import { isUntranslated, UNTRANSLATED_REASON } from "./untranslated-check.js";
+import { createUntranslatedCheck, UNTRANSLATED_REASON } from "./untranslated-check.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
@@ -258,6 +258,7 @@ async function translateSegmentsUntil(
     matchInflections: rest.matchInflections,
     inflectionRules: rest.inflectionRules,
   };
+  const isUntranslated = createUntranslatedCheck(rest.glossary, checkOptions);
 
   const glossaryProblems = new Map<string, GlossaryProblems>();
   const problems = new Map<string, SegmentProblem[]>();
@@ -289,7 +290,7 @@ async function translateSegmentsUntil(
     const rejections = glossaryRejections(recheck, answers);
     const untranslated = answered.flatMap(({ id, text }): TranslationCorrection[] => {
       const translation = answers.get(id) ?? "";
-      return isUntranslated(text, translation, rest.glossary, checkOptions) ? [{ id, translation, problems: [UNTRANSLATED_REASON] }] : [];
+      return isUntranslated(text, translation) ? [{ id, translation, problems: [UNTRANSLATED_REASON] }] : [];
     });
     const markup = restoreMasked(translations, new Map([...masks].filter(([id]) => answeredIds.has(id))));
     const coreFailed = new Set([...markup, ...rejections, ...untranslated].map(({ id }) => id));
@@ -334,7 +335,7 @@ async function translateSegmentsUntil(
     const stillFailed = mergeCorrections(withCode("MARKUP_MISMATCH"), withCode("GLOSSARY_MISMATCH"), withCode("UNTRANSLATED"));
     if (withCode("MARKUP_MISMATCH").length > 0) throw new InlineMarkupError(stillFailed);
     if (withCode("GLOSSARY_MISMATCH").length > 0) throw new GlossaryMismatchError(stillFailed);
-    if (stillFailed.length > 0) throw new UntranslatedError(stillFailed);
+    if (stillFailed.length > 0) throw new UntranslatedError(stillFailed, sent.find(({ id }) => id === stillFailed[0]?.id)?.text ?? "");
     const blocked = withCode("BLOCKED_BY_VALIDATOR");
     const [first] = blocked;
     throw new Error(
@@ -420,11 +421,11 @@ const MAX_QUOTED_CHARACTERS = 80;
 
 /** A translation was still the source text when its batch had no calls left. It extends `InlineMarkupError` for the same reason. */
 class UntranslatedError extends InlineMarkupError {
-  constructor(corrections: readonly TranslationCorrection[]) {
+  constructor(corrections: readonly TranslationCorrection[], firstSource: string) {
     super(corrections);
     const [first] = corrections;
     // Quoted, because an id such as `body:12` doesn't tell a person which words to put on the list.
-    const words = [...prose(first?.translation ?? "").trim()];
+    const words = [...prose(firstSource).trim()];
     const quoted = words.length > MAX_QUOTED_CHARACTERS ? `${words.slice(0, MAX_QUOTED_CHARACTERS).join("")}…` : words.join("");
     this.message = `[polystella] model returned the source text in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}" ("${quoted}"): ${first.problems.join("; ")}`}`;
     this.name = "UntranslatedError";

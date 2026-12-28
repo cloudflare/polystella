@@ -19,7 +19,7 @@ import {
 } from "../translate-batch.js";
 import { PromptTooLargeError } from "../translate-segments.js";
 import { isOutputExhaustedError, isPermanentProviderError, OutputExhaustedError, type Translator } from "../translator.js";
-import { isUntranslated, UNTRANSLATED_REASON } from "../untranslated-check.js";
+import { createUntranslatedCheck, UNTRANSLATED_REASON } from "../untranslated-check.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "../validator.js";
 
 import { pluralCategories, requiredPluralCategories } from "./locale-tags.js";
@@ -723,6 +723,14 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
   let validatorFailed = false;
   let lastError: unknown;
 
+  const checkOptions = {
+    sourceLocale: opts.sourceLocale,
+    targetLocale: opts.targetLocale,
+    matchInflections: opts.matchInflections,
+    inflectionRules: opts.inflectionRules,
+  };
+  const isUntranslated = createUntranslatedCheck(opts.glossary, checkOptions);
+
   /** Checks the replies received for pending segments: accepts what passes and returns the rest with their problems. */
   const checkReceived = async (): Promise<{ issues: TokenValidationIssue[]; failed: TranslationCorrection[] }> => {
     const issues: TokenValidationIssue[] = [];
@@ -736,12 +744,6 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
     // Only the text a reader sees: `{user}` in a message is a placeholder, not the word "user".
     const readable = (message: string) =>
       messageText(removeUnusedPluralBranches(message, opts.targetLocale, opts.messageSyntax), opts.messageSyntax);
-    const checkOptions = {
-      sourceLocale: opts.sourceLocale,
-      targetLocale: opts.targetLocale,
-      matchInflections: opts.matchInflections,
-      inflectionRules: opts.inflectionRules,
-    };
     const glossaryProblems = checkGlossaryOutput(
       opts.glossary,
       pending.map((segment) => ({ ...segment, text: readable(segment.text) })),
@@ -758,7 +760,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       const { reject = [], warn = [] } = glossaryProblems.get(segment.id) ?? {};
       const checked = checkMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
       const messageIssue = checked?.issue ?? null;
-      const untranslated = isUntranslated(readable(segment.text), readable(translation), opts.glossary, checkOptions);
+      const untranslated = isUntranslated(readable(segment.text), readable(translation));
       const problems = [...reject, ...(untranslated ? [UNTRANSLATED_REASON] : [])];
       const issue: TokenValidationIssue | null =
         problems.length === 0

@@ -498,6 +498,33 @@ back when the check can't be sure:
   translation's correct form from a wrong word, or tell whether the
   model inflected a do-not-translate term.
 
+Both apply to preferred translations and do-not-translate terms alike.
+
+How a translation is searched depends on the target language's script:
+
+| Target language                                                    | A term counts when                     | Example                          |
+| :----------------------------------------------------------------- | :------------------------------------- | :------------------------------- |
+| Japanese, Chinese, Thai, Khmer, Lao, Burmese (`ja zh th km lo my`) | its text appears anywhere              | `ユーザー` in "ユーザー設定"     |
+| Arabic, Hebrew (`ar he`)                                           | its text appears anywhere              | `الكتاب` in "والكتاب"            |
+| Korean (`ko`)                                                      | it starts a word; particles may follow | `설정` in "설정을", not "재설정" |
+| Every other language                                               | it is a whole word                     | `bordure`, not "bordures"        |
+
+Arabic and Hebrew attach small words and pronouns to a word, so a whole
+word can't be told apart without a dictionary.
+
+`{{name}}` placeholders, tags, inline code, link targets and URLs aren't
+text: a term inside one isn't looked for in the source or counted in the
+translation. So `` Run `edge deploy` `` doesn't need "bordure". In a
+catalog message only the text a reader can see is checked: its
+placeholders, `{name}` included, are skipped, and so are plural branches
+the target language never uses. Every select branch is checked.
+
+The check runs only on cache misses, when the model translates. A page
+served from the cache isn't checked again until its cache key changes
+(its source, the glossary or the model), and `translate-ui` only sends
+empty catalog keys. Markup and placeholder problems are always errors;
+the same resends carry them and the glossary misses together.
+
 ## When a text should stay the same
 
 Models sometimes send a sentence back in the source language.
@@ -506,8 +533,9 @@ PolyStella then asks again, while the batch has calls left within
 failed: the page's translation or the EmDash entry fails, or the catalog
 key stays empty.
 
-**If the sentence is right as it is,** such as a slogan or a quote, put
-its words on the do-not-translate list:
+**If the sentence is right as it is,** put its words on the
+do-not-translate list. Typical cases are a slogan, a quote that is
+already in the target language, and filler text such as "Lorem ipsum":
 
 ```yaml
 doNotTranslate:
@@ -538,30 +566,3 @@ doNotTranslate:
   spaces between words, such as Japanese, three letters count as a word.
 - A reply that is only partly translated isn't noticed.
 - Pages already in the cache aren't checked again.
-
-Both apply to preferred translations and do-not-translate terms alike.
-
-How a translation is searched depends on the target language's script:
-
-| Target language                                                    | A term counts when                     | Example                          |
-| :----------------------------------------------------------------- | :------------------------------------- | :------------------------------- |
-| Japanese, Chinese, Thai, Khmer, Lao, Burmese (`ja zh th km lo my`) | its text appears anywhere              | `ユーザー` in "ユーザー設定"     |
-| Arabic, Hebrew (`ar he`)                                           | its text appears anywhere              | `الكتاب` in "والكتاب"            |
-| Korean (`ko`)                                                      | it starts a word; particles may follow | `설정` in "설정을", not "재설정" |
-| Every other language                                               | it is a whole word                     | `bordure`, not "bordures"        |
-
-Arabic and Hebrew attach small words and pronouns to a word, so a whole
-word can't be told apart without a dictionary.
-
-`{{name}}` placeholders, tags, inline code, link targets and URLs aren't
-text: a term inside one isn't looked for in the source or counted in the
-translation. So `` Run `edge deploy` `` doesn't need "bordure". In a
-catalog message only the text a reader can see is checked: its
-placeholders, `{name}` included, are skipped, and so are plural branches
-the target language never uses. Every select branch is checked.
-
-The check runs only on cache misses, when the model translates. A page
-served from the cache isn't checked again until its cache key changes
-(its source, the glossary or the model), and `translate-ui` only sends
-empty catalog keys. Markup and placeholder problems are always errors;
-the same resends carry them and the glossary misses together.

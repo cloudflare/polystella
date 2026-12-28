@@ -1,6 +1,6 @@
-import { prose, sourceSpellings, type GlossaryCheckOptions } from "./glossary-check.js";
-import { doNotTranslateTerm, preferredTranslationTexts, selectGlossaryForText, type Glossary } from "./glossary.js";
-import { languageOf } from "./glossary-match.js";
+import { prose, type GlossaryCheckOptions } from "./glossary-check.js";
+import { DEFAULT_GLOSSARY_INFLECTION_RULES, doNotTranslateTerm, entryFlag, preferredTranslationTexts, type Glossary } from "./glossary.js";
+import { inflectedForms, languageOf, languageRules } from "./glossary-match.js";
 
 // Finds a reply that is still the source text. Not exported from the package.
 
@@ -21,8 +21,8 @@ const NEAR_LANGUAGES = [
   ["id", "ms"],
 ];
 
-/** An end mark of any script, and the quotes, brackets and emphasis that can follow it. */
-const SENTENCE_END = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}\p{Pi}"'*_\s]*$/u;
+/** An end mark of any script, and the quotes, brackets, emphasis or emoji that can follow it. */
+const SENTENCE_END = /\p{Sentence_Terminal}[^\p{L}\p{N}\p{Sentence_Terminal}]*$/u;
 
 /** Letters of scripts written without spaces between words; this many count as one word. */
 const UNSPACED_LETTER =
@@ -33,14 +33,23 @@ const UNSPACED_LETTERS_PER_WORD = 3;
 const WORD = /(?<![\p{L}\p{M}\p{N}_./@{-])[\p{L}\p{M}'’]{2,}(?![\p{L}\p{M}\p{N}_/@]|[.-]\p{L})/gu;
 
 /**
- * True when `translation` is `source` but for case, spaces and punctuation, and `source` ends like a sentence and has at
- * least three ordinary lowercase words. Shorter texts and names are often rightly the same, so they never count.
+ * Tells whether a translation is its source but for case, spaces and punctuation, when the source ends like a sentence
+ * and has at least three ordinary lowercase words. Shorter texts and names are often rightly the same, so they never count.
  */
-export function isUntranslated(source: string, translation: string, glossary: Glossary, options: GlossaryCheckOptions): boolean {
-  if (mayShareSentences(options.sourceLocale, options.targetLocale)) return false;
-  const text = prose(source);
-  if (!SENTENCE_END.test(text) || lettersAndDigits(text) !== lettersAndDigits(prose(translation))) return false;
-  return ordinaryWords(text) >= MIN_ORDINARY_WORDS && ordinaryWords(withoutKeptTerms(text, glossary, options)) >= MIN_ORDINARY_WORDS;
+export function createUntranslatedCheck(
+  glossary: Glossary,
+  options: GlossaryCheckOptions,
+): (source: string, translation: string) => boolean {
+  if (mayShareSentences(options.sourceLocale, options.targetLocale)) return () => false;
+  // Read once, and only when a text did come back unchanged: a glossary can have thousands of entries.
+  let terms: KeptTerms | undefined;
+  return (source, translation) => {
+    const text = prose(source).normalize();
+    if (!SENTENCE_END.test(text) || lettersAndDigits(text) !== lettersAndDigits(prose(translation))) return false;
+    if (ordinaryWords(text) < MIN_ORDINARY_WORDS) return false;
+    terms ??= keptTerms(glossary, options);
+    return ordinaryWords(withoutKeptTerms(text, terms)) >= MIN_ORDINARY_WORDS;
+  };
 }
 
 /** Also true for a malformed locale, whose language can't be told. */
@@ -65,18 +74,60 @@ function ordinaryWords(text: string): number {
   return Math.floor(unspaced / UNSPACED_LETTERS_PER_WORD) + spaced.filter((word) => !/\p{Lu}/u.test(word)).length;
 }
 
-/** `text` without the terms that must not be translated and those whose preferred translation is the term itself. */
-function withoutKeptTerms(text: string, glossary: Glossary, options: GlossaryCheckOptions): string {
-  const used = selectGlossaryForText(glossary, text, options).glossary;
+/** The words of each term that stays as it is, by the term's first word. */
+type KeptTerms = ReadonlyMap<string, string[][]>;
+
+/** Each letter of a script without spaces is a word of its own, so a term is found inside a sentence there too. */
+const LISTED_WORD = new RegExp(`${UNSPACED_LETTER.source}|(?:(?!${UNSPACED_LETTER.source})[\\p{L}\\p{M}\\p{N}])+`, "gu");
+
+const wordsIn = (text: string) =>
+  Array.from(text.matchAll(LISTED_WORD), ({ 0: word, index }) => ({
+    word: word.toLowerCase(),
+    start: index,
+    end: index + word.length,
+  }));
+
+/** The terms that must not be translated and those with a preferred translation equal to the term itself. */
+function keptTerms(glossary: Glossary, { sourceLocale, inflectionRules }: GlossaryCheckOptions): KeptTerms {
+  const rules = languageRules(sourceLocale, inflectionRules, DEFAULT_GLOSSARY_INFLECTION_RULES);
   const kept = [
-    ...used.doNotTranslate.map((entry) => ({ term: doNotTranslateTerm(entry), entry })),
-    ...Object.entries(used.preferredTranslations)
+    ...glossary.doNotTranslate.map((entry) => ({ term: doNotTranslateTerm(entry), entry })),
+    ...Object.entries(glossary.preferredTranslations)
       .filter(([term, entry]) => preferredTranslationTexts(entry).some((rendering) => rendering.toLowerCase() === term.toLowerCase()))
       .map(([term, entry]) => ({ term, entry })),
   ];
-  // The longest first, so a term inside another one doesn't leave the rest of it behind.
-  return kept
-    .flatMap(({ term, entry }) => sourceSpellings(text, term, entry, options))
-    .sort((a, b) => b.length - a.length)
-    .reduce((rest, spelling) => rest.replaceAll(spelling, " "), text);
+  const byFirstWord = new Map<string, string[][]>();
+  for (const { term, entry } of kept) {
+    for (const form of entryFlag(entry, "inflections") ? [term, ...inflectedForms(term, rules)] : [term]) {
+      const words = wordsIn(prose(form).normalize()).map(({ word }) => word);
+      const [first] = words;
+      if (first === undefined) continue;
+      const sameStart = byFirstWord.get(first);
+      if (sameStart) sameStart.push(words);
+      else byFirstWord.set(first, [words]);
+    }
+  }
+  return byFirstWord;
+}
+
+/**
+ * Compared word by word, so markup and punctuation inside a listed sentence make no difference. Each kept word becomes a
+ * capital, which never counts: a gap would turn the rest of a hyphenated name into an ordinary word.
+ */
+function withoutKeptTerms(text: string, terms: KeptTerms): string {
+  const words = wordsIn(text);
+  let rest = "";
+  let copied = 0;
+  let keptUntil = 0;
+  for (const [index, { word, start, end }] of words.entries()) {
+    for (const term of terms.get(word) ?? []) {
+      if (index + term.length > keptUntil && term.every((part, offset) => words[index + offset]?.word === part)) {
+        keptUntil = index + term.length;
+      }
+    }
+    if (index >= keptUntil) continue;
+    rest += `${text.slice(copied, start)}X`;
+    copied = end;
+  }
+  return rest + text.slice(copied);
 }

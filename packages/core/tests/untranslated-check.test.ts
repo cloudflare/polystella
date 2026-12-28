@@ -1,16 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { translateCatalogEntries } from "../src/catalog/translate.js";
 import {
   EMPTY_GLOSSARY,
   InlineMarkupError,
+  OutputExhaustedError,
   translateSegments,
   type Glossary,
   type Segment,
   type TranslationOutcome,
+  type TranslationValidator,
   type Translator,
 } from "../src/index.js";
-import { isUntranslated, UNTRANSLATED_CORRECTION, UNTRANSLATED_REASON } from "../src/untranslated-check.js";
+import { createUntranslatedCheck, UNTRANSLATED_CORRECTION, UNTRANSLATED_REASON } from "../src/untranslated-check.js";
 
 const SENTENCE = "The museum opens every morning at nine.";
 
@@ -19,7 +21,7 @@ function flagged(
   source: string,
   { reply = source, from = "en", to = "fr", ...glossary }: Partial<Glossary> & { reply?: string; from?: string; to?: string } = {},
 ): boolean {
-  return isUntranslated(source, reply, { ...EMPTY_GLOSSARY, ...glossary }, { sourceLocale: from, targetLocale: to });
+  return createUntranslatedCheck({ ...EMPTY_GLOSSARY, ...glossary }, { sourceLocale: from, targetLocale: to })(source, reply);
 }
 
 describe("a reply that is still the source text", () => {
@@ -83,6 +85,8 @@ describe("a reply that is still the source text", () => {
     ["Khmer", "km", "សារមន្ទីរបើករៀងរាល់ព្រឹក។"],
     ["Greek", "el", "Το μουσείο ανοίγει κάθε πρωί."],
     ["a quoted ending", "en", "The guide says “the museum opens every morning.”"],
+    ["bold type", "en", "**The museum opens every morning.**"],
+    ["front of an emoji", "en", "The museum opens every morning. 🎉"],
   ])("counts a sentence in %s", (_name, from, text) => {
     expect(flagged(text, { from })).toBe(true);
   });
@@ -102,6 +106,7 @@ describe("a reply that is still the source text", () => {
     ["cs", "sk"],
     ["hr", "sr-Latn"],
     ["bs", "hr"],
+    ["cnr", "hr"],
     ["id", "ms"],
     ["en_US", "fr"],
     ["en", ""],
@@ -122,11 +127,42 @@ describe("a reply that is still the source text", () => {
     expect(flagged(text, { doNotTranslate: [{ term: "Open The Gate", ignoreCase: true }] })).toBe(false);
   });
 
+  it.each([
+    ["masked bold words before a comma", "Open {{ps_1}}Settings{{ps_2}}, then choose a theme.", "Open Settings, then choose a theme"],
+    ["a tag before an apostrophe", '<ph id="1">PolyStella</ph>\'s cache keeps every page.', "PolyStella's cache keeps every page"],
+    ["raw bold words and a link", "**Open** [the gate](https://museum.example) every morning.", "Open the gate every morning"],
+    ["a curly apostrophe", "The museum’s gate opens every morning.", "The museum's gate opens every morning"],
+    ["code in the middle", "Run `museum open` before every single visit.", "Run `museum open` before every single visit."],
+    ["Japanese", "博物館は毎朝九時に開きます。", "博物館は毎朝九時に開きます", "ja"],
+    ["a term inside a Japanese sentence", "博物館は毎朝開館します。", "毎朝開館", "ja"],
+  ])("accepts a listed sentence with %s", (_name, text, term, from = "en") => {
+    expect(flagged(text, { from })).toBe(true);
+    expect(flagged(text, { from, doNotTranslate: [term] })).toBe(false);
+  });
+
+  it("leaves out a listed term only where it is a word of its own", () => {
+    const doNotTranslate = ["go", "known"];
+    expect(flagged("Gophers going outside find good food.", { doNotTranslate })).toBe(true);
+    expect(flagged("Our well-known guides go outside daily.", { doNotTranslate })).toBe(true);
+    expect(flagged("A well-known guide goes go outside.", { doNotTranslate: [...doNotTranslate, "goes"] })).toBe(false);
+  });
+
   it("leaves out a preferred translation equal to the source, but not another one", () => {
     const text = "Play open the gate tonight.";
     expect(flagged(text, { preferredTranslations: { "open the gate": "open the gate" } })).toBe(false);
     expect(flagged(text, { preferredTranslations: { "open the gate": { translation: ["ouvre la porte", "Open the gate"] } } })).toBe(false);
     expect(flagged(text, { preferredTranslations: { "open the gate": "ouvre la porte" } })).toBe(true);
+  });
+
+  it("reads a long text against a glossary of thousands of entries in little time", () => {
+    const glossary: Partial<Glossary> = {
+      doNotTranslate: Array.from({ length: 3000 }, (_unused, index) => `term${index} word${index}`),
+      preferredTranslations: Object.fromEntries(Array.from({ length: 3000 }, (_unused, index) => [`name${index}`, `name${index}`])),
+    };
+    const text = "The museum opens every morning at nine and shows term7 word7 beside name9 today. ".repeat(300);
+    const started = performance.now();
+    expect(flagged(text, glossary)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   it("reads a very long text in little time", () => {
@@ -160,6 +196,12 @@ interface RunOptions {
   targetLocale?: string;
   glossary?: Glossary;
   maxPromptTokens?: number;
+  concurrency?: number;
+  /** Segments only: one group for all texts. */
+  grouped?: boolean;
+  deadline?: number;
+  signal?: AbortSignal;
+  validator?: TranslationValidator;
 }
 
 const common = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "fr", maxRetries: 2, partialResults: true };
@@ -175,12 +217,14 @@ function inOrder(outcomes: ReadonlyMap<string, TranslationOutcome> = new Map()) 
 
 async function runSegments(texts: string[], options: RunOptions) {
   const segments = texts.map((text, index): Segment => ({ id: `t${index}`, text, markup: "markdown" }));
-  return inOrder((await translateSegments({ ...common, segments, ...options })).outcomes);
+  const { grouped, ...rest } = options;
+  return inOrder((await translateSegments({ ...common, segments, ...(grouped === true ? { groups: [segments] } : {}), ...rest })).outcomes);
 }
 
 async function runCatalog(texts: string[], options: RunOptions) {
   const entries = texts.map((source, index) => ({ key: `t${index}`, source }));
-  return inOrder((await translateCatalogEntries({ ...common, entries, ...options })).outcomes);
+  const { grouped: _grouped, concurrency: _concurrency, ...rest } = options;
+  return inOrder((await translateCatalogEntries({ ...common, entries, ...rest })).outcomes);
 }
 
 const FRENCH = "Le musée ouvre chaque matin à neuf heures.";
@@ -303,7 +347,8 @@ describe("without partial results", () => {
   ];
 
   it("throws an error that names the text, quotes its first words and says what to do", async () => {
-    const { translator } = model((text) => (text === "Closed" ? "Fermé" : text));
+    // Its own capitals: the words to list are the source's, not the reply's.
+    const { translator } = model((text) => (text === "Closed" ? "Fermé" : text.toLowerCase()));
     const error: unknown = await translateSegments({ ...common, partialResults: false, segments, translator }).catch(
       (thrown: unknown) => thrown,
     );
@@ -322,5 +367,201 @@ describe("without partial results", () => {
       name: "InlineMarkupError",
       corrections: [{ id: "bold" }, { id: "body:1" }],
     });
+  });
+});
+
+describe("a text with several problems", () => {
+  const museum: Glossary = { ...EMPTY_GLOSSARY, preferredTranslations: { museum: "musée" } };
+
+  it("lists a missed preferred translation before the untranslated text, each with its reason", async () => {
+    const { translator, sent } = model((text) => text);
+    const { answers, reasons } = await runSegments([SENTENCE], { translator, glossary: museum });
+    expect(answers).toEqual([["GLOSSARY_MISMATCH", "UNTRANSLATED"]]);
+    expect(reasons).toEqual([[expect.stringContaining("museum"), UNTRANSLATED_REASON]]);
+    expect(sent).toHaveLength(3);
+  });
+
+  it("lists lost markup before the untranslated text and does not ask the validator", async () => {
+    const { translator } = model((text) => text.replaceAll(/\{\{ps_\d+\}\}/g, ""));
+    const validator = vi.fn(() => []);
+    const source = "Our **museum** opens every morning at nine, so come early.";
+    const { answers, reasons } = await runSegments([source], { translator, validator });
+    expect(answers).toEqual([["MARKUP_MISMATCH", "UNTRANSLATED"]]);
+    expect(reasons[0]?.[0]).toContain("{{ps_1}}");
+    expect(reasons[0]?.at(-1)).toBe(UNTRANSLATED_REASON);
+    expect(validator).not.toHaveBeenCalled();
+  });
+
+  it("lists a lost catalog placeholder and the untranslated text together", async () => {
+    const source = "Hello {{name}}, the museum opens every morning at nine.";
+    const { translator } = model((text) => text.replace("{{name}}", ""));
+    const { answers, reasons } = await runCatalog([source], { translator, maxRetries: 0 });
+    expect(answers).toEqual([["PLACEHOLDER_MISMATCH", "UNTRANSLATED"]]);
+    expect(reasons[0]?.at(-1)).toBe(UNTRANSLATED_REASON);
+  });
+
+  it("keeps the code of an untranslated text beside a missed preferred translation in a catalog", async () => {
+    const { translator } = model((text) => text);
+    const { answers, reasons } = await runCatalog([SENTENCE], { translator, glossary: museum, maxRetries: 0 });
+    expect(answers).toEqual([["GLOSSARY_MISMATCH", "UNTRANSLATED"]]);
+    expect(reasons[0]?.at(-1)).toBe(UNTRANSLATED_REASON);
+  });
+});
+
+describe("problems across resends", () => {
+  const blockAll: TranslationValidator = ({ translations }) =>
+    translations.map(({ segment }) => ({ id: segment.id, severity: "blocking", message: "too formal" }));
+
+  it.each([
+    ["segments", runSegments],
+    ["catalog", runCatalog],
+  ])("keeps only the last problem of a %s text: unchanged first, then blocked by the validator", async (_name, run) => {
+    const { translator } = model((text, call) => (call === 1 ? text : FRENCH));
+    const { answers, reasons } = await run([SENTENCE], { translator, validator: blockAll });
+    expect(answers).toEqual([["BLOCKED_BY_VALIDATOR"]]);
+    expect(reasons).toEqual([["too formal"]]);
+  });
+
+  it.each([
+    ["segments", runSegments],
+    ["catalog", runCatalog],
+  ])("keeps only the last problem of a %s text: blocked first, then unchanged", async (_name, run) => {
+    const { translator } = model((text, call) => (call === 1 ? FRENCH : text));
+    const { answers, reasons } = await run([SENTENCE], { translator, validator: blockAll });
+    expect(answers).toEqual([["UNTRANSLATED"]]);
+    expect(reasons).toEqual([[UNTRANSLATED_REASON]]);
+  });
+});
+
+describe("when the calls or the time run out", () => {
+  it("fails with a code and a reason when the deadline passes between the reply and the resend", async () => {
+    const { translator, sent } = model((text) => (text === SENTENCE ? text : translate(text)));
+    // Runs on the text that passed, after the first reply and before any resend.
+    const validator = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return [];
+    };
+    const { answers, reasons } = await runSegments([SENTENCE, "Closed"], { translator, validator, deadline: Date.now() + 30 });
+    expect(answers).toEqual([["UNTRANSLATED", "DEADLINE_EXCEEDED"], "Fermé"]);
+    expect(reasons[0]).toHaveLength(2);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("throws the caller's abort instead of leaving a text without an answer", async () => {
+    const controller = new AbortController();
+    const { translator } = model((text) => text);
+    const stopping: Translator = {
+      modelId: "stopping",
+      translate: async (...request) => {
+        const reply = await translator.translate(...request);
+        controller.abort(new Error("stop"));
+        return reply;
+      },
+    };
+    await expect(runSegments([SENTENCE], { translator: stopping, signal: controller.signal })).rejects.toThrow("stop");
+  });
+
+  it("fails an untranslated text that a resend split by output exhaustion cannot send twice", async () => {
+    const texts = [SENTENCE, "The café opens later on every rainy day.", "The shop closes early on every holiday."];
+    let calls = 0;
+    const exhausting: Translator = {
+      modelId: "exhausting",
+      translate: (system, user) => {
+        calls += 1;
+        if (calls > 1) return Promise.reject(new OutputExhaustedError({ modelId: "exhausting" }));
+        return model((text) => text).translator.translate(system, user);
+      },
+    };
+    const { answers, reasons } = await runSegments(texts, { translator: exhausting, maxRetries: 2 });
+    expect(calls).toBeLessThanOrEqual(3);
+    for (const code of answers) expect(code).toEqual(expect.arrayContaining(["UNTRANSLATED"]));
+    for (const reason of reasons) expect(reason).toContain(UNTRANSLATED_REASON);
+  });
+});
+
+/** A small seeded random number generator, so a failing run can be repeated. */
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("random replies", () => {
+  const texts = [
+    SENTENCE,
+    "The café opens later on every rainy day.",
+    "Closed",
+    "Our **museum** opens every morning at nine, so come early.",
+  ];
+
+  /** A model that, per call, returns the text unchanged, translated, partly missing, out of tokens or failing. */
+  function unreliable(random: () => number, modelId: string, counter: { calls: number }): Translator {
+    return {
+      modelId,
+      translate: (_system, user) => {
+        counter.calls += 1;
+        const segments = [...user.matchAll(/^@@([^@\n]+)@@\n([\s\S]*?)(?=\n\n@@|$(?![\s\S]))/gm)];
+        const roll = random();
+        if (roll < 0.08) return Promise.reject(new Error("the provider is down"));
+        if (roll < 0.16) return Promise.reject(new OutputExhaustedError({ modelId }));
+        const answers = segments.flatMap(([, id = "", text = ""]) => {
+          const pick = random();
+          if (pick < 0.05) return [];
+          return [`@@${id}@@\n${pick < 0.5 ? text : `Le : ${text}`}`];
+        });
+        return Promise.resolve(answers.join("\n\n"));
+      },
+    };
+  }
+
+  it.each([
+    ["segments", runSegments],
+    ["catalog", runCatalog],
+  ])("leave every %s text translated or failed with a code and a reason, within the calls allowed", async (_name, run) => {
+    for (let seed = 1; seed <= 150; seed += 1) {
+      const random = seeded(seed);
+      const maxRetries = Math.floor(random() * 4);
+      const counter = { calls: 0 };
+      const chain = Array.from({ length: 1 + Math.floor(random() * 4) }, (_unused, index) => unreliable(random, `m${index}`, counter));
+      const [translator = chain[0] as Translator, ...fallbackTranslators] = chain;
+      const splitByPrompt = random() < 0.3;
+      const concurrency = 1 + Math.floor(random() * 3);
+      const options = {
+        translator,
+        fallbackTranslators,
+        maxRetries,
+        concurrency,
+        grouped: random() < 0.5,
+        ...(random() < 0.3
+          ? { glossary: { ...EMPTY_GLOSSARY, preferredTranslations: { museum: { translation: "musée", warnOnly: random() < 0.5 } } } }
+          : {}),
+        ...(random() < 0.3
+          ? {
+              validator: (({ translations }) =>
+                translations.flatMap(({ segment }) =>
+                  random() < 0.4 ? [{ id: segment.id, severity: "blocking" as const, message: "too formal" }] : [],
+                )) satisfies TranslationValidator,
+            }
+          : {}),
+        ...(splitByPrompt ? { maxPromptTokens: 400 } : {}),
+      };
+      const result = await run(texts, options);
+      const context = `seed ${seed}`;
+
+      expect(result.answers, context).toHaveLength(texts.length);
+      result.answers.forEach((answer, index) => {
+        const text = texts[index] as string;
+        if (typeof answer === "string") expect(flagged(text, { reply: answer }), context).toBe(false);
+        else expect(answer.length, context).toBeGreaterThan(0);
+      });
+      const failed = result.answers.filter((answer) => typeof answer !== "string").length;
+      expect(result.reasons, context).toHaveLength(failed);
+      for (const reason of result.reasons) expect(reason.length, context).toBeGreaterThan(0);
+      expect(counter.calls, context).toBeLessThanOrEqual((maxRetries + 1) * (splitByPrompt ? texts.length : 1));
+    }
   });
 });

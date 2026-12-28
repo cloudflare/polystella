@@ -1854,7 +1854,8 @@ on the same text. A reply counts as untranslated when its letters and
 digits equal the source's, the source ends with a Unicode sentence
 terminal, and at least three ordinary lowercase words are left without
 the do-not-translate terms and the preferred translations equal to their
-source. That bar is deliberate: a text that is rightly the same comes
+source. Listed terms are matched word by word, ignoring case, markup and
+punctuation, so listing a sentence as a reader sees it always works. That bar is deliberate: a text that is rightly the same comes
 back the same every time, so a false alarm would block its page and
 bill it on every build. Names, labels, headings and type notations stay
 under it. The same language and the pairs in `NEAR_LANGUAGES` are never

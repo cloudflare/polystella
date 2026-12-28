@@ -154,17 +154,6 @@ export function checkGlossaryOutput(
   return problems;
 }
 
-/** Every spelling of the entry in `spaced`, as `sourceMatch` finds them. */
-export function sourceSpellings(
-  spaced: string,
-  term: string,
-  entry: DoNotTranslateEntry | PreferredTranslation,
-  { sourceLocale, inflectionRules, matchInflections }: GlossaryCheckOptions,
-): string[] {
-  const rules = languageRules(sourceLocale, inflectionRules, DEFAULT_GLOSSARY_INFLECTION_RULES);
-  return sourceMatch(spaced, term, entry, rules, matchInflections === true)?.spellings ?? [];
-}
-
 /** The entry's spellings in `spaced` (already whitespace-collapsed), or undefined when it isn't there; `loose` when only `matchInflections` found it. */
 function sourceMatch(
   spaced: string,

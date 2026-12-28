@@ -361,6 +361,20 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       ]);
     });
 
+    it("shows which entry an unchanged paragraph missed, only to glossary readers", async () => {
+      provider = (call) => reply(call, (text) => text);
+      const request = { content: "Your Basket opens every morning at nine.", targetLocales: ["fr-FR"] };
+      const blind = await translate(request);
+      expect(blind.text).not.toContain("Panier");
+      const { answer } = await translate(request, { as: readerKey });
+      const [missed, untranslated, ...others] = locale(answer, "fr-FR").errors;
+      expect(missed).toMatchObject({ code: "GLOSSARY_MISMATCH" });
+      expect(missed?.details?.join()).toContain("Panier");
+      expect(untranslated).toMatchObject({ code: "UNTRANSLATED" });
+      expect(untranslated).not.toHaveProperty("details");
+      expect(others).toEqual([]);
+    });
+
     it("fails a paragraph that is still the original text, and keeps the others", async () => {
       const unchanged = "The shop opens every morning at nine.";
       provider = (call) => reply(call, (text) => (text === unchanged ? text : `fr: ${text}`));
@@ -1239,7 +1253,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(reading.warnings[0]?.details?.join()).toContain("Liste de souhaits");
     });
 
-    it("shows details of a glossary miss only when it is the paragraph's one problem, also to glossary readers", async () => {
+    it("hides details of a glossary miss when the provider failed too, also to glossary readers", async () => {
       await pin("bookshop", 1);
       // The first answer misses the glossary; asking again fails at the provider.
       provider = (call) => {

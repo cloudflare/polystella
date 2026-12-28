@@ -88,8 +88,9 @@ export function localeResult(
     }
     const codes = outcome === undefined ? ["PROVIDER_ERROR"] : codesOf(outcome);
     // Core's reasons for several codes come in one list, where a provider's words can stand beside the glossary's.
-    const details = mayReadGlossary && codes.length === 1 && codes[0] === "GLOSSARY_MISMATCH" ? outcome?.reasons : undefined;
-    errors.push(...codes.map((code) => problem(code, name, details)));
+    const onlyCoreWords = codes.every((code) => code === "GLOSSARY_MISMATCH" || code === "UNTRANSLATED");
+    const details = mayReadGlossary && onlyCoreWords ? outcome?.reasons : undefined;
+    errors.push(...codes.map((code) => problem(code, name, code === "GLOSSARY_MISMATCH" ? details : undefined)));
   }
   const content = translations.size === 0 ? undefined : written(write, translations);
   if (content !== undefined)
