@@ -11,6 +11,7 @@ import {
   mergeTokenUsage,
   usageFor,
 } from "@cloudflare/polystella-core";
+import * as z from "zod";
 import type { ModelCatalog } from "../models.js";
 import type { Leave } from "./gate.js";
 import { hasStrayMarker, losesFence } from "./text.js";
@@ -26,18 +27,22 @@ export interface ProviderCall {
   error?: string | undefined;
 }
 
-export interface TranslationUsage {
-  /** Provider calls sent, retries and failed ones included. */
-  calls: number;
-  inputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-  reasoningTokens: number;
-  /** False when a call reported no token counts, so the totals are too low. */
-  complete: boolean;
-  /** Tokens × list price. Absent when a model has no price or the token counts aren't complete. */
-  estimatedCostUsd?: number | undefined;
-}
+export const usageSchema = z
+  .object({
+    calls: z.number().describe("Provider calls sent, retries and failed ones included."),
+    inputTokens: z.number(),
+    cachedInputTokens: z.number(),
+    outputTokens: z.number(),
+    reasoningTokens: z.number(),
+    complete: z.boolean().describe("False when a call reported no token counts, so the totals are too low."),
+    estimatedCostUsd: z
+      .number()
+      .optional()
+      .describe("Tokens × list price, in US dollars. Absent when a model has no price or the token counts aren't complete."),
+  })
+  .describe("What the calls to the model used.");
+
+export type TranslationUsage = z.infer<typeof usageSchema>;
 
 export function usageOf(calls: readonly ProviderCall[], catalog: ModelCatalog): TranslationUsage {
   const byModel = new Map<string, TokenUsage>();
