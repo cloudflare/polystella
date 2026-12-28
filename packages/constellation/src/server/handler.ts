@@ -131,6 +131,7 @@ import {
   loadPeople,
   loadPerson,
   loadProject,
+  loadRelated,
   loadReleases,
   loadRequest,
   loadRequests,
@@ -762,18 +763,41 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return pending;
   }
 
-  /** Adds edits to the shared draft. */
-  async function draft(me: Person, items: DraftItem[]): Promise<void> {
+  /** A save's items and what `recordItems` checks them against. */
+  interface Save {
+    items: DraftItem[];
+    published: Workspace;
+    drafts: Change[];
+    retired: RetiredSource[];
+  }
+
+  /** `items` with only what their checks look at: the entries themselves, their projects, and the markers in a marker's layer. */
+  async function withRelated(items: DraftItem[]): Promise<Save> {
+    const saved = items.flatMap((i) => i.after ?? []);
+    const refs = new Set([...items.map((i) => i.ref), ...saved.map((e) => `project:${entityScope(e).project}`)]);
+    const markersIn = new Set(saved.filter((e) => e.kind === "marker").map((e) => scopeKey(entityScope(e))));
+    const projects = saved.flatMap((e) => (e.kind === "project" ? [e.value.id] : []));
+    const [related, retired] = await Promise.all([
+      loadRelated(db, [...refs], [...markersIn]),
+      projects.length > 0 ? loadRetiredSources(db, projects) : [],
+    ]);
+    return { items, ...related, retired };
+  }
+
+  /** Adds the edits `read` returns to the shared draft. */
+  async function draft(me: Person, read: () => Promise<Save>): Promise<void> {
     // Read first, so a publish landing before this write, one removing a locale say, makes it fail.
     const sequence = await lastPublish(db);
-    const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
+    const { items, published, drafts, retired } = await read();
+    if (items.length === 0) return;
     const pending = recordItems(published, retired, drafts, me.email, items);
     const refs = new Set(items.map((i) => i.ref));
     await commit([...writeDrafts([...refs].map((ref) => [ref, pending.find((d) => d.ref === ref)])), noPublishSince(sequence)], RACED_SAVE);
   }
 
   async function saveDraftRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
-    await draft(me, itemsOf(body));
+    const items = itemsOf(body);
+    await draft(me, () => withRelated(items));
     return json(await state(me));
   }
 
@@ -787,26 +811,27 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const format = formatOf(body.format, "import");
     const target = scope(body.scope, "scope");
     const content = string(body.content, "content", 5_000_000);
-    const [published, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
-    const workspace = applyChanges(published, drafts);
-    const missing = missingScope(workspace, target);
-    if (missing) throw new HttpError(400, missing);
-    let entities: Entity[];
-    try {
-      entities = format.import?.({ content, target, workspace }) ?? [];
-    } catch (error) {
-      throw new HttpError(400, `Couldn't import this file: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    // Plugins are trusted code, but their output goes through the same checks as the UI's.
-    if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
-    if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
-    const parsed = entities.map(parseEntity);
-    if (parsed.length > 0)
-      await draft(
-        me,
-        parsed.map((after) => ({ ref: entityRef(after), after })),
-      );
-    return json({ ...(await state(me)), imported: parsed.length });
+    let imported = 0;
+    await draft(me, async () => {
+      // A format gets the whole draft view, so this reads everything.
+      const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
+      const workspace = applyChanges(published, drafts);
+      const missing = missingScope(workspace, target);
+      if (missing) throw new HttpError(400, missing);
+      let entities: Entity[];
+      try {
+        entities = format.import?.({ content, target, workspace }) ?? [];
+      } catch (error) {
+        throw new HttpError(400, `Couldn't import this file: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // Plugins are trusted code, but their output goes through the same checks as the UI's.
+      if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
+      if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
+      const items = entities.map(parseEntity).map((after) => ({ ref: entityRef(after), after }));
+      imported = items.length;
+      return { items, published, drafts, retired };
+    });
+    return json({ ...(await state(me)), imported });
   }
 
   async function exportRoute(url: URL): Promise<Response> {

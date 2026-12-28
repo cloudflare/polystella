@@ -30,9 +30,14 @@ export interface StoredRelease extends Release {
   snapshot: string;
 }
 
-export async function loadWorkspace(db: SqlDatabase): Promise<Workspace> {
-  const rows = await db.all("SELECT entity FROM entities ORDER BY position");
-  return toWorkspace(rows.map((r) => json<Entity>(r.entity)));
+// Sorted here because D1 bills every row that SQL sorts twice. `stored` is the rowid, which settles ties the way SQLite does.
+const inOrder = (rows: SqlRow[], by: (a: SqlRow, b: SqlRow) => number): SqlRow[] =>
+  rows.sort((a, b) => by(a, b) || Number(a.stored) - Number(b.stored));
+
+/** The published entries `where` picks, or all of them. */
+export async function loadWorkspace(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Workspace> {
+  const rows = await db.all(`SELECT rowid AS stored, position, entity FROM entities ${where}`, params);
+  return toWorkspace(inOrder(rows, (a, b) => Number(a.position) - Number(b.position)).map((r) => json<Entity>(r.entity)));
 }
 
 /** One published project, without loading the rest of the workspace. */
@@ -58,12 +63,29 @@ const toChange = (r: SqlRow): Change => ({
   at: text(r.at),
 });
 
-export const loadDrafts = async (db: SqlDatabase, ref?: string): Promise<Change[]> =>
-  (ref === undefined
-    ? // rowid keeps the order items arrived in one request, so new rules publish in the order they were written.
-      await db.all("SELECT * FROM drafts ORDER BY at, rowid")
-    : await db.all("SELECT * FROM drafts WHERE ref = ?", [ref])
-  ).map(toChange);
+/** The drafts `where` picks, or all of them, oldest first. Ones from one request keep its order, so new rules publish as they were written. */
+export async function loadDrafts(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Change[]> {
+  const rows = await db.all(`SELECT rowid AS stored, * FROM drafts ${where}`, params);
+  return inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0)).map(toChange);
+}
+
+/**
+ * The entries `refs` names and every on and off marker in the layers `markersIn` (scope keys), as published and as drafted.
+ * A marker counts when either version of it is in one of those layers, and then both are loaded.
+ */
+export async function loadRelated(
+  db: SqlDatabase,
+  refs: string[],
+  markersIn: string[],
+): Promise<{ published: Workspace; drafts: Change[] }> {
+  const markers = (table: string) => `SELECT ref FROM ${table} WHERE layer IN (SELECT value FROM json_each(?)) AND ref GLOB 'marker:*'`;
+  // The refs go in as one JSON parameter, so thousands of them stay within D1's 100 parameters.
+  const related = `WHERE ref IN (SELECT value FROM json_each(?) UNION ${markers("entities")} UNION ${markers("drafts")})`;
+  const layers = JSON.stringify(markersIn);
+  const params = [JSON.stringify(refs), layers, layers];
+  const [published, drafts] = await Promise.all([loadWorkspace(db, related, params), loadDrafts(db, related, params)]);
+  return { published, drafts };
+}
 
 export const saveDraft = (c: Change): SqlStatement => ({
   sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -256,11 +278,12 @@ export const touchCredential = (id: string, at: string, staleBefore: string): Sq
   params: [at, id, staleBefore],
 });
 
-export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
-  (await db.all("SELECT * FROM retired_sources ORDER BY project, source")).map((r) => ({
-    project: text(r.project),
-    source: text(r.source),
-  }));
+/** Deleted sources of every project, or only of `projects`. */
+export const loadRetiredSources = async (db: SqlDatabase, projects?: string[]): Promise<RetiredSource[]> =>
+  (projects === undefined
+    ? await db.all("SELECT * FROM retired_sources ORDER BY project, source")
+    : await db.all("SELECT * FROM retired_sources WHERE project IN (SELECT value FROM json_each(?))", [JSON.stringify(projects)])
+  ).map((r) => ({ project: text(r.project), source: text(r.source) }));
 
 export const retireSource = (r: RetiredSource): SqlStatement => ({
   sql: "INSERT INTO retired_sources (project, source) VALUES (?, ?) ON CONFLICT(project, source) DO NOTHING",
