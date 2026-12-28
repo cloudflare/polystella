@@ -178,6 +178,28 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
   const conflicts = changes ? findConflicts(server.workspace, changes) : [];
   // Recomputed against what's published now: inherited entries may have moved since the request was made.
   const summary = useMemo(() => changes && summarizeSources(server.workspace, changes, server.releases), [server, changes]);
+  // Kept between renders: a request can hold thousands of changes, and typing a comment shouldn't redraw them all.
+  const changeList = useMemo(
+    () =>
+      changes && (
+        <ul className="mt-2 flex flex-col gap-1.5">
+          {changes.map((c) => {
+            const { title, kind, diff } = describeChange(c, draft);
+            return (
+              <li key={c.id} className="text-sm">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {title}
+                  <Badge variant="neutral">{kind}</Badge>
+                  <ScopeBadge scope={c.scope} />
+                </div>
+                <Diff lines={diff} />
+              </li>
+            );
+          })}
+        </ul>
+      ),
+    [changes, draft],
+  );
   const pinOf = (project: string, source: string) =>
     server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
   const pinned = summary?.rows.filter((row) => row.release && pinOf(row.project, row.source) !== null) ?? [];
@@ -319,21 +341,7 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
                 ))}
               </Expander>
             ) : null}
-            <ul className="mt-2 flex flex-col gap-1.5">
-              {changes.map((c) => {
-                const { title, kind, diff } = describeChange(c, draft);
-                return (
-                  <li key={c.id} className="text-sm">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {title}
-                      <Badge variant="neutral">{kind}</Badge>
-                      <ScopeBadge scope={c.scope} />
-                    </div>
-                    <Diff lines={diff} />
-                  </li>
-                );
-              })}
-            </ul>
+            {changeList}
             {conflicts.length > 0 ? (
               <Banner
                 className="mt-2"
