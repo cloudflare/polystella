@@ -2,10 +2,10 @@ import { parseGlossaryBundle } from "@cloudflare/polystella-core";
 import { hashGlossary } from "@cloudflare/polystella-core/cli/glossary";
 import { expect, it } from "vitest";
 
-import { type Entity, type GlossaryBundle, type Scope } from "../src/index.js";
+import { type Entity, type GlossaryBundle, type Scope, buildDefaultLocales, previewChanges, previewDigest } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { GLOBAL, SHARED_DE, at, project, rule } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, at, change, project, rule, workspace } from "./fixtures.js";
 
 const ruled = (id: string, ruleId: string, scope: Scope): Entity => ({
   kind: "rule",
@@ -85,4 +85,29 @@ it("accepts that a release naming only de-DE also has the new order for ja-JP, w
     return glossary && hashGlossary(glossary);
   };
   expect(hashOf(after)).not.toBe(hashOf(before));
+});
+
+// Another project's earlier rule with the same ruleId must not move this project's rules, or its fingerprint.
+const withOther = (earlier: boolean) =>
+  workspace({
+    projects: { blog: project("blog", ["de-DE"]), shop: project("shop", ["de-DE"]) },
+    rules: [
+      ...(earlier ? [rule("shop-length", "Length", at("shop", "global"), "Shop length")] : []),
+      rule("tone", "Tone", GLOBAL, "Tone"),
+      rule("length", "Length", GLOBAL, "Length"),
+    ],
+  });
+
+it("orders the locales content is written in the same, whatever another project defined first", () => {
+  const categories = (ws: ReturnType<typeof withOther>) =>
+    Object.values(buildDefaultLocales(ws, "blog", "default", 1).locales).map((g) => g.styleRules.map((r) => r.category));
+  expect(categories(withOther(true))).toEqual([["Tone", "Length"]]);
+  expect(categories(withOther(true))).toEqual(categories(withOther(false)));
+});
+
+it("fingerprints a publish the same whatever order another project gave the rules", async () => {
+  const edit = [change(null, { kind: "rule", value: rule("de", "Numbers", SHARED_DE, "Numbers") })];
+  const [plain, crowded] = [withOther(false), withOther(true)];
+  expect(await previewDigest(crowded, edit)).toBe(await previewDigest(plain, edit));
+  expect(previewChanges(crowded, edit)).toEqual(previewChanges(plain, edit));
 });
