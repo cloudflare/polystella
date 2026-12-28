@@ -90,6 +90,12 @@ export async function loadProjectIds(db: SqlDatabase): Promise<{ projects: strin
   };
 }
 
+/** The layer a `layer` column names. */
+function scopeOf(layer: SqlValue | undefined): Scope {
+  const [project = "", source = "", locale = ""] = text(layer).split(":");
+  return { project, source, locale };
+}
+
 /** Which entries a removal deletes, without what they say, in the order `toEntities` has them. */
 export async function loadRemoved(db: SqlDatabase, removed: RemovedScope[]): Promise<Pick<Change, "ref" | "scope">[]> {
   const places: Record<Entity["kind"], number> = { project: 0, rule: 1, dnt: 2, term: 3, readme: 4, marker: 5, inflection: 6 };
@@ -101,8 +107,7 @@ export async function loadRemoved(db: SqlDatabase, removed: RemovedScope[]): Pro
     rows.filter((r) => kindOf(r) !== places.project),
     (a, b) => kindOf(a) - kindOf(b) || Number(a.position) - Number(b.position),
   ).flatMap((r) => {
-    const [project = "", source = "", locale = ""] = text(r.layer).split(":");
-    const scope = { project, source, locale };
+    const scope = scopeOf(r.layer);
     return inRemoved(removed, scope) ? [{ ref: text(r.ref), scope }] : [];
   });
 }
@@ -139,10 +144,37 @@ const toDraft = (r: SqlRow): Draft => ({
   version: text(r.version),
 });
 
+const oldestFirst = (rows: SqlRow[]): SqlRow[] => inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0));
+
 /** The drafts `where` picks, or all of them, oldest first. Ones from one request keep its order, so new rules publish as they were written. */
 export async function loadDrafts(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Draft[]> {
   const rows = await db.all(`SELECT rowid AS stored, * FROM drafts ${where}`, params);
-  return inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0)).map(toDraft);
+  return oldestFirst(rows).map(toDraft);
+}
+
+/** A draft without its text. `conflict`: someone published over it since it was drafted. */
+export interface ListedDraft extends SeenDraft {
+  scope: Scope;
+  by: string;
+  conflict: boolean;
+}
+
+/**
+ * Every draft without its text, oldest first. Both texts compared were written by `JSON.stringify`, so the database finds
+ * the conflicts `findConflicts` does, and no text leaves it.
+ */
+export async function loadDraftList(db: SqlDatabase): Promise<ListedDraft[]> {
+  const rows = await db.all(
+    `SELECT d.rowid AS stored, d.ref, d.version, d.layer, d.by, d.at, d.before IS NOT e.entity AS conflict
+     FROM drafts AS d LEFT JOIN entities AS e ON e.ref = d.ref`,
+  );
+  return oldestFirst(rows).map((r) => ({
+    ref: text(r.ref),
+    version: text(r.version),
+    scope: scopeOf(r.layer),
+    by: text(r.by),
+    conflict: Number(r.conflict) === 1,
+  }));
 }
 
 /** The drafts of the entries `refs` names. */

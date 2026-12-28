@@ -4,7 +4,16 @@ import type { DraftsPreview, SourcePreview } from "../../src/server/preview.js";
 import { HttpError, messageOf } from "./sync";
 
 /** What a preview says when nothing is ticked, which needs no question. */
-export const NOTHING: DraftsPreview = { publish: null, request: null, discarded: [], conflicts: [], sources: [], lines: [], unchanged: [] };
+export const NOTHING: DraftsPreview = {
+  publish: null,
+  request: null,
+  discarded: [],
+  titles: [],
+  conflicts: [],
+  sources: [],
+  lines: [],
+  unchanged: [],
+};
 
 /** One question to the server. A new object is a new question, also with the same body. */
 export interface Question {
