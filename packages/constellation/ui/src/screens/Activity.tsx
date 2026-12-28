@@ -50,6 +50,11 @@ export function Activity() {
   const { server } = useStore();
   const [filter, setFilter] = useState<Filter>("all");
   const [closedId, setClosedId] = useState<string | null>(null);
+  const notice = useRef<HTMLDivElement>(null);
+  // The card goes away with the button that had focus, and the notice can be far above it.
+  useEffect(() => {
+    if (closedId) notice.current?.focus();
+  }, [closedId]);
   const pending = server.requests.filter((r) => r.status === "pending");
   const closed = server.requests.find((r) => r.id === closedId);
   const count = (f: Filter) => server.events.filter((e) => f === "all" || e.type === f).length;
@@ -58,7 +63,7 @@ export function Activity() {
     <Card>
       <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and source fetches, newest first." />
       {/* Always there, so screen readers announce the banner: the card it's about is gone once the list refreshes. */}
-      <div role="status">
+      <div ref={notice} role="status" tabIndex={-1}>
         {closedId ? (
           <Banner
             className="mt-3"
