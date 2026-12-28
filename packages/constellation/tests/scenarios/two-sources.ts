@@ -4,7 +4,7 @@ import type { Glossary, GlossaryInflectionRules, translateSegments } from "@clou
 import { beforeAll, describe, expect, it } from "vitest";
 
 import type * as Model from "../../src/index.js";
-import type { Entity, Project, Release } from "../../src/index.js";
+import type { ApprovalRequest, Entity, Project, Release } from "../../src/index.js";
 import type {
   Constellation,
   ConstellationState,
@@ -238,14 +238,17 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
       const request = requested.requests.find((r) => r.status === "pending");
       if (!request) throw new Error("the request was not stored");
 
-      const preview = host.model.previewChanges(requested.workspace, request.changes);
+      const opened = await call(ADMIN, "GET", `/api/requests/${request.id}`);
+      expect(opened.status).toBe(200);
+      const { changes } = opened.body as unknown as ApprovalRequest;
+      const preview = host.model.previewChanges(requested.workspace, changes);
       const names = preview.map((d) => `${host.model.sourceLabel(BOOKSHOP, d.source)} · ${d.locale}`);
       expect(names).toEqual(["Bookshop · Mobile app · fr-FR"]);
       expect(preview.map((d) => d.project)).toEqual(["bookshop"]);
       expect(preview[0]?.removed).toEqual([{ list: "preferredTranslations", source: "Basket", entry: "Panier" }]);
       expect(preview[0]?.added).toEqual([{ list: "preferredTranslations", source: "Basket", entry: "Mon panier" }]);
 
-      const approved = ok(await call(ADMIN, "POST", `/api/requests/${request.id}/approve`, { confirm: await digestOf(request.changes) }));
+      const approved = ok(await call(ADMIN, "POST", `/api/requests/${request.id}/approve`, { confirm: await digestOf(changes) }));
       expect(releasesOf(approved, "mobile")).toEqual([
         [1, LOCALES, []],
         [2, ["fr-FR"], []],

@@ -1,6 +1,7 @@
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type ApprovalRequest,
   type Change,
   DEFAULT_SOURCE,
   type Entity,
@@ -18,6 +19,7 @@ import {
   type Term,
   type Workspace,
 } from "../src/index.js";
+import { type RequestSummary, summarizeChanges } from "../src/requests.js";
 
 export const GLOBAL: Scope = { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES };
 export const SHARED_DE: Scope = { project: SHARED, source: ALL_SOURCES, locale: "de-DE" };
@@ -138,3 +140,6 @@ export const workspace = (extra: Partial<Workspace> = {}): Workspace => ({
   inflections: [],
   ...extra,
 });
+
+/** `request` as the state lists it. */
+export const summaryOf = ({ changes, ...request }: ApprovalRequest): RequestSummary => ({ ...request, ...summarizeChanges(changes) });

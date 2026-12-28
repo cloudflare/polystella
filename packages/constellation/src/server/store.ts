@@ -13,6 +13,7 @@ import type {
 import type { RemovedScope } from "../deletions.js";
 import type { LayerModelSettings } from "../models.js";
 import type { Release } from "../releases.js";
+import { type RequestSummary, summarizeChanges } from "../requests.js";
 import type { ReviewFlag } from "../reviews.js";
 import type { StoredPrice } from "./prices.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "./sql.js";
@@ -257,12 +258,11 @@ export const raiseReview = (r: ReviewFlag): SqlStatement => ({
 
 export const clearReview = (ref: string): SqlStatement => ({ sql: "DELETE FROM reviews WHERE ref = ?", params: [ref] });
 
-const toRequest = (r: SqlRow): ApprovalRequest => ({
+const toRequest = (r: SqlRow): Omit<ApprovalRequest, "changes"> => ({
   id: text(r.id),
   by: text(r.by),
   at: text(r.at),
   note: text(r.note),
-  changes: json(r.changes),
   status: text(r.status) as ApprovalRequest["status"],
   settledBy: textOrNull(r.settled_by),
   settledAt: textOrNull(r.settled_at),
@@ -270,18 +270,45 @@ const toRequest = (r: SqlRow): ApprovalRequest => ({
   preview: text(r.preview),
 });
 
-export const loadRequests = async (db: SqlDatabase, id?: string): Promise<ApprovalRequest[]> =>
-  (id === undefined
-    ? await db.all(
-        "SELECT * FROM requests WHERE status = 'pending' OR id IN (SELECT id FROM requests ORDER BY at DESC LIMIT 200) ORDER BY at DESC",
-      )
-    : await db.all("SELECT * FROM requests WHERE id = ?", [id])
-  ).map(toRequest);
+/** One request with its changes. */
+export async function loadRequest(db: SqlDatabase, id: string): Promise<ApprovalRequest | null> {
+  const [row] = await db.all("SELECT * FROM requests WHERE id = ?", [id]);
+  return row ? { ...toRequest(row), changes: json(row.changes) } : null;
+}
+
+/** Every pending request and the 200 newest, without their changes: a result with those could pass D1's 50 MB. */
+export async function loadRequests(db: SqlDatabase): Promise<RequestSummary[]> {
+  const rows = await db.all(
+    `SELECT id, by, at, note, status, settled_by, settled_at, comment, preview, summary FROM requests
+     WHERE status = 'pending' OR id IN (SELECT id FROM requests ORDER BY at DESC LIMIT 200) ORDER BY at DESC`,
+  );
+  const requests: RequestSummary[] = [];
+  for (const row of rows) {
+    const request = toRequest(row);
+    let summary = jsonOrNull<ReturnType<typeof summarizeChanges>>(row.summary);
+    // Stored before summaries were. One at a time, so only one request's changes are in memory; nothing reads a settled one's.
+    if (!summary && request.status === "pending") summary = summarizeChanges((await loadRequest(db, request.id))?.changes ?? []);
+    requests.push({ ...request, ...(summary ?? summarizeChanges([])) });
+  }
+  return requests;
+}
 
 export const saveRequest = (r: ApprovalRequest): SqlStatement => ({
-  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  sql: `INSERT INTO requests (id, by, at, note, changes, status, settled_by, settled_at, comment, preview, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, settled_by = excluded.settled_by, settled_at = excluded.settled_at, comment = excluded.comment`,
-  params: [r.id, r.by, r.at, r.note, JSON.stringify(r.changes), r.status, r.settledBy, r.settledAt, r.comment, r.preview],
+  params: [
+    r.id,
+    r.by,
+    r.at,
+    r.note,
+    JSON.stringify(r.changes),
+    r.status,
+    r.settledBy,
+    r.settledAt,
+    r.comment,
+    r.preview,
+    JSON.stringify(summarizeChanges(r.changes)),
+  ],
 });
 
 export const loadEvents = async (db: SqlDatabase): Promise<ActivityEvent[]> =>

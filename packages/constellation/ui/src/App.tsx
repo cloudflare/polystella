@@ -9,7 +9,7 @@ import {
   type Scope,
   allLocales,
   bulkOff,
-  canPublishChange,
+  canPublish,
   layersFor,
   localeVersion,
   sameScope,
@@ -47,7 +47,7 @@ export function App() {
   const me = server.me;
   const locales = allLocales(draft);
   const pending = server.requests.filter(
-    (r) => r.status === "pending" && r.by !== me.email && r.changes.every((c) => canPublishChange(me.grants, c, server.retiredSources)),
+    (r) => r.status === "pending" && r.by !== me.email && r.scopes.every((s) => canPublish(me.grants, s, server.retiredSources)),
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
   // Inflection rules belong to languages, not to a project or locale.

@@ -49,6 +49,7 @@ const ROUTES = [
   "/api/drafts/discard",
   "/api/publish",
   "/api/requests",
+  "/api/requests/{id}",
   "/api/requests/{id}/approve",
   "/api/requests/{id}/return",
   "/api/requests/{id}/withdraw",

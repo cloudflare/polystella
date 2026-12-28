@@ -1,16 +1,19 @@
-import { Badge, Banner, Button, Input, Tabs } from "@cloudflare/kumo";
-import { WarningCircleIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
+import { Badge, Banner, Button, Input, Loader, Tabs } from "@cloudflare/kumo";
+import { CaretDownIcon, CaretRightIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   type ActivityType,
   type ApprovalRequest,
+  type Change,
   type RequestStatus,
   SERVICE_ACCOUNT_PREFIX,
-  canPublishChange,
+  canPublish,
   deletionImpact,
   findConflicts,
   previewDigest,
 } from "../../../src/index.js";
+import { REQUEST_CLOSED } from "../../../src/requests.js";
+import type { ConstellationState } from "../../../src/server/index.js";
 import { requestLabel, uncoveredLayers } from "../impact";
 import { RemovalImpact } from "../RemovalImpact";
 import { describeChange, formatTime } from "../describe";
@@ -18,6 +21,7 @@ import { Expander, SourceSummary } from "../SourceSummary";
 import { credentialNote } from "../sources";
 import { personName, useStore } from "../state";
 import { summarizeSources } from "../summary";
+import { messageOf } from "../sync";
 import { Avatar, Card, Diff, ScopeBadge, SectionHeader, plural } from "../ui";
 
 const TYPE_LABEL: Record<ActivityType, [string, "purple" | "green" | "blue" | "neutral"]> = {
@@ -45,15 +49,37 @@ const ServiceAccountBadge = ({ by }: { by: string }) =>
 export function Activity() {
   const { server } = useStore();
   const [filter, setFilter] = useState<Filter>("all");
+  const [closedId, setClosedId] = useState<string | null>(null);
   const pending = server.requests.filter((r) => r.status === "pending");
+  const closed = server.requests.find((r) => r.id === closedId);
   const count = (f: Filter) => server.events.filter((e) => f === "all" || e.type === f).length;
 
   return (
     <Card>
       <SectionHeader title="Activity" sub="Approvals, publishes, delivery changes and source fetches, newest first." />
+      {/* Always there, so screen readers announce the banner: the card it's about is gone once the list refreshes. */}
+      <div role="status">
+        {closedId ? (
+          <Banner
+            className="mt-3"
+            size="sm"
+            icon={<InfoIcon />}
+            title={REQUEST_CLOSED}
+            description={
+              closed?.status === "pending"
+                ? "Refreshing the list."
+                : closed &&
+                  `${requestLabel(server, closed)}: ${STATUS[closed.status][0]}${closed.settledBy ? ` by ${personName(server, closed.settledBy)}` : ""}.`
+            }
+            action={
+              <Button size="sm" variant="ghost" shape="square" icon={<XIcon />} aria-label="Dismiss" onClick={() => setClosedId(null)} />
+            }
+          />
+        ) : null}
+      </div>
       <div className="mt-3 flex flex-col gap-2">
         {pending.map((r) => (
-          <RequestCard key={r.id} request={r} />
+          <RequestCard key={r.id} request={r} onClosed={() => setClosedId(r.id)} />
         ))}
       </div>
       <Tabs
@@ -115,9 +141,16 @@ export function Activity() {
   );
 }
 
-function RequestCard({ request }: { request: ApprovalRequest }) {
-  const { server, draft, act, label } = useStore();
-  const [showDiffs, setShowDiffs] = useState(false);
+/** Starts closed: its changes load the first time it's opened. `onClosed` runs when someone else had settled it by then. */
+function RequestCard({ request, onClosed }: { request: ConstellationState["requests"][number]; onClosed: () => void }) {
+  const { server, draft, act, read, setError, label } = useStore();
+  const [open, setOpen] = useState(false);
+  // A pending request's changes never change, so once loaded they stay right.
+  const [loaded, setLoaded] = useState<Change[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const detailId = useId();
+  const changes = open ? loaded : null;
   const [asking, setAsking] = useState(false);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -126,9 +159,9 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
   const authorName = personName(server, request.by);
   const mine = request.by === me.email;
   const retired = server.retiredSources;
-  const canApprove = !mine && request.changes.every((c) => canPublishChange(me.grants, c, retired));
+  const canApprove = !mine && request.scopes.every((s) => canPublish(me.grants, s, retired));
   // What approving removes, as the server will see it: this request never blocks or is closed by itself.
-  const impact = useMemo(() => deletionImpact(server, request.changes, request.id), [server, request]);
+  const impact = useMemo(() => changes && deletionImpact(server, changes, request.id), [server, changes, request.id]);
   const uncovered = impact ? uncoveredLayers(server, me.grants, impact.requires) : [];
   const cantApprove =
     impact && impact.blocks.length > 0
@@ -136,20 +169,19 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
       : uncovered.length > 0
         ? `You can't publish ${uncovered.join(", ")}, which approving this removes.`
         : null;
-  const blocked = [
-    ...new Set(request.changes.filter((c) => !canPublishChange(author?.grants ?? [], c, retired)).map((c) => label(c.scope))),
-  ];
-  const conflicts = findConflicts(server.workspace, request.changes);
+  const blocked = [...new Set(request.scopes.filter((s) => !canPublish(author?.grants ?? [], s, retired)).map(label))];
+  const conflicts = changes ? findConflicts(server.workspace, changes) : [];
   // Recomputed against what's published now: inherited entries may have moved since the request was made.
-  const summary = useMemo(() => summarizeSources(server.workspace, request.changes, server.releases), [server, request.changes]);
+  const summary = useMemo(() => changes && summarizeSources(server.workspace, changes, server.releases), [server, changes]);
   const pinOf = (project: string, source: string) =>
     server.sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
-  const pinned = summary.rows.filter((row) => row.release && pinOf(row.project, row.source) !== null);
+  const pinned = summary?.rows.filter((row) => row.release && pinOf(row.project, row.source) !== null) ?? [];
   const [preview, setPreview] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   useEffect(() => {
+    if (!changes) return;
     let current = true;
-    previewDigest(server.workspace, request.changes, impact).then(
+    previewDigest(server.workspace, changes, impact).then(
       (digest) => {
         if (!current) return;
         setPreview(digest);
@@ -160,12 +192,19 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
     return () => {
       current = false;
     };
-  }, [server.workspace, request.changes, impact]);
+  }, [server.workspace, changes, impact]);
   const moved = preview !== null && preview !== request.preview;
   const settle = async (action: string, body: object = {}) => {
     setBusy(true);
-    await act(`/api/requests/${request.id}/${action}`, body);
+    await act(`/api/requests/${request.id}/${action}`, body, (message) => (message === REQUEST_CLOSED ? onClosed() : setError(message)));
     setBusy(false);
+  };
+  const load = () => {
+    setLoadError(null);
+    read<ApprovalRequest>(`/api/requests/${request.id}`).then(
+      (full) => setLoaded(full.changes),
+      (e: unknown) => (messageOf(e) === REQUEST_CLOSED ? onClosed() : setLoadError(messageOf(e))),
+    );
   };
   const sendBack = () => {
     if (comment.trim() !== "" && !busy) void settle("return", { comment: comment.trim() });
@@ -177,7 +216,7 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         <Avatar email={request.by} name={authorName} />
         <div className="min-w-0 flex-1">
           <div className="font-semibold text-kumo-strong">
-            {mine ? "You asked" : `${authorName} asks`} to publish {plural(request.changes.length, "change")}{" "}
+            {mine ? "You asked" : `${authorName} asks`} to publish {plural(request.changeCount, "change")}{" "}
             <ServiceAccountBadge by={request.by} />
           </div>
           <div className="text-sm text-kumo-subtle">
@@ -187,72 +226,122 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         </div>
         <Badge variant={canApprove ? "purple" : "warning"}>{canApprove ? "Needs your approval" : "Waiting for a publisher"}</Badge>
       </div>
-      {moved ? (
-        <Banner
-          className="mt-2"
-          size="sm"
-          variant="alert"
-          icon={<WarningCircleIcon />}
-          title="This now publishes something else"
-          description={
-            impact
-              ? `What this removes changed since ${mine ? "you" : authorName} asked. The edits are the same; check what approving it now removes below.`
-              : `Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`
-          }
-        />
-      ) : null}
-      <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">
-        {/* Remounted for every recomputed preview, so a moved diff shows open and confirming means having seen it. */}
-        <SourceSummary key={preview ?? "checking"} summary={summary} open={moved} />
-        {impact ? (
-          <div className="mt-2 border-t border-kumo-hairline pt-2">
-            <RemovalImpact changes={request.changes} impact={impact} />
-          </div>
+      <Button
+        ref={toggle}
+        className="mt-2"
+        size="sm"
+        icon={open ? <CaretDownIcon /> : <CaretRightIcon />}
+        aria-expanded={open}
+        aria-controls={detailId}
+        onClick={() => {
+          setOpen(!open);
+          if (!open && !loaded) load();
+        }}
+      >
+        Review changes
+      </Button>
+      <div id={detailId}>
+        <div role="status">
+          {open && !loaded && !loadError ? (
+            <p className="mt-2 flex items-center gap-2 text-sm text-kumo-subtle">
+              <Loader size="sm" /> Loading the changes…
+            </p>
+          ) : null}
+        </div>
+        {open && loadError ? (
+          <Banner
+            className="mt-2"
+            size="sm"
+            variant="error"
+            role="alert"
+            icon={<WarningCircleIcon />}
+            title="Couldn't load this request's changes"
+            description={loadError}
+            action={
+              <Button
+                size="sm"
+                onClick={() => {
+                  // This button goes away with the error, and the focus shouldn't go with it.
+                  toggle.current?.focus();
+                  load();
+                }}
+              >
+                Try again
+              </Button>
+            }
+          />
+        ) : null}
+        {changes && summary ? (
+          <>
+            {moved ? (
+              <Banner
+                className="mt-2"
+                size="sm"
+                variant="alert"
+                icon={<WarningCircleIcon />}
+                title="This now publishes something else"
+                description={
+                  impact
+                    ? `What this removes changed since ${mine ? "you" : authorName} asked. The edits are the same; check what approving it now removes below.`
+                    : `Inherited entries or inflection rules changed since ${mine ? "you" : authorName} asked. The edits are the same; check what they now do below before approving.`
+                }
+              />
+            ) : null}
+            <div className="mt-2 rounded-lg bg-kumo-base p-2 ring ring-kumo-hairline">
+              {/* Remounted for every recomputed preview, so a moved diff shows open and confirming means having seen it. */}
+              <SourceSummary key={preview ?? "checking"} summary={summary} open={moved} />
+              {impact ? (
+                <div className="mt-2 border-t border-kumo-hairline pt-2">
+                  <RemovalImpact changes={changes} impact={impact} />
+                </div>
+              ) : null}
+            </div>
+            {previewError ? (
+              <p className="mt-2 text-xs text-kumo-danger">
+                Couldn't check this request's preview: {previewError}
+                {globalThis.isSecureContext ? "" : " Open Constellation over https or on localhost to approve it."}
+              </p>
+            ) : null}
+            {pinned.length > 0 ? (
+              <Expander
+                label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
+              >
+                {pinned.map((row) => (
+                  <p key={`${row.project}/${row.source}`} className="flex items-start gap-2 py-1 text-sm">
+                    <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
+                    {row.name} is pinned to {pinOf(row.project, row.source)}, so it won't get release {row.release?.number} on its own.
+                  </p>
+                ))}
+              </Expander>
+            ) : null}
+            <ul className="mt-2 flex flex-col gap-1.5">
+              {changes.map((c) => {
+                const { title, kind, diff } = describeChange(c, draft);
+                return (
+                  <li key={c.id} className="text-sm">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {title}
+                      <Badge variant="neutral">{kind}</Badge>
+                      <ScopeBadge scope={c.scope} />
+                    </div>
+                    <Diff lines={diff} />
+                  </li>
+                );
+              })}
+            </ul>
+            {conflicts.length > 0 ? (
+              <Banner
+                className="mt-2"
+                size="sm"
+                variant="alert"
+                icon={<WarningCircleIcon />}
+                title="Someone published over part of this"
+                description={`${conflicts.map((c) => describeChange(c, draft).title).join(", ")} changed after this request was made. Ask for changes so ${authorName} can redo ${conflicts.length === 1 ? "it" : "them"}.`}
+              />
+            ) : null}
+          </>
         ) : null}
       </div>
-      {previewError ? (
-        <p className="mt-2 text-xs text-kumo-danger">
-          Couldn't check this request's preview: {previewError}
-          {globalThis.isSecureContext ? "" : " Open Constellation over https or on localhost to approve it."}
-        </p>
-      ) : null}
-      {pinned.length > 0 ? (
-        <Expander
-          label={`${plural(pinned.length, "pinned source")} won't get the new release on ${pinned.length === 1 ? "its" : "their"} own`}
-        >
-          {pinned.map((row) => (
-            <p key={`${row.project}/${row.source}`} className="flex items-start gap-2 py-1 text-sm">
-              <WarningCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
-              {row.name} is pinned to {pinOf(row.project, row.source)}, so it won't get release {row.release?.number} on its own.
-            </p>
-          ))}
-        </Expander>
-      ) : null}
-      <ul className="mt-2 flex flex-col gap-1.5">
-        {request.changes.map((c) => {
-          const summary = describeChange(c, draft);
-          return (
-            <li key={c.id} className="text-sm">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {summary.title}
-                <Badge variant="neutral">{summary.kind}</Badge>
-                <ScopeBadge scope={c.scope} />
-              </div>
-              {showDiffs ? <Diff lines={summary.diff} /> : null}
-            </li>
-          );
-        })}
-      </ul>
-      {conflicts.length > 0 ? (
-        <Banner
-          className="mt-2"
-          size="sm"
-          variant="alert"
-          icon={<WarningCircleIcon />}
-          title="Someone published over part of this"
-          description={`${conflicts.map((c) => describeChange(c, draft).title).join(", ")} changed after this request was made. Ask for changes so ${authorName} can redo ${conflicts.length === 1 ? "it" : "them"}.`}
-        />
-      ) : null}
       {blocked.length > 0 ? (
         <p className="mt-2 text-xs text-kumo-subtle">
           {authorName} can't publish {blocked.join(", ")} themselves, so this needs a publisher who can.
@@ -282,9 +371,6 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
         </div>
       ) : (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setShowDiffs((v) => !v)}>
-            {showDiffs ? "Hide changes" : "Review changes"}
-          </Button>
           <span className="flex-1" />
           {mine ? (
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void settle("withdraw")}>
@@ -296,15 +382,17 @@ function RequestCard({ request }: { request: ApprovalRequest }) {
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAsking(true)}>
                 Ask for changes
               </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || conflicts.length > 0 || preview === null || cantApprove !== null}
-                loading={busy}
-                onClick={() => void settle("approve", moved ? { confirm: preview } : {})}
-              >
-                {moved ? "Approve the new preview" : "Approve & publish"}
-              </Button>
+              {changes ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || conflicts.length > 0 || preview === null || cantApprove !== null}
+                  loading={busy}
+                  onClick={() => void settle("approve", moved ? { confirm: preview } : {})}
+                >
+                  {moved ? "Approve the new preview" : "Approve & publish"}
+                </Button>
+              ) : null}
             </>
           ) : null}
         </div>

@@ -63,6 +63,7 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
     "model-prices",
     "model-prices/refresh",
   ].map((route): [string, string] => [`/api/${route}`, `/api/${route}`]),
+  ["/api/requests/{id}", "/api/requests/abc"],
   ["/api/requests/{id}/approve", "/api/requests/abc/approve"],
   ["/api/requests/{id}/return", "/api/requests/abc/return"],
   ["/api/requests/{id}/withdraw", "/api/requests/abc/withdraw"],

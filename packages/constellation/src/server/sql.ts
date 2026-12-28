@@ -87,7 +87,7 @@ const MIGRATIONS: string[][] = [
     `DROP TABLE delivery`,
     // Machine callers, kept when disabled so history keeps their names. Only a token's SHA-256 is stored.
     `CREATE TABLE IF NOT EXISTS service_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, grants TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, token_hash TEXT UNIQUE)`,
-    // State reads load pending and recent requests in full, so one token can't fill them, even by withdrawing and resubmitting.
+    // State reads load every pending request, so one token can't fill them, even by withdrawing and resubmitting.
     // Settling (an upsert) isn't counted.
     `CREATE INDEX IF NOT EXISTS requests_by_account ON requests (by, status, at)`,
     `CREATE TRIGGER IF NOT EXISTS requests_service_account_cap BEFORE INSERT ON requests
@@ -126,6 +126,8 @@ const MIGRATIONS: string[][] = [
     // asked is the sources and models a refresh reads. Whoever moves next_at on does the refresh, whatever other copies do.
     `CREATE TABLE IF NOT EXISTS model_price_refreshes (asked TEXT PRIMARY KEY, started_at TEXT NOT NULL, next_at TEXT NOT NULL)`,
   ],
+  // What lists need of a request's changes, so they never read them. NULL for older requests: a rewrite could pass D1's limits.
+  [`ALTER TABLE requests ADD COLUMN summary TEXT`],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

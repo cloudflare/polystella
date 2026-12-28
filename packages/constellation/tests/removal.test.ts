@@ -79,7 +79,8 @@ async function publish(refs: string[], confirm?: string) {
 
 async function request(refs: string[], note = "") {
   const answer = await call("POST", "/api/requests", { refs, note });
-  return (answer.body as unknown as ConstellationState).requests.find((r) => r.note === note && r.status === "pending");
+  const asked = (answer.body as unknown as ConstellationState).requests.find((r) => r.note === note && r.status === "pending");
+  return asked && ((await call("GET", `/api/requests/${asked.id}`)).body as unknown as ApprovalRequest);
 }
 
 /** What the approve button sends: the digest of what the approver sees now. */

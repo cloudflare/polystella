@@ -77,6 +77,7 @@ import {
   releaseLabel,
   sourceLabel,
 } from "../releases.js";
+import { REQUEST_CLOSED, type RequestSummary } from "../requests.js";
 import { type TranslationLimits, translationLimits } from "../translation/limits.js";
 import type { TranslationResult } from "../translation/outcomes.js";
 import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
@@ -126,6 +127,7 @@ import {
   loadPerson,
   loadProject,
   loadReleases,
+  loadRequest,
   loadRequests,
   loadRetiredSources,
   loadReviews,
@@ -189,7 +191,8 @@ export interface ConstellationState {
   retiredSources: RetiredSource[];
   /** Published entries whose parent changed since they were published. */
   reviews: ReviewFlag[];
-  requests: ApprovalRequest[];
+  /** Every pending request and the 200 newest, without their changes: `GET /api/requests/{id}` has a pending one's. */
+  requests: RequestSummary[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
   /** The deployment's models and limits; null when it configures none. */
@@ -298,7 +301,7 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
 // Exactly two segments. Ids never contain "@" or ".", so the optional release suffix can't be mistaken for part of the source.
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]{1,100})\/([A-Za-z0-9_-]{1,100})(?:@(\d+))?\.json$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
-const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)\/(approve|return|withdraw)$/;
+const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
 const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
 const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A-Za-z0-9-]+)\/revoke$/;
 const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/;
@@ -404,7 +407,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Names of the requests' authors, one lookup per author however many requests a removal touches. */
-  const authorsOf = async (requests: ApprovalRequest[]): Promise<Map<string, string>> =>
+  const authorsOf = async (requests: RequestSummary[]): Promise<Map<string, string>> =>
     new Map(await Promise.all([...new Set(requests.map((r) => r.by))].map(async (by) => [by, await nameOf(by)] as const)));
 
   const event = (me: Actor, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
@@ -470,7 +473,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       await db.batch(statements);
     } catch (error) {
       const message = String(error);
-      if (message.includes(SETTLED)) throw new HttpError(409, "This request is already closed");
+      if (message.includes(SETTLED)) throw new HttpError(409, REQUEST_CLOSED);
       if (message.includes(REVOKED)) throw new HttpError(409, "This is already revoked");
       if (message.includes(TOO_MANY_REQUESTS)) {
         throw new HttpError(429, "This service account has 20 requests that are pending or less than an hour old. Try again later.");
@@ -518,7 +521,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     );
   }
 
-  async function blockedBy(requests: ApprovalRequest[]): Promise<string> {
+  async function blockedBy(requests: RequestSummary[]): Promise<string> {
     const authors = await authorsOf(requests);
     const named = requests.map(
       (r) => `${authors.get(r.by) ?? r.by}'s request${r.note ? ` “${r.note}”` : ""} from ${r.at.slice(0, 10)} (${r.id})`,
@@ -880,10 +883,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function machineWithdrawRoute(caller: MachineCaller, requestId: string): Promise<Response> {
     // Requests belong to the account, so any of its keys or identities can withdraw them.
     const actor = actorOf(caller);
-    const [request] = await loadRequests(db, requestId);
+    const request = await loadRequest(db, requestId);
     // Someone else's request and a missing one look the same.
     if (request?.by !== actor.email) throw new HttpError(404, "This service account has no such request");
-    if (request.status !== "pending") throw new HttpError(409, "This request is already closed");
+    if (request.status !== "pending") throw new HttpError(409, REQUEST_CLOSED);
     await commit([
       saveRequest({ ...request, status: "withdrawn", settledBy: actor.email, settledAt: now(), comment: "" }),
       event(actor, "request", `${actor.name} withdrew a request`, "", request.id),
@@ -901,10 +904,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     });
   }
 
-  async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Response> {
-    const [request] = await loadRequests(db, requestId);
+  async function pendingRequest(requestId: string): Promise<ApprovalRequest> {
+    const request = await loadRequest(db, requestId);
     if (!request) throw new HttpError(404, "No such request");
-    if (request.status !== "pending") throw new HttpError(409, "This request is already closed");
+    if (request.status !== "pending") throw new HttpError(409, REQUEST_CLOSED);
+    return request;
+  }
+
+  async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Response> {
+    const request = await pendingRequest(requestId);
     const requester = await nameOf(request.by);
     const settle = (status: ApprovalRequest["status"], comment = ""): SqlStatement =>
       saveRequest({ ...request, status, settledBy: me.email, settledAt: now(), comment });
@@ -1390,6 +1398,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const me = await signedIn(request);
     if (request.method === "GET" && pathname === "/api/state") return json(await state(me));
     if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
+    const asked = REQUEST_PATH.exec(pathname);
+    if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await pendingRequest(asked[1]));
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
     const body = await readJson(request);
     if (pathname === "/api/drafts") return saveDraftRoute(me, body);
@@ -1412,8 +1422,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (account?.[1]) return updateAccountRoute(me, account[1], body);
     const revoke = REVOKE_PATH.exec(pathname);
     if (revoke?.[1] && revoke[2]) return revokeRoute(me, revoke[1], revoke[2]);
-    const settle = REQUEST_PATH.exec(pathname);
-    if (settle?.[1] && settle[2]) return settleRoute(me, settle[1], settle[2], body);
+    if (asked?.[1] && asked[2]) return settleRoute(me, asked[1], asked[2], body);
     const pin = PIN_PATH.exec(pathname);
     if (pin?.[1]) return pinRoute(me, pin[1], body);
     return json({ error: "Not found" }, 404);

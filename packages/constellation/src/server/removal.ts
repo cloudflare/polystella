@@ -1,6 +1,6 @@
-import type { ApprovalRequest } from "../changes.js";
 import type { RemovedScope } from "../deletions.js";
 import type { ActivityEvent } from "../model.js";
+import type { RequestSummary } from "../requests.js";
 import type { SqlStatement } from "./sql.js";
 import { deleteModelSettingsOf, insertEvent, withinRemoved } from "./store.js";
 
@@ -26,7 +26,7 @@ export interface Removal {
   readRequests: string[];
   /** `modelSettingsKey` of every model settings row in it when the publish read them. */
   readModelSettings: string[];
-  closes: { request: ApprovalRequest; event: ActivityEvent }[];
+  closes: { request: RequestSummary; event: ActivityEvent }[];
   by: string;
   at: string;
 }
