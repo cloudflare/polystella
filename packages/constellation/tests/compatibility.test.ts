@@ -69,7 +69,7 @@ describe("requests and answers of version 1", () => {
       const headers = { "content-type": "application/json" };
       const response = await app.fetch(new Request(`${ORIGIN}${path}`, { method: "POST", headers, body: JSON.stringify(body) }));
       expect(response.status).toBe(200);
-      return (await response.json()) as { drafts: { ref: string }[]; key: { secret: string } };
+      return (await response.json()) as { drafts: unknown[]; key: { secret: string } };
     };
     const entities: Entity[] = [
       { kind: "project", value: project("bookshop", ["fr-FR"], { sourceLocale: "en-GB" }) },
@@ -77,7 +77,7 @@ describe("requests and answers of version 1", () => {
       { kind: "term", value: term("t1", at("shared", "fr-FR"), "Basket", "Panier", { ignoreCase: true, warnOnly: true }) },
     ];
     const { drafts } = await post("/api/drafts", { items: entities.map((after) => ({ after })) });
-    await post("/api/publish", { refs: drafts.map((d) => d.ref), note: "" });
+    await post("/api/publish", { drafts, note: "" });
     for (const [name, ...permissions] of [
       ["translator", "translate"],
       ["reader", "translate", "glossary:read"],

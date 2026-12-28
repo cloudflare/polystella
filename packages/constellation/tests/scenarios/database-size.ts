@@ -10,6 +10,7 @@ import type {
   SqlDatabase,
   createConstellation,
 } from "../../src/server/index.js";
+import { asSeenNow } from "../fixtures.js";
 
 export interface DatabaseSizeHost {
   createConstellation: typeof createConstellation;
@@ -73,7 +74,13 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
         ...options,
       });
 
-    async function call(on: Constellation, path: string, body?: unknown, headers: Record<string, string> = {}) {
+    async function call(
+      on: Constellation,
+      path: string,
+      body?: unknown,
+      headers: Record<string, string> = {},
+    ): Promise<{ status: number; body: Record<string, unknown> }> {
+      body = await asSeenNow(body, async () => (await call(on, "/api/state", undefined, headers)).body);
       const init =
         body === undefined
           ? { headers }

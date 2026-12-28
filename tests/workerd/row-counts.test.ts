@@ -84,7 +84,7 @@ async function measure(translation: string): Promise<Record<Action, Cost>> {
   const open = await call("/api/state");
   const save = await call("/api/drafts", { items: [{ after: { kind: "term", value: word } }] });
   const { drafts } = JSON.parse((await call("/api/state")).text) as ConstellationState;
-  const publish = await call("/api/publish", { refs: drafts.map((d) => d.ref) });
+  const publish = await call("/api/publish", { drafts });
   return { open, save, publish };
 }
 

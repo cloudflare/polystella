@@ -20,6 +20,7 @@ import {
   type Workspace,
 } from "../src/index.js";
 import { type RequestSummary, summarizeChanges } from "../src/requests.js";
+import type { ConstellationState } from "../src/server/index.js";
 
 export const GLOBAL: Scope = { project: SHARED, source: ALL_SOURCES, locale: ALL_LOCALES };
 export const SHARED_DE: Scope = { project: SHARED, source: ALL_SOURCES, locale: "de-DE" };
@@ -143,3 +144,14 @@ export const workspace = (extra: Partial<Workspace> = {}): Workspace => ({
 
 /** `request` as the state lists it. */
 export const summaryOf = ({ changes, ...request }: ApprovalRequest): RequestSummary => ({ ...request, ...summarizeChanges(changes) });
+
+/**
+ * What a window opened just now sends: a publish, request or discard that names `refs` gets their drafts as they are in
+ * `state`. A ref without a draft gets a made-up version. Every other body stays as it is.
+ */
+export async function asSeenNow(body: unknown, state: () => Promise<Partial<ConstellationState>>): Promise<unknown> {
+  if (typeof body !== "object" || body === null || !("refs" in body) || !Array.isArray(body.refs)) return body;
+  const { refs, ...rest } = body;
+  const drafts = (await state()).drafts ?? [];
+  return { ...rest, drafts: (refs as string[]).map((ref) => drafts.find((d) => d.ref === ref) ?? { ref, version: "no draft" }) };
+}

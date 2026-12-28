@@ -108,8 +108,11 @@ import { type RequestContext, type RequestLog, answerLogged, errorDetail } from 
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
+  DRAFTS_CHANGED,
+  type Draft,
   MAX_DRAFT_BYTES,
   NO_DRAFT_ROOM,
+  type SeenDraft,
   type StoredRelease,
   clearReview,
   deleteModelPrice,
@@ -152,6 +155,7 @@ import {
   saveModelSettings,
   savePerson,
   saveRequest,
+  takeDrafts,
   touchCredential,
   updateServiceAccount,
   writeDrafts,
@@ -188,7 +192,8 @@ export interface ConstellationState {
   /** "passkeys" when Constellation signs people in itself, so the app shows invites and sign-out. */
   signIn: "passkeys" | "external";
   workspace: Workspace;
-  drafts: Change[];
+  /** `version` changes each time a draft is stored; publish, request and discard send it back. */
+  drafts: Draft[];
   releases: Release[];
   /** `admin` people publish everywhere; their stored grants are ignored. */
   people: (Person & { admin: boolean })[];
@@ -263,8 +268,16 @@ const canPin = (me: Person, { project, source }: { project: string; source: stri
 
 const now = (): string => new Date().toISOString();
 
-const refsOf = (body: Record<string, unknown>): Set<string> =>
-  new Set(Array.isArray(body.refs) ? body.refs.map((r, i) => string(r, `refs[${i}]`, 300)) : []);
+/** The drafts a publish, request or discard names, each with the version on the sender's screen. */
+function seenDrafts(body: Record<string, unknown>): SeenDraft[] {
+  // A tab from before versions sends only `refs`, which can't say what its user saw.
+  if (!Array.isArray(body.drafts)) throw new HttpError(400, "This page is from before an update. Reload it, then try again.");
+  const drafts: unknown[] = body.drafts;
+  return drafts.map((value, i) => {
+    const draft = object(value, `drafts[${i}]`);
+    return { ref: string(draft.ref, `drafts[${i}].ref`, 300), version: string(draft.version, `drafts[${i}].version`, 100) };
+  });
+}
 
 const noteOf = (body: Record<string, unknown>, field = "note"): string =>
   body[field] === undefined ? "" : string(body[field], field, 2000);
@@ -277,6 +290,9 @@ const pinKey = ({ project, source }: { project: string; source: string }): strin
 
 /** Why a draft or request save failed when a publish landed between its reads and its write. */
 const RACED_SAVE = "Someone published while this was being saved. Reload and try again.";
+/** Why nothing was published, requested or discarded when a draft isn't the version someone saw. */
+const UNSEEN_DRAFTS =
+  "This didn't go through, because some of these drafts changed or are gone since you opened them. Check what they say now, then try again.";
 const NO_ROOM_TO_RETURN =
   "This request stays pending. The changes would go back to the drafts, and there is no room for them. Publish or discard drafts first.";
 
@@ -533,6 +549,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         const taken = mb(await draftBytes(db));
         throw new HttpError(413, `${noRoom} All drafts together can take ${mb(MAX_DRAFT_BYTES)}, and take ${taken} now.`);
       }
+      if (message.includes(DRAFTS_CHANGED)) throw new HttpError(409, UNSEEN_DRAFTS);
       if (message.includes("UNIQUE")) throw new HttpError(409, raced);
       throw error;
     }
@@ -856,16 +873,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     });
   }
 
-  async function pickDrafts(body: Record<string, unknown>): Promise<Change[]> {
-    const refs = refsOf(body);
-    const picked = (await loadDrafts(db)).filter((d) => refs.has(d.ref));
-    if (picked.length === 0) throw new HttpError(400, "Pick at least one pending change");
-    return picked;
+  /** The changes in the drafts someone saw. `takeDrafts` checks them again in the write. */
+  async function pickDrafts(seen: SeenDraft[]): Promise<Change[]> {
+    if (seen.length === 0) throw new HttpError(400, "Pick at least one pending change");
+    const drafts = await loadDrafts(db);
+    const versions = new Map(drafts.map((d) => [d.ref, d.version]));
+    if (seen.some((s) => versions.get(s.ref) !== s.version)) throw new HttpError(409, UNSEEN_DRAFTS);
+    const refs = new Set(seen.map((s) => s.ref));
+    return drafts.filter((d) => refs.has(d.ref)).map(({ version: _version, ...change }) => change);
   }
-
-  // Deleting by ref and time leaves a draft alone if someone edited it after it was picked.
-  const removeDrafts = (changes: Change[]): SqlStatement[] =>
-    changes.map((c) => ({ sql: "DELETE FROM drafts WHERE ref = ? AND at = ?", params: [c.ref, c.at] }));
 
   /** `movePins` lists the pinned sources whose pin should follow the release this publish cuts for them. */
   async function movePinsOf(me: Person, body: Record<string, unknown>): Promise<Set<string>> {
@@ -881,14 +897,15 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
-    const changes = await pickDrafts(body);
+    const seen = seenDrafts(body);
+    const changes = await pickDrafts(seen);
     const note = noteOf(body);
     await publish(
       me,
       changes,
       note,
       await movePinsOf(me, body),
-      (names) => [...removeDrafts(changes), event(me, "publish", `${me.name} published ${names}`, note)],
+      (names) => [...takeDrafts(seen, { mayBeGone: false }), event(me, "publish", `${me.name} published ${names}`, note)],
       { confirmed: confirmOf(body) },
     );
     return json(await state(me));
@@ -924,9 +941,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+    const seen = seenDrafts(body);
     const sequence = await lastPublish(db);
-    const [changes, published] = await Promise.all([pickDrafts(body), loadWorkspace(db)]);
-    await submitRequest(me, published, changes, noteOf(body), [...removeDrafts(changes), noPublishSince(sequence)]);
+    const [changes, published] = await Promise.all([pickDrafts(seen), loadWorkspace(db)]);
+    await submitRequest(me, published, changes, noteOf(body), [...takeDrafts(seen, { mayBeGone: false }), noPublishSince(sequence)]);
     return json(await state(me));
   }
 
@@ -1511,7 +1529,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const body = await readJson(request);
     if (pathname === "/api/drafts") return saveDraftRoute(me, body);
     if (pathname === "/api/drafts/discard") {
-      await commit([...refsOf(body)].map((ref) => ({ sql: "DELETE FROM drafts WHERE ref = ?", params: [ref] })));
+      await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
       return json(await state(me));
     }
     if (pathname === "/api/import") return importRoute(me, body);

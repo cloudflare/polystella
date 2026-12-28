@@ -187,14 +187,14 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     }
     async function publish(...entities: Entity[]): Promise<ConstellationState> {
       const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
-      return admin("/api/publish", { refs: drafts.map((d) => d.ref), note: "" });
+      return admin("/api/publish", { drafts, note: "" });
     }
     /** `publish` for a change that removes something, which the server wants confirmed with the digest of its preview. */
     async function publishRemoval(...entities: Entity[]): Promise<void> {
       const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
       const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
       const confirm = await previewDigest(state.workspace, drafts, deletionImpact(state, drafts));
-      await admin("/api/publish", { refs: drafts.map((d) => d.ref), note: "", confirm });
+      await admin("/api/publish", { drafts, note: "", confirm });
     }
     const pin = (id: string, release: number | null) => admin(`/api/projects/${id}/pin`, { source: "default", release });
     async function setModels(scope: ReturnType<typeof at>, settings: object | null): Promise<void> {
@@ -1346,7 +1346,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       });
       const entities = [project("flaky", ["fr-FR"]), term("flaky-fr", at("flaky", "fr-FR"), "Tea", "Infusion")];
       const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
-      const body = JSON.stringify({ refs: drafts.map((d) => d.ref), note: "" });
+      const body = JSON.stringify({ drafts, note: "" });
       const send = (on: Constellation) => on.fetch(new Request(`${ORIGIN}/api/publish`, { method: "POST", headers: JSON_BODY, body }));
       const refused = await send(build({ snapshots: store(2, tried) }));
       expect(refused.status).toBe(500);

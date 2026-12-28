@@ -5,7 +5,7 @@ import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { migrate } from "../src/server/sql.js";
 import { loadDrafts, loadWorkspace, publishEntity, saveDraft } from "../src/server/store.js";
-import { GLOBAL, at, change, marker, project, rule, term } from "./fixtures.js";
+import { GLOBAL, asSeenNow, at, change, marker, project, rule, term } from "./fixtures.js";
 
 /** The same numbers on every run, so a failure can be run again. */
 function randomFrom(seed: number): (below: number) => number {
@@ -25,7 +25,8 @@ function appOn(db: SqlDatabase) {
     formats: [{ id: "entities", label: "Entities", import: ({ content }) => JSON.parse(content) as Entity[] }],
     log: () => {},
   });
-  return async (path: string, body?: unknown) => {
+  return async function call(path: string, body?: unknown): Promise<{ status: number; body: ConstellationState & { error?: string } }> {
+    body = await asSeenNow(body, async () => (await call("/api/state")).body);
     const init = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     return { status: response.status, body: (await response.json()) as ConstellationState & { error?: string } };

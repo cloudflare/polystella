@@ -110,8 +110,8 @@ async function oldInstallation(db: SqlDatabase) {
       value: { id: "t1", scope: { project: "bookshop", source: "all", locale: "fr-FR" }, source: "Basket", translation: "Panier" },
     },
   ];
-  const { drafts } = (await post(before, "/api/drafts", { items: entities.map((after) => ({ after })) })) as { drafts: { ref: string }[] };
-  await post(before, "/api/publish", { refs: drafts.map((d) => d.ref), note: "first" });
+  const { drafts } = (await post(before, "/api/drafts", { items: entities.map((after) => ({ after })) })) as { drafts: unknown[] };
+  await post(before, "/api/publish", { drafts, note: "first" });
   await post(before, "/api/model-settings", { scope: SCOPE, settings: { chain: ["alpha"], maxTokens: 1024 }, revision: 0 });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
   const { key } = (await post(before, "/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
@@ -125,6 +125,7 @@ async function oldInstallation(db: SqlDatabase) {
     { sql: "ALTER TABLE entities DROP COLUMN layer" },
     { sql: "ALTER TABLE drafts DROP COLUMN layer" },
     { sql: "ALTER TABLE requests DROP COLUMN summary" },
+    { sql: "ALTER TABLE drafts DROP COLUMN version" },
     { sql: "DROP TABLE translation_replays" },
     { sql: "DELETE FROM schema_version WHERE version >= 14" },
   ]);
@@ -159,7 +160,7 @@ describe("an installation from before the price tables", () => {
     expect(await tables(db)).toEqual(["model_price_refreshes", "model_prices"]);
     expect(await db.all("SELECT * FROM model_prices")).toEqual([]);
     expect(await db.all("SELECT * FROM model_price_refreshes")).toEqual([]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
   });
 
   it("upgrades with modelPrices, keeps every row and its settings, and prices alpha only after the first answer", async () => {
@@ -211,7 +212,7 @@ describe("an installation from before the price tables", () => {
     await Promise.all(refreshes.splice(0));
     expect(await old.rows()).toEqual(kept);
     expect((await Promise.all(apps.map((one) => translate(one, old.key)))).map((r) => r.status)).toEqual([200, 200]);
-    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
+    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
     expect(await tables(first)).toEqual(["model_price_refreshes", "model_prices"]);
     // One claim, one saved price, even though both asked.
     expect(await first.all("SELECT model, source FROM model_prices")).toEqual([{ model: "alpha", source: "workers-ai" }]);

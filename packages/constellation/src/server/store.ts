@@ -53,7 +53,15 @@ export async function loadProjects(db: SqlDatabase): Promise<Record<string, Proj
   return toWorkspace(rows.map((r) => json<Entity>(r.entity))).projects;
 }
 
-const toChange = (r: SqlRow): Change => ({
+/** A draft with the version `saveDraft` gave it: another one means the draft was stored again. */
+export interface Draft extends Change {
+  version: string;
+}
+
+/** The version of a draft someone has on screen. */
+export type SeenDraft = Pick<Draft, "ref" | "version">;
+
+const toDraft = (r: SqlRow): Draft => ({
   id: text(r.id),
   ref: text(r.ref),
   scope: json(r.scope),
@@ -61,12 +69,13 @@ const toChange = (r: SqlRow): Change => ({
   after: jsonOrNull(r.after),
   by: text(r.by),
   at: text(r.at),
+  version: text(r.version),
 });
 
 /** The drafts `where` picks, or all of them, oldest first. Ones from one request keep its order, so new rules publish as they were written. */
-export async function loadDrafts(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Change[]> {
+export async function loadDrafts(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Draft[]> {
   const rows = await db.all(`SELECT rowid AS stored, * FROM drafts ${where}`, params);
-  return inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0)).map(toChange);
+  return inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0)).map(toDraft);
 }
 
 /**
@@ -77,7 +86,7 @@ export async function loadRelated(
   db: SqlDatabase,
   refs: string[],
   markersIn: string[],
-): Promise<{ published: Workspace; drafts: Change[] }> {
+): Promise<{ published: Workspace; drafts: Draft[] }> {
   const markers = (table: string) => `SELECT ref FROM ${table} WHERE layer IN (SELECT value FROM json_each(?)) AND ref GLOB 'marker:*'`;
   // The refs go in as one JSON parameter, so thousands of them stay within D1's 100 parameters.
   const related = `WHERE ref IN (SELECT value FROM json_each(?) UNION ${markers("entities")} UNION ${markers("drafts")})`;
@@ -88,12 +97,34 @@ export async function loadRelated(
 }
 
 export const saveDraft = (c: Change): SqlStatement => ({
-  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,
+  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at, version) VALUES (?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(8))))
+        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after,
+          by = excluded.by, at = excluded.at, version = excluded.version`,
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
 
-/** How much all drafts together may take, as stored. The state loads them all, and a Worker has 128 MB for everything. */
+/** What the database's message names when `takeDrafts` fails; no other write leaves this column empty. */
+export const DRAFTS_CHANGED = "drafts.version";
+
+/**
+ * Deletes the drafts someone saw. The whole batch fails when one of them was stored again since, or, unless `mayBeGone`,
+ * is no longer there.
+ */
+export function takeDrafts(seen: SeenDraft[], { mayBeGone }: { mayBeGone: boolean }): SqlStatement[] {
+  const versions = JSON.stringify(seen.map(({ ref, version }) => [ref, version]));
+  return [
+    {
+      // A draft without a version breaks NOT NULL, which stops the batch. Its scope is JSON, because `layer` is worked out first.
+      sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '{}', '', '', NULL WHERE EXISTS (
+              SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)
+              WHERE drafts.version IS NOT (seen.value ->> 1))`,
+      params: [versions],
+    },
+    { sql: "DELETE FROM drafts WHERE ref IN (SELECT value ->> 0 FROM json_each(?))", params: [versions] },
+  ];
+}
+
+/** How much all drafts together may take, not counting versions. The state loads them all, and a Worker has 128 MB for everything. */
 export const MAX_DRAFT_BYTES = 10_000_000;
 
 const DRAFT_BYTES = ["ref", "id", "scope", "before", "after", "by", "at"]

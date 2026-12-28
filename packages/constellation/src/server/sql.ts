@@ -140,6 +140,9 @@ const MIGRATIONS: string[][] = [
   ],
   // What lists need of a request's changes, so they never read them. NULL for older requests: a rewrite could pass D1's limits.
   [`ALTER TABLE requests ADD COLUMN summary TEXT`],
+  // A new random value each time a draft is stored. Its id and time can stay the same: an approval rewrites waiting drafts,
+  // and two saves can share a millisecond. '' for drafts from before, until they're stored again.
+  [`ALTER TABLE drafts ADD COLUMN version TEXT NOT NULL DEFAULT ''`],
   [
     // The `scopeKey` of each row's layer, worked out from its JSON, so nothing has to write it. Indexed with ref, whose start is the
     // entry's kind: a layer's on and off markers are found without reading its other entries.
