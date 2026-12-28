@@ -2,7 +2,7 @@
 // built package with D1.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type ApprovalRequest, type Change, type Entity, deletionImpact, previewDigest } from "../../src/index.js";
+import { type ApprovalRequest, type Change, type Entity, deletionImpact, entityRef, previewDigest } from "../../src/index.js";
 import type { EntriesNow } from "../../src/server/handler.js";
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { saveDraft } from "../../src/server/store.js";
@@ -660,6 +660,11 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
             ["rule:new", "From the file."],
           ]),
         );
+        // What the web UI does next: asks about those, as someone who only knew what's published.
+        const before = new Map(answer.drafts.map((d) => [d.ref, d.before]));
+        const items = answer.conflicts.map((after) => ({ after, base: before.get(entityRef(after)) ?? null }));
+        const asked = await send(...items);
+        expect([asked.status, asked.body.drafts.map((d) => d.ref)]).toEqual([409, ["rule:theirs", "rule:removed"]]);
       });
     });
   });

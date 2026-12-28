@@ -5,6 +5,8 @@ import {
   ALL_LOCALES,
   ALL_SOURCES,
   DEFAULT_SOURCE,
+  type Entity,
+  type Readme,
   type Release,
   SHARED,
   entityRef,
@@ -58,11 +60,14 @@ function renderMarkdown(text: string): ReactNode[] {
 
 export function ForHumans() {
   const { draft, view } = useStore();
-  return <ReadmeEditor key={scopeKey(view)} saved={draft.readmes.find((r) => sameScope(r.scope, view))?.body ?? ""} />;
+  return <ReadmeEditor key={scopeKey(view)} readme={draft.readmes.find((r) => sameScope(r.scope, view))} />;
 }
 
-function ReadmeEditor({ saved }: { saved: string }) {
-  const { server, draft, view, label, save, remove } = useStore();
+function ReadmeEditor({ readme }: { readme: Readme | undefined }) {
+  const { server, draft, view, label, edit } = useStore();
+  const saved = readme?.body ?? "";
+  // What this form was opened with, so a save can tell whether someone changed it since.
+  const [opened, setOpened] = useState(readme);
   const [text, setText] = useState(saved);
   const [mode, setMode] = useState("edit");
   const projectLocale = view.project !== SHARED && view.locale !== ALL_LOCALES;
@@ -88,10 +93,13 @@ function ReadmeEditor({ saved }: { saved: string }) {
   for (const r of server.releases.filter(reached).sort(byTime)) publishes.set(r.at, [...(publishes.get(r.at) ?? []), r]);
   const history = [...publishes.values()].reverse();
 
-  const onSave = () =>
-    text.trim() === ""
-      ? remove(entityRef({ kind: "readme", value: { scope: view, body: "" } }))
-      : save({ kind: "readme", value: { scope: view, body: text } });
+  const onSave = async () => {
+    const value: Readme = { scope: view, body: text };
+    const after: Entity | null = text.trim() === "" ? null : { kind: "readme", value };
+    const base: Entity | null = opened ? { kind: "readme", value: opened } : null;
+    if (await edit([after ? { after, base } : { ref: entityRef({ kind: "readme", value }), after, base }]))
+      setOpened(after ? value : undefined);
+  };
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_18rem]">
@@ -129,10 +137,23 @@ function ReadmeEditor({ saved }: { saved: string }) {
           )}
         </div>
         <div className="mt-3 flex justify-end gap-2">
-          <Button size="sm" variant="ghost" disabled={text === saved} onClick={() => setText(saved)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={text === saved}
+            onClick={() => {
+              setOpened(readme);
+              setText(saved);
+            }}
+          >
             Reset
           </Button>
-          <Button size="sm" variant="primary" disabled={text === saved || (text.trim() === "" && saved === "")} onClick={onSave}>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={text === saved || (text.trim() === "" && saved === "")}
+            onClick={() => void onSave()}
+          >
             Save to draft
           </Button>
         </div>

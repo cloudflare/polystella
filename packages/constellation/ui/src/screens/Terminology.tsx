@@ -141,12 +141,20 @@ function LocaleTerms() {
     input.value = "";
     if (!file) return;
     setImported(null);
-    const answer = await act<{ imported: number }>("/api/import", {
+    const answer = await act<{ imported: number; conflicts: Entity[] }>("/api/import", {
       format: importFormat.current,
       scope: view,
       content: await file.text(),
     });
-    if (answer) setImported(`Imported ${answer.imported} ${answer.imported === 1 ? "entry" : "entries"} from ${file.name} as drafts.`);
+    if (!answer) return;
+    // The file was written without knowing someone else's drafts, so these ask first, as any edit of an entry that changed.
+    const before = new Map(answer.drafts.map((d) => [d.ref, d.before]));
+    const asked = answer.conflicts.map((after) => ({ after, base: before.get(entityRef(after)) ?? null }));
+    const kept = (await edit(asked)) ? 0 : asked.length;
+    const count = answer.imported + asked.length - kept;
+    setImported(
+      `Imported ${count} ${count === 1 ? "entry" : "entries"} from ${file.name} as drafts.${kept > 0 ? ` Left out ${kept} that someone else changed.` : ""}`,
+    );
   };
 
   return (
@@ -296,15 +304,19 @@ function LocaleTerms() {
                 if ((await remove(termRef(current.entry))) && current.replaces.length === 0) close();
               }}
               clash={(flags) => clashingTerm(draft.terms, view, current.entry, own(current.entry), entryFlag(flags, "ignoreCase"))}
-              onSave={(translations, flags) =>
-                save(
-                  termEntity(
-                    own(current.entry) ? current.entry : ownMatch(current.entry.source, entryFlag(flags, "ignoreCase")),
-                    current.entry.source,
-                    translations,
-                    flags,
-                  ),
-                )
+              onSave={(translations, flags, opened) =>
+                edit([
+                  {
+                    after: termEntity(
+                      own(opened) ? opened : ownMatch(opened.source, entryFlag(flags, "ignoreCase")),
+                      opened.source,
+                      translations,
+                      flags,
+                    ),
+                    // Opened as inherited, this layer had no entry: one that's here now is someone else's.
+                    base: own(opened) ? { kind: "term", value: opened } : own(current.entry) ? null : undefined,
+                  },
+                ])
               }
             />
           </EntryDetail>
@@ -347,7 +359,7 @@ function TermBody({
   onMoveToDnt: () => void;
   onDelete: () => Promise<void>;
   clash: (flags: GlossaryEntryFlags) => Term | undefined;
-  onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags) => Promise<boolean>;
+  onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags, opened: Term) => Promise<boolean>;
 }) {
   const { view, label } = useStore();
   const t = row.entry;
@@ -460,10 +472,11 @@ function EditTermDialog({
   label: string;
   locale: string;
   clash: (flags: GlossaryEntryFlags) => Term | undefined;
-  onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags) => Promise<boolean>;
+  onSave: (translations: [string, ...string[]], flags: GlossaryEntryFlags, opened: Term) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState(term);
   const [translations, setTranslations] = useState<string[]>([]);
   const [flags, setFlags] = useState<GlossaryEntryFlags>({});
   const [first, ...others] = clean(translations);
@@ -474,6 +487,7 @@ function EditTermDialog({
       open={open}
       onOpenChange={(o) => {
         if (o) {
+          setOpened(term);
           setTranslations(translationsOf(term));
           setFlags({ ignoreCase: term.ignoreCase, inflections: term.inflections, warnOnly: term.warnOnly });
         }
@@ -513,7 +527,7 @@ function EditTermDialog({
             onClick={async () => {
               if (first === undefined) return;
               setBusy(true);
-              const saved = await onSave([first, ...others], flags);
+              const saved = await onSave([first, ...others], flags, opened);
               setBusy(false);
               if (saved) setOpen(false);
             }}

@@ -24,6 +24,7 @@ import {
   languageName,
   markerFor,
   offText,
+  otherText,
   readmeFile,
   refHere,
   scopeLabel,
@@ -621,5 +622,33 @@ describe("databaseText", () => {
     expect(text(999_949_999)).toBe("999.9 MB");
     expect(text(999_950_000)).toBe("1 GB");
     expect(text(1_000_000_000, 1_000_000)).toBe("1 GB of 1 MB");
+  });
+});
+
+describe("otherText", () => {
+  const server = {
+    me: { email: "inger@example.com", name: "Inger", grants: [], admin: true },
+    people: [{ email: "roberta@example.com", name: "Roberta", grants: [], admin: false }],
+    serviceAccounts: [],
+  };
+  const text = { kind: "rule" as const, value: rule("a", "a", GLOBAL, "Theirs.") };
+  const now = (by: string, after: Entity | null) => ({
+    drafts: [{ id: "d", ref: "rule:a", scope: GLOBAL, before: null, after, by, at: "", version: "v" }],
+    gone: [],
+  });
+
+  it("names a colleague, and says another tab instead of your own name", () => {
+    expect(otherText(server, "rule:a", now("roberta@example.com", text))).toEqual({ who: "Roberta changed this.", text });
+    expect(otherText(server, "rule:a", now("roberta@example.com", null))).toEqual({ who: "Roberta deleted this.", text: null });
+    expect(otherText(server, "rule:a", now("inger@example.com", text)).who).toBe("You changed this in another tab.");
+    expect(otherText(server, "rule:a", now("inger@example.com", null)).who).toBe("You deleted this in another tab.");
+  });
+
+  it("says so when the draft is gone, with what's published on the other side", () => {
+    expect(otherText(server, "rule:a", { drafts: [], gone: [{ ref: "rule:a", published: text }] })).toEqual({
+      who: "It has no draft any more. This is what's published.",
+      text,
+    });
+    expect(otherText(server, "rule:a", { drafts: [], gone: [{ ref: "rule:a", published: null }] }).text).toBeNull();
   });
 });
