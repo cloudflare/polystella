@@ -60,7 +60,7 @@ export function MatchingSection({
 }
 
 /** Edits an existing entry's matching flags in a dialog. */
-export function MatchingDialog({
+export function MatchingDialog<T extends GlossaryEntryFlags>({
   term,
   kind,
   flags,
@@ -68,17 +68,22 @@ export function MatchingDialog({
 }: {
   term: string;
   kind: "dnt" | "term";
-  flags: GlossaryEntryFlags;
-  onSave: (flags: GlossaryEntryFlags) => Promise<boolean>;
+  /** The entry with its flags. `onSave` gets it back as it was when the dialog opened. */
+  flags: T;
+  onSave: (flags: GlossaryEntryFlags, opened: T) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState(flags);
+  const [draft, setDraft] = useState<GlossaryEntryFlags>(flags);
+  const [opened, setOpened] = useState(flags);
   return (
     <Dialog.Root
       open={open}
       onOpenChange={(o) => {
-        if (o) setDraft(flags);
+        if (o) {
+          setDraft(flags);
+          setOpened(flags);
+        }
         if (o || !busy) setOpen(o);
       }}
     >
@@ -100,7 +105,7 @@ export function MatchingDialog({
             loading={busy}
             onClick={async () => {
               setBusy(true);
-              const saved = await onSave(draft);
+              const saved = await onSave(draft, opened);
               setBusy(false);
               if (saved) setOpen(false);
             }}

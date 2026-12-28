@@ -567,8 +567,8 @@ describe("a removal that changes under its preview", () => {
       batch: (statements) => db.batch(statements),
     });
     const late = await draft(termAt("late", MOBILE_DE));
-    expect(late.status).toBe(409);
-    expect(late.body.error).toMatch(/Someone published while this was being saved/);
+    expect(late.status).toBe(400);
+    expect(late.body.error).toMatch(/has no source mobile/);
     app = appOn(db);
     const state = await stateOf();
     expect(state.drafts).toEqual([]);

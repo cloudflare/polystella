@@ -110,7 +110,9 @@ async function oldInstallation(db: SqlDatabase) {
       value: { id: "t1", scope: { project: "bookshop", source: "all", locale: "fr-FR" }, source: "Basket", translation: "Panier" },
     },
   ];
-  const { drafts } = (await post(before, "/api/drafts", { items: entities.map((after) => ({ after })) })) as { drafts: unknown[] };
+  const { drafts } = (await post(before, "/api/drafts", { items: entities.map((after) => ({ after, base: null })) })) as {
+    drafts: unknown[];
+  };
   await post(before, "/api/publish", { drafts, note: "first" });
   await post(before, "/api/model-settings", { scope: SCOPE, settings: { chain: ["alpha"], maxTokens: 1024 }, revision: 0 });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
@@ -120,6 +122,10 @@ async function oldInstallation(db: SqlDatabase) {
   await db.batch([
     { sql: "DROP TABLE model_prices" },
     { sql: "DROP TABLE model_price_refreshes" },
+    { sql: "DROP INDEX entities_layer" },
+    { sql: "DROP INDEX drafts_layer" },
+    { sql: "ALTER TABLE entities DROP COLUMN layer" },
+    { sql: "ALTER TABLE drafts DROP COLUMN layer" },
     { sql: "ALTER TABLE requests DROP COLUMN summary" },
     { sql: "DROP TRIGGER drafts_version_new" },
     { sql: "DROP TRIGGER drafts_version_changed" },
@@ -130,14 +136,13 @@ async function oldInstallation(db: SqlDatabase) {
   return { snapshots, key: key.secret, rows: () => rowsOf(db) };
 }
 
-/** Every row of every table the old version had. */
+/** Every row of every table the old version had, without `layer`, which the database works out. */
 async function rowsOf(db: SqlDatabase): Promise<Record<string, unknown[]>> {
   const tables = await db.all(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_version' AND name NOT LIKE 'model_price%' AND name != 'translation_replays' ORDER BY name",
   );
-  return Object.fromEntries(
-    await Promise.all(tables.map(async ({ name }) => [String(name), await db.all(`SELECT * FROM "${String(name)}" ORDER BY rowid`)])),
-  );
+  const stored = async (name: string) => (await db.all(`SELECT * FROM "${name}" ORDER BY rowid`)).map(({ layer: _layer, ...row }) => row);
+  return Object.fromEntries(await Promise.all(tables.map(async ({ name }) => [String(name), await stored(String(name))])));
 }
 const tables = async (db: SqlDatabase): Promise<string[]> =>
   (await db.all("SELECT name FROM sqlite_master WHERE name LIKE 'model_price%' ORDER BY name")).map((r) => String(r.name));
@@ -159,7 +164,7 @@ describe("an installation from before the price tables", () => {
     expect(await tables(db)).toEqual(["model_price_refreshes", "model_prices"]);
     expect(await db.all("SELECT * FROM model_prices")).toEqual([]);
     expect(await db.all("SELECT * FROM model_price_refreshes")).toEqual([]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
   });
 
   it("upgrades with modelPrices, keeps every row and its settings, and prices alpha only after the first answer", async () => {
@@ -211,7 +216,7 @@ describe("an installation from before the price tables", () => {
     await Promise.all(refreshes.splice(0));
     expect(await old.rows()).toEqual(kept);
     expect((await Promise.all(apps.map((one) => translate(one, old.key)))).map((r) => r.status)).toEqual([200, 200]);
-    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
+    expect(await first.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
     expect(await tables(first)).toEqual(["model_price_refreshes", "model_prices"]);
     // One claim, one saved price, even though both asked.
     expect(await first.all("SELECT model, source FROM model_prices")).toEqual([{ model: "alpha", source: "workers-ai" }]);

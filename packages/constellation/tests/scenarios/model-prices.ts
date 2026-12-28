@@ -344,7 +344,9 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         useShared: { rules: true, dnt: true, terms: true },
         sources: [{ id: "default", name: "Default" }],
       };
-      const { drafts } = await post<ConstellationState>("/api/drafts", { items: [{ after: { kind: "project", value: project } }] });
+      const { drafts } = await post<ConstellationState>("/api/drafts", {
+        items: [{ after: { kind: "project", value: project }, base: null }],
+      });
       await post("/api/publish", { drafts, note: "first" });
       const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
       const { key } = await post<{ key: { secret: string } }>("/api/service-accounts", { name: "Prices", grants, key: { name: "CI" } });

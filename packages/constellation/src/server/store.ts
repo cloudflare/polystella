@@ -30,9 +30,14 @@ export interface StoredRelease extends Release {
   snapshot: string;
 }
 
-export async function loadWorkspace(db: SqlDatabase): Promise<Workspace> {
-  const rows = await db.all("SELECT entity FROM entities ORDER BY position");
-  return toWorkspace(rows.map((r) => json<Entity>(r.entity)));
+// Sorted here because D1 bills every row that SQL sorts twice. `stored` is the rowid, which settles ties the way SQLite does.
+const inOrder = (rows: SqlRow[], by: (a: SqlRow, b: SqlRow) => number): SqlRow[] =>
+  rows.sort((a, b) => by(a, b) || Number(a.stored) - Number(b.stored));
+
+/** The published entries `where` picks, or all of them. */
+export async function loadWorkspace(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Workspace> {
+  const rows = await db.all(`SELECT rowid AS stored, position, entity FROM entities ${where}`, params);
+  return toWorkspace(inOrder(rows, (a, b) => Number(a.position) - Number(b.position)).map((r) => json<Entity>(r.entity)));
 }
 
 /** One published project, without loading the rest of the workspace. */
@@ -67,12 +72,29 @@ const toDraft = (r: SqlRow): Draft => ({
   version: text(r.version),
 });
 
-export const loadDrafts = async (db: SqlDatabase, ref?: string): Promise<Draft[]> =>
-  (ref === undefined
-    ? // rowid keeps the order items arrived in one request, so new rules publish in the order they were written.
-      await db.all("SELECT * FROM drafts ORDER BY at, rowid")
-    : await db.all("SELECT * FROM drafts WHERE ref = ?", [ref])
-  ).map(toDraft);
+/** The drafts `where` picks, or all of them, oldest first. Ones from one request keep its order, so new rules publish as they were written. */
+export async function loadDrafts(db: SqlDatabase, where = "", params: SqlValue[] = []): Promise<Draft[]> {
+  const rows = await db.all(`SELECT rowid AS stored, * FROM drafts ${where}`, params);
+  return inOrder(rows, (a, b) => (text(a.at) < text(b.at) ? -1 : text(a.at) > text(b.at) ? 1 : 0)).map(toDraft);
+}
+
+/**
+ * The entries `refs` names and every on and off marker in the layers `markersIn` (scope keys), as published and as drafted.
+ * A marker counts when either version of it is in one of those layers, and then both are loaded.
+ */
+export async function loadRelated(
+  db: SqlDatabase,
+  refs: string[],
+  markersIn: string[],
+): Promise<{ published: Workspace; drafts: Draft[] }> {
+  const markers = (table: string) => `SELECT ref FROM ${table} WHERE layer IN (SELECT value FROM json_each(?)) AND ref GLOB 'marker:*'`;
+  // The refs go in as one JSON parameter, so thousands of them stay within D1's 100 parameters.
+  const related = `WHERE ref IN (SELECT value FROM json_each(?) UNION ${markers("entities")} UNION ${markers("drafts")})`;
+  const layers = JSON.stringify(markersIn);
+  const params = [JSON.stringify(refs), layers, layers];
+  const [published, drafts] = await Promise.all([loadWorkspace(db, related, params), loadDrafts(db, related, params)]);
+  return { published, drafts };
+}
 
 export const saveDraft = (c: Change): SqlStatement => ({
   sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -80,26 +102,32 @@ export const saveDraft = (c: Change): SqlStatement => ({
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
 
-/** The database's message when `takeDrafts` fails; no other write leaves this column empty. */
+/** The database's message when `sameVersions` fails; no other write leaves this column empty. */
 export const DRAFTS_CHANGED = "NOT NULL constraint failed: drafts.version";
 
 /**
- * Deletes the drafts someone saw. The whole batch fails when one of them was stored again since, or, unless `mayBeGone`,
- * is no longer there.
+ * Fails the whole batch when one of `seen` was stored again since, or, unless `mayBeGone`, is no longer there.
+ * A null version says there was no draft, so one that is there now fails it too.
  */
-export function takeDrafts(seen: SeenDraft[], { mayBeGone }: { mayBeGone: boolean }): SqlStatement[] {
+const sameVersions = (seen: { ref: string; version: string | null }[], mayBeGone = false): SqlStatement => ({
   // shortcut: one JSON parameter, so past about 30,000 drafts it could pass D1's 2 MB; batch it then.
-  const versions = JSON.stringify(seen.map(({ ref, version }) => [ref, version]));
-  return [
-    {
-      // A draft without a version breaks NOT NULL, which stops the batch.
-      sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '{}', '', '', NULL WHERE EXISTS (
-              SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)
-              WHERE drafts.version IS NOT (seen.value ->> 1))`,
-      params: [versions],
-    },
-    { sql: "DELETE FROM drafts WHERE ref IN (SELECT value ->> 0 FROM json_each(?))", params: [versions] },
-  ];
+  // A draft without a version breaks NOT NULL, which stops the batch. Its scope is JSON, because `layer` is worked out first.
+  sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '{}', '', '', NULL WHERE EXISTS (
+          SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)
+          WHERE drafts.version IS NOT (seen.value ->> 1))`,
+  params: [JSON.stringify(seen.map(({ ref, version }) => [ref, version]))],
+});
+
+/** Deletes the drafts someone saw, or fails the whole batch as `sameVersions` does. */
+export const takeDrafts = (seen: SeenDraft[], { mayBeGone }: { mayBeGone: boolean }): SqlStatement[] => [
+  sameVersions(seen, mayBeGone),
+  { sql: "DELETE FROM drafts WHERE ref IN (SELECT value FROM json_each(?))", params: [JSON.stringify(seen.map((s) => s.ref))] },
+];
+
+/** Fails the whole batch unless each of `refs` still has the draft it has in `drafts`, or still has none. */
+export function draftsAsRead(refs: Iterable<string>, drafts: Draft[]): SqlStatement {
+  const versions = new Map(drafts.map((d) => [d.ref, d.version]));
+  return sameVersions([...refs].map((ref) => ({ ref, version: versions.get(ref) ?? null })));
 }
 
 /** How much all drafts together may take, not counting versions. The state loads them all, and a Worker has 128 MB for everything. */
@@ -287,11 +315,12 @@ export const touchCredential = (id: string, at: string, staleBefore: string): Sq
   params: [at, id, staleBefore],
 });
 
-export const loadRetiredSources = async (db: SqlDatabase): Promise<RetiredSource[]> =>
-  (await db.all("SELECT * FROM retired_sources ORDER BY project, source")).map((r) => ({
-    project: text(r.project),
-    source: text(r.source),
-  }));
+/** Deleted sources of every project, or only of `projects`. */
+export const loadRetiredSources = async (db: SqlDatabase, projects?: string[]): Promise<RetiredSource[]> =>
+  (projects === undefined
+    ? await db.all("SELECT * FROM retired_sources ORDER BY project, source")
+    : await db.all("SELECT * FROM retired_sources WHERE project IN (SELECT value FROM json_each(?))", [JSON.stringify(projects)])
+  ).map((r) => ({ project: text(r.project), source: text(r.source) }));
 
 export const retireSource = (r: RetiredSource): SqlStatement => ({
   sql: "INSERT INTO retired_sources (project, source) VALUES (?, ?) ON CONFLICT(project, source) DO NOTHING",

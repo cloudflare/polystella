@@ -94,7 +94,7 @@ async function run({ locales, ...content }, model) {
       { kind: "project", value: { ...project, useShared: { rules: true, dnt: true, terms: true } } },
       ...list(10, (i) => ({ kind: "rule", value: rule(i) })),
       ...list(100, (i) => ({ kind: "dnt", value: { id: `d${i}`, scope: shared, term: `Brand${i}` } })),
-    ].map((after) => ({ after })),
+    ].map((after) => ({ after, base: null })),
   });
   await post("/api/publish", { drafts, note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];

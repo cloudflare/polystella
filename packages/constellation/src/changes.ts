@@ -103,7 +103,7 @@ export const currentEntity = (ws: Workspace, ref: string): Entity | null => toEn
 const byRef = (ws: Workspace): Map<string, Entity> => new Map(toEntities(ws).map((e) => [entityRef(e), e]));
 
 /** Applies changes in order. Edits keep the entity's position, so rule order survives. */
-export function applyChanges(ws: Workspace, changes: Change[]): Workspace {
+export function applyChanges(ws: Workspace, changes: Pick<Change, "ref" | "after">[]): Workspace {
   // A Map keeps insertion order: replacing a value keeps its place, new refs go last.
   const entities = byRef(ws);
   for (const change of changes) {

@@ -1,7 +1,7 @@
 import { Button, Dialog } from "@cloudflare/kumo";
 import { InfoIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { type ReactNode, useMemo, useState } from "react";
-import type { Change, DeletionImpact, Project } from "../../src/index.js";
+import type { Change, DeletionImpact, Entity, Project } from "../../src/index.js";
 import { type ImpactLine, impactLines, proposedRemoval, removalTitle, whoCanPublish } from "./impact";
 import { Expander } from "./SourceSummary";
 import { useStore } from "./state";
@@ -50,20 +50,27 @@ export function RemovalImpact({ changes, impact }: { changes: Change[]; impact: 
 
 /**
  * Saves project `id` as `next` (null deletes it) to the draft. When publishing that would remove anything published,
- * it first shows what in `dialog`, and saves once confirmed.
+ * it first shows what in `dialog`, and saves once confirmed. `seen` is the project a form was opened with. Resolves true once saved.
  */
-export function useSaveProject(id: string): { saveProject: (next: Project | null) => Promise<boolean>; dialog: ReactNode } {
-  const { server, save, remove } = useStore();
-  const [asking, setAsking] = useState<{ next: Project | null; change: Change; impact: DeletionImpact } | null>(null);
-  const commit = (next: Project | null) => (next ? save({ kind: "project", value: next }) : remove(`project:${id}`));
-  const saveProject = async (next: Project | null) => {
+export function useSaveProject(id: string): {
+  saveProject: (next: Project | null, seen?: Project) => Promise<boolean>;
+  dialog: ReactNode;
+} {
+  const { server, draft, edit } = useStore();
+  const [asking, setAsking] = useState<{ change: Change; impact: DeletionImpact; answer: (confirmed: boolean) => void } | null>(null);
+  // Taken before the question below, which can stay open while someone else changes the project.
+  const saveProject = async (next: Project | null, seen = draft.projects[id]) => {
     const proposal = proposedRemoval(server, id, next);
-    if (!proposal) return commit(next);
-    setAsking({ next, ...proposal });
-    return false;
+    if (proposal) {
+      const confirmed = await new Promise<boolean>((answer) => setAsking({ ...proposal, answer }));
+      setAsking(null);
+      if (!confirmed) return false;
+    }
+    const base: Entity | null = seen ? { kind: "project", value: seen } : null;
+    return edit([next ? { after: { kind: "project", value: next }, base } : { ref: `project:${id}`, after: null, base }]);
   };
   const dialog = (
-    <Dialog.Root open={asking !== null} onOpenChange={(open) => !open && setAsking(null)}>
+    <Dialog.Root open={asking !== null} onOpenChange={(open) => !open && asking?.answer(false)}>
       <Dialog className="max-h-[90vh] overflow-y-auto p-6" size="lg">
         <Dialog.Title className="text-lg font-semibold">
           {asking ? `${removalTitle(server.workspace, asking.impact.removed)}?` : ""}
@@ -74,14 +81,7 @@ export function useSaveProject(id: string): { saveProject: (next: Project | null
         {asking ? <RemovalImpact changes={[asking.change]} impact={asking.impact} /> : null}
         <div className="mt-6 flex flex-wrap justify-end gap-2">
           <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
-          <Button
-            variant="destructive"
-            onClick={() => {
-              const confirmed = asking;
-              setAsking(null);
-              if (confirmed) void commit(confirmed.next);
-            }}
-          >
+          <Button variant="destructive" onClick={() => asking?.answer(true)}>
             Save to draft
           </Button>
         </div>

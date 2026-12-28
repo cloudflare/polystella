@@ -41,7 +41,7 @@ export async function translationApp(
     return (await response.json()) as { drafts: unknown[]; key: { secret: string } };
   };
   const blog: Entity = { kind: "project", value: project("blog", locales) };
-  const { drafts } = await post("/api/drafts", { items: [{ after: blog }] });
+  const { drafts } = await post("/api/drafts", { items: [{ after: blog, base: null }] });
   await post("/api/publish", { drafts, note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
   const { key } = await post("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } });

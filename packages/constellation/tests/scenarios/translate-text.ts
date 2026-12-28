@@ -23,6 +23,7 @@ import type {
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
 import { MAX_BODY_BYTES } from "../../src/server/http.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
+import { asSeenNow } from "../fixtures.js";
 
 export interface TranslateTextHost {
   createConstellation: typeof createConstellation;
@@ -180,6 +181,8 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       });
 
     async function admin(path: string, body: unknown): Promise<ConstellationState> {
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      body = await asSeenNow(body, state);
       const response = await app.fetch(new Request(`${ORIGIN}${path}`, { method: "POST", headers: JSON_BODY, body: JSON.stringify(body) }));
       const answer = (await response.json()) as ConstellationState & { error?: string };
       expect(response.status, answer.error).toBe(200);

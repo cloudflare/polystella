@@ -434,10 +434,14 @@ describe("with all the drafts taking the limit", () => {
     expect((await loadRequests(db)).map((r) => r.status)).toEqual(["approved"]);
   });
 
-  it("writes nothing for a save when a publish landed meanwhile, also once there is room", async () => {
+  it("writes nothing for a save when a publish lands each time it tries, also once there is room", async () => {
     await db.batch([{ sql: "DELETE FROM drafts WHERE ref != 'rule:big-0'" }]);
     const bytes = await draftBytes(db);
-    beforeBatch = () => realDb.batch([{ sql: "INSERT INTO publishes (number) SELECT COALESCE(MAX(number), 0) + 1 FROM publishes" }]);
+    const publishAgain = async () => {
+      await realDb.batch([{ sql: "INSERT INTO publishes (number) SELECT COALESCE(MAX(number), 0) + 1 FROM publishes" }]);
+      beforeBatch = publishAgain;
+    };
+    beforeBatch = publishAgain;
     const items = [{ after: { kind: "rule", value: rule("new", "new", GLOBAL, "x".repeat(1_000)) } }];
     expect((await call("POST", "/api/drafts", { items })).status).toBe(409);
     expect(await draftBytes(db)).toBe(bytes);

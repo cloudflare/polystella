@@ -12,6 +12,7 @@ import type {
   createConstellation,
 } from "../../src/server/index.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
+import { asSeenNow } from "../fixtures.js";
 
 export interface TranslateReplayHost {
   createConstellation: typeof createConstellation;
@@ -139,7 +140,8 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       return answer;
     }
     async function publish(...items: { ref?: string; after: Entity | null }[]): Promise<void> {
-      const { drafts } = (await admin("/api/drafts", { items })) as ConstellationState;
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      const { drafts } = (await admin("/api/drafts", await asSeenNow({ items }, state))) as ConstellationState;
       await admin("/api/publish", { drafts, note: "" });
     }
     async function createAccount(...grants: AccountGrant[]): Promise<Account> {
@@ -217,9 +219,9 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
            AND name NOT IN ('schema_version', 'translation_replays') AND name NOT GLOB 'model_price*' ORDER BY name`,
       );
-      return Object.fromEntries(
-        await Promise.all(names.map(async ({ name }) => [String(name), await store.all(`SELECT * FROM "${String(name)}"`)])),
-      );
+      // Without layer, which the database works out.
+      const stored = async (name: string) => (await store.all(`SELECT * FROM "${name}"`)).map(({ layer: _layer, ...row }) => row);
+      return Object.fromEntries(await Promise.all(names.map(async ({ name }) => [String(name), await stored(String(name))])));
     }
 
     /** A row as the app would have left it, for a database in a state that would take many requests to reach. */
@@ -1025,9 +1027,13 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     });
 
     it("keeps its data and takes keys after an upgrade from the schema without translation_replays", async () => {
-      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
       await store.batch([
         { sql: "DROP TABLE translation_replays" },
+        { sql: "DROP INDEX entities_layer" },
+        { sql: "DROP INDEX drafts_layer" },
+        { sql: "ALTER TABLE entities DROP COLUMN layer" },
+        { sql: "ALTER TABLE drafts DROP COLUMN layer" },
         { sql: "ALTER TABLE requests DROP COLUMN summary" },
         { sql: "DROP TRIGGER drafts_version_new" },
         { sql: "DROP TRIGGER drafts_version_changed" },
@@ -1042,7 +1048,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       const upgraded = build();
       await upgraded.fetch(new Request(`${ORIGIN}/api/state`));
       expect(await dataRows()).toEqual(kept);
-      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
+      expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
       expect(await store.all("SELECT name FROM sqlite_master WHERE name GLOB 'translation_replays*' ORDER BY name")).toEqual([
         { name: "translation_replays" },
         { name: "translation_replays_expiry" },

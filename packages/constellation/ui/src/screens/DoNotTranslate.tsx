@@ -49,7 +49,7 @@ async function readPickedJson(input: HTMLInputElement, fail: (message: string) =
 }
 
 export function DoNotTranslate() {
-  const { draft, view, label: labelOf, save, remove, setError } = useStore();
+  const { draft, view, label: labelOf, save, edit, remove, setError } = useStore();
   const rows = useMemo(
     () => dntRows(effectiveDnt(draft.dnt, draft.terms, view, draft.projects, draft.markers, { includeOff: true })),
     [draft, view],
@@ -215,8 +215,13 @@ export function DoNotTranslate() {
           <EntryDetail key={selected} row={current} view={view} title={current.entry.term} pending={pending} onClose={close}>
             <DntBody
               row={current}
-              onSave={({ ignoreCase, inflections, warnOnly }) =>
-                save({ kind: "dnt", value: { ...current.entry, ignoreCase, inflections, warnOnly } })
+              onSave={({ ignoreCase, inflections, warnOnly }, opened) =>
+                edit([
+                  {
+                    after: { kind: "dnt", value: { ...opened, ignoreCase, inflections, warnOnly } },
+                    base: { kind: "dnt", value: opened },
+                  },
+                ])
               }
               onDelete={async () => {
                 if ((await remove(dntRef(current.entry))) && current.replaces.length === 0) close();
@@ -248,7 +253,7 @@ function DntBody({
   onDelete,
 }: {
   row: EntryRow<DntEntry>;
-  onSave: (flags: GlossaryEntryFlags) => Promise<boolean>;
+  onSave: (flags: GlossaryEntryFlags, opened: DntEntry) => Promise<boolean>;
   onDelete: () => Promise<void>;
 }) {
   const { view } = useStore();
