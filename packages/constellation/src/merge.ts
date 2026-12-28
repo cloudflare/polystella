@@ -162,7 +162,10 @@ export interface EffectiveRule {
   offBy?: OffReason | undefined;
 }
 
-/** One rule per ruleId, from the highest layer that has it, in the order rules were first defined. */
+/**
+ * One rule per ruleId, from the highest layer that has it. Each keeps the place of its first version in the view's own
+ * layers, so nothing in another project can move it.
+ */
 export function effectiveRules(
   rules: Rule[],
   view: Scope,
@@ -170,9 +173,13 @@ export function effectiveRules(
   markers: Marker[],
   options: EffectiveOptions = {},
 ): EffectiveRule[] {
+  const layers = layersFor(view);
+  const inView = new Set(layers.map(scopeKey));
   const order = new Map<string, number>();
-  rules.forEach((r, i) => order.set(r.ruleId, order.get(r.ruleId) ?? i));
-  const rows = resolve("rules", layersFor(view), rules, markers, bulkOff(view, projects, "rules"))
+  rules.forEach((r, i) => {
+    if (inView.has(scopeKey(r.scope)) && !order.has(r.ruleId)) order.set(r.ruleId, i);
+  });
+  const rows = resolve("rules", layers, rules, markers, bulkOff(view, projects, "rules"))
     .map(({ entry, ...rest }): EffectiveRule => ({ rule: entry, ...rest }))
     .sort((a, b) => (order.get(a.rule.ruleId) ?? 0) - (order.get(b.rule.ruleId) ?? 0));
   return applying(rows, options);

@@ -21,7 +21,7 @@ Every entry lives in a **layer**. A project holds one or more **content sources*
 
 So if Bookshop asks for formal French but its Mobile source asks for a casual tone in every language, French mobile labels are casual, unless Mobile's own French layer says otherwise.
 
-- **Rules** are matched by `ruleId`; a higher layer replaces a lower one. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
+- **Rules** are matched by `ruleId`; a higher layer replaces a lower one. The model gets them in the order they were added: a rule keeps the place of its first version in the layers of that view, and rules outside them, such as those of other projects, never move it. A rule can be sent always, only when the text contains some terms, or only when it matches a pattern. Patterns are JavaScript regular expressions that run with no flags, exactly as PolyStella runs them, so they are case-sensitive. Add `[Aa]`-style classes to match both cases.
 - **Do not translate** lists add up from Global upwards. A higher layer's entry replaces the inherited entries it overlaps, so adding a term again with other Matching settings changes them for that layer. Two entries in one layer both stay.
 - **Preferred translations** belong to a locale; a higher layer replaces a lower one, and a preferred translation beats Do not translate. An entry can hold several equally approved translations.
 

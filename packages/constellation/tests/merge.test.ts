@@ -22,6 +22,7 @@ import {
   scopeKey,
   termsOverlap,
   translationsOf,
+  type Scope,
 } from "../src/index.js";
 import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, marker, rule, project, term, workspace } from "./fixtures.js";
 
@@ -373,6 +374,23 @@ describe("effectiveRules with overrides on several layers", () => {
       rule("sd-c", "c", SHARED_DE, "c"),
     ];
     expect(effectiveRules(rules, BLOG_DE, projects, []).map((e) => e.rule.id)).toEqual(["bd-b", "g-a", "sd-c"]);
+  });
+
+  it("keeps the order of a view's own layers, whatever other projects, sources and locales added before", () => {
+    const rules = [
+      rule("w", "length", at("www", "global"), "Another project's length"),
+      rule("m", "length", at("blog", "global", "mobile"), "Another source's length"),
+      rule("j", "length", SHARED_JA, "Another locale's length"),
+      rule("g-tone", "tone", GLOBAL, "Tone"),
+      rule("g-length", "length", GLOBAL, "Length"),
+      rule("b-tone", "tone", BLOG_DE, "German tone"),
+    ];
+    const order = (view: Scope) => effectiveRules(rules, view, projects, []).map((e) => e.rule.id);
+    expect(order(BLOG_DE)).toEqual(["b-tone", "g-length"]);
+    expect(order(GLOBAL)).toEqual(["g-tone", "g-length"]);
+    // Where one of them counts, it does keep its place.
+    expect(order(at("www", "de-DE"))).toEqual(["w", "g-tone"]);
+    expect(order(at("blog", "ja-JP"))).toEqual(["j", "g-tone"]);
   });
 
   it("omits a rule that only exists in a switched-off shared layer and treats unknown projects as using shared lists", () => {
