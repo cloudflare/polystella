@@ -18,6 +18,7 @@ import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 import { buildBatchPromptFor, splitToPromptCeiling, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { isPermanentProviderError } from "./translator.js";
+import { isUntranslated, UNTRANSLATED_PROBLEM } from "./untranslated-check.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
@@ -251,13 +252,12 @@ async function translateSegmentsUntil(
   };
   // The glossary is checked against the text as sent and answered, before markup is restored.
   const sent = groupsToUse.flat();
-  const checkGlossary = (only: readonly Segment[]) =>
-    checkGlossaryOutput(rest.glossary, only, translations, {
-      sourceLocale: rest.sourceLocale,
-      targetLocale: rest.targetLocale,
-      matchInflections: rest.matchInflections,
-      inflectionRules: rest.inflectionRules,
-    });
+  const checkOptions = {
+    sourceLocale: rest.sourceLocale,
+    targetLocale: rest.targetLocale,
+    matchInflections: rest.matchInflections,
+    inflectionRules: rest.inflectionRules,
+  };
 
   const glossaryProblems = new Map<string, GlossaryProblems>();
   const problems = new Map<string, SegmentProblem[]>();
@@ -271,8 +271,8 @@ async function translateSegmentsUntil(
   const budgetOf = new Map(requests.flatMap(({ batch, budget }) => batch.map(({ id }): [string, AttemptBudget] => [id, budget])));
   let corrections: TranslationCorrection[] = [];
   let resent = false;
-  // Each pass resends only the segments whose markup or glossary terms came back wrong, or a blocking finding names,
-  // with what was wrong, while their batch's budget has a call left. The budget is never reset.
+  // Each pass resends only the segments whose markup or glossary terms came back wrong, that came back untranslated, or
+  // that a blocking finding names, with what was wrong, while their batch's budget has a call left. It is never reset.
   for (;;) {
     const passIds = new Set(requests.flatMap(({ batch }) => batch.map(({ id }) => id)));
     for (const id of passIds) translations.delete(id);
@@ -284,9 +284,14 @@ async function translateSegmentsUntil(
       glossaryProblems.delete(id);
       problems.delete(id);
     }
-    const recheck = checkGlossary(answered);
+    const recheck = checkGlossaryOutput(rest.glossary, answered, translations, checkOptions);
     for (const [id, found] of recheck) glossaryProblems.set(id, found);
     const rejections = glossaryRejections(recheck, answers);
+    const untranslated = answered.flatMap(({ id, text }): TranslationCorrection[] => {
+      const translation = answers.get(id) ?? "";
+      return isUntranslated(text, translation, rest.glossary, checkOptions) ? [{ id, translation, problems: [UNTRANSLATED_PROBLEM] }] : [];
+    });
+    const untranslatedIds = new Set(untranslated.map(({ id }) => id));
     const markup = restoreMasked(translations, new Map([...masks].filter(([id]) => answeredIds.has(id))));
     const coreFailed = new Set([...markup, ...rejections].map(({ id }) => id));
     const checked = await validate(
@@ -301,10 +306,10 @@ async function translateSegmentsUntil(
     add("GLOSSARY_MISMATCH", rejections);
     add("MARKUP_MISMATCH", markup);
     add("BLOCKED_BY_VALIDATOR", checked.corrections);
-    corrections = mergeCorrections(rejections, markup, checked.corrections);
+    corrections = mergeCorrections(untranslated, rejections, markup, checked.corrections);
     const toResend = sent.filter(({ id }) => {
       const budget = budgetOf.get(id);
-      return answeredIds.has(id) && problems.has(id) && budget !== undefined && budget.used < budget.total;
+      return (problems.has(id) || untranslatedIds.has(id)) && answeredIds.has(id) && budget !== undefined && budget.used < budget.total;
     });
     if (toResend.length === 0) break;
     resent = true;

@@ -19,6 +19,7 @@ import {
 } from "../translate-batch.js";
 import { PromptTooLargeError } from "../translate-segments.js";
 import { isOutputExhaustedError, isPermanentProviderError, OutputExhaustedError, type Translator } from "../translator.js";
+import { isUntranslated, UNTRANSLATED_PROBLEM } from "../untranslated-check.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "../validator.js";
 
 import { pluralCategories, requiredPluralCategories } from "./locale-tags.js";
@@ -735,16 +736,17 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
     // Only the text a reader sees: `{user}` in a message is a placeholder, not the word "user".
     const readable = (message: string) =>
       messageText(removeUnusedPluralBranches(message, opts.targetLocale, opts.messageSyntax), opts.messageSyntax);
+    const checkOptions = {
+      sourceLocale: opts.sourceLocale,
+      targetLocale: opts.targetLocale,
+      matchInflections: opts.matchInflections,
+      inflectionRules: opts.inflectionRules,
+    };
     const glossaryProblems = checkGlossaryOutput(
       opts.glossary,
       pending.map((segment) => ({ ...segment, text: readable(segment.text) })),
       new Map([...answers].map(([id, answer]) => [id, readable(answer)])),
-      {
-        sourceLocale: opts.sourceLocale,
-        targetLocale: opts.targetLocale,
-        matchInflections: opts.matchInflections,
-        inflectionRules: opts.inflectionRules,
-      },
+      checkOptions,
     );
     for (const segment of pending) {
       const translation = answers.get(segment.id);
@@ -756,12 +758,15 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
       const { reject = [], warn = [] } = glossaryProblems.get(segment.id) ?? {};
       const checked = checkMessageTranslation(key, segment.text, translation, opts.targetLocale, opts.messageSyntax);
       const messageIssue = checked?.issue ?? null;
+      const resendUntranslated =
+        budget.used < totalAttempts && isUntranslated(readable(segment.text), readable(translation), opts.glossary, checkOptions);
+      const problems = [...(resendUntranslated ? [UNTRANSLATED_PROBLEM] : []), ...reject];
       const issue: TokenValidationIssue | null =
-        reject.length === 0
+        problems.length === 0
           ? messageIssue
           : {
               ...(messageIssue ?? { key, missing: [], spurious: [], messageSyntax: opts.messageSyntax }),
-              problems: [...(messageIssue?.problems ?? []), ...reject],
+              problems: [...(messageIssue?.problems ?? []), ...problems],
             };
       if (issue === null) {
         passed.push({ segment, key, translation, warn });
