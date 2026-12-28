@@ -96,7 +96,7 @@ async function run({ locales, ...content }, model) {
       ...list(100, (i) => ({ kind: "dnt", value: { id: `d${i}`, scope: shared, term: `Brand${i}` } })),
     ].map((after) => ({ after })),
   });
-  await post("/api/publish", { refs: drafts.map((d) => d.ref), note: "" });
+  await post("/api/publish", { drafts, note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate"] }];
   const { key } = await post("/api/service-accounts", { name: "Bench", grants, key: { name: "Bench" } });
 

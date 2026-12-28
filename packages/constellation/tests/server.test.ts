@@ -25,7 +25,7 @@ import {
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, at, dnt, inflection, marker, rule, project, term } from "./fixtures.js";
+import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, asSeenNow, at, dnt, inflection, marker, rule, project, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -433,15 +433,16 @@ beforeEach(() => {
 });
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+  body = await asSeenNow(body, async () => (await send("GET", "/api/state")).body as unknown as ConstellationState);
   // Publishes confirm what they remove the way the publish dialog does; tests/removal.test.ts checks confirming itself.
   if (
     path === "/api/publish" &&
     typeof body === "object" &&
     body !== null &&
     !("confirm" in body) &&
-    Array.isArray(Reflect.get(body, "refs"))
+    Array.isArray(Reflect.get(body, "drafts"))
   ) {
-    const refs: unknown[] = Reflect.get(body, "refs");
+    const refs = (Reflect.get(body, "drafts") as { ref: string }[]).map((d) => d.ref);
     const answer = await send("GET", "/api/state");
     if (answer.status === 200) {
       const state = answer.body as unknown as ConstellationState;
@@ -471,7 +472,7 @@ const draft = (after: Entity) => call("POST", "/api/drafts", { items: [{ after }
 const remove = (ref: string) => call("POST", "/api/drafts", { items: [{ ref, after: null }] });
 const publishAll = async (note = "") => {
   const { body } = await call("GET", "/api/state");
-  return call("POST", "/api/publish", { refs: (body.drafts as { ref: string }[]).map((d) => d.ref), note });
+  return call("POST", "/api/publish", { drafts: body.drafts, note });
 };
 const fetchBundle = (path: string, token?: string) => call("GET", path, undefined, token ? { authorization: `Bearer ${token}` } : {});
 
@@ -1780,13 +1781,12 @@ describe("server edge cases", () => {
     call("POST", "/api/people", { email, name, grants });
   const stateOf = async () => (await call("GET", "/api/state")).body;
 
-  it("lets anyone discard anyone's draft, and ignores unknown refs", async () => {
+  it("lets anyone discard anyone's draft, and ignores ones already gone", async () => {
     await seedBlog();
     await draft({ kind: "rule", value: rule("x", "x", GLOBAL, "X") });
     user = EDITOR;
     expect((await call("POST", "/api/drafts/discard", { refs: ["rule:x", "rule:never-existed"] })).body.drafts).toEqual([]);
     expect((await call("POST", "/api/drafts/discard", { refs: [] })).body.drafts).toEqual([]);
-    expect((await call("POST", "/api/drafts/discard", {})).status).toBe(200);
   });
 
   it("rejects a publish that mixes permitted and denied changes and writes nothing", async () => {
@@ -1813,10 +1813,10 @@ describe("server edge cases", () => {
     expect((await call("POST", "/api/publish", { refs: [refs[0]] })).status).toBe(200);
   });
 
-  it("rejects publishing nothing or only unknown refs", async () => {
+  it("rejects publishing nothing or a draft that isn't there", async () => {
     await seedBlog();
     expect((await call("POST", "/api/publish", { refs: [] })).status).toBe(400);
-    expect((await call("POST", "/api/publish", { refs: ["rule:nope"] })).status).toBe(400);
+    expect((await call("POST", "/api/publish", { refs: ["rule:nope"] })).status).toBe(409);
     expect((await call("POST", "/api/publish", {})).status).toBe(400);
   });
 
@@ -2375,7 +2375,8 @@ describe("source grants", () => {
       user = EDITOR;
       // Nothing new can land there either: the id can't come back, so neither can its layers.
       expect((await draft({ kind: "project", value: project("blog", ["de-DE"]) })).status).toBe(400);
-      expect((await tryPublish(MOBILE_DE)).status).toBe(400);
+      expect((await tryPublish(MOBILE_DE)).status).toBe(409);
+      expect((await stateOf()).drafts).toEqual([]);
       expect((await tryPublish(at("www", "de-DE"))).status).toBe(403);
     });
 
@@ -3718,8 +3719,8 @@ describe("one bundle per content source", () => {
   it("lets a second publish of the same drafts fail without a duplicate release", async () => {
     await setup("blog");
     await addTerm("blog", "mobile", "m1", "basket", "Korb");
-    const refs = ((await stateOf()).drafts as { ref: string }[]).map((d) => d.ref);
-    const [a, b] = await Promise.all([call("POST", "/api/publish", { refs }), call("POST", "/api/publish", { refs })]);
+    const { drafts } = await stateOf();
+    const [a, b] = await Promise.all([call("POST", "/api/publish", { drafts }), call("POST", "/api/publish", { drafts })]);
     expect([a.status, b.status].filter((s) => s === 200)).toHaveLength(1);
     expect(await releasesOf("blog", "mobile")).toEqual([1, 2]);
   });

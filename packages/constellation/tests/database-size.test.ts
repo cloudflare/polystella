@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { d1 } from "../src/cloudflare.js";
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
-import { GLOBAL, project, rule, term } from "./fixtures.js";
+import { GLOBAL, asSeenNow, project, rule, term } from "./fixtures.js";
 import { defineDatabaseSizeScenario } from "./scenarios/database-size.js";
 import { translationApp } from "./translate-app.js";
 
@@ -19,7 +19,12 @@ function appOn(db = sqlite()) {
     identity: async () => ({ email: "inger@example.com", name: "Inger" }),
     admins: ["inger@example.com"],
   });
-  const call = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
+  const call = async (
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<{ status: number; body: Record<string, unknown> }> => {
+    body = await asSeenNow(body, state);
     const init =
       body === undefined
         ? { headers }
@@ -27,7 +32,7 @@ function appOn(db = sqlite()) {
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
-  const state = async () => (await call("/api/state")).body as unknown as ConstellationState;
+  const state = async (): Promise<ConstellationState> => (await call("/api/state")).body as unknown as ConstellationState;
   const save = (...entities: unknown[]) => call("/api/drafts", { items: entities.map((after) => ({ after })) });
   return { db, call, state, save };
 }
@@ -50,7 +55,7 @@ describe("a database that is really full", () => {
     const { drafts } = await state();
     expect(drafts).toHaveLength(200);
 
-    expect((await call("/api/drafts/discard", { refs: drafts.map((d) => d.ref) })).status).toBe(200);
+    expect((await call("/api/drafts/discard", { drafts })).status).toBe(200);
     expect((await save(...terms("more", 100))).status).toBe(200);
   });
 });

@@ -65,9 +65,9 @@ const sameEntity = (a: Entity | null, b: Entity | null): boolean => JSON.stringi
  * Adds an edit to the pending list. A second edit to the same entity keeps the first `before`,
  * and an edit that ends where it started (including create-then-delete) leaves nothing pending.
  */
-export function recordChange(pending: Change[], change: Change): Change[] {
+export function recordChange<C extends Change>(pending: C[], change: C): C[] {
   const existing = pending.find((c) => c.ref === change.ref);
-  const merged: Change = existing ? { ...change, id: existing.id, before: existing.before } : change;
+  const merged: C = existing ? { ...change, id: existing.id, before: existing.before } : change;
   const rest = pending.filter((c) => c.ref !== change.ref);
   return sameEntity(merged.before, merged.after) ? rest : [...rest, merged];
 }

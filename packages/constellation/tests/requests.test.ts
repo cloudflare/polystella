@@ -29,7 +29,7 @@ import {
 } from "../src/server/index.js";
 import { summarizeChanges } from "../src/requests.js";
 import { MAX_DRAFT_BYTES, draftBytes, loadRequests, saveDraft, saveRequest } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, at, change, inflection, project, rule } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, asSeenNow, at, change, inflection, project, rule } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -71,6 +71,7 @@ beforeEach(() => {
 type Answer = { status: number; body: Record<string, unknown> & { error?: string } };
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+  body = await asSeenNow(body, stateOf);
   const response = await app.fetch(
     new Request(`https://constellation.test${path}`, {
       method,

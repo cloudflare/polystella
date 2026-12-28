@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Change, type Entity, type Rule, entityRef } from "../../src/index.js";
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { MAX_DRAFT_BYTES, saveDraft } from "../../src/server/store.js";
+import { asSeenNow } from "../fixtures.js";
 
 export interface DraftLimitHost {
   createConstellation: typeof createConstellation;
@@ -34,7 +35,12 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
     let app: ReturnType<typeof createConstellation>;
     let email = ADMIN;
 
-    async function call(path: string, body?: unknown, headers: Record<string, string> = {}) {
+    async function call(
+      path: string,
+      body?: unknown,
+      headers: Record<string, string> = {},
+    ): Promise<{ status: number; body: ConstellationState & { error?: string; id: string } }> {
+      body = await asSeenNow(body, async () => (await call("/api/state")).body);
       const init =
         body === undefined
           ? {}
@@ -43,9 +49,9 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       return { status: response.status, body: (await response.json()) as ConstellationState & { error?: string; id: string } };
     }
 
-    /** What the drafts take, counted here rather than by the database. */
+    /** What the drafts take, counted here rather than by the database. Their versions don't count. */
     async function taken(): Promise<number> {
-      const rows = await db.all("SELECT * FROM drafts");
+      const rows = await db.all("SELECT ref, id, scope, before, after, by, at FROM drafts");
       return rows
         .flatMap((row) => Object.values(row))
         .reduce<number>((sum, v) => sum + new TextEncoder().encode(String(v ?? "")).length, 0);

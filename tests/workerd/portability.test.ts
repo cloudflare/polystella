@@ -614,8 +614,8 @@ describe("constellation in workerd", () => {
         },
       },
     ];
-    const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: { ref: string }[] };
-    expect((await post(app, "/api/publish", { refs: drafted.drafts.map((d) => d.ref), note: "" })).status).toBe(200);
+    const drafted = (await (await post(app, "/api/drafts", { items })).json()) as { drafts: unknown[] };
+    expect((await post(app, "/api/publish", { drafts: drafted.drafts, note: "" })).status).toBe(200);
     const grants = [{ project: "blog", source: "default", locale: "*", permissions: ["glossary:read"] }];
     const created = await post(app, "/api/service-accounts", { name: "Blog read token", grants, key: { name: "Build" } });
     const token = ((await created.json()) as { key: { secret: string } }).key.secret;

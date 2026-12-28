@@ -137,6 +137,9 @@ const MIGRATIONS: string[][] = [
   ],
   // What lists need of a request's changes, so they never read them. NULL for older requests: a rewrite could pass D1's limits.
   [`ALTER TABLE requests ADD COLUMN summary TEXT`],
+  // A new random value each time a draft is stored. Its id and time can stay the same: an approval rewrites waiting drafts,
+  // and two saves can share a millisecond. '' for drafts from before, until they're stored again.
+  [`ALTER TABLE drafts ADD COLUMN version TEXT NOT NULL DEFAULT ''`],
 ];
 
 async function schemaVersion(db: SqlDatabase): Promise<number> {

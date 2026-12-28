@@ -48,7 +48,15 @@ export async function loadProjects(db: SqlDatabase): Promise<Record<string, Proj
   return toWorkspace(rows.map((r) => json<Entity>(r.entity))).projects;
 }
 
-const toChange = (r: SqlRow): Change => ({
+/** A draft with the version `saveDraft` gave it: another one means the draft was stored again. */
+export interface Draft extends Change {
+  version: string;
+}
+
+/** The version of a draft someone has on screen. */
+export type SeenDraft = Pick<Draft, "ref" | "version">;
+
+const toDraft = (r: SqlRow): Draft => ({
   id: text(r.id),
   ref: text(r.ref),
   scope: json(r.scope),
@@ -56,22 +64,45 @@ const toChange = (r: SqlRow): Change => ({
   after: jsonOrNull(r.after),
   by: text(r.by),
   at: text(r.at),
+  version: text(r.version),
 });
 
-export const loadDrafts = async (db: SqlDatabase, ref?: string): Promise<Change[]> =>
+export const loadDrafts = async (db: SqlDatabase, ref?: string): Promise<Draft[]> =>
   (ref === undefined
     ? // rowid keeps the order items arrived in one request, so new rules publish in the order they were written.
       await db.all("SELECT * FROM drafts ORDER BY at, rowid")
     : await db.all("SELECT * FROM drafts WHERE ref = ?", [ref])
-  ).map(toChange);
+  ).map(toDraft);
 
 export const saveDraft = (c: Change): SqlStatement => ({
-  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,
+  sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at, version) VALUES (?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(8))))
+        ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after,
+          by = excluded.by, at = excluded.at, version = excluded.version`,
   params: [c.ref, c.id, JSON.stringify(c.scope), c.before && JSON.stringify(c.before), c.after && JSON.stringify(c.after), c.by, c.at],
 });
 
-/** How much all drafts together may take, as stored. The state loads them all, and a Worker has 128 MB for everything. */
+/** What the database's message names when `takeDrafts` fails; no other write leaves this column empty. */
+export const DRAFTS_CHANGED = "drafts.version";
+
+/**
+ * Deletes the drafts someone saw. The whole batch fails when one of them was stored again since, or, unless `mayBeGone`,
+ * is no longer there.
+ */
+export function takeDrafts(seen: SeenDraft[], { mayBeGone }: { mayBeGone: boolean }): SqlStatement[] {
+  const versions = JSON.stringify(seen.map(({ ref, version }) => [ref, version]));
+  return [
+    {
+      // A draft without a version breaks NOT NULL, which stops the batch.
+      sql: `INSERT INTO drafts (ref, id, scope, by, at, version) SELECT 'changed', '', '', '', '', NULL WHERE EXISTS (
+              SELECT 1 FROM json_each(?) AS seen ${mayBeGone ? "" : "LEFT"} JOIN drafts ON drafts.ref = (seen.value ->> 0)
+              WHERE drafts.version IS NOT (seen.value ->> 1))`,
+      params: [versions],
+    },
+    { sql: "DELETE FROM drafts WHERE ref IN (SELECT value ->> 0 FROM json_each(?))", params: [versions] },
+  ];
+}
+
+/** How much all drafts together may take, not counting versions. The state loads them all, and a Worker has 128 MB for everything. */
 export const MAX_DRAFT_BYTES = 10_000_000;
 
 const DRAFT_BYTES = ["ref", "id", "scope", "before", "after", "by", "at"]

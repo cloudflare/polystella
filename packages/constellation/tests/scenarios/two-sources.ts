@@ -136,13 +136,13 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
   const removeDraft = async (by: SignedInUser, ref: string) => ok(await call(by, "POST", "/api/drafts", { items: [{ ref, after: null }] }));
 
   /** What the publish and approval dialogs send to confirm what they showed. */
-  async function digestOf(changes: ConstellationState["drafts"]): Promise<string> {
+  async function digestOf(changes: ApprovalRequest["changes"]): Promise<string> {
     const current = await state();
     return host.model.previewDigest(current.workspace, changes, host.model.deletionImpact(current, changes));
   }
   async function publish(by: SignedInUser, refs?: string[]): Promise<Answer> {
     const drafts = (await state()).drafts.filter((d) => refs?.includes(d.ref) ?? true);
-    return call(by, "POST", "/api/publish", { refs: drafts.map((d) => d.ref), note: "", confirm: await digestOf(drafts) });
+    return call(by, "POST", "/api/publish", { drafts, note: "", confirm: await digestOf(drafts) });
   }
   const publishAll = async (by: SignedInUser = ADMIN) => ok(await publish(by));
 
@@ -231,10 +231,9 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
     });
 
     it("lets mobile say “Mon panier” once a publisher approves it, while the help center still says “Panier”", async () => {
-      await draft(EDITOR, term("m-basket-fr", MOBILE("fr-FR"), "Basket", "Mon panier"));
-      const refs = ["term:m-basket-fr"];
-      expect((await call(EDITOR, "POST", "/api/publish", { refs })).status).toBe(403);
-      const requested = ok(await call(EDITOR, "POST", "/api/requests", { refs, note: "Mobile says “Mon panier”" }));
+      const { drafts } = await draft(EDITOR, term("m-basket-fr", MOBILE("fr-FR"), "Basket", "Mon panier"));
+      expect((await call(EDITOR, "POST", "/api/publish", { drafts })).status).toBe(403);
+      const requested = ok(await call(EDITOR, "POST", "/api/requests", { drafts, note: "Mobile says “Mon panier”" }));
       const request = requested.requests.find((r) => r.status === "pending");
       if (!request) throw new Error("the request was not stored");
 
@@ -415,13 +414,13 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
           await draft(MOBILE_EDITOR, entity);
           expect((await publish(MOBILE_EDITOR, [ref])).status, `publishing to ${where}`).toBe(403);
 
-          await draft(EDITOR, entity);
-          const asked = ok(await call(EDITOR, "POST", "/api/requests", { refs: [ref], note: "" }));
+          const { drafts } = await draft(EDITOR, entity);
+          const asked = ok(await call(EDITOR, "POST", "/api/requests", { drafts, note: "" }));
           const request = asked.requests.find((r) => r.status === "pending");
           const approval = await call(MOBILE_EDITOR, "POST", `/api/requests/${request?.id ?? ""}/approve`, {});
           expect(approval.status, `approving a change to ${where}`).toBe(403);
-          ok(await call(EDITOR, "POST", `/api/requests/${request?.id ?? ""}/withdraw`, {}));
-          ok(await call(ADMIN, "POST", "/api/drafts/discard", { refs: [ref] }));
+          const returned = ok(await call(EDITOR, "POST", `/api/requests/${request?.id ?? ""}/withdraw`, {}));
+          ok(await call(ADMIN, "POST", "/api/drafts/discard", { drafts: returned.drafts }));
         }
         expect((await state()).drafts).toEqual([]);
 

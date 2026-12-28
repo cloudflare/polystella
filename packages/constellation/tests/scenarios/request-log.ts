@@ -140,7 +140,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
           { after: { kind: "dnt", value: { id: "d1", scope, term: "Bookshop", action: "add" } } },
         ],
       });
-      await send("/api/publish", { refs: (state.drafts as { ref: string }[]).map((d) => d.ref), note: "" });
+      await send("/api/publish", { drafts: state.drafts, note: "" });
       const grants = [{ project: "bookshop", source: "default", locale: "*", permissions: ["glossary:read"] }];
       const account = await send("/api/service-accounts", { name: "Build", grants, key: { name: "CI" } });
       accountId = String(account.id);
@@ -350,7 +350,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
         const state = saved.body as unknown as ConstellationState;
         // A removal is published with the digest of its preview, as the publish dialog does.
         const confirm = await previewDigest(state.workspace, state.drafts, deletionImpact(state, state.drafts));
-        expect((await post("/api/publish", { refs: state.drafts.map((d) => d.ref), note: "", confirm })).status).toBe(200);
+        expect((await post("/api/publish", { drafts: state.drafts, note: "", confirm })).status).toBe(200);
       };
       await publish(cafe);
       const grants = [{ project: "cafe", source: "old", locale: "*", permissions: ["glossary:read"] }];

@@ -29,6 +29,7 @@ describe("migrate", () => {
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE events (id TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE drafts (ref TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
       {
         sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL DEFAULT '', PRIMARY KEY (site, number))",
@@ -42,7 +43,7 @@ describe("migrate", () => {
 
     expect(await db.all("SELECT project, source, number FROM releases")).toEqual([{ project: "blog", source: "default", number: 1 }]);
     expect(await db.all("SELECT project, source, pin FROM source_delivery")).toEqual([{ project: "blog", source: "default", pin: 1 }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("gives existing releases, pins and fetches to the default source and drops project tokens", async () => {
@@ -52,6 +53,7 @@ describe("migrate", () => {
       ...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
       { sql: "CREATE TABLE events (id TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE drafts (ref TEXT PRIMARY KEY)" },
       {
         sql: "CREATE TABLE releases (project TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project, number))",
       },
@@ -124,7 +126,7 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
     expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(upgraded(before));
     expect(await loadRequests(db)).toEqual([summaryOf(request)]);
     expect(await loadRequest(db, "r1")).toEqual(request);
@@ -178,7 +180,7 @@ describe("migrate", () => {
 
     await migrate(db);
 
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
     expect(await Promise.all(kept.map((sql) => db.all(sql)))).toEqual(upgraded(before));
     await expect(db.all("SELECT token_hash FROM service_accounts")).rejects.toThrow(/token_hash/);
     expect(await db.all("SELECT * FROM credentials")).toEqual([]);
@@ -255,6 +257,7 @@ describe("migrate", () => {
       ...[1, 2, 3, 4].map((version) => ({ sql: "INSERT INTO schema_version (version) VALUES (?)", params: [version] })),
       { sql: "CREATE TABLE recovery_links (hash TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE events (id TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE drafts (ref TEXT PRIMARY KEY)" },
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
       {
         sql: "CREATE TABLE releases (site TEXT NOT NULL, number INTEGER NOT NULL, locales TEXT, note TEXT, by TEXT, at TEXT, snapshot TEXT)",
@@ -276,7 +279,7 @@ describe("migrate", () => {
     await expect(migrate(losing)).resolves.toBeUndefined();
 
     expect(raced).toBe(true);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("keeps releases as they are when another isolate already moved them to sources", async () => {
@@ -290,6 +293,7 @@ describe("migrate", () => {
       { sql: "CREATE TABLE delivery (project TEXT PRIMARY KEY, token_hash TEXT, pin INTEGER, fetched_at TEXT, fetched_release INTEGER)" },
       { sql: "CREATE TABLE requests (id TEXT PRIMARY KEY, by TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL)" },
       { sql: "CREATE TABLE events (id TEXT PRIMARY KEY)" },
+      { sql: "CREATE TABLE drafts (ref TEXT PRIMARY KEY)" },
       { sql: "INSERT INTO releases VALUES ('blog', 1, '[]', '', 'a', 't', 'k')" },
     ]);
     let raced = false;
@@ -313,7 +317,7 @@ describe("migrate", () => {
       { project: "blog", source: "default", number: 1 },
       { project: "blog", source: "mobile", number: 1 },
     ]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("keeps the winner's service accounts when another isolate already dropped project tokens", async () => {
@@ -342,7 +346,7 @@ describe("migrate", () => {
 
     expect(raced).toBe(true);
     expect(await db.all("SELECT id, name FROM service_accounts")).toEqual([{ id: "a", name: "CI" }]);
-    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 16 }]);
+    expect(await db.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 17 }]);
   });
 
   it("still fails when a migration breaks and the database stays behind", async () => {
