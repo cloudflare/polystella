@@ -3,7 +3,7 @@ import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches 
 import type { TokenUsage } from "./cost.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
 import { isDeadlineExceededError, withDeadline, type Deadline } from "./deadline.js";
-import { checkGlossaryOutput, type GlossaryProblems } from "./glossary-check.js";
+import { checkGlossaryOutput, prose, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
 import {
@@ -18,7 +18,7 @@ import { runWithConcurrency } from "./pool.js";
 import { assertUniqueSegmentIds, type Segment } from "./segment.js";
 import { buildBatchPromptFor, splitToPromptCeiling, translateBatchPerRequest, type TranslateBatchOptions } from "./translate-batch.js";
 import { isPermanentProviderError } from "./translator.js";
-import { isUntranslated, UNTRANSLATED_PROBLEM } from "./untranslated-check.js";
+import { isUntranslated, UNTRANSLATED_REASON } from "./untranslated-check.js";
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
@@ -39,7 +39,7 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
    */
   concurrency?: number;
   /**
-   * Host check run over each model pass's translations that passed the markup and glossary checks. A blocking finding
+   * Host check run over each model pass's translations that passed Core's own checks. A blocking finding
    * fails the segment and resends it with the finding as the correction while its batch's budget lasts.
    */
   validator?: TranslationValidator | undefined;
@@ -79,7 +79,7 @@ interface PlannedRequest {
 
 /** A problem one segment still has after its last check; the code picks the error a call without partial results throws. */
 interface SegmentProblem {
-  code: Extract<TranslationFailureCode, "MARKUP_MISMATCH" | "GLOSSARY_MISMATCH" | "BLOCKED_BY_VALIDATOR">;
+  code: Extract<TranslationFailureCode, "MARKUP_MISMATCH" | "GLOSSARY_MISMATCH" | "UNTRANSLATED" | "BLOCKED_BY_VALIDATOR">;
   correction: TranslationCorrection;
 }
 
@@ -289,11 +289,10 @@ async function translateSegmentsUntil(
     const rejections = glossaryRejections(recheck, answers);
     const untranslated = answered.flatMap(({ id, text }): TranslationCorrection[] => {
       const translation = answers.get(id) ?? "";
-      return isUntranslated(text, translation, rest.glossary, checkOptions) ? [{ id, translation, problems: [UNTRANSLATED_PROBLEM] }] : [];
+      return isUntranslated(text, translation, rest.glossary, checkOptions) ? [{ id, translation, problems: [UNTRANSLATED_REASON] }] : [];
     });
-    const untranslatedIds = new Set(untranslated.map(({ id }) => id));
     const markup = restoreMasked(translations, new Map([...masks].filter(([id]) => answeredIds.has(id))));
-    const coreFailed = new Set([...markup, ...rejections].map(({ id }) => id));
+    const coreFailed = new Set([...markup, ...rejections, ...untranslated].map(({ id }) => id));
     const checked = await validate(
       segments.filter(({ id }) => answeredIds.has(id) && !coreFailed.has(id)),
       answers,
@@ -305,11 +304,12 @@ async function translateSegmentsUntil(
     };
     add("GLOSSARY_MISMATCH", rejections);
     add("MARKUP_MISMATCH", markup);
+    add("UNTRANSLATED", untranslated);
     add("BLOCKED_BY_VALIDATOR", checked.corrections);
-    corrections = mergeCorrections(untranslated, rejections, markup, checked.corrections);
+    corrections = mergeCorrections(rejections, markup, untranslated, checked.corrections);
     const toResend = sent.filter(({ id }) => {
       const budget = budgetOf.get(id);
-      return (problems.has(id) || untranslatedIds.has(id)) && answeredIds.has(id) && budget !== undefined && budget.used < budget.total;
+      return answeredIds.has(id) && problems.has(id) && budget !== undefined && budget.used < budget.total;
     });
     if (toResend.length === 0) break;
     resent = true;
@@ -331,9 +331,10 @@ async function translateSegmentsUntil(
     const withCode = (wanted: SegmentProblem["code"]) =>
       sent.flatMap(({ id }) => (problems.get(id) ?? []).filter(({ code }) => code === wanted).map(({ correction }) => correction));
     // Every segment still failing is listed, so a caller keeping the rest never leaves one out unreported.
-    const stillFailed = mergeCorrections(withCode("MARKUP_MISMATCH"), withCode("GLOSSARY_MISMATCH"));
+    const stillFailed = mergeCorrections(withCode("MARKUP_MISMATCH"), withCode("GLOSSARY_MISMATCH"), withCode("UNTRANSLATED"));
     if (withCode("MARKUP_MISMATCH").length > 0) throw new InlineMarkupError(stillFailed);
-    if (stillFailed.length > 0) throw new GlossaryMismatchError(stillFailed);
+    if (withCode("GLOSSARY_MISMATCH").length > 0) throw new GlossaryMismatchError(stillFailed);
+    if (stillFailed.length > 0) throw new UntranslatedError(stillFailed);
     const blocked = withCode("BLOCKED_BY_VALIDATOR");
     const [first] = blocked;
     throw new Error(
@@ -412,6 +413,21 @@ class GlossaryMismatchError extends InlineMarkupError {
     const [first] = corrections;
     this.message = `[polystella] translation missed glossary entries in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}": ${first.problems.join("; ")}`}`;
     this.name = "GlossaryMismatchError";
+  }
+}
+
+const MAX_QUOTED_CHARACTERS = 80;
+
+/** A translation was still the source text when its batch had no calls left. It extends `InlineMarkupError` for the same reason. */
+class UntranslatedError extends InlineMarkupError {
+  constructor(corrections: readonly TranslationCorrection[]) {
+    super(corrections);
+    const [first] = corrections;
+    // Quoted, because an id such as `body:12` doesn't tell a person which words to put on the list.
+    const words = [...prose(first?.translation ?? "").trim()];
+    const quoted = words.length > MAX_QUOTED_CHARACTERS ? `${words.slice(0, MAX_QUOTED_CHARACTERS).join("")}…` : words.join("");
+    this.message = `[polystella] model returned the source text in ${corrections.length} segment(s)${first === undefined ? "" : `, first "${first.id}" ("${quoted}"): ${first.problems.join("; ")}`}`;
+    this.name = "UntranslatedError";
   }
 }
 

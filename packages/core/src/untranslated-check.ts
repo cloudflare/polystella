@@ -4,7 +4,12 @@ import { languageOf } from "./glossary-match.js";
 
 // Finds a reply that is still the source text. Not exported from the package.
 
-export const UNTRANSLATED_PROBLEM = "this is the source text, unchanged; translate it";
+/** For a person: it says what to do when the text is right as it is. */
+export const UNTRANSLATED_REASON =
+  "this is still the source text; if it should stay the same, add its words to the glossary's do-not-translate list";
+
+/** What the model is told instead, so it isn't offered a way out. */
+export const UNTRANSLATED_CORRECTION = "this is still the source text; translate it";
 
 const MIN_ORDINARY_WORDS = 3;
 

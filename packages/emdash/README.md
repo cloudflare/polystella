@@ -61,7 +61,9 @@ terms its source uses: a miss is sent back once (the batch's one retry) and then
 entry sets `warnOnly: true` (the default with `inflections: true`) or the check
 can't be sure (a loose `glossaryMatchInflections` match, or an inflected entry
 for a target language without inflection rules). Those keep the translation and
-log a warning.
+log a warning. A sentence that comes back in the source language is sent back
+the same way and then fails; if it should stay the same, add its words to the
+locale's `doNotTranslate` list.
 
 Keep `polystellaEmdashAstro()` after `emdash()`. It binds `Astro.locals.t` and
 `Astro.locals.lhref`, overlays enabled EmDash overrides, and falls back to the

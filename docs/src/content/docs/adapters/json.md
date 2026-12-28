@@ -80,10 +80,14 @@ form, so existing cache entries stay valid. A quoted rule such as
 ## When a field fails
 
 A field fails when its inline markup or a strict
-[glossary](/concepts/glossaries/) entry still comes back wrong once its
-batch has no calls left (resends count toward `maxRetries`). By default
+[glossary](/concepts/glossaries/) entry still comes back wrong, or a
+sentence [still in the source
+language](/concepts/glossaries/#when-a-text-should-stay-the-same), once
+its batch has no calls left (resends count toward `maxRetries`). By default
 `translateSegments` then throws `InlineMarkupError` (named
-`GlossaryMismatchError` when only glossary entries were missed), whose
+`GlossaryMismatchError` when glossary entries were missed and no markup
+was lost, and `UntranslatedError` when the only problem is text still in
+the source language), whose
 `corrections` name every failed field by key path.
 
 Pass `partialResults: true` to keep the fields that passed instead. Each

@@ -498,6 +498,47 @@ back when the check can't be sure:
   translation's correct form from a wrong word, or tell whether the
   model inflected a do-not-translate term.
 
+## When a text should stay the same
+
+Models sometimes send a sentence back in the source language.
+PolyStella then asks again, while the batch has calls left within
+`maxRetries`. If the sentence still comes back unchanged, it counts as
+failed: the page's translation or the EmDash entry fails, or the catalog
+key stays empty.
+
+**If the sentence is right as it is,** such as a slogan or a quote, put
+its words on the do-not-translate list:
+
+```yaml
+doNotTranslate:
+  - The bakery opens before sunrise
+```
+
+- Write the words as a reader sees them, in the same capitalisation, and
+  leave out the closing punctuation.
+- Leave out code, links' addresses and placeholders. If one stands in
+  the middle of the sentence, list the words before and after it as two
+  entries.
+- A preferred translation that equals the source works too.
+- Editing the glossary [translates that locale's pages
+  again](#how-edits-propagate). For a single page, an
+  [override](/concepts/overrides/) avoids that.
+
+| Text                                                                                                         | Checked                                         |
+| :----------------------------------------------------------------------------------------------------------- | :---------------------------------------------- |
+| Ends like a sentence (`.`, `!`, `?`, `。`, `؟` …) and has at least three ordinary lowercase words            | Yes                                             |
+| Headings, labels and names without an end mark: "Add to cart", "Workers AI"                                  | No, they are often the same in both languages   |
+| Code, links' addresses, placeholders, and words on the do-not-translate list                                 | No, they don't count as words                   |
+| Varieties of one language: `en-US` to `en-GB`, `pt-BR` to `pt-PT`, `zh-Hans` to `zh-Hant`                    | Never                                           |
+| Close languages: Danish and Norwegian; Czech and Slovak; Bosnian, Croatian and Serbian; Indonesian and Malay | Never, a whole sentence can rightly be the same |
+
+- Case, spaces and punctuation make no difference: a sentence that only
+  lost its full stop is still the source text.
+- In scripts without capitals, every word counts. In scripts without
+  spaces between words, such as Japanese, three letters count as a word.
+- A reply that is only partly translated isn't noticed.
+- Pages already in the cache aren't checked again.
+
 Both apply to preferred translations and do-not-translate terms alike.
 
 How a translation is searched depends on the target language's script:

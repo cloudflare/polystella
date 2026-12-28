@@ -46,6 +46,7 @@ const PROBLEMS: Partial<Record<TranslationFailureCode, string>> = {
   INVALID_MESSAGE: "The translation isn't a valid message, or its plural forms are wrong for the locale",
   INVALID_SOURCE_MESSAGE: "The message isn't valid ICU, so it wasn't sent. Correct it",
   GLOSSARY_MISMATCH: "The translation doesn't follow the glossary",
+  UNTRANSLATED: "The translation is still the original text. If it should stay the same, add its words to Do not translate",
   INCOMPLETE_REPLY: "The model's reply was incomplete or malformed",
   OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply",
   SEGMENT_TOO_LARGE: "The text and what is sent beside it are too long for one model call",

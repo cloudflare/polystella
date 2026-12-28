@@ -17,6 +17,8 @@ export const TRANSLATION_FAILURE_CODES = [
   "INVALID_SOURCE_MESSAGE",
   /** A preferred translation or do-not-translate term whose `warnOnly` is off was missed. */
   "GLOSSARY_MISMATCH",
+  /** The translation is still the source text, a whole sentence that isn't on the do-not-translate list. */
+  "UNTRANSLATED",
   /** The host's validator returned a blocking finding. */
   "BLOCKED_BY_VALIDATOR",
   /** The reply lacked a translation or held an empty one. It is discarded whole, so its other segments fail with it. */

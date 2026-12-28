@@ -102,6 +102,12 @@ missing:
 
 ## Common gotchas
 
+- **"model returned the source text"** in the build log or the report's
+  `errorMessage`. A sentence came back in the source language, so
+  nothing of the page is stored and the next build translates it again.
+  If the sentence should stay the same, put its words on the
+  do-not-translate list: see [When a text should stay the
+  same](/concepts/glossaries/#when-a-text-should-stay-the-same).
 - **`noTranslate: true` in frontmatter.** Skips the file entirely.
   Configure `noTranslateBehavior: "fallback"` to still serve
   source content at the prefixed URL.

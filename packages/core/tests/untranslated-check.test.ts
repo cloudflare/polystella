@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import { translateCatalogEntries } from "../src/catalog/translate.js";
-import { EMPTY_GLOSSARY, translateSegments, type Glossary, type Segment, type TranslationOutcome, type Translator } from "../src/index.js";
-import { isUntranslated, UNTRANSLATED_PROBLEM } from "../src/untranslated-check.js";
+import {
+  EMPTY_GLOSSARY,
+  InlineMarkupError,
+  translateSegments,
+  type Glossary,
+  type Segment,
+  type TranslationOutcome,
+  type Translator,
+} from "../src/index.js";
+import { isUntranslated, UNTRANSLATED_CORRECTION, UNTRANSLATED_REASON } from "../src/untranslated-check.js";
 
 const SENTENCE = "The museum opens every morning at nine.";
 
@@ -150,15 +158,18 @@ interface RunOptions {
   fallbackTranslators?: Translator[];
   maxRetries?: number;
   targetLocale?: string;
+  glossary?: Glossary;
+  maxPromptTokens?: number;
 }
 
-const common = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "fr", maxRetries: 2 };
+const common = { glossary: EMPTY_GLOSSARY, sourceLocale: "en", targetLocale: "fr", maxRetries: 2, partialResults: true };
 
 function inOrder(outcomes: ReadonlyMap<string, TranslationOutcome> = new Map()) {
   const all = [...outcomes.values()];
   return {
     answers: all.map((outcome) => (outcome.status === "translated" ? outcome.translation : outcome.codes)),
     attempts: all.map(({ attempts }) => attempts),
+    reasons: all.flatMap((outcome) => (outcome.status === "failed" ? [outcome.reasons] : [])),
   };
 }
 
@@ -181,29 +192,63 @@ describe.each([
 ])("resending an untranslated reply: %s", (_name, run) => {
   it("sends only that text again, with what was wrong", async () => {
     const { translator, systems, sent } = model((text, call) => (call === 1 && text === SENTENCE ? text : translate(text)));
-    expect(await run([SENTENCE, "Closed"], { translator })).toEqual({ answers: [FRENCH, "Fermé"], attempts: [2, 1] });
+    expect(await run([SENTENCE, "Closed"], { translator })).toMatchObject({ answers: [FRENCH, "Fermé"], attempts: [2, 1] });
     expect(sent).toEqual([[SENTENCE, "Closed"], [SENTENCE]]);
-    expect(systems[0]).not.toContain(UNTRANSLATED_PROBLEM);
-    expect(systems[1]).toContain(`Previous answer: ${SENTENCE}\n  Problem: ${UNTRANSLATED_PROBLEM}`);
+    expect(systems[0]).not.toContain(UNTRANSLATED_CORRECTION);
+    expect(systems[1]).not.toContain("do-not-translate list");
+    expect(systems[1]).toContain(`Previous answer: ${SENTENCE}\n  Problem: ${UNTRANSLATED_CORRECTION}`);
   });
 
-  it.each([0, 1, 2])("never makes more calls than a budget of %i retries allows", async (maxRetries) => {
-    const { translator, sent } = model((text) => text);
-    await run([SENTENCE], { translator, maxRetries }).catch(() => undefined);
+  it.each([0, 1, 2])("fails only that text when it is still unchanged after %i resends", async (maxRetries) => {
+    const { translator, sent } = model((text) => (text === SENTENCE ? text : translate(text)));
+    expect(await run([SENTENCE, "Closed"], { translator, maxRetries })).toEqual({
+      answers: [["UNTRANSLATED"], "Fermé"],
+      attempts: [maxRetries + 1, 1],
+      reasons: [[UNTRANSLATED_REASON]],
+    });
     expect(sent).toHaveLength(maxRetries + 1);
+  });
+
+  it("keeps the reason when the resend itself fails", async () => {
+    const { translator } = model((text, call) => {
+      if (call > 1) throw new Error("the provider is down");
+      return text;
+    });
+    const { answers, reasons } = await run([SENTENCE], { translator });
+    expect(answers).toEqual([["UNTRANSLATED", "PROVIDER_ERROR"]]);
+    expect(reasons).toEqual([[UNTRANSLATED_REASON, "the provider is down"]]);
   });
 
   it("gives the next model in the fallback chain its turn", async () => {
     const first = model((text) => text, "first");
     const second = model(translate, "second");
     const result = await run([SENTENCE], { translator: first.translator, fallbackTranslators: [second.translator] });
-    expect(result).toEqual({ answers: [FRENCH], attempts: [3] });
+    expect(result).toMatchObject({ answers: [FRENCH], attempts: [3] });
     expect([first.sent.length, second.sent.length]).toEqual([2, 1]);
+  });
+
+  it("fails after the last model of the fallback chain, which returned it unchanged too", async () => {
+    const first = model((text) => text, "first");
+    const second = model((text) => text, "second");
+    const result = await run([SENTENCE], { translator: first.translator, fallbackTranslators: [second.translator] });
+    expect(result).toMatchObject({ answers: [["UNTRANSLATED"]], attempts: [3] });
+    expect([first.sent.length, second.sent.length]).toEqual([2, 1]);
+  });
+
+  it.each([
+    ["the whole sentence", [SENTENCE]],
+    ["the sentence without its closing mark", [SENTENCE.slice(0, -1)]],
+    ["most of its words", ["museum opens every morning"]],
+  ])("accepts a sentence once the do-not-translate list has %s", async (_what, doNotTranslate) => {
+    const { translator, sent } = model((text) => text);
+    const result = await run([SENTENCE], { translator, glossary: { ...EMPTY_GLOSSARY, doNotTranslate } });
+    expect(result).toEqual({ answers: [SENTENCE], attempts: [1], reasons: [] });
+    expect(sent).toHaveLength(1);
   });
 
   it("accepts a text that can rightly stay the same at once", async () => {
     const { translator, sent } = model((text) => text);
-    expect(await run(["one, many, other", "Workers AI"], { translator })).toEqual({
+    expect(await run(["one, many, other", "Workers AI"], { translator })).toMatchObject({
       answers: ["one, many, other", "Workers AI"],
       attempts: [1, 1],
     });
@@ -231,5 +276,51 @@ it("resends a catalog message with a placeholder and plural branches", async () 
   const french = "{{count, plural, one {Vous avez # lettre non lue.} many {Vous avez # lettres.} other {Vous avez # lettres.}}}";
   const { translator, systems } = model((_text, call) => (call === 1 ? source : french));
   expect((await runCatalog([source], { translator })).answers).toEqual([french]);
-  expect(systems[1]).toContain(UNTRANSLATED_PROBLEM);
+  expect(systems[1]).toContain(UNTRANSLATED_CORRECTION);
+});
+
+it("gives every text a reason when the calls left don't reach all resends", async () => {
+  const texts = [`${"The museum opens every morning at nine and closes late. ".repeat(12)}`, "The café opens later on every rainy day."];
+  const { translator, sent } = model((text) => text);
+  const { answers, reasons } = await runSegments([...texts, ...texts], { translator, maxRetries: 1, maxPromptTokens: 750 });
+  expect(sent.flat().length).toBeLessThan(8);
+  expect(answers).toEqual(Array.from({ length: 4 }, () => ["UNTRANSLATED"]));
+  expect(reasons).toEqual(Array.from({ length: 4 }, () => [UNTRANSLATED_REASON]));
+});
+
+it("accepts a listed sentence whose words stand around a link and code", async () => {
+  const source = "Read [the opening hours](https://museum.example) before you run `museum open`.";
+  const { translator, sent } = model((text) => text);
+  const glossary = { ...EMPTY_GLOSSARY, doNotTranslate: ["Read the opening hours before you run"] };
+  expect((await runSegments([source], { translator, glossary })).answers).toEqual([source]);
+  expect(sent).toHaveLength(1);
+});
+
+describe("without partial results", () => {
+  const segments: Segment[] = [
+    { id: "body:0", text: "Closed" },
+    { id: "body:1", text: `Our **museum** opens every morning at nine, ${"and it closes late ".repeat(6)}.`, markup: "markdown" },
+  ];
+
+  it("throws an error that names the text, quotes its first words and says what to do", async () => {
+    const { translator } = model((text) => (text === "Closed" ? "Fermé" : text));
+    const error: unknown = await translateSegments({ ...common, partialResults: false, segments, translator }).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(InlineMarkupError);
+    expect(error).toMatchObject({
+      name: "UntranslatedError",
+      message: `[polystella] model returned the source text in 1 segment(s), first "body:1" ("Our museum opens every morning at nine, and it closes late and it closes late an…"): ${UNTRANSLATED_REASON}`,
+      corrections: [{ id: "body:1", problems: [UNTRANSLATED_REASON] }],
+    });
+  });
+
+  it("lists an untranslated text beside one that lost its markup", async () => {
+    const bold: Segment = { id: "bold", text: "**Closed**", markup: "markdown" };
+    const { translator } = model((text) => (text.includes("Closed") ? "Fermé" : text));
+    await expect(translateSegments({ ...common, partialResults: false, segments: [...segments, bold], translator })).rejects.toMatchObject({
+      name: "InlineMarkupError",
+      corrections: [{ id: "bold" }, { id: "body:1" }],
+    });
+  });
 });

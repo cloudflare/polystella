@@ -361,6 +361,23 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       ]);
     });
 
+    it("fails a paragraph that is still the original text, and keeps the others", async () => {
+      const unchanged = "The shop opens every morning at nine.";
+      provider = (call) => reply(call, (text) => (text === unchanged ? text : `fr: ${text}`));
+      const { status, answer, record } = await translate({ content: `${unchanged}\n\nHello`, targetLocales: ["fr-FR"] });
+      expect(status).toBe(200);
+      expect(answer.status).toBe("partial");
+      expect(locale(answer, "fr-FR")).toMatchObject({ status: "partial", content: `${unchanged}\n\nfr: Hello`, usage: { calls: 3 } });
+      expect(locale(answer, "fr-FR").errors).toEqual([
+        {
+          code: "UNTRANSLATED",
+          message: "The translation is still the original text. If it should stay the same, add its words to Do not translate",
+          segment: "1",
+        },
+      ]);
+      expect(record.translation).toMatchObject({ locales: { "fr-FR": ["UNTRANSLATED"] } });
+    });
+
     it("counts a missed entry that only warns as translated, and shows it only to glossary readers", async () => {
       provider = (call) => reply(call, () => "Vos favoris");
       const request = { content: "Your Wishlist", targetLocales: ["fr-FR"] };
