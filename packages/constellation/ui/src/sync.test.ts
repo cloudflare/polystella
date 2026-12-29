@@ -837,7 +837,17 @@ describe("one glossary at a time", () => {
       const last = shown.at(-1);
       return last && glossaryOf(last.kept, part, last.edits).drafts.map((d) => d.ref);
     };
-    return { server, sync, paths, errors, isReady, problem, refs, shown };
+    return {
+      projects: () => Object.keys(shown.at(-1)?.kept.overview.workspace.projects ?? {}),
+      server,
+      sync,
+      paths,
+      errors,
+      isReady,
+      problem,
+      refs,
+      shown,
+    };
   }
 
   async function opened(...parts: string[][]) {
@@ -1066,6 +1076,23 @@ describe("one glossary at a time", () => {
       expect(await loading).toBe(true);
       await flush();
       expect([paths, isReady([BLOG]), problem([BLOG])]).toEqual([["/api/overview", BLOG, BLOG, "/api/overview"], false, undefined]);
+    });
+
+    it("takes in that it's gone, and loads the shared list it was opened with, which wasn't there yet", async () => {
+      const { server, sync, paths, isReady, problem, projects } = page([LAYER]);
+      const loading = sync.load();
+      await server.answer(withBlog());
+      await server.answer(answerFor([LAYER], 1));
+      await loading;
+      expect(projects()).toEqual(["blog"]);
+      sync.open([[BLOG, JA, LAYER]]);
+      await flush();
+      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(overview());
+      await server.answer(answerFor([JA], 1));
+      await flush();
+      expect([projects(), problem([BLOG, JA, LAYER]), isReady([JA, LAYER])]).toEqual([[], undefined, true]);
+      expect(paths.slice(-3)).toEqual([`${BLOG}&${JA}`, "/api/overview", JA]);
     });
 
     it("gives up with the server's words when the overview still lists it, and asks again only when told to", async () => {

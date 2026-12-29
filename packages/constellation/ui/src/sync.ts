@@ -183,7 +183,8 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
         // Someone else may have deleted the project. The overview then says so, and the screen leaves it.
         if (!(e instanceof HttpError && e.status === 404)) throw e;
         next = withOverview(next, await getOverview());
-        if (toLoad(next, missing).length > 0) throw e;
+        // With nothing gone, asking again would fail the same way. Otherwise the shared lists among `missing` can still load.
+        if (toLoad(next, missing).length === missing.length) throw e;
       }
     }
   }
