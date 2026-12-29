@@ -4,7 +4,7 @@ import { digestLines, digestOf, viewDiffs } from "../digest.js";
 import { SHARED, type Workspace, scopeKey } from "../model.js";
 import { type ReleasePlan, planReleases } from "../releases.js";
 import type { SqlDatabase } from "./sql.js";
-import { type PlacedEntry, loadEntries, loadEntriesOf, loadProjectIds, workspaceOf } from "./store.js";
+import { type PlacedEntry, loadEntries, loadEntriesInParts, loadProjectIds, workspaceOf } from "./store.js";
 
 /** What the checks of `changes` look at: the entries they change, those entries' projects, and the markers beside a changed one. */
 export const loadChanged = (
@@ -56,7 +56,7 @@ export interface ProjectParts {
 /** Reads what `changes` alter one project after another, never several at once. */
 export async function projectParts(db: SqlDatabase, changes: Change[], changed: PlacedEntry[]): Promise<ProjectParts> {
   const projects = await reachedProjects(db, changes, workspaceOf(changed));
-  const shared = await loadEntriesOf(db, SHARED);
+  const shared = await loadEntriesInParts(db, SHARED);
   let last: { project: string; part: ProjectPart } | undefined;
   return {
     projects,
@@ -66,7 +66,7 @@ export async function projectParts(db: SqlDatabase, changes: Change[], changed: 
       const inPart = (e: Entity): boolean => [SHARED, project].includes(entityScope(e).project);
       const partOf = (ws: Workspace): Workspace => toWorkspace(toEntities(ws).filter(inPart));
       // With every changed entry, because one that moves here from another project keeps its place.
-      const before = workspaceOf(shared, changed, project === SHARED ? [] : await loadEntriesOf(db, project));
+      const before = workspaceOf(shared, changed, project === SHARED ? [] : await loadEntriesInParts(db, project));
       const part = { before: partOf(before), after: partOf(applyChanges(before, changes)) };
       last = { project, part };
       return part;

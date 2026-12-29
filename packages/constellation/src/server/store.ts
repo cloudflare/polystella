@@ -48,14 +48,16 @@ export interface PlacedEntry {
   entity: Entity;
 }
 
+const toPlaced = (r: SqlRow): PlacedEntry => ({
+  ref: text(r.ref),
+  position: Number(r.position),
+  stored: Number(r.stored),
+  entity: json<Entity>(r.entity),
+});
+
 /** The published entries `where` picks, each with its place. */
 export const loadEntries = async (db: SqlDatabase, where: string, params: SqlValue[]): Promise<PlacedEntry[]> =>
-  (await db.all(`SELECT rowid AS stored, ref, position, entity FROM entities ${where}`, params)).map((r) => ({
-    ref: text(r.ref),
-    position: Number(r.position),
-    stored: Number(r.stored),
-    entity: json<Entity>(r.entity),
-  }));
+  (await db.all(`SELECT rowid AS stored, ref, position, entity FROM entities ${where}`, params)).map(toPlaced);
 
 /** Picks a project's layers, or the shared ones, through the index on `layer`: ";" is the character after ":". */
 const LAYERS_OF = "layer >= ? || ':' AND layer < ? || ';'";
@@ -63,6 +65,26 @@ const LAYERS_OF = "layer >= ? || ':' AND layer < ? || ';'";
 /** Everything published in a project's layers and the project itself, or in the shared layers. */
 export const loadEntriesOf = (db: SqlDatabase, project: string): Promise<PlacedEntry[]> =>
   loadEntries(db, `WHERE ${LAYERS_OF}`, [project, project]);
+
+/**
+ * `loadEntriesOf`, never holding more than `atOnce` rows, which take several times the memory of their entries. Someone can
+ * publish between two parts, so only for a result that is refused then: by its publish number, or by its digest when approving.
+ */
+export async function loadEntriesInParts(db: SqlDatabase, project: string, atOnce = 10_000): Promise<PlacedEntry[]> {
+  const entries: PlacedEntry[] = [];
+  let after: SqlValue[] = [`${project}:`, ""];
+  for (;;) {
+    const rows = await db.all(
+      `SELECT rowid AS stored, layer, ref, position, entity FROM entities
+       WHERE (layer, ref) > (?, ?) AND layer < ? || ';' ORDER BY layer, ref LIMIT ?`,
+      [...after, project, atOnce],
+    );
+    for (const r of rows) entries.push(toPlaced(r));
+    const last = rows.at(-1);
+    if (!last || rows.length < atOnce) return entries;
+    after = [text(last.layer), text(last.ref)];
+  }
+}
 
 /** `lists` together as one workspace, in the order `loadWorkspace` would give. An entry may be in several. */
 export const workspaceOf = (...lists: PlacedEntry[][]): Workspace =>

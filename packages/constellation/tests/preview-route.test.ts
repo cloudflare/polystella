@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   type Change,
@@ -63,6 +63,16 @@ import {
   readingEverything,
   type EverythingAnswer,
 } from "./fixtures.js";
+
+/** How many entries of a project are read at once. Few, so that the random workspaces are read in parts too. */
+const parts = vi.hoisted(() => ({ atOnce: 10_000 }));
+vi.mock("../src/server/store.js", async (original) => {
+  const store = await original<typeof import("../src/server/store.js")>();
+  return { ...store, loadEntriesInParts: (db: SqlDatabase, project: string) => store.loadEntriesInParts(db, project, parts.atOnce) };
+});
+afterEach(() => {
+  parts.atOnce = 10_000;
+});
 
 const ADMIN = "inger@example.com";
 const EDITOR = "roberta@example.com";
@@ -316,6 +326,7 @@ describe("a preview, compared with what the app works out from everything", () =
   it("says the same in random workspaces, and publishing it does what it said", { timeout: 1_200_000 }, async () => {
     // The second half has more entries and drafts in fewer layers, so removals list more than the 8 names a line shows.
     for (let seed = 1; seed <= SEEDS * 2; seed++) {
+      parts.atOnce = 1 + (seed % 5);
       const { db, random, pick, some, newProject, requests } = await world(seed, seed > SEEDS);
       const call = signedIn(db, random(3) === 0 ? ADMIN : EDITOR);
       const { body: state } = await call("/api/state");
@@ -581,7 +592,7 @@ describe("what a preview says", () => {
     const watched: SqlDatabase = {
       ...db,
       async all(sql, params) {
-        if (sql.includes("layer >= ? ||")) read.push(params?.[0]);
+        if (sql.includes("(layer, ref) > (?, ?)")) read.push(params?.[2]);
         return db.all(sql, params);
       },
     };
