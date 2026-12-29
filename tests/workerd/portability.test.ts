@@ -23,7 +23,7 @@ import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OUTPUT_CHECK_CASES, outputCheckOutcome } from "../../packages/core/tests/glossary-output-cases.js";
-import { previewing } from "../../packages/constellation/tests/fixtures.js";
+import { previewing, readingEverything } from "../../packages/constellation/tests/fixtures.js";
 
 const segment: Segment = { id: "body:0", text: "Hello" };
 
@@ -563,7 +563,7 @@ describe("constellation in workerd", () => {
   });
 
   it("publishes on D1 and serves the bundle from R2", async () => {
-    const app = previewing(createConstellation)({
+    const app = readingEverything(previewing(createConstellation))({
       db: d1(env.DB),
       snapshots: r2(env.SNAPSHOTS),
       identity: async () => ({ email: "admin@example.com" }),

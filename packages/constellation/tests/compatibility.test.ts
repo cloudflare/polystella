@@ -6,7 +6,7 @@ import type { Entity } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type Constellation, createConstellation, memorySnapshots } from "../src/server/index.js";
 import saved from "./compatibility/v1.json" with { type: "json" };
-import { GLOBAL, at, project, rule, term, previewing } from "./fixtures.js";
+import { GLOBAL, at, project, rule, term, previewing, readingEverything } from "./fixtures.js";
 import { conforming } from "./scenarios/conforming.js";
 
 const ORIGIN = "https://constellation.test";
@@ -24,7 +24,7 @@ interface Saved {
   answer: object;
 }
 
-const create = previewing(conforming(createConstellation));
+const create = readingEverything(previewing(conforming(createConstellation)));
 
 describe("requests and answers of version 1", () => {
   let app: Constellation;

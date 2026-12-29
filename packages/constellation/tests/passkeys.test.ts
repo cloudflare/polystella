@@ -9,6 +9,7 @@ import { sqlite } from "../src/node/index.js";
 import { issueRecoveryLink, runRecover } from "../src/node/recover.js";
 import { type SqlDatabase, createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
 import { migrate } from "../src/server/sql.js";
+import { readingEverything } from "./fixtures.js";
 
 const ORIGIN = "https://glossary.test";
 const ADMIN = "inger@example.com";
@@ -161,7 +162,12 @@ let app: ReturnType<typeof createConstellation>;
 
 const makeApp = (origin = ORIGIN) => {
   db = sqlite();
-  app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin }), admins: [ADMIN, SECOND_ADMIN] });
+  app = readingEverything(createConstellation)({
+    db,
+    snapshots: memorySnapshots(),
+    identity: passkeys({ origin }),
+    admins: [ADMIN, SECOND_ADMIN],
+  });
 };
 
 beforeEach(() => makeApp());
@@ -339,12 +345,30 @@ describe("passkey sign-in", () => {
     expect(expired.status).toBe(400);
   });
 
+  it("keeps sign-in, links and sign-out working without asking for the overview, and refuses a removal that doesn't", async () => {
+    const admin = await setUp();
+    // Plain app: the one the other tests use adds the overview to every write.
+    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [ADMIN, SECOND_ADMIN] });
+    const roberta = await invite(admin.cookie, "roberta@example.com", "Roberta");
+    expect((await signIn(roberta.key)).status).toBe(200);
+
+    const refused = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
+    expect([refused.status, refused.body.error]).toEqual([400, "This page is from before an update. Reload it, then try again."]);
+    expect((await signIn(roberta.key)).status).toBe(200);
+    expect((await call("POST", "/api/auth/revoke?answer=overview", { email: "roberta@example.com" }, admin.cookie)).status).toBe(200);
+    expect((await signIn(roberta.key)).status).toBe(401);
+    expect((await call("POST", "/api/auth/sign-out", {}, admin.cookie)).setCookie).toContain("Max-Age=0");
+  });
+
   it("removes access and signs out", async () => {
     const admin = await setUp();
     const roberta = await invite(admin.cookie, "roberta@example.com", "Roberta");
     expect((await call("POST", "/api/auth/revoke", { email: ADMIN }, roberta.cookie)).status).toBe(403);
     expect((await call("POST", "/api/auth/revoke", { email: ADMIN }, admin.cookie)).status).toBe(400);
 
+    const stale = await call("POST", "/api/auth/revoke?answer=state", { email: "roberta@example.com" }, admin.cookie);
+    expect([stale.status, stale.body.error]).toEqual([400, "This page is from before an update. Reload it, then try again."]);
+    expect((await call("GET", "/api/state", undefined, roberta.cookie)).status).toBe(200);
     const revoked = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
     expect(revoked.status).toBe(200);
     expect(revoked.body.events).toContainEqual(expect.objectContaining({ title: "Inger removed roberta@example.com's access" }));
@@ -387,7 +411,12 @@ describe("passkey sign-in", () => {
   });
 
   it("stays off with an external sign-in", async () => {
-    app = createConstellation({ db: sqlite(), snapshots: memorySnapshots(), identity: async () => ({ email: ADMIN }), admins: [ADMIN] });
+    app = readingEverything(createConstellation)({
+      db: sqlite(),
+      snapshots: memorySnapshots(),
+      identity: async () => ({ email: ADMIN }),
+      admins: [ADMIN],
+    });
     expect((await call("GET", "/api/auth/status")).status).toBe(404);
     expect((await call("GET", "/api/state")).body.signIn).toBe("external");
   });
@@ -688,7 +717,12 @@ describe("operator recovery", () => {
 
     // An admin dropped from ADMINS after the link was made can't use it.
     const recovery = await issue();
-    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [SECOND_ADMIN] });
+    app = readingEverything(createConstellation)({
+      db,
+      snapshots: memorySnapshots(),
+      identity: passkeys({ origin: ORIGIN }),
+      admins: [SECOND_ADMIN],
+    });
     expect((await startRecovery(recovery)).status).toBe(400);
   });
 
@@ -792,7 +826,12 @@ describe("operator recovery", () => {
         return real.batch(statements);
       },
     };
-    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [ADMIN, SECOND_ADMIN] });
+    app = readingEverything(createConstellation)({
+      db,
+      snapshots: memorySnapshots(),
+      identity: passkeys({ origin: ORIGIN }),
+      admins: [ADMIN, SECOND_ADMIN],
+    });
     const late = await signIn(admin.key);
     expect(late.status).toBe(401);
     expect(late.setCookie).toBe("");
@@ -822,7 +861,12 @@ describe("operator recovery", () => {
         return real.batch(statements);
       },
     };
-    app = createConstellation({ db, snapshots: memorySnapshots(), identity: passkeys({ origin: ORIGIN }), admins: [ADMIN, SECOND_ADMIN] });
+    app = readingEverything(createConstellation)({
+      db,
+      snapshots: memorySnapshots(),
+      identity: passkeys({ origin: ORIGIN }),
+      admins: [ADMIN, SECOND_ADMIN],
+    });
     const late = await call("POST", "/api/auth/register/verify", { credential: await other.register(linkOptions), token: admin.link });
     expect(late.status).toBe(401);
     expect(late.setCookie).toBe("");
@@ -852,7 +896,7 @@ describe("operator recovery", () => {
     const dir = mkdtempSync(join(tmpdir(), "constellation-recover-"));
     try {
       db = sqlite(join(dir, "constellation.sqlite"));
-      app = createConstellation({
+      app = readingEverything(createConstellation)({
         db,
         snapshots: memorySnapshots(),
         identity: passkeys({ origin: ORIGIN }),

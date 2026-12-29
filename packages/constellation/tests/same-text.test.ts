@@ -15,12 +15,12 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
-import { type ConstellationState, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
+import { createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { type SameText, sameTextWhere } from "../src/server/overview.js";
 import { publishEntities, saveDraft } from "../src/server/store.js";
 import { type EntryRow, dntRows, endsUp, ruleRows, termRows } from "../ui/src/glossary-view.js";
 import { sameTextOf } from "../ui/src/layers.js";
-import { at, change, dnt, marker, project, randomFrom, rule, term } from "./fixtures.js";
+import { at, change, dnt, marker, project, randomFrom, rule, term, readingEverything, type EverythingAnswer } from "./fixtures.js";
 
 const SEEDS = Number(process.env.SEEDS ?? 60);
 const LONG = { timeout: Math.max(60_000, SEEDS * 100) };
@@ -45,7 +45,7 @@ const TEXTS = [
 const RULE_IDS = ["tone", "Tone", "length"];
 
 function client(db: ReturnType<typeof sqlite>) {
-  const app = createConstellation({
+  const app = readingEverything(createConstellation)({
     db,
     snapshots: memorySnapshots(),
     admins: [],
@@ -121,7 +121,7 @@ describe("everything with the same text", LONG, () => {
     let elsewhere = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
       const get = await world(seed);
-      const state = (await get<ConstellationState>("/api/state")).body;
+      const state = (await get<EverythingAnswer>("/api/state")).body;
       const { workspace, drafts } = (await get<ConstellationOverview>("/api/overview")).body;
       const whole = applyChanges(state.workspace, state.drafts);
       const all = { includeOff: true };
@@ -222,7 +222,13 @@ describe("everything with the same text", LONG, () => {
       body: { error: "There's no project nope" },
     });
     const db = sqlite();
-    const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [], identity: async () => null, log: () => {} });
+    const app = readingEverything(createConstellation)({
+      db,
+      snapshots: memorySnapshots(),
+      admins: [],
+      identity: async () => null,
+      log: () => {},
+    });
     const response = await app.fetch(new Request(`https://constellation.test${pathOf("dnt", "Cart", at("shared", "global"))}`));
     expect(response.status).toBe(401);
   });

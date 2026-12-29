@@ -94,7 +94,7 @@ const DRAFTED = `SELECT 'mark' AS part, d.layer AS name, json_object('drafts', C
       'by', by, 'at', at, 'version', version) FROM drafts ${EVERY_SCREEN}
   UNION ALL SELECT 'source', source, NULL FROM (${withEntries(EVERY_SOURCE)})`;
 
-/** The part of the overview that isn't in the state: it reads no other entry, and of other drafts only their versions. */
+/** What only the overview reads for itself. It reads no entry it does not send, and of other drafts only their versions. */
 export async function overviewEntries(
   db: SqlDatabase,
 ): Promise<{ workspace: Workspace; drafts: PlacedDraft[]; layers: Record<string, LayerMark>; sourcesWithEntries: string[] }> {

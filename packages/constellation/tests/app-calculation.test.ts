@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Change, type Entity, type Project, type PublishGrant, deletionImpact, entityRef, entityScope } from "../src/index.js";
-import type { ConstellationState } from "../src/server/index.js";
-import { SHARED_DE, at, project, summaryOf, term, workspace } from "./fixtures.js";
+import { SHARED_DE, at, project, summaryOf, term, workspace, type EverythingAnswer } from "./fixtures.js";
 import type { Draft } from "../ui/src/ticks.js";
 import { discardedBy, impactLines, proposedRemoval, publishPlan, removalTitle, whoCanPublish } from "./app-calculation.js";
 
@@ -58,7 +57,7 @@ const request = (id: string, changes: Change[], note = "") =>
     preview: "",
   });
 
-const state = (extra: Partial<ConstellationState> = {}): ConstellationState => ({
+const state = (extra: Partial<EverythingAnswer> = {}): EverythingAnswer => ({
   me: { ...ADMIN, grants: [{ project: "*", source: "*", locale: "*" }] },
   signIn: "external",
   workspace: published,

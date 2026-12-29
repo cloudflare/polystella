@@ -1,4 +1,4 @@
-export { type Constellation, type ConstellationOptions, type ConstellationState, createConstellation } from "./handler.js";
+export { type Constellation, type ConstellationOptions, type ConstellationOverview, createConstellation } from "./handler.js";
 export type { TranslationLimits } from "../translation/limits.js";
 export type { TranslatorFactory, TranslatorLimits } from "../translation/translate.js";
 export { type PasskeyOptions, type PasskeySignIn, passkeys } from "./passkeys.js";

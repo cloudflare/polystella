@@ -208,6 +208,22 @@ export async function loadRelated(
   return { published, drafts };
 }
 
+const VIEWED = `SELECT ref FROM entities WHERE ref GLOB 'project:*'
+  UNION ALL SELECT ref FROM drafts WHERE ref GLOB 'project:*'
+  UNION ALL SELECT e.ref FROM json_each(?) AS p JOIN entities AS e ON e.layer >= p.value || ':' AND e.layer < p.value || ';'
+  UNION ALL SELECT d.ref FROM json_each(?) AS p JOIN drafts AS d ON d.layer >= p.value || ':' AND d.layer < p.value || ';'`;
+
+/**
+ * Every project's record, and what's in the layers of `projects`, each entry as published and as drafted: a draft can be
+ * in another layer than the entry it changes, and then both come.
+ */
+export async function loadView(db: SqlDatabase, projects: string[]): Promise<{ published: Workspace; drafts: Draft[] }> {
+  const where = `WHERE ref IN (${VIEWED})`;
+  const params = [JSON.stringify(projects), JSON.stringify(projects)];
+  const [published, drafts] = await Promise.all([loadWorkspace(db, where, params), loadDrafts(db, where, params)]);
+  return { published, drafts };
+}
+
 export const saveDraft = (c: Change): SqlStatement => ({
   sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,
@@ -242,7 +258,10 @@ export function draftsAsRead(refs: Iterable<string>, drafts: Draft[]): SqlStatem
   return sameVersions([...refs].map((ref) => ({ ref, version: versions.get(ref) ?? null })));
 }
 
-/** How much all drafts together may take, not counting versions. The state loads them all, and a Worker has 128 MB for everything. */
+/**
+ * How much all drafts together may take, not counting versions. Publishing all of them at once holds them all, a Worker has
+ * 128 MB for everything, and D1 takes at most 2 MB in the one value that names each one and its version.
+ */
 export const MAX_DRAFT_BYTES = 10_000_000;
 
 const DRAFT_BYTES = ["ref", "id", "scope", "before", "after", "by", "at"]

@@ -5,13 +5,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type {
   Constellation,
   ConstellationOptions,
-  ConstellationState,
   SnapshotStore,
   SqlDatabase,
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
-import { asSeenNow } from "../fixtures.js";
+import { asSeenNow, type EverythingAnswer } from "../fixtures.js";
 
 export interface RequestLogHost {
   createConstellation: typeof createConstellation;
@@ -147,7 +146,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
         ],
       });
       const preview = await send("/api/preview", { drafts: state.drafts });
-      await send("/api/publish", preview.publish as object);
+      await send("/api/publish?answer=overview", preview.publish as object);
       const grants = [{ project: "bookshop", source: "default", locale: "*", permissions: ["glossary:read"] }];
       const account = await send("/api/service-accounts", { name: "Build", grants, key: { name: "CI" } });
       accountId = String(account.id);
@@ -163,17 +162,17 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
     afterEach(() => void vi.restoreAllMocks());
 
     it("gives a success an id in the header only, and logs its route", async () => {
-      const state = await call("/api/state?secret=1");
+      const state = await call("/api/overview?secret=1");
       expect(state.status).toBe(200);
       expect(state.body).not.toHaveProperty("requestId");
       expect(state.record).toEqual({
         requestId: state.id,
         method: "GET",
-        route: "/api/state",
+        route: "/api/overview",
         status: 200,
         durationMs: expect.any(Number) as number,
       });
-      expect((await call("/api/state")).id).not.toBe(state.id);
+      expect((await call("/api/overview")).id).not.toBe(state.id);
     });
 
     it("puts the id in a 400, a 401 and a 404, whichever way the error is made", async () => {
@@ -183,7 +182,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       expect(bad.record).toMatchObject({ method: "POST", route: "/api/drafts" });
 
       email = null;
-      expect((await call("/api/state")).status).toBe(401);
+      expect((await call("/api/overview")).status).toBe(401);
       email = ADMIN;
 
       const unknown = await call(`/api/nope/${SECRET}`);
@@ -197,17 +196,17 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
 
     it("answers an unexpected error with a 500 without details, and logs it under the same id", async () => {
       identityError = new Error(`lookup of ${EMAIL} with cst_${"a".repeat(43)} failed`);
-      const failed = await call("/api/state");
+      const failed = await call("/api/overview");
       expect(failed.status).toBe(500);
       expect(failed.body).toEqual({ error: "Something went wrong", requestId: failed.id });
       expect(failed.record.error).toContain("Error: lookup of … with … failed");
 
       identityError = new SyntaxError(`Unexpected token in ${SECRET}`);
-      expect((await call("/api/state")).record.error).not.toContain(SECRET);
+      expect((await call("/api/overview")).record.error).not.toContain(SECRET);
 
       // The stack repeats the message, so a line of it shaped like a frame mustn't come through as one.
       identityError = new Error(`lookup failed\n    at ${EMAIL} cst_${"a".repeat(43)}`);
-      const framed = String((await call("/api/state")).record.error);
+      const framed = String((await call("/api/overview")).record.error);
       expect(framed).not.toContain(EMAIL);
       expect(framed).not.toContain("a".repeat(43));
       expect(framed).toMatch(/\n\s+at /);
@@ -217,18 +216,18 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       // The stack is built when first read.
       expect(identityError.stack).toContain(EMAIL);
       identityError.message = "replaced";
-      expect((await call("/api/state")).record.error).toBe("Error: replaced");
+      expect((await call("/api/overview")).record.error).toBe("Error: replaced");
 
       const root = new Error(`no address for ${EMAIL}`);
       identityError = new TypeError("fetch failed", { cause: root });
       root.cause = identityError;
-      const caused = String((await call("/api/state")).record.error);
+      const caused = String((await call("/api/overview")).record.error);
       expect(caused).toContain("\nCaused by: Error: no address for …\n");
       expect(caused.match(/Caused by:/g)).toHaveLength(2);
       expect(caused).not.toContain(EMAIL);
 
       identityError = Object.assign(new Error(), { message: undefined, stack: 42 });
-      const odd = await call("/api/state");
+      const odd = await call("/api/overview");
       expect(odd.status).toBe(500);
       expect(odd.record.error).toBe("Error: undefined");
     });
@@ -262,7 +261,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       for (const line of [JSON.stringify(secretive.record), JSON.stringify(machine.record)]) {
         for (const text of [SECRET, EMAIL, ADMIN, key]) expect(line).not.toContain(text);
       }
-      expect((await call("/api/state", { method: "PROPFIND" })).record.method).toBe("OTHER");
+      expect((await call("/api/overview", { method: "PROPFIND" })).record.method).toBe("OTHER");
     });
 
     it("passes records to the log option when one is given", async () => {
@@ -333,8 +332,8 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
 
     it("puts the id in a 409, a 410, a 413, a 415 and a 429, and logs their routes", async () => {
       const identity = { name: "Deploy", subject: `${"a".repeat(32)}.access` };
-      expect((await post(`/api/service-accounts/${accountId}/identities`, identity)).status).toBe(200);
-      const taken = await post(`/api/service-accounts/${accountId}/identities`, identity);
+      expect((await post(`/api/service-accounts/${accountId}/identities?answer=overview`, identity)).status).toBe(200);
+      const taken = await post(`/api/service-accounts/${accountId}/identities?answer=overview`, identity);
       expect(taken.status).toBe(409);
       expect(taken.record.route).toBe("/api/service-accounts/{id}/identities");
 
@@ -344,7 +343,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       const many = { id: "many", label: "Many", import: () => Array.from({ length: 5001 }, () => ({})) };
       const importing = { method: "POST", headers: { "content-type": "application/json" } };
       const big = await call(
-        "/api/import",
+        "/api/import?answer=overview",
         { ...importing, body: JSON.stringify({ format: "many", scope: BOOKSHOP_PT, content: "" }) },
         build({ formats: [many as never] }),
       );
@@ -353,11 +352,11 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
 
       const cafe = { ...PROJECT, id: "cafe", sources: [PROJECT.sources[0], { id: "old", name: "Old" }] };
       const publish = async (value: object) => {
-        const read = async () => (await call("/api/state")).body as unknown as ConstellationState;
+        const read = async () => (await call("/api/overview")).body as unknown as EverythingAnswer;
         await post("/api/drafts", (await asSeenNow({ items: [{ after: { kind: "project", value } }] }, read)) as object);
         const state = await read();
         const preview = await post("/api/preview", { drafts: state.drafts });
-        expect((await post("/api/publish", preview.body.publish)).status).toBe(200);
+        expect((await post("/api/publish?answer=overview", preview.body.publish)).status).toBe(200);
       };
       await publish(cafe);
       const grants = [{ project: "cafe", source: "old", locale: "*", permissions: ["glossary:read"] }];
@@ -435,7 +434,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       };
       const leakyFormat = { id: "leaky", label: "Leaky", export: () => content };
       const cases: [string, RequestInit, Partial<ConstellationOptions>][] = [
-        ["/api/state", {}, { db: brokenDb }],
+        ["/api/overview", {}, { db: brokenDb }],
         ["/glossaries/bookshop/default.json", bundle, { snapshots: { put: rejecting, get: rejecting } }],
         ["/api/auth/status", {}, { identity: host.passkeys({ origin: ORIGIN }), db: brokenDb }],
         ["/api/export?format=leaky&project=bookshop&locale=pt-PT", {}, { formats: [leakyFormat as never] }],
@@ -512,7 +511,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
       };
       const on = build({ db: flaky });
       expect((await call("/ready", {}, on)).status).toBe(503);
-      expect((await call("/api/state", {}, on)).status).toBe(500);
+      expect((await call("/api/overview", {}, on)).status).toBe(500);
       broken = false;
       expect((await call("/ready", {}, on)).status).toBe(200);
     });

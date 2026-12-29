@@ -57,7 +57,7 @@ import {
   modelSettingsSummary,
   shownBreaks,
 } from "../models.js";
-import type { LayerMark, Marks } from "../marks.js";
+import type { Marks } from "../marks.js";
 import { sameEntry } from "../merge.js";
 import { type Release, buildBundle, buildDefaultLocales, defaultLocalesKey, nextReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
@@ -122,13 +122,15 @@ import {
   loadCaller,
   loadCredentials,
   loadDraftRows,
-  loadDrafts,
   loadDraftsOf,
+  loadEntries,
+  loadEntriesOf,
   loadEvents,
   loadModelSettings,
   loadPeople,
   loadPerson,
   loadProject,
+  loadProjects,
   loadRelated,
   loadReleases,
   loadRequest,
@@ -139,7 +141,7 @@ import {
   loadServiceAccounts,
   loadServedRelease,
   loadSourceDelivery,
-  loadWorkspace,
+  loadView,
   noPublishSince,
   publishEntities,
   raiseReview,
@@ -199,14 +201,17 @@ export interface ConstellationOptions {
   log?: RequestLog | undefined;
 }
 
-/** What GET /api/state answers, and every write route unless asked for the overview. `workspace` is the published state. */
-export interface ConstellationState {
+/**
+ * What GET /api/overview answers, and a write route with `?answer=overview`. `workspace` holds only the projects and inflection
+ * rules, as published, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
+ */
+export interface ConstellationOverview extends Marks {
   me: Person & { admin: boolean };
   /** "passkeys" when Constellation signs people in itself, so the app shows invites and sign-out. */
   signIn: "passkeys" | "external";
   workspace: Workspace;
   /** `version` changes each time a draft is stored; publish, request and discard send it back. */
-  drafts: Draft[];
+  drafts: PlacedDraft[];
   releases: Release[];
   /** `admin` people publish everywhere; their stored grants are ignored. */
   people: (Person & { admin: boolean })[];
@@ -231,22 +236,14 @@ export interface ConstellationState {
   modelSettings: LayerModelSettings[];
   /** For admins only; null for everyone else, and when `db` can't tell its size. */
   database: DatabaseSize | null;
-}
-
-/**
- * What GET /api/overview answers, and a write route with `?answer=overview`: the state, but `workspace` holds only the projects
- * and inflection rules, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
- */
-export interface ConstellationOverview extends ConstellationState, Marks {
-  drafts: PlacedDraft[];
-  layers: Record<string, LayerMark>;
   /** The content sources with entries of their own, as project:source, with the drafts applied. */
   sourcesWithEntries: string[];
 }
 
-/** What a write answers beside the state or the overview. */
+/** What a write answers beside the overview. */
 type Extra = Record<string, unknown>;
 const NOTHING_ELSE: Extra = {};
+type Write = () => Promise<Response | Extra>;
 
 export interface Constellation {
   /** Answers /api/*, /glossaries/*, /health and /ready; everything else is the host's (usually the UI's static files). */
@@ -373,7 +370,7 @@ const priceSummary = ({ inputPerMillion, outputPerMillion, cachedInputPerMillion
   `$${inputPerMillion} in, ${cachedInputPerMillion === undefined ? "" : `$${cachedInputPerMillion} cached in, `}$${outputPerMillion} out per million tokens`;
 
 /** Why an entry can't live in `scope`, or null when its project and source exist in `ws` and use its locale. */
-function missingScope(ws: Workspace, scope: Scope): string | null {
+function missingScope(ws: Pick<Workspace, "projects">, scope: Scope): string | null {
   if (scope.project === SHARED) return null;
   const project = ws.projects[scope.project];
   if (!project) return `There's no project ${scope.project}`;
@@ -420,7 +417,7 @@ const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/
 const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
 const KEY = /^cst_[A-Za-z0-9_-]{43}$/;
 /** The requests whose answers use model prices, which also keep them fresh. */
-const SHOWS_PRICES = new Set(["/api/state", "/api/overview", "/api/v1/translate"]);
+const SHOWS_PRICES = new Set(["/api/overview", "/api/v1/translate"]);
 const LAST_USED_EVERY_MS = 60_000;
 
 /** "cst_" makes a leaked key easy to spot; the rest is 32 random bytes. */
@@ -584,68 +581,55 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const event = (me: Actor, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId, credential: me.credential ?? null });
 
-  /** The state with the entries and drafts `loaded` gives. */
-  async function stateWith(me: Person, loaded: Promise<Pick<ConstellationState, "workspace" | "drafts">>): Promise<ConstellationState> {
-    const [
-      { workspace, drafts },
-      releases,
-      people,
-      serviceAccounts,
-      credentials,
-      sourceDelivery,
-      retiredSources,
-      reviews,
-      requests,
-      events,
-      modelSettingRows,
-      priced,
-    ] = await Promise.all([
-      loaded,
-      loadReleases(db),
-      loadPeople(db),
-      loadServiceAccounts(db),
-      loadCredentials(db),
-      loadSourceDelivery(db),
-      loadRetiredSources(db),
-      loadReviews(db),
-      loadRequests(db),
-      loadEvents(db),
-      loadModelSettings(db),
-      prices?.priced(),
-    ]);
-    return {
-      me: { ...me, admin: admins.has(me.email) },
-      signIn: passkeys ? "passkeys" : "external",
-      workspace,
-      drafts,
-      releases: releases.map(({ snapshot: _snapshot, ...release }) => release),
-      people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
-      serviceAccounts,
-      credentials,
-      sourceDelivery,
-      retiredSources,
-      reviews,
-      requests,
-      events,
-      formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
-      models: priced?.catalog ?? null,
-      modelPrices: { from: priced?.from ?? [], refetchable: prices?.refetchable ?? false },
-      modelSettings: modelSettingRows,
-      database: admins.has(me.email) ? size.read() : null,
-    };
-  }
-
-  const everything = async (): Promise<Pick<ConstellationState, "workspace" | "drafts">> => {
-    const [workspace, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
-    return { workspace, drafts };
-  };
-  const state = (me: Person): Promise<ConstellationState> => stateWith(me, everything());
-
   async function overview(me: Person): Promise<ConstellationOverview> {
     // Never an error for people publishing all the time: this also answers writes that went through.
-    const { publish, value } = await atOnePublish(db, async () => {
-      const loaded = overviewEntries(db);
-      return { ...(await stateWith(me, loaded)), ...(await loaded) };
+    const { publish, value } = await atOnePublish(db, async (): Promise<Omit<ConstellationOverview, "publish">> => {
+      const [
+        entries,
+        releases,
+        people,
+        serviceAccounts,
+        credentials,
+        sourceDelivery,
+        retiredSources,
+        reviews,
+        requests,
+        events,
+        modelSettingRows,
+        priced,
+      ] = await Promise.all([
+        overviewEntries(db),
+        loadReleases(db),
+        loadPeople(db),
+        loadServiceAccounts(db),
+        loadCredentials(db),
+        loadSourceDelivery(db),
+        loadRetiredSources(db),
+        loadReviews(db),
+        loadRequests(db),
+        loadEvents(db),
+        loadModelSettings(db),
+        prices?.priced(),
+      ]);
+      return {
+        me: { ...me, admin: admins.has(me.email) },
+        signIn: passkeys ? "passkeys" : "external",
+        ...entries,
+        releases: releases.map(({ snapshot: _snapshot, ...release }) => release),
+        people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
+        serviceAccounts,
+        credentials,
+        sourceDelivery,
+        retiredSources,
+        reviews,
+        requests,
+        events,
+        formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
+        models: priced?.catalog ?? null,
+        modelPrices: { from: priced?.from ?? [], refetchable: prices?.refetchable ?? false },
+        modelSettings: modelSettingRows,
+        database: admins.has(me.email) ? size.read() : null,
+      };
     });
     return { ...value, publish };
   }
@@ -1010,16 +994,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return format;
   };
 
-  async function importRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
-    const format = formatOf(body.format, "import");
-    const target = scope(body.scope, "scope");
-    const content = string(body.content, "content", 5_000_000);
-    let conflicts: Entity[] = [];
-    let theirs: Draft[] = [];
-    const { items } = await draft(me, async () => {
-      // A format gets the whole draft view, so this reads everything.
-      const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
-      const workspace = applyChanges(published, drafts);
+  /** What `format` makes of a file, and what a save of that is checked against. */
+  async function readImport(format: GlossaryFormat, content: string, target: Scope): Promise<{ parsed: Entity[]; save: Save }> {
+    // A format sees the shared lists, the target's project and each project it turns out to write into.
+    const loaded = new Set([SHARED, target.project]);
+    for (;;) {
+      const view = await loadView(db, [...loaded]);
+      const workspace = applyChanges(view.published, view.drafts);
       const missing = missingScope(workspace, target);
       if (missing) throw new HttpError(400, missing);
       let entities: Entity[];
@@ -1031,18 +1012,56 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       // Plugins are trusted code, but their output goes through the same checks as the UI's.
       if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
       if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
+      const parsed = entities.map(parseEntity);
+      const named = parsed.map((e) => entityScope(e).project).filter((p) => !loaded.has(p) && workspace.projects[p]);
+      if (named.length > 0) {
+        for (const project of named) loaded.add(project);
+        continue;
+      }
+
+      const save = await withRelated(parsed.map((after) => ({ ref: entityRef(after), after })));
+      const refs = new Set(parsed.map(entityRef));
+      // An entry with one of these ids can be somewhere the format hasn't looked yet.
+      const elsewhere = [
+        ...toEntities(save.published)
+          .filter((e) => refs.has(entityRef(e)))
+          .map(entityScope),
+        ...save.drafts.filter((d) => refs.has(d.ref)).map((d) => d.scope),
+      ]
+        .map((s) => s.project)
+        .filter((p) => !loaded.has(p));
+      if (elsewhere.length > 0) {
+        for (const project of elsewhere) loaded.add(project);
+        continue;
+      }
+      // A draft saved since the format looked would be overwritten by what it made of the older text, and one of a
+      // project's record changes whether the project the format wrote into was there.
+      const read = new Set([...refs, ...parsed.map((e) => `project:${entityScope(e).project}`)]);
+      const seen = new Map(view.drafts.map((d) => [d.ref, d.version]));
+      const now = new Map(save.drafts.map((d) => [d.ref, d.version]));
+      if ([...read].some((ref) => seen.get(ref) !== now.get(ref))) throw new Raced(KEEPS_CHANGING);
+      return { parsed, save };
+    }
+  }
+
+  async function importRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
+    const format = formatOf(body.format, "import");
+    const target = scope(body.scope, "scope");
+    const content = string(body.content, "content", 5_000_000);
+    let conflicts: Entity[] = [];
+    let theirs: Draft[] = [];
+    const { items } = await draft(me, async () => {
+      const { parsed, save } = await readImport(format, content, target);
       // Someone else's draft stays, unless the file says the same. The person importing sees both and chooses.
-      const others = new Map(drafts.filter((d) => d.by !== me.email).map((d) => [d.ref, d.after]));
+      const others = new Map(save.drafts.filter((d) => d.by !== me.email).map((d) => [d.ref, d.after]));
       const differs = (e: Entity): boolean => {
         const text = others.get(entityRef(e));
         return text !== undefined && !sameText(text, e);
       };
-      const parsed = entities.map(parseEntity);
       conflicts = parsed.filter(differs);
       const left = new Set(conflicts.map(entityRef));
-      theirs = drafts.filter((d) => left.has(d.ref));
-      const items = parsed.filter((e) => !differs(e)).map((after) => ({ ref: entityRef(after), after }));
-      return { items, published, drafts, retired };
+      theirs = save.drafts.filter((d) => left.has(d.ref));
+      return { ...save, items: save.items.filter(({ after }) => after && !differs(after)) };
     });
     return { imported: items.length, conflicts, theirs };
   }
@@ -1051,7 +1070,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const format = formatOf(url.searchParams.get("format"), "export");
     const project = url.searchParams.get("project") === SHARED ? SHARED : id(url.searchParams.get("project"), "project");
     const loc = locale(url.searchParams.get("locale"), "locale");
-    const [workspace, releases] = await Promise.all([loadWorkspace(db), loadReleases(db)]);
+    const [records, shared, own, releases] = await Promise.all([
+      loadEntries(db, "WHERE ref GLOB 'project:*'", []),
+      loadEntriesOf(db, SHARED),
+      project === SHARED ? [] : loadEntriesOf(db, project),
+      loadReleases(db),
+    ]);
+    const workspace = workspaceOf(records, shared, own);
     let file;
     try {
       file = format.export?.({ workspace, releases, project, locale: loc });
@@ -1325,20 +1350,20 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function keepRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     const items: unknown[] = Array.isArray(body.flags) ? body.flags : [];
     if (items.length === 0 || items.length > 5000) throw new HttpError(400, "Send between 1 and 5000 flags");
-    const [flags, published, retired] = await Promise.all([loadReviews(db), loadWorkspace(db), loadRetiredSources(db)]);
-    const entities = new Map(toEntities(published).map((e) => [entityRef(e), e]));
+    const [flags, retired] = await Promise.all([loadReviews(db), loadRetiredSources(db)]);
     const byRef = new Map(
       items.map((item, i) => {
         const f = object(item, `flags[${i}]`);
         return [string(f.ref, `flags[${i}].ref`, 300), string(f.at, `flags[${i}].at`, 100)] as const;
       }),
     );
+    // A flag raised again after it was shown needs a fresh look.
+    const flagged = flags.filter((flag) => byRef.get(flag.ref) === flag.at).map((flag) => flag.ref);
+    const entries = await loadEntries(db, "WHERE ref IN (SELECT value FROM json_each(?))", [JSON.stringify(flagged)]);
+    const entities = new Map(entries.map((e) => [e.ref, e.entity]));
     const kept = [...byRef].map(([ref, at]) => {
       const entity = entities.get(ref);
-      // A flag raised again after it was shown needs a fresh look.
-      if (!entity || !flags.some((flag) => flag.ref === ref && flag.at === at)) {
-        throw new HttpError(409, "This review changed since you looked. Reload and check it again.");
-      }
+      if (!entity) throw new HttpError(409, "This review changed since you looked. Reload and check it again.");
       return { ref, at, scope: entityScope(entity) };
     });
     const denied = [...new Set(kept.filter((k) => !canPublish(me.grants, k.scope, retired)).map((k) => scopeKey(k.scope)))];
@@ -1355,7 +1380,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const source = id(body.source, "source");
     if (!canPin(me, { project, source }, retired))
       throw new HttpError(403, `You can't change how ${pinKey({ project, source })} is delivered`);
-    const config = (await loadWorkspace(db)).projects[project];
+    const config = await loadProject(db, project);
     if (!config) throw new HttpError(404, `No project called ${project}`);
     if (!config.sources.some((x) => x.id === source)) throw new HttpError(404, `${config.name} has no source ${source}`);
     const label = sourceLabel(config, source);
@@ -1399,9 +1424,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const revision = body.revision ?? 0;
     if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0)
       throw new HttpError(400, "revision must be a whole number");
-    // Read before the state, so a publish or settings change landing after these reads makes this write fail.
+    // Read before the rest, so a publish or settings change landing after these reads makes this write fail.
     const [publishNumber, changeNumber] = await Promise.all([lastPublish(db), lastModelSettingChange(db)]);
-    const [published, rows, retired] = await Promise.all([loadWorkspace(db), loadModelSettings(db), loadRetiredSources(db)]);
+    const [projects, rows, retired] = await Promise.all([loadProjects(db), loadModelSettings(db), loadRetiredSources(db)]);
+    const published = { projects };
     const name = layerName(published, target);
     if (!canPublish(me.grants, target, retired))
       throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);
@@ -1760,9 +1786,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function route(request: Request, context: RequestContext, signedIn: (request: Request) => Promise<Person>): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
-    // A page that has all entries on screen gets them back. One that loads them layer by layer asks for the overview.
-    const written = async (me: Person, extra: Extra): Promise<Response> =>
-      json({ ...(url.searchParams.get("answer") === "overview" ? await overview(me) : await state(me)), ...extra });
+    // A page from before an update doesn't ask for the overview and couldn't show it, so it's refused before anything changes.
+    const written = async (me: Person, write: Write): Promise<Response> => {
+      if (url.searchParams.get("answer") !== "overview") throw new HttpError(400, OLD_PAGE);
+      const answer = await write();
+      return answer instanceof Response ? answer : json({ ...(await overview(me)), ...answer });
+    };
     const bundle = BUNDLE_PATH.exec(pathname);
     if (bundle?.[1] && bundle[2] && request.method === "GET") return bundleRoute(request, context, bundle[1], bundle[2], bundle[3]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
@@ -1774,15 +1803,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         admins,
         signedIn,
         event,
-        answer: async (me, statements) => {
-          await commit(statements);
-          return written(me, NOTHING_ELSE);
-        },
+        answer: (me, statements) =>
+          written(me, async () => {
+            await commit(statements);
+            return NOTHING_ELSE;
+          }),
       });
     }
 
     const me = await signedIn(request);
-    if (request.method === "GET" && pathname === "/api/state") return json(await state(me));
+    // Only a page from before an update reads this.
+    if (request.method === "GET" && pathname === "/api/state") throw new HttpError(400, OLD_PAGE);
     if (request.method === "GET" && pathname === "/api/overview") return json(await overview(me));
     if (request.method === "GET" && pathname === "/api/glossary")
       return jsonText(await layerGlossary(db, layerKeys(url.searchParams.getAll("layer"))));
@@ -1800,34 +1831,36 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return answer instanceof Response ? answer : written(me, answer);
   }
 
-  /** What a signed-in person POSTs. A route that gives no response of its own answers the state or the overview. */
-  async function postRoute(me: Person, pathname: string, body: Record<string, unknown>): Promise<Response | Extra> {
+  /** What a signed-in person POSTs. A route that gives no response of its own returns its write, which answers the overview. */
+  async function postRoute(me: Person, pathname: string, body: Record<string, unknown>): Promise<Response | Write> {
     if (pathname === "/api/drafts/headlines") return headlinesRoute(body);
     if (pathname === "/api/drafts") return saveDraftRoute(me, body);
     if (pathname === "/api/drafts/discard") {
-      await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
-      return NOTHING_ELSE;
+      return async () => {
+        await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
+        return NOTHING_ELSE;
+      };
     }
-    if (pathname === "/api/import") return importRoute(me, body);
+    if (pathname === "/api/import") return () => importRoute(me, body);
     if (pathname === "/api/preview") return previewRoute(me, body);
-    if (pathname === "/api/publish") return publishRoute(me, body);
-    if (pathname === "/api/requests") return requestRoute(me, body);
-    if (pathname === "/api/people") return peopleRoute(me, body);
-    if (pathname === "/api/reviews/keep") return keepRoute(me, body);
-    if (pathname === "/api/model-settings") return modelSettingsRoute(me, body);
-    if (pathname === "/api/model-prices") return modelPriceRoute(me, body);
+    if (pathname === "/api/publish") return () => publishRoute(me, body);
+    if (pathname === "/api/requests") return () => requestRoute(me, body);
+    if (pathname === "/api/people") return () => peopleRoute(me, body);
+    if (pathname === "/api/reviews/keep") return () => keepRoute(me, body);
+    if (pathname === "/api/model-settings") return () => modelSettingsRoute(me, body);
+    if (pathname === "/api/model-prices") return () => modelPriceRoute(me, body);
     if (pathname === "/api/model-prices/refresh") return refetchPricesRoute(me);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
-    const account = ACCOUNT_PATH.exec(pathname);
-    if (account?.[1] && account[2] === "keys") return addKeyRoute(me, account[1], body);
-    if (account?.[1] && account[2] === "identities") return linkIdentityRoute(me, account[1], body);
-    if (account?.[1]) return updateAccountRoute(me, account[1], body);
-    const revoke = REVOKE_PATH.exec(pathname);
-    if (revoke?.[1] && revoke[2]) return revokeRoute(me, revoke[1], revoke[2]);
-    const asked = REQUEST_PATH.exec(pathname);
-    if (asked?.[1] && asked[2]) return settleRoute(me, asked[1], asked[2], body);
-    const pin = PIN_PATH.exec(pathname);
-    if (pin?.[1]) return pinRoute(me, pin[1], body);
+    const [, accountId, part] = ACCOUNT_PATH.exec(pathname) ?? [];
+    if (accountId && part === "keys") return addKeyRoute(me, accountId, body);
+    if (accountId && part === "identities") return () => linkIdentityRoute(me, accountId, body);
+    if (accountId) return () => updateAccountRoute(me, accountId, body);
+    const [, holderId, credentialId] = REVOKE_PATH.exec(pathname) ?? [];
+    if (holderId && credentialId) return () => revokeRoute(me, holderId, credentialId);
+    const [, requestId, verb] = REQUEST_PATH.exec(pathname) ?? [];
+    if (requestId && verb) return () => settleRoute(me, requestId, verb, body);
+    const [, pinned] = PIN_PATH.exec(pathname) ?? [];
+    if (pinned) return () => pinRoute(me, pinned, body);
     return json({ error: "Not found" }, 404);
   }
 

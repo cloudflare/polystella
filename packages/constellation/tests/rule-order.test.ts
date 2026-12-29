@@ -4,8 +4,19 @@ import { expect, it } from "vitest";
 
 import { type Entity, type GlossaryBundle, type Scope, buildDefaultLocales, previewChanges, previewDigest } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import { type ConstellationState, createConstellation, memorySnapshots } from "../src/server/index.js";
-import { GLOBAL, SHARED_DE, at, change, project, rule, workspace, previewing } from "./fixtures.js";
+import { createConstellation, memorySnapshots } from "../src/server/index.js";
+import {
+  GLOBAL,
+  SHARED_DE,
+  at,
+  change,
+  project,
+  rule,
+  workspace,
+  previewing,
+  readingEverything,
+  type EverythingAnswer,
+} from "./fixtures.js";
 
 const ruled = (id: string, ruleId: string, scope: Scope): Entity => ({
   kind: "rule",
@@ -19,24 +30,24 @@ const ruled = (id: string, ruleId: string, scope: Scope): Entity => ({
 async function releasedBefore() {
   const db = sqlite();
   const snapshots = memorySnapshots();
-  const app = previewing(createConstellation)({
+  const app = readingEverything(previewing(createConstellation))({
     db,
     snapshots,
     admins: ["a@example.com"],
     identity: async () => ({ email: "a@example.com" }),
     log: () => {},
   });
-  const call = async (path: string, body?: object): Promise<ConstellationState> => {
+  const call = async (path: string, body?: object): Promise<EverythingAnswer> => {
     const init = body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     expect(response.status, await response.clone().text()).toBe(200);
-    return (await response.json()) as ConstellationState;
+    return (await response.json()) as EverythingAnswer;
   };
   const publish = async (...entities: Entity[]) => {
     await call("/api/drafts", { items: entities.map((after) => ({ after, base: null })) });
     return call("/api/publish", { drafts: (await call("/api/state")).drafts });
   };
-  const blog = (state: ConstellationState) => state.releases.filter((r) => r.project === "blog");
+  const blog = (state: EverythingAnswer) => state.releases.filter((r) => r.project === "blog");
   const newest = async () => {
     const [row] = await db.all("SELECT snapshot FROM releases WHERE project = 'blog' ORDER BY number DESC LIMIT 1");
     const key = String(row?.snapshot);

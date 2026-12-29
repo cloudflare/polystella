@@ -17,14 +17,7 @@ import { sqlite } from "../src/node/index.js";
 import { sha256 } from "../src/sha256.js";
 import { REVOKED } from "../src/server/sql.js";
 import { revokeCredential, touchCredential } from "../src/server/store.js";
-import {
-  type ConstellationState,
-  type MachineIdentity,
-  type SignedInUser,
-  type SqlDatabase,
-  createConstellation,
-  memorySnapshots,
-} from "../src/server/index.js";
+import { type MachineIdentity, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import {
   BLOG,
   BLOG_DE,
@@ -40,6 +33,8 @@ import {
   term,
   fingerprintOf,
   previewing,
+  readingEverything,
+  type EverythingAnswer,
 } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
@@ -53,7 +48,7 @@ describe("service account keys and machine identities", () => {
   const CLIENT_ID = "e367826f93b8d71185e03fe518aff3b4.access";
   const MACHINE: MachineIdentity = { machine: CLIENT_ID };
   const READ_AND_DRAFT = [{ project: "blog", source: "*", locale: "*", permissions: ["glossary:read", "glossary:draft"] }];
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
   const credentialOf = async (id: string) => (await stateOf()).credentials.find((c) => c.id === id);
   const addKey = async (account: string, body: object = { name: "Second" }) => {
     const answer = await call("POST", `/api/service-accounts/${account}/keys`, body);
@@ -176,7 +171,7 @@ describe("service account keys and machine identities", () => {
       },
       batch: (statements) => db.batch(statements),
     };
-    app = previewing(createConstellation)({
+    app = readingEverything(previewing(createConstellation))({
       db: counting,
       snapshots: memorySnapshots(),
       identity: async () => user,
@@ -364,7 +359,7 @@ describe("service account keys and machine identities", () => {
 
   it("keeps an account's keys across a disable and re-enable, and across grant changes", async () => {
     const ci = await createAccount("CI", readGrant("blog"));
-    const quiet = (list: ConstellationState["credentials"]) => list.map((c) => ({ ...c, lastUsedAt: null }));
+    const quiet = (list: EverythingAnswer["credentials"]) => list.map((c) => ({ ...c, lastUsedAt: null }));
     const before = quiet((await stateOf()).credentials);
     const update = (body: object) => call("POST", `/api/service-accounts/${ci.id}`, { name: "CI", ...body });
     await update({ grants: readGrant("blog"), disabled: true });
@@ -443,7 +438,7 @@ const brokenFormats: GlossaryFormat[] = [
 beforeEach(() => {
   user = ADMIN;
   db = sqlite();
-  app = previewing(createConstellation)({
+  app = readingEverything(previewing(createConstellation))({
     db,
     snapshots: memorySnapshots(),
     identity: async () => user,
@@ -453,7 +448,7 @@ beforeEach(() => {
 });
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
-  body = await asSeenNow(body, async () => (await send("GET", "/api/state")).body as unknown as ConstellationState);
+  body = await asSeenNow(body, async () => (await send("GET", "/api/state")).body as unknown as EverythingAnswer);
   return send(method, path, body, headers);
 }
 
@@ -850,7 +845,7 @@ describe("server", () => {
     const competing = {
       sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES ('blog', 'default', 2, '[]', '', '', '', 'x')",
     };
-    app = previewing(createConstellation)({
+    app = readingEverything(previewing(createConstellation))({
       db,
       identity: async () => user,
       admins: [ADMIN.email],
@@ -904,7 +899,7 @@ describe("server", () => {
   });
 
   it("checks what import plugins return", async () => {
-    app = previewing(createConstellation)({
+    app = readingEverything(previewing(createConstellation))({
       db,
       snapshots: memorySnapshots(),
       identity: async () => user,
@@ -933,7 +928,7 @@ describe("content sources", () => {
     value: project("blog", locales, { sources }),
   });
   const MOBILE_DE = at("blog", "de-DE", "mobile");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
 
   it("needs every project to have a default source, and keeps it", async () => {
     const noSources = await draft({ kind: "project", value: { ...project("blog", ["de-DE"]), sources: undefined } as unknown as Project });
@@ -960,7 +955,7 @@ describe("content sources", () => {
     await refused([DEFAULT, { ...MOBILE, name: " " }], /can't be empty/);
     await refused([{ ...DEFAULT, locales: [] }], /default needs at least one locale/);
     const ok = await draft(blog([DEFAULT, { ...MOBILE, locales: ["de-de"] }], ["de-DE"]));
-    expect((ok.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+    expect((ok.body as unknown as EverythingAnswer).drafts[0]?.after).toMatchObject({
       value: { sources: [DEFAULT, { ...MOBILE, locales: ["de-DE"] }] },
     });
   });
@@ -995,14 +990,14 @@ describe("content sources", () => {
     for (const format of ["json", "yaml", "toml"] as const) {
       const fields = ["products.*.name", '["a.b"]', '["tags[0]"]', "**", "**"];
       const saved = await draft(blog([DEFAULT, { ...MOBILE, sourceLocale: "fr-fr", format, fields }]));
-      expect((saved.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+      expect((saved.body as unknown as EverythingAnswer).drafts[0]?.after).toMatchObject({
         value: { sources: [DEFAULT, { ...MOBILE, sourceLocale: "fr-FR", format, fields: [...new Set(fields)] }] },
       });
     }
     for (const format of ["markdown", "mdx"] as const) {
       const fields = ["title", "tags", '["og.title"]', '["tags[0]"]', '["*"]'];
       const saved = await draft(blog([DEFAULT, { ...MOBILE, format, fields }]));
-      expect((saved.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+      expect((saved.body as unknown as EverythingAnswer).drafts[0]?.after).toMatchObject({
         value: { sources: [DEFAULT, { ...MOBILE, format, fields }] },
       });
     }
@@ -1010,7 +1005,7 @@ describe("content sources", () => {
     await refused({ format: "markdown", fields: ["products.*.name"] }, /top-level front matter field/);
     // No fields chosen is the same as leaving them out.
     const none = await draft(blog([DEFAULT, { ...MOBILE, format: "markdown", fields: [] }]));
-    expect((none.body as unknown as ConstellationState).drafts[0]?.after).toMatchObject({
+    expect((none.body as unknown as EverythingAnswer).drafts[0]?.after).toMatchObject({
       value: { sources: [DEFAULT, { ...MOBILE, format: "markdown" }] },
     });
   });
@@ -1085,7 +1080,7 @@ describe("content sources", () => {
     // A grant for one source doesn't reach project settings, not even that source's.
     expect((await call("POST", "/api/publish", { refs: ["project:blog"] })).status).toBe(403);
     const asked = await call("POST", "/api/requests", { refs: ["project:blog"], note: "French app" });
-    const [request] = (asked.body as unknown as ConstellationState).requests;
+    const [request] = (asked.body as unknown as EverythingAnswer).requests;
     user = ADMIN;
     const { workspace, releases } = await stateOf();
     expect(previewChanges(workspace, await changesOf(request?.id)).map((d) => [d.source, d.locale, d.removed, d.added])).toEqual([
@@ -1135,7 +1130,7 @@ describe("content sources", () => {
         user = ADMIN;
       }
     };
-    const requestOf = (state: ConstellationState) => state.requests.find((r) => r.status === "pending");
+    const requestOf = (state: EverythingAnswer) => state.requests.find((r) => r.status === "pending");
 
     it("moves each source with its own locale when the project's changes, end to end through request, approval and release", async () => {
       const key = await seed();
@@ -1153,7 +1148,7 @@ describe("content sources", () => {
         expect((await call("POST", "/api/requests", { refs: ["project:blog"], note: "Now French" })).status).toBe(200);
       });
       const { workspace, releases, ...rest } = await stateOf();
-      const request = requestOf({ workspace, releases, ...rest } as ConstellationState);
+      const request = requestOf({ workspace, releases, ...rest } as EverythingAnswer);
       // Guides now matches the project, and Legal no longer does; Help center follows the project, so it stays as it is.
       expect(previewChanges(workspace, await changesOf(request?.id)).map((d) => [d.source, d.removed.length, d.added.length])).toEqual([
         ["guides", 0, 2],
@@ -1529,7 +1524,12 @@ describe("content sources", () => {
     };
     const { drafts } = await stateOf();
     const fingerprint = await fingerprintOf(app, drafts);
-    app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    app = readingEverything(createConstellation)({
+      db: racing,
+      identity: async () => user,
+      admins: [ADMIN.email],
+      snapshots: memorySnapshots(),
+    });
     const raced = await call("POST", "/api/publish", { drafts, fingerprint });
     expect([raced.status, raced.body.code]).toEqual([409, "PUBLISHED_SINCE"]);
     const state = await stateOf();
@@ -1563,7 +1563,7 @@ describe("content sources", () => {
 });
 
 describe("entry states and review flags", () => {
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
   const editVoice = async (instruction: string) => {
     await draft({ kind: "rule", value: rule("g-voice", "voice", GLOBAL, instruction) });
     await publishAll();
@@ -1637,7 +1637,7 @@ describe("entry states and review flags", () => {
     user = EDITOR;
     const kept = await keep([flag]);
     expect(kept.status).toBe(200);
-    const after = kept.body as unknown as ConstellationState;
+    const after = kept.body as unknown as EverythingAnswer;
     expect(after.reviews).toEqual([]);
     expect(after.events[0]).toMatchObject({ by: EDITOR.email, title: "Roberta kept 1 entry after a parent change" });
     expect((await keep([flag])).status).toBe(409);
@@ -1955,7 +1955,7 @@ describe("source grants", () => {
   const MOBILE_DE = at("blog", "de-DE", "mobile");
   const MOBILE_ALL = at("blog", "global", "mobile");
   const DOCS_DE = at("blog", "de-DE", "docs");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
   const setGrants = (grants: { project: string; source: string; locale: string }[], email = EDITOR.email) =>
     call("POST", "/api/people", { email, name: email === EDITOR.email ? "Roberta" : "Ada", grants });
   const APPROVER = { email: "ada@example.com", name: "Ada" };
@@ -2047,7 +2047,7 @@ describe("source grants", () => {
     await draft({ kind: "rule", value: rule("m", "m", MOBILE_DE, "Short.") });
     await draft({ kind: "rule", value: rule("p", "p", BLOG_DE, "Formal.") });
     const requested = await call("POST", "/api/requests", { refs: ["rule:m", "rule:p"] });
-    const [request] = (requested.body as unknown as ConstellationState).requests;
+    const [request] = (requested.body as unknown as EverythingAnswer).requests;
     user = APPROVER;
     const before = await stateOf();
     const changes = await changesOf(request?.id);
@@ -2086,7 +2086,7 @@ describe("source grants", () => {
     await setGrants([{ project: "blog", source: "*", locale: "global" }], APPROVER.email);
     user = EDITOR;
     const requested = await call("POST", "/api/requests", { refs: ["project:blog"] });
-    const [request] = (requested.body as unknown as ConstellationState).requests;
+    const [request] = (requested.body as unknown as EverythingAnswer).requests;
     user = APPROVER;
     const refused = await call("POST", `/api/requests/${request?.id}/approve`, {});
     expect(refused.status).toBe(403);
@@ -2118,7 +2118,7 @@ describe("source grants", () => {
     user = EDITOR;
     await draft({ kind: "rule", value: rule("m", "m", MOBILE_DE, "Short.") });
     const requested = await call("POST", "/api/requests", { refs: ["rule:m"] });
-    const [request] = (requested.body as unknown as ConstellationState).requests;
+    const [request] = (requested.body as unknown as EverythingAnswer).requests;
 
     user = ADMIN;
     await draft({ kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources: SOURCES.filter((s) => s.id !== "mobile") }) });
@@ -2236,7 +2236,7 @@ describe("source grants", () => {
     await draft({ kind: "rule", value: rule("m", "m", MOBILE_DE, "x") });
     await draft({ kind: "rule", value: rule("d", "d", DOCS_DE, "x") });
     const requested = await call("POST", "/api/requests", { refs: ["rule:m", "rule:d"] });
-    const [request] = (requested.body as unknown as ConstellationState).requests;
+    const [request] = (requested.body as unknown as EverythingAnswer).requests;
 
     user = ADMIN;
     await setGrants([{ project: "blog", source: "mobile", locale: "*" }], APPROVER.email);
@@ -2257,7 +2257,7 @@ describe("source grants", () => {
     user = EDITOR;
     await draft({ kind: "rule", value: rule("w", "w", DOCS_DE, "x") });
     const second = await call("POST", "/api/requests", { refs: ["rule:w"] });
-    const [pending] = (second.body as unknown as ConstellationState).requests.filter((r) => r.status === "pending");
+    const [pending] = (second.body as unknown as EverythingAnswer).requests.filter((r) => r.status === "pending");
     expect((await call("POST", `/api/requests/${pending?.id}/withdraw`, {})).status).toBe(200);
     expect((await stateOf()).requests.find((r) => r.id === pending?.id)?.status).toBe("withdrawn");
   });
@@ -2268,7 +2268,7 @@ describe("source grants", () => {
     await setGrants([{ project: "blog", source: "mobile", locale: "*" }]);
     user = { email: "bob@example.com", name: "Bob" };
     await draft({ kind: "rule", value: rule("x", "x", BLOG_DE, "Formal.") });
-    const [request] = ((await call("POST", "/api/requests", { refs: ["rule:x"] })).body as unknown as ConstellationState).requests;
+    const [request] = ((await call("POST", "/api/requests", { refs: ["rule:x"] })).body as unknown as EverythingAnswer).requests;
     // Same id in the mobile layer, drafted while the request waits.
     user = EDITOR;
     expect((await draft({ kind: "rule", value: rule("x", "x", MOBILE_DE, "Casual.") })).status).toBe(200);
@@ -2308,7 +2308,7 @@ describe("source grants", () => {
     }
     expect((await stateOf()).people.find((p) => p.email === EDITOR.email)).toBeUndefined();
     const ok = await setGrants([{ project: "blog", source: "mobile", locale: "de-de" }]);
-    expect((ok.body as unknown as ConstellationState).people.find((p) => p.email === EDITOR.email)?.grants).toEqual([
+    expect((ok.body as unknown as EverythingAnswer).people.find((p) => p.email === EDITOR.email)?.grants).toEqual([
       { project: "blog", source: "mobile", locale: "de-DE" },
     ]);
   });
@@ -2325,11 +2325,10 @@ describe("source grants", () => {
       await setGrants([{ project: "*", source: "*", locale: "*" }], APPROVER.email);
       user = EDITOR;
       await remove("project:blog");
-      const deletion = ((await call("POST", "/api/requests", { refs: ["project:blog"] })).body as unknown as ConstellationState)
-        .requests[0];
+      const deletion = ((await call("POST", "/api/requests", { refs: ["project:blog"] })).body as unknown as EverythingAnswer).requests[0];
       user = BOB;
       await draft(renamed("Books"));
-      const edit = ((await call("POST", "/api/requests", { refs: ["project:blog"] })).body as unknown as ConstellationState).requests.find(
+      const edit = ((await call("POST", "/api/requests", { refs: ["project:blog"] })).body as unknown as EverythingAnswer).requests.find(
         (r) => r.by === BOB.email,
       );
       user = CAROL;
@@ -2418,7 +2417,7 @@ describe("approval previews", () => {
     { id: "mobile", name: "Mobile app" },
   ];
   const MOBILE_DE = at("blog", "de-DE", "mobile");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
 
   /** Editor asks to override the project's "cart" for the mobile source. */
   async function requestOverride() {
@@ -2429,7 +2428,7 @@ describe("approval previews", () => {
     await draft({ kind: "term", value: term("mobile-cart", MOBILE_DE, "cart", "Korb") });
     const requested = await call("POST", "/api/requests", { refs: ["term:mobile-cart"] });
     user = ADMIN;
-    const state = requested.body as unknown as ConstellationState;
+    const state = requested.body as unknown as EverythingAnswer;
     const [request] = state.requests;
     if (!request) throw new Error("no request");
     return { request: { ...request, changes: await changesOf(request.id) }, workspace: state.workspace };
@@ -2482,7 +2481,7 @@ describe("approval previews", () => {
     const confirm = await previewDigest(before.workspace, request.changes);
     const approved = await call("POST", `/api/requests/${request.id}/approve`, { confirm });
     expect(approved.status).toBe(200);
-    const ws = (approved.body as unknown as ConstellationState).workspace;
+    const ws = (approved.body as unknown as EverythingAnswer).workspace;
     expect(ws.terms.find((t) => t.id === "mobile-cart")?.translation).toBe("Korb");
   });
 
@@ -2493,11 +2492,11 @@ describe("approval previews", () => {
     user = EDITOR;
     await draft({ kind: "term", value: term("child", BLOG_DE, "child", "Kind", { inflections: true }) });
     const requested = await call("POST", "/api/requests", { refs: ["term:child"] });
-    const [request] = (requested.body as unknown as ConstellationState).requests;
+    const [request] = (requested.body as unknown as EverythingAnswer).requests;
     if (!request) throw new Error("no request");
     user = ADMIN;
     const changes = await changesOf(request.id);
-    expect(previewChanges((requested.body as unknown as ConstellationState).workspace, changes)[0]?.added).toContainEqual({
+    expect(previewChanges((requested.body as unknown as EverythingAnswer).workspace, changes)[0]?.added).toContainEqual({
       list: "inflectionRules",
       rule: { language: "en", words: ["child", "children"] },
     });
@@ -2534,7 +2533,7 @@ describe("approval previews", () => {
     const { request } = await requestOverride();
     await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Einkaufswagen") });
     const { body } = await publishAll();
-    const seen = await previewDigest((body as unknown as ConstellationState).workspace, request.changes);
+    const seen = await previewDigest((body as unknown as EverythingAnswer).workspace, request.changes);
     await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Wagen") });
     await publishAll();
     expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: seen })).status).toBe(409);
@@ -2544,7 +2543,7 @@ describe("approval previews", () => {
     const { request } = await requestOverride();
     await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Einkaufswagen") });
     const { body } = await publishAll();
-    const seen = await previewDigest((body as unknown as ConstellationState).workspace, request.changes);
+    const seen = await previewDigest((body as unknown as EverythingAnswer).workspace, request.changes);
     await draft({ kind: "term", value: term("blog-cart", BLOG_DE, "cart", "Warenkorb") });
     await publishAll();
     expect((await call("POST", `/api/requests/${request.id}/approve`, { confirm: seen })).status).toBe(409);
@@ -2559,7 +2558,7 @@ describe("service accounts", () => {
   ];
   const MOBILE_DE = at("blog", "de-DE", "mobile");
   const WWW_DE = at("www", "de-DE");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
   const grant = (project: string, source: string, locale: string, permissions: string[]) => ({ project, source, locale, permissions });
   const asBot = (key: string, method: string, path: string, body?: unknown) => call(method, path, body, { authorization: `Bearer ${key}` });
   const submit = (key: string, items: unknown[], note?: string) => asBot(key, "POST", "/api/v1/requests", { items, note });
@@ -2940,7 +2939,7 @@ describe("service accounts", () => {
     expect(after.modelSettings).toEqual([]);
     const approved = await call("POST", `/api/requests/${id}/approve`, {});
     expect(approved.status).toBe(200);
-    expect((approved.body as unknown as ConstellationState).events[0]).toMatchObject({
+    expect((approved.body as unknown as EverythingAnswer).events[0]).toMatchObject({
       by: ADMIN.email,
       title: "Inger approved and published www 2",
       detail: "Requested by Everything (service account) · Please",
@@ -2996,7 +2995,7 @@ describe("service accounts", () => {
     await seed();
     const ci = await createAccount("WWW CI", [grant("www", "*", "*", ["glossary:draft"])]);
     const id = String((await submit(ci.key, [add({ kind: "rule", value: rule("r", "r", WWW_DE, "x") })])).body.id);
-    const returned = (await call("POST", `/api/requests/${id}/return`, { comment: "Not this" })).body as unknown as ConstellationState;
+    const returned = (await call("POST", `/api/requests/${id}/return`, { comment: "Not this" })).body as unknown as EverythingAnswer;
     expect(returned.drafts).toEqual([]);
     expect(returned.requests).toMatchObject([{ id, status: "changes", comment: "Not this" }]);
     expect(returned.events[0]?.title).toBe("Inger asked WWW CI (service account) for changes");
@@ -3044,7 +3043,7 @@ describe("service accounts", () => {
 
       const approved = await call("POST", `/api/requests/${id}/approve`, {});
       expect(approved.status).toBe(200);
-      expect((approved.body as unknown as ConstellationState).drafts).toMatchObject([
+      expect((approved.body as unknown as EverythingAnswer).drafts).toMatchObject([
         { ref: "rule:old", before: { value: { instruction: "Published" } } },
         { ref: "rule:new", before: { value: { instruction: "From CI" } } },
       ]);
@@ -3162,7 +3161,7 @@ describe("service accounts", () => {
     const ci = await createAccount("Old name", wwwGrant);
     const id = String((await botRule(ci.key, "r")).body.id);
     await update(ci.id, { name: "New name", grants: wwwGrant, disabled: false });
-    const approved = (await call("POST", `/api/requests/${id}/approve`, {})).body as unknown as ConstellationState;
+    const approved = (await call("POST", `/api/requests/${id}/approve`, {})).body as unknown as EverythingAnswer;
     expect(approved.events[0]?.detail).toContain("Requested by New name (service account)");
   });
 
@@ -3419,7 +3418,7 @@ describe("service accounts", () => {
 describe("one bundle per content source", () => {
   const DEFAULT = { id: "default", name: "Help center" };
   const MOBILE = { id: "mobile", name: "Mobile app" };
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
   const twoSources = (id: string): Entity => ({ kind: "project", value: project(id, ["de-DE"], { sources: [DEFAULT, MOBILE] }) });
   const addTerm = (projectId: string, source: string, id: string, from: string, to: string) =>
     draft({ kind: "term", value: term(id, at(projectId, "de-DE", source), from, to) });
@@ -3518,7 +3517,7 @@ describe("one bundle per content source", () => {
 
   it("stores each source's snapshot under its own key", async () => {
     const snapshots = memorySnapshots();
-    app = previewing(createConstellation)({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    app = readingEverything(previewing(createConstellation))({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     await setup("blog", "www");
     expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}/, "")).sort()).toEqual(
       ["blog/default", "blog/mobile", "www/default", "www/mobile"].flatMap((s) => [`bundles/${s}/1.default.json`, `bundles/${s}/1.json`]),
@@ -3527,7 +3526,7 @@ describe("one bundle per content source", () => {
 
   it("gives sources whose ids differ only in case snapshot keys that differ even in lower case", async () => {
     const snapshots = memorySnapshots();
-    app = previewing(createConstellation)({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    app = readingEverything(previewing(createConstellation))({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     const sources = [DEFAULT, { id: "Mobile", name: "Mobile" }, { id: "mobile", name: "mobile" }];
     await draft({ kind: "project", value: project("blog", ["de-DE"], { sources }) });
     expect((await publishAll()).status).toBe(200);
@@ -3756,7 +3755,12 @@ describe("one bundle per content source", () => {
       },
       batch: (statements) => db.batch(statements),
     };
-    app = previewing(createConstellation)({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    app = readingEverything(previewing(createConstellation))({
+      db: racing,
+      identity: async () => user,
+      admins: [ADMIN.email],
+      snapshots: memorySnapshots(),
+    });
     const { blog } = await setup("blog");
     const events = (await stateOf()).events.length;
     deleting = true;
@@ -3891,7 +3895,7 @@ describe("inflection rules", () => {
       expect((await saveRules(inflection("pt", { suffixes: [["", "s"]] }))).status).toBe(200);
       expect((await call("POST", "/api/publish", { refs: ["inflection:pt"] })).status, JSON.stringify(grant)).toBe(403);
       const requested = await call("POST", "/api/requests", { refs: ["inflection:pt"] });
-      const request = (requested.body as unknown as ConstellationState).requests.find((r) => r.status === "pending");
+      const request = (requested.body as unknown as EverythingAnswer).requests.find((r) => r.status === "pending");
       user = { email: "ada@example.com", name: "Ada" };
       expect((await call("POST", `/api/requests/${request?.id}/approve`, {})).status, JSON.stringify(grant)).toBe(403);
       user = EDITOR;
@@ -3911,7 +3915,7 @@ describe("inflection rules", () => {
       { sql: "UPDATE entities SET entity = json_remove(entity, '$.value.sourceLocale') WHERE ref = ?", params: ["project:blog"] },
     ]);
     const { body: state } = await call("GET", "/api/state");
-    const stored = (state as unknown as ConstellationState).workspace.projects.blog;
+    const stored = (state as unknown as EverythingAnswer).workspace.projects.blog;
     expect(stored).not.toHaveProperty("sourceLocale");
 
     await saveRules(inflection("de", { suffixes: [["", "e"]] }));

@@ -21,12 +21,12 @@ import {
   settingText,
   withinLimit,
 } from "../../src/index.js";
-import type { ConstellationState } from "../../src/server/index.js";
+import type { ConstellationOverview } from "../../src/server/index.js";
 import { MAX_PRICE } from "../../src/server/parse.js";
 import { plural } from "./describe";
 import { showsSources } from "./sources";
 
-export type PriceOrigin = ConstellationState["modelPrices"]["from"][number];
+export type PriceOrigin = ConstellationOverview["modelPrices"]["from"][number];
 
 /** `n` as people type it: JavaScript writes 0.0000001 as "1e-7". */
 const plainNumber = (n: number): string => (String(n).includes("e") ? n.toFixed(20).replace(/\.?0+$/, "") : String(n));

@@ -2,7 +2,7 @@ import type { Entity } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type Constellation, type ConstellationOptions, createConstellation, memorySnapshots } from "../src/server/index.js";
 import type { TranslationRecord } from "../src/translation/translate.js";
-import { project, previewing } from "./fixtures.js";
+import { project, previewing, readingEverything } from "./fixtures.js";
 
 export const ORIGIN = "https://constellation.test";
 
@@ -23,7 +23,7 @@ export async function translationApp(
   options: Partial<ConstellationOptions> = {},
 ): Promise<TranslationApp> {
   const records: TranslationApp["records"] = [];
-  const app = previewing(createConstellation)({
+  const app = readingEverything(previewing(createConstellation))({
     db: sqlite(),
     snapshots: memorySnapshots(),
     admins: ["inger@example.com"],

@@ -4,9 +4,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { type ApprovalRequest, type Entity, entityRef } from "../../src/index.js";
 import type { EntriesNow } from "../../src/server/handler.js";
-import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
+import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { saveDraft } from "../../src/server/store.js";
-import { GLOBAL, asSeenNow, at, project, rule, term, previewing } from "../fixtures.js";
+import { GLOBAL, asSeenNow, at, project, rule, term, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
 export interface SeenDraftsHost {
   createConstellation: typeof createConstellation;
@@ -39,7 +39,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const init =
         body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
       const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
-      return { status: response.status, body: (await response.json()) as ConstellationState & { error?: string } };
+      return { status: response.status, body: (await response.json()) as EverythingAnswer & { error?: string } };
     }
     const state = async () => (await call("/api/state")).body;
     const save = async (id: string, text: string) => {
@@ -85,7 +85,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const formats = [
         { id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] },
       ];
-      app = previewing(host.createConstellation)({
+      app = readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],
@@ -428,7 +428,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         { sql: "ALTER TABLE drafts DROP COLUMN version" },
         { sql: "DELETE FROM schema_version WHERE version >= 17" },
       ]);
-      const upgraded = previewing(host.createConstellation)({
+      const upgraded = readingEverything(previewing(host.createConstellation))({
         db,
         snapshots: host.storage().snapshots,
         admins: [ADMIN],
@@ -742,8 +742,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
 
       it("leaves someone else's drafts out of an import, also a deletion, and replaces your own", async () => {
         const importAll = async (...entities: Entity[]) =>
-          (await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify(entities) }))
-            .body as ConstellationState & {
+          (await call("/api/import", { format: "entities", scope: GLOBAL, content: JSON.stringify(entities) })).body as EverythingAnswer & {
             imported: number;
             conflicts: Entity[];
           };

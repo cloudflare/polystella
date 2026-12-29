@@ -24,7 +24,7 @@ import {
   translationsOf,
 } from "../../src/index.js";
 import type { EntriesNow } from "../../src/server/handler.js";
-import type { ConstellationState } from "../../src/server/index.js";
+import type { ConstellationOverview } from "../../src/server/index.js";
 import { grantLabel, languageName, personName, projectName, readmeFile, scopeLabel, sourceName, titleOf } from "../../src/labels.js";
 import { builtInRules } from "./inflections";
 
@@ -255,7 +255,7 @@ export function changeDiff({ before, after }: Pick<Change, "before" | "after">):
 
 /** Who changed the entry `ref` while someone was editing it, and what it says now: null when it is deleted. */
 export function otherText(
-  s: Pick<ConstellationState, "people" | "serviceAccounts" | "me">,
+  s: Pick<ConstellationOverview, "people" | "serviceAccounts" | "me">,
   ref: string,
   now: EntriesNow,
 ): { who: string; text: Entity | null } {

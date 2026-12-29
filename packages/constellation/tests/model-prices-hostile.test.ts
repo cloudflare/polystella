@@ -4,14 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelPrice } from "@cloudflare/polystella-core";
 import { sqlite } from "../src/node/index.js";
-import {
-  type Constellation,
-  type ConstellationState,
-  type SqlDatabase,
-  createConstellation,
-  memorySnapshots,
-} from "../src/server/index.js";
+import { type Constellation, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 
+import { readingEverything, type EverythingAnswer } from "./fixtures.js";
 const ADMIN = "inger@example.com";
 const MARKER = "MARKER-from-the-source-4711";
 const usd = (inputPerMillion: number, outputPerMillion: number): ModelPrice => ({ inputPerMillion, outputPerMillion });
@@ -41,7 +36,7 @@ describe("price sources that send what they shouldn't", () => {
     models = ["alpha", "beta", "gamma"],
     sources: Parameters<typeof createConstellation>[0]["modelPrices"] = both(),
   ): Constellation =>
-    createConstellation({
+    readingEverything(createConstellation)({
       db,
       snapshots: memorySnapshots(),
       admins: [ADMIN],
@@ -55,7 +50,7 @@ describe("price sources that send what they shouldn't", () => {
     const response = await app.fetch(new Request("https://constellation.test/api/state"));
     const text = await response.text();
     expect(response.status).toBe(200);
-    const { models } = JSON.parse(text) as ConstellationState;
+    const { models } = JSON.parse(text) as EverythingAnswer;
     return { prices: Object.fromEntries((models?.available ?? []).map((m) => [m.id, m.price])), text };
   }
   /** The prices once the refresh this read starts is over. */

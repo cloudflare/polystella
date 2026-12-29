@@ -26,10 +26,10 @@ import {
   touchesRemoved,
 } from "../src/index.js";
 import { grantLabel, personName, scopeLabel, titleOf } from "../src/labels.js";
-import type { ConstellationState } from "../src/server/index.js";
 import type { Draft } from "../ui/src/ticks.js";
 import { requestsCanName } from "../ui/src/models.js";
 import type { PublishSummary, SourceRow } from "../ui/src/summary.js";
+import type { EverythingAnswer } from "./fixtures.js";
 
 // The referee for previews: how the app worked everything out while it held every entry and draft. It doesn't use the
 // server's own code for reading and summing up, but both build on the same core, such as `deletionImpact`: a mistake in there
@@ -53,7 +53,7 @@ const line = (tone: ImpactLine["tone"], text: string, all: string[] = []): Impac
 });
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-export const requestLabel = (state: ConstellationState, r: ConstellationState["requests"][number]): string =>
+export const requestLabel = (state: EverythingAnswer, r: EverythingAnswer["requests"][number]): string =>
   `${personName(state, r.by)}'s request${r.note ? ` “${r.note}”` : ""} from ${r.at.slice(0, 10)}`;
 
 /** "Discarded by deleting the source Shop · Mobile app", or "… by removing de-DE from Shop". */
@@ -80,7 +80,7 @@ function staysText(published: Workspace, r: RemovedScope): string {
 }
 
 /** What publishing `changes` removes, in the words of the preview, most serious first. */
-export function impactLines(state: ConstellationState, changes: Change[], impact: DeletionImpact): ImpactLine[] {
+export function impactLines(state: EverythingAnswer, changes: Change[], impact: DeletionImpact): ImpactLine[] {
   const published = state.workspace;
   const projects = published.projects;
   const lines: ImpactLine[] = [];
@@ -198,7 +198,7 @@ export function impactLines(state: ConstellationState, changes: Change[], impact
 }
 
 /** Layers among `scopes` that `grants` can't publish, as people read them. */
-export const uncoveredLayers = (state: ConstellationState, grants: ConstellationState["me"]["grants"], scopes: Scope[]): string[] => [
+export const uncoveredLayers = (state: EverythingAnswer, grants: EverythingAnswer["me"]["grants"], scopes: Scope[]): string[] => [
   ...new Set(scopes.filter((s) => !canPublish(grants, s, state.retiredSources)).map((s) => scopeLabel(s, state.workspace.projects))),
 ];
 
@@ -208,7 +208,7 @@ export const layersOf = (changes: Change[], impact: DeletionImpact | null): Scop
 ];
 
 /** Who can publish `changes` with what they remove: admins, and people whose grants cover every layer. */
-export function whoCanPublish(state: ConstellationState, changes: Change[], impact: DeletionImpact | null): string[] {
+export function whoCanPublish(state: EverythingAnswer, changes: Change[], impact: DeletionImpact | null): string[] {
   const layers = layersOf(changes, impact);
   return state.people
     .filter((p) => p.admin || layers.every((s) => canPublish(p.grants, s, state.retiredSources)))
@@ -229,7 +229,7 @@ export interface PublishPlan {
 }
 
 /** What the publish dialog sends for the drafts in `ticked`, and what that removes. */
-export function publishPlan(state: ConstellationState, ticked: ReadonlySet<string>): PublishPlan {
+export function publishPlan(state: EverythingAnswer, ticked: ReadonlySet<string>): PublishPlan {
   const { me, workspace: published, retiredSources: retired } = state;
   const removals = state.drafts.flatMap((c) => {
     const before = c.before?.kind === "project" ? c.before.value : undefined;
@@ -264,7 +264,7 @@ export function publishPlan(state: ConstellationState, ticked: ReadonlySet<strin
 
 /** The change saving `next` as project `id` would draft, and what publishing it removes; null when it removes nothing published. */
 export function proposedRemoval(
-  state: ConstellationState,
+  state: EverythingAnswer,
   id: string,
   next: Project | null,
 ): { change: Change; impact: DeletionImpact } | null {

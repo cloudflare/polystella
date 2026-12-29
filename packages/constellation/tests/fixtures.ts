@@ -16,14 +16,45 @@ import {
   SHARED,
   applyChanges,
   toEntities,
+  toWorkspace,
   type Scope,
   type Project,
   type Term,
   type Workspace,
 } from "../src/index.js";
 import { type RequestSummary, summarizeChanges } from "../src/requests.js";
-import type { ConstellationState } from "../src/server/index.js";
+import type { ConstellationOverview } from "../src/server/index.js";
 import type { DraftsPreview } from "../src/server/preview.js";
+import type { SqlDatabase } from "../src/server/sql.js";
+import type { Draft } from "../src/server/store.js";
+
+/**
+ * Every published entry and draft: what the other ways of reading are compared with. Its own two queries, so it shares none
+ * of the code it checks.
+ */
+export async function everything(db: SqlDatabase): Promise<{ workspace: Workspace; drafts: Draft[] }> {
+  const [entries, drafts] = await Promise.all([
+    db.all("SELECT entity FROM entities ORDER BY position, rowid"),
+    db.all("SELECT ref, id, scope, before, after, by, at, version FROM drafts ORDER BY at, rowid"),
+  ]);
+  const parsed = <T>(value: unknown): T | null => (value === null ? null : (JSON.parse(String(value)) as T));
+  return {
+    workspace: toWorkspace(entries.map((r) => JSON.parse(String(r.entity)) as Entity)),
+    drafts: drafts.map((r) => ({
+      id: String(r.id),
+      ref: String(r.ref),
+      scope: parsed(r.scope) as Scope,
+      before: parsed<Entity>(r.before),
+      after: parsed<Entity>(r.after),
+      by: String(r.by),
+      at: String(r.at),
+      version: String(r.version),
+    })),
+  };
+}
+
+/** What tests read of what `readingEverything` answers: an overview without its marks, holding every published entry and draft. */
+export type EverythingAnswer = Omit<ConstellationOverview, "drafts" | "publish" | "layers" | "sourcesWithEntries"> & { drafts: Draft[] };
 
 /** The same numbers on every run, so a failure can be run again. */
 export function randomFrom(seed: number): (below: number) => number {
@@ -161,7 +192,7 @@ export const summaryOf = ({ changes, ...request }: ApprovalRequest): RequestSumm
  * What a window opened just now sends: a publish, request or discard that names `refs` gets their drafts as they are in
  * `state`, and a save's items get the text they replace. A ref without a draft gets a made-up version. Every other body stays as it is.
  */
-export async function asSeenNow(body: unknown, state: () => Promise<Partial<ConstellationState>>): Promise<unknown> {
+export async function asSeenNow(body: unknown, state: () => Promise<Partial<EverythingAnswer>>): Promise<unknown> {
   if (typeof body !== "object" || body === null) return body;
   if ("items" in body && Array.isArray(body.items)) {
     const items = body.items as { ref?: string; after: Entity | null; base?: Entity | null }[];
@@ -202,6 +233,32 @@ export const previewing =
           fingerprint: body.fingerprint === undefined ? await fingerprintOf(app, body.drafts, request) : body.fingerprint,
         };
         return app.fetch(new Request(url, { method: "POST", headers, body: JSON.stringify(sent) }));
+      },
+    };
+  };
+
+/**
+ * `create`, whose apps answer `GET /api/state`, and a write that asks for nothing else, with the overview holding every published
+ * entry and draft as `everything` reads them. What tests look at is there, whichever glossary it's in.
+ */
+export const readingEverything =
+  <Options extends { db: SqlDatabase }, App extends Fetches>(create: (options: Options) => App) =>
+  (options: Options): App => {
+    const app = create(options);
+    return {
+      ...app,
+      async fetch(request: Request) {
+        const url = new URL(request.url);
+        if (request.method === "GET" && url.pathname === "/api/state") url.pathname = "/api/overview";
+        else if (request.method === "POST" && /^\/api\/(?!v1\/)/.test(url.pathname) && !url.searchParams.has("answer"))
+          url.searchParams.set("answer", "overview");
+        else return app.fetch(request);
+        const response = await app.fetch(new Request(url, request));
+        if (!response.ok) return response;
+        const body = (await response.clone().json()) as object;
+        // Only the overview says who asked. A write with an answer of its own stays as it is.
+        if (!("me" in body)) return response;
+        return new Response(JSON.stringify({ ...body, ...(await everything(options.db)) }), response);
       },
     };
   };

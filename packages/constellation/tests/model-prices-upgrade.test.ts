@@ -10,13 +10,12 @@ import { sqlite } from "../src/node/index.js";
 import {
   type Constellation,
   type ConstellationOptions,
-  type ConstellationState,
   type SnapshotStore,
   type SqlDatabase,
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
-import { previewing } from "./fixtures.js";
+import { previewing, readingEverything, type EverythingAnswer } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
 const JSON_BODY = { "content-type": "application/json" };
@@ -54,7 +53,7 @@ const binding = {
 };
 
 function app(db: SqlDatabase, snapshots: SnapshotStore, extra: Partial<ConstellationOptions> = {}): Constellation {
-  return previewing(createConstellation)({
+  return readingEverything(previewing(createConstellation))({
     db,
     snapshots,
     admins: [ADMIN],
@@ -80,7 +79,7 @@ async function post(on: Constellation, path: string, body: unknown): Promise<unk
   expect(response.status, JSON.stringify(answer)).toBe(200);
   return answer;
 }
-const stateOf = async (on: Constellation) => (await (await call(on, "/api/state")).json()) as ConstellationState;
+const stateOf = async (on: Constellation) => (await (await call(on, "/api/state")).json()) as EverythingAnswer;
 async function translate(on: Constellation, key: string) {
   const response = await call(on, "/api/v1/translate", {
     method: "POST",

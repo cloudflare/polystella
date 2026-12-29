@@ -13,7 +13,7 @@ import { fileSnapshots, sqlite } from "../src/node/index.js";
 import { init } from "../src/node/init.js";
 import { createConstellation, devIdentity } from "../src/server/index.js";
 import { migrate } from "../src/server/sql.js";
-import { previewing } from "./fixtures.js";
+import { previewing, readingEverything } from "./fixtures.js";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = fileURLToPath(new URL("../../../node_modules/wrangler/bin/wrangler.js", import.meta.url));
@@ -87,7 +87,7 @@ async function seed(send: (path: string, init: RequestInit) => Promise<Response>
   ];
   const { drafts } = (await post("/api/drafts", { items: entities.map((after) => ({ after, base: null })) })) as { drafts: unknown[] };
   const preview = (await post("/api/preview", { drafts })) as { publish: object };
-  await post("/api/publish", { ...preview.publish, note: "" });
+  await post("/api/publish?answer=overview", { ...preview.publish, note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
   const account = (await post("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
   return account.key.secret;
@@ -224,7 +224,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
     fake = pathToFileURL(join(app, "fake-fetch.mjs")).href;
     writeFileSync(join(app, "fake-fetch.mjs"), FAKE_FETCH);
     mkdirSync(join(app, "data"));
-    const seeding = previewing(createConstellation)({
+    const seeding = readingEverything(previewing(createConstellation))({
       db: sqlite(join(app, "data/constellation.sqlite")),
       snapshots: fileSnapshots(join(app, "data/snapshots")),
       admins: [ADMIN],
@@ -454,6 +454,14 @@ export class FakeAI extends WorkerEntrypoint {
 export default { fetch: () => new Response() };
 `;
 
+/** The D1 database `wrangler dev` keeps for `app`, read from disk so that no request reaches the app. */
+function localDatabase(app: string) {
+  const directory = join(app, ".wrangler/state/v3/d1/miniflare-D1DatabaseObject");
+  const files = readdirSync(directory).filter((name) => name.endsWith(".sqlite") && name !== "metadata.sqlite");
+  expect(files).toHaveLength(1);
+  return sqlite(join(directory, String(files[0])));
+}
+
 describe("the generated Workers app, in workerd", () => {
   let app: string;
   /** The config as `init` wrote it, but for the date and the web app's files, which only a full build has. */
@@ -524,8 +532,9 @@ describe("the generated Workers app, in workerd", () => {
       answer: { results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"] } } },
     });
     expect(first.text).not.toContain("estimatedCostUsd");
-    // No request comes in meanwhile, so only `waitUntil` keeps the refresh alive.
-    await new Promise((done) => setTimeout(done, 3000));
+    // No request comes in meanwhile, so only `waitUntil` keeps the refresh alive. Its end is read from the database's file.
+    const database = localDatabase(app);
+    await expect.poll(() => database.all("SELECT 1 FROM model_prices"), { timeout: 20_000 }).not.toHaveLength(0);
     expect(await translate(on.url, key, "Your basket is empty.")).toMatchObject({
       answer: { usage: { estimatedCostUsd: expect.closeTo(0.00012, 10) } },
     });

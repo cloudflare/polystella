@@ -59,7 +59,9 @@ it("publishes on D1 what the calculation that reads everything says, with places
   const movePins = ["blog", "shop", "docs", "new"].map((project) => ({ project, source: "default" }));
   const body = JSON.stringify({ drafts, note: "note", fingerprint: await fingerprintOf(app, drafts), movePins });
   const headers = { "content-type": "application/json" };
-  const response = await app.fetch(new Request("https://constellation.test/api/publish", { method: "POST", body, headers }));
+  const response = await app.fetch(
+    new Request("https://constellation.test/api/publish?answer=overview", { method: "POST", body, headers }),
+  );
   expect(response.status, await response.clone().text()).toBe(200);
 
   expect(toEntities(await loadWorkspace(db)).map(entityRef)).toEqual(expected.entities.map(entityRef));
@@ -91,7 +93,7 @@ it("finishes a publish that reads and stores many projects, with uploads and rea
   const app = createConstellation({ db, snapshots: r2(env.SNAPSHOTS), admins: [ADMIN], identity, log: () => {} });
   const body = JSON.stringify({ drafts, fingerprint: await fingerprintOf(app, drafts) });
   const init = { method: "POST", headers: { "content-type": "application/json" }, body };
-  const response = await app.fetch(new Request("https://constellation.test/api/publish", init));
+  const response = await app.fetch(new Request("https://constellation.test/api/publish?answer=overview", init));
   expect(response.status, await response.clone().text()).toBe(200);
   const released = (await loadReleases(db)).filter((r) => r.project.startsWith("many-"));
   expect(released).toHaveLength(80);

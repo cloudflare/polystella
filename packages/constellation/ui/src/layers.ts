@@ -182,7 +182,7 @@ export const overviewWith = ({ overview }: Kept, edits: SeenItem[]): Constellati
   );
 
 /**
- * The state as the layers `keys` have it, in the order of the whole state. Of an entry in two layers, the one it's in now says what
+ * The state as the layers `keys` have it, in the order of the whole glossary. Of an entry in two layers, the one it's in now says what
  * it is, because the other can be older.
  */
 export function glossaryOf(kept: Kept, keys: string[], edits: SeenItem[] = []): Shown {

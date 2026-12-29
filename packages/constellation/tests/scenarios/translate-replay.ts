@@ -3,16 +3,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AccountGrant, Entity, Permission } from "../../src/index.js";
-import type {
-  Constellation,
-  ConstellationOptions,
-  ConstellationState,
-  SnapshotStore,
-  SqlDatabase,
-  createConstellation,
-} from "../../src/server/index.js";
+import type { Constellation, ConstellationOptions, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
-import { asSeenNow, previewing } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
 export interface TranslateReplayHost {
   createConstellation: typeof createConstellation;
@@ -108,7 +101,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       },
     };
     const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
-      previewing(host.createConstellation)({
+      readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],
@@ -140,8 +133,8 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       return answer;
     }
     async function publish(...items: { ref?: string; after: Entity | null }[]): Promise<void> {
-      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
-      const { drafts } = (await admin("/api/drafts", await asSeenNow({ items }, state))) as ConstellationState;
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
+      const { drafts } = (await admin("/api/drafts", await asSeenNow({ items }, state))) as EverythingAnswer;
       await admin("/api/publish", { drafts, note: "" });
     }
     async function createAccount(...grants: AccountGrant[]): Promise<Account> {
@@ -473,7 +466,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       const now = build({ translationLimits: { inputTokens: 1 } });
       expect((await send(HELLO, undefined, { on: now })).answer.code).toBe("REQUEST_TOO_LARGE");
       expect((await send(HELLO, "k", { on: now })).answer.replayOf).toBe(first.answer.requestId);
-      const { modelSettings } = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      const { modelSettings } = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
       await admin("/api/model-settings", { scope, settings: null, revision: modelSettings[0]?.revision });
     });
 
