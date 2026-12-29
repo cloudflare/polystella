@@ -1,23 +1,13 @@
 import { Banner, Button, Loader } from "@cloudflare/kumo";
 import { WarningCircleIcon } from "@phosphor-icons/react";
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import {
-  ALL_LOCALES,
-  ALL_SOURCES,
-  type Entity,
-  SHARED,
-  type Scope,
-  type Workspace,
-  applyChanges,
-  layersFor,
-  scopeKey,
-} from "../../src/index.js";
+import { ALL_LOCALES, ALL_SOURCES, type Entity, SHARED, type Scope, type Workspace, applyChanges } from "../../src/index.js";
 import type { ConstellationOverview } from "../../src/server/handler.js";
 import { scopeLabel } from "./describe";
 import { type Shown, draftCount, glossaryOf, isLoaded } from "./layers";
 import { type AuthStatus, SignIn, authStatus, linkToken } from "./SignIn";
 import { type Conflict, ConflictDialog } from "./ConflictDialog";
-import { localesIn } from "./sources";
+import { openParts, partOf } from "./sources";
 import { type DraftItem, type Failed, type Problem, type Screen, type Sync, createSync, errorMessage, messageOf, partKey } from "./sync";
 
 export { personName } from "./describe";
@@ -88,16 +78,6 @@ export function saveFile(blob: Blob, name: string): void {
 }
 
 export const StoreContext = createContext<Store | null>(null);
-
-/** The glossaries a tab shows, each by its layers: the view's, or one for each language of a view with all of them. */
-function openParts(tab: Tab, view: Scope, draft: Everywhere | null): string[][] {
-  if (tab !== "rules" && tab !== "humans" && tab !== "dnt" && tab !== "terms") return [];
-  const views =
-    tab === "terms" && view.locale === ALL_LOCALES && draft ? localesIn(draft, view).map((locale) => ({ ...view, locale })) : [view];
-  return views.map(partOf);
-}
-
-const partOf = (view: Scope): string[] => layersFor(view).map(scopeKey);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [screen, setScreen] = useState<Screen | null>(null);

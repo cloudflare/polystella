@@ -110,7 +110,10 @@ const orNewerPage = (e: unknown): never => {
 /** Runs requests one at a time, in the order they were made, so an older answer never replaces a newer one. */
 export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
   let queue: Promise<unknown> = Promise.resolve();
-  /** Only changed by whoever is in line, and only to layers and an overview that go together. */
+  /**
+   * Only changed by whoever is in line, and only to layers and an overview that go together.
+   * shortcut: every opened layer stays until the page closes; let go of the oldest when a tab's memory becomes a problem.
+   */
   let kept: Kept | null = null;
   let wanted: string[][] = [];
   let ready = new Set<string>();
@@ -250,7 +253,8 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
     if (parts.map(partKey).join(";") === wanted.map(partKey).join(";")) return;
     wanted = parts;
     const keys = new Set(parts.flat());
-    ready = new Set([...ready].filter((key) => keys.has(key)));
+    // Under a new name, a layer that both glossaries have counts only when it's current.
+    ready = new Set([...ready].filter((key) => keys.has(key) && kept?.layers.get(key)?.outdated === false));
     problems = new Map();
     if (filling && !filling.part.every((key) => keys.has(key))) filling.stop.abort();
     draw();
@@ -308,9 +312,9 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
     }
   }
 
-  /** Loads what a save said others changed. A publish in between changed the overview too. */
+  /** Loads what a save said others changed. A publish in between changed the overview too, and what's still old after that gets a problem. */
   function catchUp(now: EntriesAnswer): void {
-    if (kept && kept.overview.publish !== now.publish) void load(true);
+    if (kept && kept.overview.publish !== now.publish) void load(true).then(fillNext);
     else fillNext();
   }
 

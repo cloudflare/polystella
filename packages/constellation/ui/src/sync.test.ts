@@ -4,7 +4,7 @@ import { markOf } from "../../src/marks.js";
 import type { ConstellationOverview, EntriesAnswer } from "../../src/server/handler.js";
 import type { LayerGlossary } from "../../src/server/overview.js";
 import type { PlacedDraft } from "../../src/server/store.js";
-import { GLOBAL, rule, workspace } from "../../tests/fixtures.js";
+import { GLOBAL, project, rule, workspace } from "../../tests/fixtures.js";
 import { glossaryOf } from "./layers";
 import { type DraftItem, type Screen, type SeenItem, UNSAVED, createSync, partKey } from "./sync";
 
@@ -979,6 +979,87 @@ describe("one glossary at a time", () => {
     await server.answer(overview(2, { [LAYER]: mark("a") }));
     await server.answer(answerFor([LAYER], 2, "a"));
     expect([await again, problem([LAYER]), refs([LAYER])]).toEqual([true, undefined, ["rule:a"]]);
+  });
+
+  it("doesn't show a shared layer that is out of date under the name of another glossary", async () => {
+    const { server, sync, isReady } = await opened([JA, LAYER], [DE, LAYER]);
+    sync.open([[JA, LAYER]]);
+    const again = sync.load(true);
+    await server.answer(overview(1, { [LAYER]: mark("a") }));
+    await server.answer(new TypeError("Failed to fetch"));
+    expect(await again).toBe(false);
+    const save = sync.save(saveRule("b"));
+    await server.answer(ok({ ...entries([draftOf("b")]), layers: { [LAYER]: mark("a", "b") } }));
+    await save;
+    expect(isReady([JA, LAYER])).toBe(true);
+    sync.open([[DE, LAYER]]);
+    expect(isReady([DE, LAYER])).toBe(false);
+    // The first of these was for the glossary someone left.
+    await server.answer(answerFor([LAYER], 1, "a", "b"));
+    await server.answer(answerFor([LAYER], 1, "a", "b"));
+    expect(isReady([DE, LAYER])).toBe(true);
+  });
+
+  it("says so when someone published before a save and loading that fails", async () => {
+    const { server, sync, paths, isReady, problem } = await opened([LAYER]);
+    const save = sync.save(saveRule("a"));
+    await server.answer(ok({ ...entries([draftOf("a")]), publish: 2, layers: { [LAYER]: mark("a") } }));
+    expect(await save).toBe(true);
+    await server.answer(overview(2, { [LAYER]: mark("a") }));
+    await server.answer(new TypeError("Failed to fetch"));
+    await server.answer(new TypeError("Failed to fetch"));
+    await flush();
+    expect([problem([LAYER]), isReady([LAYER]), paths]).toEqual(["Failed to fetch", true, ["/api/drafts", "/api/overview", LAYER, LAYER]]);
+  });
+
+  describe("a project that someone deleted while its glossary was on screen", () => {
+    const BLOG = "blog:all:ja-JP";
+    const withBlog = (publish = 1) =>
+      ok({
+        ...overviewOf(state()),
+        publish,
+        workspace: toWorkspace([{ kind: "project", value: project("blog", ["ja-JP"]) }]),
+      });
+
+    it("asks no more once the overview says it's gone, and says nothing is wrong", async () => {
+      const { server, sync, paths, isReady, problem } = page([BLOG]);
+      const loading = sync.load();
+      await server.answer(withBlog());
+      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(overview());
+      expect(await loading).toBe(true);
+      await flush();
+      expect([paths, isReady([BLOG]), problem([BLOG])]).toEqual([["/api/overview", BLOG, BLOG, "/api/overview"], false, undefined]);
+    });
+
+    it("gives up with the server's words when the overview still lists it, and asks again only when told to", async () => {
+      const { server, sync, paths, problem } = page([BLOG]);
+      const loading = sync.load();
+      await server.answer(withBlog());
+      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(withBlog());
+      await loading;
+      await flush();
+      expect(problem([BLOG])).toBe("There's no project blog");
+      expect(paths).toHaveLength(4);
+      sync.retry();
+      await flush();
+      expect(paths).toHaveLength(5);
+    });
+  });
+
+  it("stops asking when the overview stays older than the layer, and says why", async () => {
+    const { server, sync, paths, isReady, problem } = await opened([LAYER]);
+    sync.open([[JA, LAYER]]);
+    await flush();
+    for (let i = 0; i < 12 && problem([JA, LAYER]) === undefined; i++) {
+      await server.answer(paths.at(-1) === JA ? answerFor([JA], 2) : overview(1));
+      await flush();
+    }
+    expect([problem([JA, LAYER]), isReady([JA, LAYER])]).toEqual([expect.stringMatching(/kept changing/), false]);
+    expect(paths.length).toBeLessThan(10);
   });
 
   it("gives up with a message while people publish all the time", async () => {

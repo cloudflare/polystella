@@ -4,7 +4,7 @@ import { type Entity, type Scope, applyChanges, entityRef, entityScope, layersFo
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft } from "../src/server/store.js";
-import { draftCount, glossaryOf } from "../ui/src/layers.js";
+import { draftCount, glossaryOf, toLoad } from "../ui/src/layers.js";
 import { type Screen, createSync, partKey } from "../ui/src/sync.js";
 import { asSeenNow, at, change, hasEntries, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
 
@@ -59,13 +59,19 @@ async function office() {
   const errors: string[] = [];
   const conflicts: Entity[] = [];
   const requests: string[] = [];
+  let unanswered = 0;
   /** Answers instead of the server, when it says so. */
   let broken: ((path: string) => boolean) | null = null;
+  /** Whether the person keeps the colleague's text when asked. */
+  let keepsTheirs = () => false;
   let screen!: Screen;
   const sync = createSync({
     async fetch(path, init) {
       requests.push(path);
-      if (broken?.(path)) throw new TypeError("Failed to fetch");
+      if (broken?.(path)) {
+        unanswered++;
+        throw new TypeError("Failed to fetch");
+      }
       init?.signal?.throwIfAborted();
       return send(INGER, path, init);
     },
@@ -73,7 +79,7 @@ async function office() {
     fail: (m) => errors.push(m),
     decide: async (_, now) => {
       conflicts.push(...now.drafts.flatMap((d) => d.after ?? []));
-      return true;
+      return !keepsTheirs();
     },
   });
   /** Until nothing is on its way any more. */
@@ -91,11 +97,13 @@ async function office() {
     errors,
     conflicts,
     requests,
+    unanswered: () => unanswered,
     quiet,
     screen: () => screen,
     during: (before: number, run: () => Promise<unknown>) => (meanwhile = { before, run }),
     nothingDuring: () => (meanwhile = null),
     breaks: (when: ((path: string) => boolean) | null) => (broken = when),
+    choosesTheirs: (when: () => boolean) => (keepsTheirs = when),
   };
 }
 type Office = Awaited<ReturnType<typeof office>>;
@@ -145,10 +153,12 @@ async function expectCurrent({ screen, state }: Office, parts: string[][], what:
 describe("the page and the server", LONG, () => {
   it("shows what the whole state says, whatever people do and in the middle of any request", async () => {
     const seen = { switched: 0, meanwhile: 0, broken: 0, moved: 0, twice: 0 };
+    const also = { removed: 0, hidden: 0, theirs: 0, projectGone: 0 };
     for (let seed = 1; seed <= SEEDS; seed++) {
       const page = await office();
       const { sync, roberta, db } = page;
       const random = randomFrom(seed * 6373);
+      page.choosesTheirs(() => random(3) === 0 && !!++also.theirs);
       const pick = <T>(items: readonly T[]): T => items[random(items.length)] as T;
       let made = 0;
       const layer = (): Scope =>
@@ -179,11 +189,15 @@ describe("the page and the server", LONG, () => {
       await save(...Array.from({ length: 25 }, () => entry()), entry(at("blog", "ja-JP"), "m1"));
       await publish(() => random(3) > 0);
 
+      // What the page shows, so a colleague often changes what the page is about to save.
+      let shownNow: Entity[] = [];
+      let lately = "";
       const someone = async () => {
         const { workspace, drafts } = await page.state();
         const all = toEntities(applyChanges(workspace, drafts));
         const own = all.filter((e) => e.kind === "rule" || e.kind === "term");
-        const changed = pick(own);
+        const changed = random(2) === 0 && shownNow.length > 0 ? pick(shownNow) : pick(own);
+        lately = entityRef(changed);
         const again = (e: Entity): Entity => ("id" in e.value ? entry(entityScope(e), e.value.id) : e);
         const acts: (() => Promise<unknown>)[] = [
           () => save(entry(), entry()),
@@ -194,6 +208,12 @@ describe("the page and the server", LONG, () => {
           async () => drafts.length > 0 && roberta("/api/drafts/discard", { drafts: [pick(drafts)] }),
           () => publish(() => random(2) > 0),
           () => publish(),
+          // A project that goes, with the entries it leaves behind.
+          async () => {
+            await roberta("/api/drafts", { items: [{ ref: `project:${pick(["blog", "docs"])}`, after: null }] });
+            await publish();
+            also.projectGone++;
+          },
           // What an approval can leave behind: a waiting draft in another layer than its published entry.
           async () => {
             const before = toEntities(workspace).find((e) => e.kind === "term" && !drafts.some((d) => d.ref === entityRef(e)));
@@ -203,7 +223,7 @@ describe("the page and the server", LONG, () => {
             seen.moved++;
           },
         ];
-        await pick(acts)();
+        await (random(3) === 0 ? acts[1] : pick(acts))?.();
       };
 
       let parts: string[][] = [];
@@ -222,15 +242,20 @@ describe("the page and the server", LONG, () => {
       for (let step = 1; step <= STEPS; step++) {
         const what = `seed ${seed}, step ${step}`;
         const before = page.requests.length;
+        const [unanswered, told] = [page.unanswered(), page.errors.length];
         const shown = page.screen();
         const visible = glossaryOf(shown.kept, parts.flat());
         const editable = toEntities(applyChanges(visible.workspace, visible.drafts)).filter((e) => e.kind === "rule" || e.kind === "term");
         const mine = (): Entity => {
-          const old = random(3) > 0 && editable.length > 0 ? pick(editable) : null;
+          const old =
+            random(3) > 0 && editable.length > 0
+              ? ((random(2) ? editable.find((e) => entityRef(e) === lately) : undefined) ?? pick(editable))
+              : null;
           return old && "id" in old.value
             ? entry(entityScope(old), old.value.id)
             : entry(at(...(pick(parts.flat()).split(":") as [string, string, string])));
         };
+        shownNow = editable;
         const together = random(3) === 0;
         if (together) {
           page.during(random(25), someone);
@@ -243,7 +268,8 @@ describe("the page and the server", LONG, () => {
           seen.broken++;
         }
 
-        const act = random(7);
+        const act = random(10);
+        let onlyLooked = false;
         if (act < 2) open();
         else if (act < 4) {
           // Two at once, sometimes with a switch before they're answered.
@@ -256,12 +282,27 @@ describe("the page and the server", LONG, () => {
         } else if (act === 5) {
           const { drafts } = await page.state();
           if (drafts.length > 0) await sync.write("/api/drafts/discard", { drafts: [pick(drafts)] });
-        } else await sync.load(true);
+        } else if (act === 7 && editable.length > 0) {
+          // Deleting what is published, or what only has a draft.
+          const gone = pick(editable);
+          also.removed++;
+          await sync.save([{ ref: entityRef(gone), after: null }]);
+        } else if (act === 8) {
+          also.hidden++;
+          await Promise.all([sync.save([{ after: mine() }], { hidden: true }), sync.save([{ after: mine() }])]);
+        } else {
+          onlyLooked = true;
+          await sync.load(true);
+        }
         await page.quiet();
         page.nothingDuring();
         page.breaks(null);
         expect(page.requests.length - before, `${what}: requests`).toBeLessThan(30);
         expect(sync.pending()).toBe(false);
+        // Nothing stays old without a word, unless nobody asked for the load that failed, or its save said why already.
+        const { kept: left, problems } = page.screen();
+        const silent = parts.filter((part) => !problems.has(partKey(part)) && toLoad(left, part).length > 0);
+        if (page.unanswered() === unanswered || !(onlyLooked || page.errors.length > told)) expect(silent, `${what}: old`).toEqual([]);
 
         // Coming back to the tab is all it takes, after anything.
         sync.retry();
@@ -281,5 +322,6 @@ describe("the page and the server", LONG, () => {
       }
     }
     expect(Math.min(...Object.values(seen))).toBeGreaterThan(SEEDS / 2);
+    expect(Math.min(...Object.values(also))).toBeGreaterThan(SEEDS / 10);
   });
 });

@@ -5,8 +5,11 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ALL_SOURCES,
   DEFAULT_SOURCE,
+  type EffectiveTerm,
   type Entity,
+  type Scope,
   type Term,
+  applyChanges,
   effectiveDnt,
   effectiveTerms,
   entityRef,
@@ -33,9 +36,11 @@ import { MatchingSection } from "../MatchingControls";
 import { otherLanguageNote } from "../source-settings";
 import type { Draft } from "../../../src/server/store.js";
 import { Announcement, MaybeOutOfDate, focusHeading } from "../GlossaryArea";
-import { localesIn } from "../sources";
+import { glossaryOf } from "../layers";
+import { localesIn, partOf } from "../sources";
 import { clashingTerm, editedTerm } from "../terms";
-import { newId, partStatus, useGlossary, useLayers, useStore } from "../state";
+import { newId, partStatus, useGlossary, useStore } from "../state";
+import { partKey } from "../sync";
 import { Card, DialogError, EntryStateButton, ExportMenu, SectionHeader, Stat, UnmatchedMarkers } from "../ui";
 
 type Filter = "all" | "attention" | "dnt" | "same";
@@ -660,6 +665,36 @@ function AddTermsDialog({
 }
 
 /** Every language side by side. They load one after another, so its columns fill in from the left. */
+type TermsBySource = ReadonlyMap<string, EffectiveTerm>;
+
+/** What each language has, by source term, worked out again only for a language whose layers changed. */
+function useTermsByLocale(view: Scope, locales: string[]): ReadonlyMap<string, TermsBySource> {
+  const { kept, edits } = useStore().screen;
+  const last = useRef<ReadonlyMap<string, { from: unknown[]; terms: TermsBySource }>>(new Map());
+  const wanted = locales.join();
+  return useMemo(() => {
+    const now = new Map(
+      wanted
+        .split(",")
+        .filter(Boolean)
+        .map((locale) => {
+          // The locale's own view, so overrides, offs and switched-off shared terms show as they do there.
+          const own = { ...view, locale };
+          const part = partOf(own);
+          const from = [partKey(part), kept.overview, edits.length > 0 ? edits : null, ...part.map((key) => kept.layers.get(key))];
+          const before = last.current.get(locale);
+          if (before && from.every((f, i) => f === before.from[i])) return [locale, before] as const;
+          const shown = glossaryOf(kept, part, edits);
+          const { terms, projects, markers } = applyChanges(shown.workspace, shown.drafts);
+          const rows = effectiveTerms(terms, own, projects, markers, { includeOff: true });
+          return [locale, { from, terms: new Map(rows.map((e) => [e.term.source, e])) }] as const;
+        }),
+    );
+    last.current = now;
+    return new Map([...now].map(([locale, { terms }]) => [locale, terms]));
+  }, [kept, edits, view, wanted]);
+}
+
 export function Coverage() {
   const { draft: everywhere, view, setView, label, screen, retry } = useStore();
   const area = useRef<HTMLDivElement>(null);
@@ -671,26 +706,7 @@ export function Coverage() {
   const lacking = failed.filter((l) => !loaded.includes(l));
   const done = loaded.length === locales.length;
   const waiting = loaded.length + lacking.length < locales.length;
-  const { draft } = useLayers(loaded.map((locale) => ({ ...view, locale })));
-  const loadedKey = loaded.join();
-  // Each locale's own view, so overrides, offs and switched-off shared terms show as they do there.
-  const byLocale = useMemo(
-    () =>
-      new Map(
-        loadedKey
-          .split(",")
-          .map((l) => [
-            l,
-            new Map(
-              effectiveTerms(draft.terms, { ...view, locale: l }, draft.projects, draft.markers, { includeOff: true }).map((e) => [
-                e.term.source,
-                e,
-              ]),
-            ),
-          ]),
-      ),
-    [draft, view, loadedKey],
-  );
+  const byLocale = useTermsByLocale(view, loaded);
   const sources = useMemo(
     () => [...new Set([...byLocale.values()].flatMap((found) => [...found.keys()]))].sort((a, b) => a.localeCompare(b)),
     [byLocale],

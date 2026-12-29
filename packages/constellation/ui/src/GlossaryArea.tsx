@@ -25,7 +25,7 @@ export function Announcement({ children }: { children: string }) {
   );
 }
 
-/** What's on screen could be out of date: a change went through, but loading again after it failed. In view wherever the page is scrolled. */
+/** What's on screen could be out of date, because loading it again failed. In view wherever the page is scrolled. */
 export function MaybeOutOfDate({ name, onRetry }: { name: string; onRetry: () => void }) {
   return (
     <div className="sticky top-2 z-10 rounded-lg bg-kumo-base">
@@ -34,7 +34,7 @@ export function MaybeOutOfDate({ name, onRetry }: { name: string; onRetry: () =>
         role="alert"
         icon={<WarningCircleIcon />}
         title="This may be out of date"
-        description={`Your change went through, but ${name} couldn't be loaded again.`}
+        description={`${name} couldn't be loaded again. Anything you saved or published is still there.`}
         action={
           <Button size="sm" onClick={onRetry}>
             Try again

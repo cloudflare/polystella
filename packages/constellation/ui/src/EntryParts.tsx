@@ -283,7 +283,7 @@ const LOOK_UP_AFTER_MS = 300;
 /** What every content source has for the open entry's text, looked up again whenever anything is saved or published. */
 function useSameText(row: EntryRow, view: Scope): { found: SameText | null; failed: boolean; retry: () => void } {
   const { server, ask } = useStore();
-  const [reply, setReply] = useState<{ to: object; found: SameText | null } | null>(null);
+  const [reply, setReply] = useState<{ to: { path: string }; found: SameText | null } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const query = new URLSearchParams({ list: row.list, text: entryKey(row.entry), view: scopeKey(view) }).toString();
   const question = useMemo(() => ({ path: `/api/glossary/same?${query}` }), [query, server, attempt]);
@@ -302,11 +302,12 @@ function useSameText(row: EntryRow, view: Scope): { found: SameText | null; fail
     };
   }, [question, ask]);
   const answered = reply?.to === question;
-  // The last answer stays while it's looked up again, unless it's from before this version of the entry.
-  const knows = answered || reply?.found?.entries.some((e) => entityRef(e.entity) === `${REF_KIND[row.list]}:${row.entry.id}`);
-  const drafted = reply?.found?.drafts.some((d) => d.ref === `${REF_KIND[row.list]}:${row.entry.id}`);
+  // The last answer stays while it's looked up again, unless it's about another text or from before this version of the entry.
+  const last = reply?.to.path === question.path ? reply.found : null;
+  const ref = `${REF_KIND[row.list]}:${row.entry.id}`;
+  const knows = answered || last?.entries.some((e) => entityRef(e.entity) === ref) || last?.drafts.some((d) => d.ref === ref);
   return {
-    found: knows || drafted ? (reply?.found ?? null) : null,
+    found: knows ? last : null,
     failed: answered && reply.found === null,
     retry: () => setAttempt((n) => n + 1),
   };

@@ -1,6 +1,6 @@
 import { Badge, Banner, Button, Checkbox, ClipboardText, Dialog, Input, InputArea, Select, Switch, Table, Tabs } from "@cloudflare/kumo";
 import { LinkIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UserMinusIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
@@ -782,7 +782,8 @@ function SourceRow({
   onSave: (source: ContentSource, opened: ContentSource) => Promise<boolean>;
   onDelete: () => void;
 }) {
-  const { opened, form, setForm, saved } = useOpenedForm(source, sourceForm);
+  const { opened, form, edited, setForm, reset, saved } = useOpenedForm(source, sourceForm);
+  const nameInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<"locales" | "content" | null>(null);
   const patch = (change: Partial<SourceForm>) => setForm({ ...form, ...change });
@@ -805,6 +806,7 @@ function SourceRow({
     <li className="flex flex-col gap-2 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <Input
+          ref={nameInput}
           size="sm"
           className="w-48"
           aria-label={`Name of source ${source.id}`}
@@ -830,6 +832,21 @@ function SourceRow({
         {source.id === DEFAULT_SOURCE ? null : (
           <Button size="xs" variant="ghost" shape="square" icon={<TrashIcon />} aria-label={`Delete ${source.name}`} onClick={onDelete} />
         )}
+        {edited ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={`Reset ${source.name}`}
+            disabled={busy}
+            onClick={() => {
+              reset();
+              // The button goes, and focus with it.
+              nameInput.current?.focus();
+            }}
+          >
+            Reset
+          </Button>
+        ) : null}
         <Button size="xs" variant="primary" disabled={!dirty || !next?.name || busy} onClick={() => void save()}>
           Save to draft
         </Button>

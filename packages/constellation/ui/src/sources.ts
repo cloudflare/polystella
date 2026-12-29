@@ -19,6 +19,8 @@ import {
   entityScope,
   hasOtherLanguage,
   isDeletedProject,
+  layersFor,
+  scopeKey,
   sourceLabel,
   sourceLocales,
 } from "../../src/index.js";
@@ -49,6 +51,16 @@ export function localesIn(ws: Pick<Workspace, "projects">, { project, source }: 
   const config = ws.projects[project];
   if (!config) return [];
   return source === ALL_SOURCES ? config.locales : sourceLocales(config, source);
+}
+
+export const partOf = (view: Scope): string[] => layersFor(view).map(scopeKey);
+
+/** The glossaries a tab shows, each by its layers: the view's, or one for each language of a view with all of them. */
+export function openParts(tab: string, view: Scope, draft: Pick<Workspace, "projects"> | null): string[][] {
+  if (tab !== "rules" && tab !== "humans" && tab !== "dnt" && tab !== "terms") return [];
+  const locales = tab === "terms" && view.locale === ALL_LOCALES && draft ? localesIn(draft, view) : [];
+  // A project can be left without languages. Its own layer still has what "What wins" counts.
+  return locales.length > 0 ? locales.map((locale) => partOf({ ...view, locale })) : [partOf(view)];
 }
 
 /** How many pending changes sit in one source's layers. */

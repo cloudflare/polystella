@@ -4,7 +4,7 @@ import { markOf } from "../../src/marks.js";
 import type { ConstellationOverview, EntriesAnswer } from "../../src/server/handler.js";
 import type { LayerGlossary } from "../../src/server/overview.js";
 import type { PlacedDraft } from "../../src/server/store.js";
-import { at, change, project, term } from "../../tests/fixtures.js";
+import { at, change, inflection, project, term } from "../../tests/fixtures.js";
 import { type Kept, draftCount, glossaryOf, overviewWith, toLoad, withGlossary, withOverview, withSaved } from "./layers";
 
 const HERE = "blog:all:ja-JP";
@@ -170,6 +170,50 @@ describe("a project, which is in the overview and in its own layer", () => {
     });
     expect(nameIn(undone)).toEqual(["Blog", "Blog"]);
     expect([toLoad(undone, [BLOG]), draftCount(undone, []), undone.overview.sourcesWithEntries]).toEqual([[], 0, []]);
+  });
+});
+
+describe("an inflection rule, which is in the overview and in the shared layer", () => {
+  const SHARED_ALL = "shared:all:global";
+  const rules = (suffix: string): Entity => ({ kind: "inflection", value: inflection("en", { suffixes: [["", suffix]] }) });
+  const old = draft(rules("s"), rules("es"), "a1");
+  const renamed = draft(rules("s"), rules("ies"), "b2");
+  const suffixOf = (ws: ReturnType<typeof applyChanges>) => ws.inflections.map((r) => r.suffixes?.[0]?.[1]);
+  const seen = (kept: Kept) => {
+    const { workspace, drafts } = glossaryOf(kept, [SHARED_ALL]);
+    const server = overviewWith(kept, []);
+    return [suffixOf(applyChanges(workspace, drafts)), suffixOf(applyChanges(server.workspace, server.drafts)), drafts.length];
+  };
+
+  it("is what the overview says, also when the layer was read after a colleague changed it again", () => {
+    const before = withOverview(null, { ...overview([old], { [SHARED_ALL]: { drafts: 1, mark: markOf([old.version]) } }) });
+    const kept = withGlossary(before, [SHARED_ALL], answer([SHARED_ALL], [rules("s")], [renamed]));
+    expect(seen(kept)).toEqual([["es"], ["es"], 1]);
+    const next = withOverview(kept, overview([renamed], { [SHARED_ALL]: { drafts: 1, mark: markOf([renamed.version]) } }));
+    expect(seen(next)).toEqual([["ies"], ["ies"], 1]);
+    expect(toLoad(next, [SHARED_ALL])).toEqual([]);
+  });
+
+  it("is what a save answers, and what a discard leaves, on every screen", () => {
+    const kept = withGlossary(start, [SHARED_ALL], answer([SHARED_ALL], [rules("s")], []));
+    const saved = withSaved(kept, {
+      drafts: [renamed],
+      gone: [],
+      publish: 1,
+      layers: { [SHARED_ALL]: { drafts: 1, mark: markOf([renamed.version]) } },
+      sourcesWithEntries: {},
+    });
+    expect(seen(saved)).toEqual([["ies"], ["ies"], 1]);
+    expect([toLoad(saved, [SHARED_ALL]), draftCount(saved, [])]).toEqual([[], 1]);
+    const undone = withSaved(saved, {
+      drafts: [],
+      gone: [{ ref: renamed.ref, published: rules("s") }],
+      publish: 1,
+      layers: { [SHARED_ALL]: { drafts: 0, mark: "0:0" } },
+      sourcesWithEntries: {},
+    });
+    expect(seen(undone)).toEqual([["s"], ["s"], 0]);
+    expect([toLoad(undone, [SHARED_ALL]), draftCount(undone, [])]).toEqual([[], 0]);
   });
 });
 
