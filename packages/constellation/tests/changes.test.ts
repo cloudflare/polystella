@@ -138,6 +138,11 @@ describe("applyChanges sequences", () => {
     expect(result.terms).toHaveLength(1);
   });
 
+  it("keeps a stored project named __proto__ like any other", () => {
+    const stored: Entity = { kind: "project", value: project("__proto__", ["de-DE"]) };
+    expect(toEntities(toWorkspace([stored]))).toEqual([stored]);
+  });
+
   it("round-trips through toEntities and toWorkspace", () => {
     const full = workspace({
       rules: [voice],

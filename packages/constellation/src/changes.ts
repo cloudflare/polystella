@@ -84,7 +84,9 @@ export const toEntities = (ws: Workspace): Entity[] => [
 ];
 
 export function toWorkspace(entities: Entity[]): Workspace {
-  const ws: Workspace = { projects: {}, rules: [], dnt: [], terms: [], readmes: [], markers: [], inflections: [] };
+  // No prototype, so `constructor` is no project and a project named `__proto__` is kept like any other.
+  const projects = Object.create(null) as Record<string, Project>;
+  const ws: Workspace = { projects, rules: [], dnt: [], terms: [], readmes: [], markers: [], inflections: [] };
   for (const e of entities) {
     if (e.kind === "project") ws.projects[e.value.id] = e.value;
     else if (e.kind === "rule") ws.rules.push(e.value);

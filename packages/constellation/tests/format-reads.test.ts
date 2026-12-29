@@ -374,7 +374,7 @@ describe("a draft saved between what an import's format sees and what's written"
 });
 
 describe("the other routes that read less", () => {
-  const HOSTILE = ["constructor", "toString", "hasOwnProperty"];
+  const HOSTILE = ["constructor", "toString", "hasOwnProperty", "__proto__"];
 
   it.each(HOSTILE)("says a project called %s that doesn't exist is unknown to a pin, and an export gives what it gave", async (name) => {
     const db = await shop();
@@ -403,8 +403,11 @@ describe("the other routes that read less", () => {
     const target = at(name, "de-DE");
     const imported = await call("/api/import?answer=overview", { format: "spy", scope: target, content: "" });
     expect([imported.status, imported.error]).toEqual([400, `There's no project ${name}`]);
-    const settings = await call("/api/model-settings?answer=overview", { scope: target, settings: { chain: ["a"] }, revision: 0 });
-    expect([settings.status, settings.error]).toEqual([400, `There's no project ${name}`]);
+    // A named source has its own name looked up in the project, before the missing project is refused.
+    for (const scope of [target, at(name, "de-DE", "default")]) {
+      const settings = await call("/api/model-settings?answer=overview", { scope, settings: { chain: ["a"] }, revision: 0 });
+      expect([settings.status, settings.error]).toEqual([400, `There's no project ${name}`]);
+    }
   });
 
   it("pins and sets model settings for a project it reads on its own", async () => {
