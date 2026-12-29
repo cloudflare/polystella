@@ -900,9 +900,9 @@ Opening the app reads an overview and one glossary, so it takes about the same h
 | 20 MB                       | 112 MB | 192 MB      |
 | 25 MB                       | 160 MB | 256 MB      |
 
-So plan for **about 10 MB of published entries and drafts together**, which two imports at once still fit, and see 20 MB as the most that a single one can take. With short texts, 10 MB is about 50,000 published preferred translations, or 18,000 edited ones: a draft of an edit keeps the entry as it was and as it becomes.
+So plan for **about 10 MB of published entries and drafts together**, which two reads of the whole state at once still fit, and see 20 MB as the most that a single one can take. An import needs more than that, because it also holds its file. With short texts, 10 MB is about 50,000 published preferred translations, or 18,000 edited ones: a draft of an edit keeps the entry as it was and as it becomes.
 
-- **How this was measured:** in Node, as the smallest heap that worked, with short preferred translations into Japanese and the way D1 hands over its rows imitated. A deployed Worker wasn't measured, and the numbers are for `GET /api/state`; an import also holds its file. Long texts need less memory per MB than many short ones.
+- **How this was measured:** in Node, as the smallest heap that worked, with short preferred translations into Japanese and the way D1 hands over its rows imitated. A deployed Worker wasn't measured, and the numbers are for `GET /api/state`. Long texts need less memory per MB than many short ones.
 - **Releases** count too, at about 400 bytes each, or 2.4 kB with the longest note.
 - **D1** also stops a query whose result is over about 50 MB. Memory runs out long before that.
 - **On Node** the process has the memory you give it, so there the limit is yours.
