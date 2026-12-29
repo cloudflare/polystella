@@ -6,7 +6,21 @@ import { type Entity, type Scope, entityRef, findConflicts } from "../../src/ind
 import type { DraftList, FullDraft, Headline } from "../../src/server/drafts.js";
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import type { DraftsPreview } from "../../src/server/preview.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, asSeenNow, at, dnt, marker, previewing, project, rule, term } from "../fixtures.js";
+import {
+  BLOG,
+  BLOG_DE,
+  GLOBAL,
+  SHARED_DE,
+  asSeenNow,
+  at,
+  dnt,
+  marker,
+  previewing,
+  readingEverything,
+  project,
+  rule,
+  term,
+} from "../fixtures.js";
 
 export interface DraftListHost {
   createConstellation: typeof createConstellation;
@@ -74,7 +88,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       const formats = [
         { id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] },
       ];
-      app = previewing(host.createConstellation)({
+      app = readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],

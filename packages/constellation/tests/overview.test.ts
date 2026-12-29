@@ -22,14 +22,28 @@ import type { LayerGlossary } from "../src/server/overview.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
 import { ADMIN, LOCALES, RULE_IDS, world } from "./random-world.js";
-import { GLOBAL, asSeenNow, at, change, dnt, hasEntries, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
+import {
+  GLOBAL,
+  asSeenNow,
+  at,
+  change,
+  dnt,
+  hasEntries,
+  marker,
+  previewing,
+  readingEverything,
+  project,
+  randomFrom,
+  rule,
+  term,
+} from "./fixtures.js";
 
 const SEEDS = Number(process.env.SEEDS ?? 100);
 /** For tests that go through every seed: the default limit would stop a run with more of them. */
 const LONG = { timeout: Math.max(60_000, SEEDS * 60) };
 
 function signedIn(db: SqlDatabase, email: string | null = ADMIN) {
-  const app = createConstellation({
+  const app = readingEverything(createConstellation)({
     db,
     snapshots: memorySnapshots(),
     admins: [ADMIN],
@@ -127,13 +141,12 @@ async function load(seed: number) {
 const withoutStored = (drafts: ConstellationOverview["drafts"]) => drafts.map(({ stored: _stored, ...d }) => d);
 
 describe("the overview and one glossary at a time", LONG, () => {
-  it("answers the state without its entries and drafts, plus projects, inflection rules and draft counts", async () => {
+  it("answers the overview with only projects, inflection rules and their drafts, and counts of the rest", async () => {
     let counted = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
       const { state, overview } = await load(seed);
-      const { workspace, drafts, layers, publish, sourcesWithEntries, ...rest } = overview;
-      const { workspace: full, drafts: every, ...stateRest } = state;
-      expect({ ...rest, database: null }).toEqual({ ...stateRest, database: null });
+      const { workspace, drafts, layers, publish, sourcesWithEntries } = overview;
+      const { workspace: full, drafts: every } = state;
       // As text, because the order of projects and inflection rules matters.
       expect(JSON.stringify(workspace)).toBe(
         JSON.stringify({ ...toWorkspace([]), projects: full.projects, inflections: full.inflections }),
@@ -349,7 +362,7 @@ describe("entries made through the routes", LONG, () => {
     const db = sqlite();
     await migrate(db);
     await db.batch([savePerson({ email: EDITOR, name: "Roberta", grants: [{ project: "blog", source: "*", locale: "*" }] })]);
-    const app = previewing(createConstellation)({
+    const app = readingEverything(previewing(createConstellation))({
       db,
       snapshots: memorySnapshots(),
       admins: [ADMIN],

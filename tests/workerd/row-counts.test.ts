@@ -15,14 +15,10 @@ import { GLOBAL, at, everything, project, rule, term } from "../../packages/cons
 
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
 
-/** What still costs more with every project. The app never asks for the state; a tab from before it stopped still does. Never add a line. */
-const STILL_GROWS: Action[] = ["state"];
-
 /** These also read each project's own settings, a few rows for each. */
 const READS_EVERY_PROJECT: Action[] = ["import", "export", "models"];
 
 const ACTIONS = [
-  "state",
   "glossary",
   "save",
   "list",
@@ -124,9 +120,9 @@ async function addProjects(from: number, to: number): Promise<void> {
   ]);
 }
 
-/** Changes the first word of a project, which has no draft yet, from what `opened` shows. */
-function saveWord(opened: { text: string }, translation: string, id = "p0") {
-  const { workspace } = JSON.parse(opened.text) as ConstellationState;
+/** Changes the first word of a project, which has no draft yet. */
+async function saveWord(translation: string, id = "p0") {
+  const { workspace } = await everything(db);
   const before = workspace.terms.find((t) => t.id === `${id}-de-DE-0`);
   return call("/api/drafts", {
     items: [{ after: { kind: "term", value: { ...before, translation } }, base: { kind: "term", value: before } }],
@@ -136,10 +132,9 @@ function saveWord(opened: { text: string }, translation: string, id = "p0") {
 /** The layers of one project's German glossary that hold something here. */
 const glossaryOf = (id: string): string => `/api/glossary?layer=${id}:all:de-DE&layer=shared:all:global`;
 
-/** Loads the state, changes one published word and publishes it, then does each thing that writes or reads beside that. */
+/** Changes one published word and publishes it, then does each thing that writes or reads beside that. */
 async function measure(id: string, translation: string): Promise<Measured> {
-  const state = await call("/api/state");
-  const save = await saveWord(state, translation, id);
+  const save = await saveWord(translation, id);
   const { drafts } = JSON.parse(save.text) as ConstellationState;
   const ref = `term:${id}-de-DE-0`;
   const list = await call("/api/drafts");
@@ -151,7 +146,7 @@ async function measure(id: string, translation: string): Promise<Measured> {
   const { fingerprint } = (JSON.parse(preview.text) as DraftsPreview).publish ?? {};
   const publish = await write("/api/publish", { drafts, fingerprint });
   const imported = await write("/api/import", { format: "reword", scope: at(id, "global"), content: translation });
-  await call("/api/drafts/discard", { drafts: (await everything(db)).drafts });
+  await call("/api/drafts/discard?answer=overview", { drafts: (await everything(db)).drafts });
   const exported = await call(`/api/export?format=polystella-yaml&project=${id}&locale=de-DE`);
   const flag = { ref: `term:${id}-de-DE-1`, at: "2026-12-01" };
   await db.batch([{ sql: "INSERT INTO reviews (ref, reason, at) VALUES (?, 'Its parent changed', ?)", params: [flag.ref, flag.at] }]);
@@ -159,7 +154,7 @@ async function measure(id: string, translation: string): Promise<Measured> {
   const pin = await write(`/api/projects/${id}/pin`, { source: "default", release: 1 });
   await write(`/api/projects/${id}/pin`, { source: "default", release: null });
   const models = await write("/api/model-settings", { scope: at(id, "de-DE"), settings: { chain: ["a"] }, revision: 0 });
-  return { state, glossary, save, list, headlines, full, preview, publish, import: imported, export: exported, keep, pin, models };
+  return { glossary, save, list, headlines, full, preview, publish, import: imported, export: exported, keep, pin, models };
 }
 
 describe("what D1 reads and the app sends", () => {
@@ -168,7 +163,7 @@ describe("what D1 reads and the app sends", () => {
   let overview: { few: Cost; many: Cost };
 
   beforeAll(async () => {
-    await call("/api/state");
+    await call("/api/overview");
     await addProjects(0, 2);
     few = await measure("p0", "Eins");
     const before = await call("/api/overview");
@@ -178,11 +173,8 @@ describe("what D1 reads and the app sends", () => {
     many = await measure("p1", "Zwei");
   });
 
-  it.each(ACTIONS)("%s costs the same however many projects there are, unless it's known not to", (action) => {
-    const added = 8 * LOCALES.length * TERMS;
-    if (STILL_GROWS.includes(action)) {
-      expect(many[action].rows - few[action].rows, "take this out of STILL_GROWS").toBeGreaterThan(added / 2);
-    } else if (READS_EVERY_PROJECT.includes(action)) {
+  it.each(ACTIONS)("%s costs about the same however many projects there are, never their entries", (action) => {
+    if (READS_EVERY_PROJECT.includes(action)) {
       expect(many[action].rows - few[action].rows).toBeLessThanOrEqual(8 * 8);
       expect(Math.abs(many[action].bytes - few[action].bytes)).toBeLessThan(100);
     } else {
@@ -245,8 +237,8 @@ describe("what D1 reads and the app sends", () => {
     const few = await read();
     await add(100, 500);
     const more = await read();
-    const { drafts } = JSON.parse((await call("/api/state")).text) as ConstellationState;
-    await call("/api/drafts/discard", { drafts });
+    const { drafts } = await everything(db);
+    await call("/api/drafts/discard?answer=overview", { drafts });
     expect(drafts).toHaveLength(500);
     expect(few.list.rows).toBeLessThanOrEqual(200);
     expect(more.list.rows).toBeLessThanOrEqual(1000);
@@ -262,8 +254,8 @@ describe("what D1 reads and the app sends", () => {
     const value = term("own", at("p2", "de-DE", "default"), "Product term 7", "Eigenes");
     await call("/api/drafts", { items: [{ after: { kind: "term", value }, base: null }] });
     const full = await call("/api/drafts/term%3Aown");
-    const { drafts } = JSON.parse((await call("/api/state")).text) as ConstellationState;
-    await call("/api/drafts/discard", { drafts });
+    const { drafts } = await everything(db);
+    await call("/api/drafts/discard?answer=overview", { drafts });
     expect(JSON.parse(full.text)).toMatchObject({ overrides: at("p2", "de-DE") });
     // The project's 100 translations into German, each looked up in the entries and in the drafts.
     expect(full.rows).toBeGreaterThan(TERMS);
@@ -294,17 +286,15 @@ describe("what D1 reads and the app sends", () => {
     expect([layers["p2:all:de-DE"]?.drafts, drafts]).toEqual([100, []]);
     expect(after[0].rows - before[0].rows).toBeLessThanOrEqual(200);
     expect(after[1].rows).toBe(before[1].rows);
-    await call("/api/drafts/discard", { drafts: (JSON.parse(saved.text) as ConstellationState).drafts });
+    await call("/api/drafts/discard?answer=overview", { drafts: (JSON.parse(saved.text) as ConstellationState).drafts });
   });
 
-  it("answers a write with the overview for a page that asks for it, whatever the projects hold", async () => {
-    const opened = await call("/api/state");
-    const saved = JSON.parse((await saveWord(opened, "Fünf")).text) as ConstellationState;
+  it("answers a write with the overview, whatever the projects hold", async () => {
+    const saved = JSON.parse((await saveWord("Fünf")).text) as ConstellationState;
     const overview = await call("/api/overview");
     const small = await call("/api/drafts/discard?answer=overview", { drafts: saved.drafts });
     expect(small.bytes).toBeLessThan(overview.bytes + 200);
     expect(small.rows).toBeLessThan(overview.rows + 20);
-    expect(opened.rows).toBeGreaterThan(10 * small.rows);
   });
 
   it("reads one language of every project to say where one of its entries ends up", async () => {
@@ -328,9 +318,9 @@ describe("what D1 reads and the app sends", () => {
         return { after: { kind: "rule", value }, base: null };
       });
       await call("/api/drafts", { items });
-      const saved = await saveWord(await call("/api/state"), translation);
+      const saved = await saveWord(translation);
       const { drafts } = JSON.parse(saved.text) as ConstellationState;
-      await call("/api/drafts/discard", { drafts });
+      await call("/api/drafts/discard?answer=overview", { drafts });
       return saved;
     };
     const beside100 = await saveBeside(0, 100, "Drei");
@@ -338,20 +328,20 @@ describe("what D1 reads and the app sends", () => {
     expect(beside300.rows - beside100.rows).toBeLessThanOrEqual(200 * rows);
     // A mark has a digit or two more for more drafts.
     expect(Math.abs(beside300.bytes - beside100.bytes)).toBeLessThan(10);
-    await call("/api/drafts/discard", { drafts: (JSON.parse((await call("/api/state")).text) as ConstellationState).drafts });
+    await call("/api/drafts/discard?answer=overview", { drafts: (await everything(db)).drafts });
   });
 
-  it("gives D1 the same view as the whole state, also for an entry an approval left beside a draft in another layer", async () => {
+  it("gives D1 the same view as reading everything, also for an entry an approval left beside a draft in another layer", async () => {
     const entry = (layer: string, translation: string) => ({
       after: { kind: "term", value: term("moved", at(layer, "de-DE"), "Cart", translation) },
       base: null,
     });
     const saved = await call("/api/drafts", { items: [entry("p3", "Korb")] });
     const ask = (JSON.parse(saved.text) as ConstellationState).drafts.map(({ ref, version }) => ({ ref, version }));
-    const asked = JSON.parse((await call("/api/requests", { drafts: ask, note: "Ask" })).text) as ConstellationState;
+    const asked = JSON.parse((await call("/api/requests?answer=overview", { drafts: ask, note: "Ask" })).text) as ConstellationState;
     const id = asked.requests.find((r) => r.status === "pending")?.id;
     await call("/api/drafts", { items: [entry("p4", "Wagen")] });
-    await call(`/api/requests/${id}/approve`, { note: "Approve" });
+    await call(`/api/requests/${id}/approve?answer=overview`, { note: "Approve" });
     await call("/api/drafts", {
       items: ["p5", "p6"].map((layer) => ({
         after: { kind: "rule", value: rule(`tone-${layer}`, "tone", at(layer, "de-DE"), "Be warm.") },
@@ -359,7 +349,7 @@ describe("what D1 reads and the app sends", () => {
       })),
     });
 
-    const state = JSON.parse((await call("/api/state")).text) as ConstellationState;
+    const state = await everything(db);
     for (const layer of ["p3:all:de-DE", "p4:all:de-DE"]) {
       const { entries, drafts } = JSON.parse((await call(`/api/glossary?layer=${layer}`)).text) as LayerGlossary;
       expect(
@@ -373,6 +363,6 @@ describe("what D1 reads and the app sends", () => {
     }
     const rules = JSON.parse((await call("/api/rules/tone/overrides")).text) as { layers: string[] };
     expect(rules.layers).toEqual(["p5:all:de-DE", "p6:all:de-DE"]);
-    await call("/api/drafts/discard", { drafts: state.drafts.map(({ ref, version }) => ({ ref, version })) });
+    await call("/api/drafts/discard?answer=overview", { drafts: state.drafts.map(({ ref, version }) => ({ ref, version })) });
   });
 });

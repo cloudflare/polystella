@@ -191,8 +191,9 @@ Tests: [agent routes](../packages/emdash/tests/agent-routes.test.ts),
   the insert, because every workspace read lists them. That list holds only
   each request's note, number of changes and layers, so large requests can't
   make the app too big to load.
-- Anyone signed in can save drafts. An import and `GET /api/state` load them all,
-  and the overview reads the version of each, so all drafts together are limited to 10 MB as stored, counted inside the write
+- Anyone signed in can save drafts. Publishing all of them at once holds them all
+  in memory, and the overview reads the version of each, so all drafts together
+  are limited to 10 MB as stored, counted inside the write
   so saves at the same moment can't pass it together. Whatever would add more is
   refused whole: saves, deletions, imports, and requests whose changes would go
   back to the drafts, which stay pending. Discarding, publishing and approving

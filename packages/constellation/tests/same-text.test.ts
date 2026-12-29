@@ -20,7 +20,7 @@ import { type SameText, sameTextWhere } from "../src/server/overview.js";
 import { publishEntities, saveDraft } from "../src/server/store.js";
 import { type EntryRow, dntRows, endsUp, ruleRows, termRows } from "../ui/src/glossary-view.js";
 import { sameTextOf } from "../ui/src/layers.js";
-import { at, change, dnt, marker, project, randomFrom, rule, term } from "./fixtures.js";
+import { at, change, dnt, marker, project, randomFrom, rule, term, readingEverything } from "./fixtures.js";
 
 const SEEDS = Number(process.env.SEEDS ?? 60);
 const LONG = { timeout: Math.max(60_000, SEEDS * 100) };
@@ -45,7 +45,7 @@ const TEXTS = [
 const RULE_IDS = ["tone", "Tone", "length"];
 
 function client(db: ReturnType<typeof sqlite>) {
-  const app = createConstellation({
+  const app = readingEverything(createConstellation)({
     db,
     snapshots: memorySnapshots(),
     admins: [],
@@ -222,7 +222,13 @@ describe("everything with the same text", LONG, () => {
       body: { error: "There's no project nope" },
     });
     const db = sqlite();
-    const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [], identity: async () => null, log: () => {} });
+    const app = readingEverything(createConstellation)({
+      db,
+      snapshots: memorySnapshots(),
+      admins: [],
+      identity: async () => null,
+      log: () => {},
+    });
     const response = await app.fetch(new Request(`https://constellation.test${pathOf("dnt", "Cart", at("shared", "global"))}`));
     expect(response.status).toBe(401);
   });

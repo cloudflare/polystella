@@ -234,6 +234,32 @@ export const previewing =
     };
   };
 
+/**
+ * `create`, whose apps answer `GET /api/state`, and a write that asks for nothing else, with the overview holding every published
+ * entry and draft as `everything` reads them. What tests look at is there, whichever glossary it's in.
+ */
+export const readingEverything =
+  <Options extends { db: SqlDatabase }, App extends Fetches>(create: (options: Options) => App) =>
+  (options: Options): App => {
+    const app = create(options);
+    return {
+      ...app,
+      async fetch(request: Request) {
+        const url = new URL(request.url);
+        if (request.method === "GET" && url.pathname === "/api/state") url.pathname = "/api/overview";
+        else if (request.method === "POST" && /^\/api\/(?!v1\/)/.test(url.pathname) && !url.searchParams.has("answer"))
+          url.searchParams.set("answer", "overview");
+        else return app.fetch(request);
+        const response = await app.fetch(new Request(url, request));
+        if (!response.ok) return response;
+        const body = (await response.clone().json()) as object;
+        // Only the overview says who asked. A write with an answer of its own stays as it is.
+        if (!("me" in body)) return response;
+        return new Response(JSON.stringify({ ...body, ...(await everything(options.db)) }), response);
+      },
+    };
+  };
+
 /** Whether a content source has entries of its own. */
 export const hasEntries = (ws: Workspace, project: string, source: string): boolean =>
   toEntities(ws)

@@ -10,7 +10,7 @@ import type {
   SqlDatabase,
   createConstellation,
 } from "../../src/server/index.js";
-import { asSeenNow, previewing } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
 
 export interface DatabaseSizeHost {
   createConstellation: typeof createConstellation;
@@ -65,7 +65,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
     let records: { status: number; error?: string | undefined }[];
 
     const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
-      previewing(host.createConstellation)({
+      readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],

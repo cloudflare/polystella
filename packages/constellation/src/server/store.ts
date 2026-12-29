@@ -258,7 +258,10 @@ export function draftsAsRead(refs: Iterable<string>, drafts: Draft[]): SqlStatem
   return sameVersions([...refs].map((ref) => ({ ref, version: versions.get(ref) ?? null })));
 }
 
-/** How much all drafts together may take, not counting versions. The state loads them all, and a Worker has 128 MB for everything. */
+/**
+ * How much all drafts together may take, not counting versions. Publishing all of them at once holds them all, a Worker has
+ * 128 MB for everything, and D1 takes at most 2 MB in the one value that names each one and its version.
+ */
 export const MAX_DRAFT_BYTES = 10_000_000;
 
 const DRAFT_BYTES = ["ref", "id", "scope", "before", "after", "by", "at"]

@@ -24,7 +24,21 @@ import {
   createConstellation,
   memorySnapshots,
 } from "../src/server/index.js";
-import { BLOG, BLOG_DE, GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term, fingerprintOf, previewing } from "./fixtures.js";
+import {
+  BLOG,
+  BLOG_DE,
+  GLOBAL,
+  SHARED_DE,
+  asSeenNow,
+  at,
+  inflection,
+  project,
+  rule,
+  term,
+  fingerprintOf,
+  previewing,
+  readingEverything,
+} from "./fixtures.js";
 import { migrate } from "../src/server/sql.js";
 import { loadModelSettings, saveModelSettings } from "../src/server/store.js";
 
@@ -51,7 +65,7 @@ let db: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
 
 const start = (database: SqlDatabase = db, models: DeploymentModels | null = MODELS) => {
-  app = previewing(createConstellation)({
+  app = readingEverything(previewing(createConstellation))({
     db: database,
     snapshots: memorySnapshots(),
     identity: async () => user,

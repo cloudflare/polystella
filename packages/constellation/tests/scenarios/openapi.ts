@@ -13,7 +13,7 @@ import type {
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
-import { asSeenNow, previewing } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
 import { conforming } from "./conforming.js";
 
 export interface OpenApiHost {
@@ -71,7 +71,7 @@ const ENTITIES: Entity[] = [
 ];
 
 export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
-  const create = previewing(conforming(host.createConstellation));
+  const create = readingEverything(previewing(conforming(host.createConstellation)));
 
   describe(`the OpenAPI document and the answers it describes ${where}`, () => {
     let db: SqlDatabase;

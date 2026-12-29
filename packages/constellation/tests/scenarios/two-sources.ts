@@ -15,7 +15,7 @@ import type {
   createConstellation,
 } from "../../src/server/index.js";
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
-import { asSeenNow, previewing } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
 
 export interface LoadedBundle {
   glossaries: Map<string, Glossary>;
@@ -247,7 +247,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
 
   beforeAll(async () => {
     const { db, snapshots } = host.storage();
-    app = previewing(host.createConstellation)({
+    app = readingEverything(previewing(host.createConstellation))({
       db,
       snapshots,
       identity: async () => signedIn,

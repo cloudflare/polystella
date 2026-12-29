@@ -12,6 +12,7 @@ import {
   memorySnapshots,
 } from "../src/server/index.js";
 
+import { readingEverything } from "./fixtures.js";
 const ADMIN = "inger@example.com";
 const MARKER = "MARKER-from-the-source-4711";
 const usd = (inputPerMillion: number, outputPerMillion: number): ModelPrice => ({ inputPerMillion, outputPerMillion });
@@ -41,7 +42,7 @@ describe("price sources that send what they shouldn't", () => {
     models = ["alpha", "beta", "gamma"],
     sources: Parameters<typeof createConstellation>[0]["modelPrices"] = both(),
   ): Constellation =>
-    createConstellation({
+    readingEverything(createConstellation)({
       db,
       snapshots: memorySnapshots(),
       admins: [ADMIN],

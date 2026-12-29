@@ -14,7 +14,19 @@ import {
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft, saveRequest, withinRemoved } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, asSeenNow, at, inflection, project, rule, term, fingerprintOf, previewing } from "./fixtures.js";
+import {
+  GLOBAL,
+  SHARED_DE,
+  asSeenNow,
+  at,
+  inflection,
+  project,
+  rule,
+  term,
+  fingerprintOf,
+  previewing,
+  readingEverything,
+} from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -36,7 +48,12 @@ let db: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
 
 const appOn = (database: SqlDatabase) =>
-  previewing(createConstellation)({ db: database, snapshots: memorySnapshots(), identity: async () => user, admins: [ADMIN.email] });
+  readingEverything(previewing(createConstellation))({
+    db: database,
+    snapshots: memorySnapshots(),
+    identity: async () => user,
+    admins: [ADMIN.email],
+  });
 
 beforeEach(() => {
   user = ADMIN;

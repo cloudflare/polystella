@@ -57,7 +57,7 @@ import {
 } from "./app-calculation.js";
 import { type PublishSummary, summaryOf as rowsOf } from "../ui/src/summary.js";
 import { describeChange } from "./describe-change.js";
-import { GLOBAL, at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
+import { GLOBAL, at, change, dnt, inflection, marker, project, randomFrom, rule, term, readingEverything } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
 const EDITOR = "roberta@example.com";
@@ -73,7 +73,14 @@ const everything = async (db: SqlDatabase): Promise<Record<string, SqlRow[]>> =>
   Object.fromEntries(await Promise.all([...TABLES, "publishes", "people"].map(async (t) => [t, await db.all(`SELECT * FROM ${t}`)])));
 
 function signedIn(db: SqlDatabase, email = ADMIN, snapshots = memorySnapshots(), models?: DeploymentModels) {
-  const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), models, log: () => {} });
+  const app = readingEverything(createConstellation)({
+    db,
+    snapshots,
+    admins: [ADMIN],
+    identity: async () => ({ email }),
+    models,
+    log: () => {},
+  });
   return async <T = ConstellationState>(path: string, body?: object) => {
     const init = body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
@@ -659,7 +666,7 @@ describe("what a preview refuses", () => {
       body: { error: "This request is already closed" },
     });
     for (const identity of [null, { service: "ci" }, { email: "service-account:ci" }] as unknown[]) {
-      const app = createConstellation({
+      const app = readingEverything(createConstellation)({
         db,
         snapshots: memorySnapshots(),
         admins: [ADMIN],

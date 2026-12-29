@@ -63,7 +63,7 @@ export function removalLabel(published: Workspace, r: RemovedScope): string {
   return r.source === "*" ? `the project ${name}` : `the source ${where}`;
 }
 
-/** What a removal reads: a ConstellationState fits as it is. */
+/** What a removal reads. */
 export interface DeletionState<D extends Change = Change> {
   workspace: Workspace;
   drafts: D[];

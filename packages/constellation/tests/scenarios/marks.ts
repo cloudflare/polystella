@@ -8,7 +8,7 @@ import type { ConstellationOverview, EntriesNow } from "../../src/server/handler
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import type { LayerGlossary } from "../../src/server/overview.js";
 import { type PlacedDraft, publishEntities, saveDraft, savePerson } from "../../src/server/store.js";
-import { GLOBAL, asSeenNow, at, change, previewing, project, rule, term } from "../fixtures.js";
+import { GLOBAL, asSeenNow, at, change, previewing, readingEverything, project, rule, term } from "../fixtures.js";
 
 export interface MarksHost {
   createConstellation: typeof createConstellation;
@@ -98,7 +98,7 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
           await after?.();
         },
       };
-      app = previewing(host.createConstellation)({
+      app = readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],
@@ -416,7 +416,7 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       });
     });
 
-    it("answers each write with everything, or with the overview for a page that asks for it", async () => {
+    it("answers each write with the overview", async () => {
       const drafts = async (...refs: string[]) => (await state()).drafts.filter((d) => refs.includes(d.ref));
       let made = 0;
       const requested = async () => {
@@ -439,16 +439,14 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       await as(EDITOR, () => save(word("one", "壱")));
       const comparable = (body: object) => JSON.parse(JSON.stringify({ ...body, database: null })) as Record<string, unknown>;
       for (const [pathOf, bodyOf] of writes) {
-        for (const query of ["", "?answer=overview"]) {
-          const path = await pathOf();
-          const { status, body } = await call(`${path}${query}`, await bodyOf());
-          expect(status, `${path}: ${body.error}`).toBe(200);
-          const { imported, conflicts, theirs, ...answer } = body as typeof body & Record<string, unknown>;
-          expect(comparable(answer), `${path}${query}`).toEqual(comparable(await (query === "" ? state() : overview())));
-          if (path !== "/api/import") continue;
-          expect([imported, conflicts]).toEqual([1, [word("one", "輸")]]);
-          expect(theirs).toEqual(await drafts("term:one"));
-        }
+        const path = await pathOf();
+        const { status, body } = await call(`${path}?answer=overview`, await bodyOf());
+        expect(status, `${path}: ${body.error}`).toBe(200);
+        const { imported, conflicts, theirs, ...answer } = body as typeof body & Record<string, unknown>;
+        expect(comparable(answer), path).toEqual(comparable(await overview()));
+        if (path !== "/api/import") continue;
+        expect([imported, conflicts]).toEqual([1, [word("one", "輸")]]);
+        expect(theirs).toEqual(await drafts("term:one"));
       }
     });
 
@@ -461,16 +459,6 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       expect(answer.sourcesWithEntries).toEqual({ "blog:default": true });
       const { layers } = await overview();
       for (const [layer, mark] of Object.entries(answer.layers)) expect(layers[layer] ?? { drafts: 0, mark: "0:0" }, layer).toEqual(mark);
-    });
-
-    it("answers the whole state to any ?answer but overview", async () => {
-      const person = { email: "mina@example.com", name: "Mina", grants: [] };
-      for (const query of ["?answer=", "?answer=state", "?answer=Overview", "?answer=overview2"]) {
-        const { status, body } = await call(`/api/people${query}`, person);
-        expect(status, query).toBe(200);
-        expect(body, query).not.toHaveProperty("layers");
-        expect(body, query).toHaveProperty("workspace.rules");
-      }
     });
 
     it("answers the mark of one layer for a rule in Global, and of six for an entry in a content source", async () => {

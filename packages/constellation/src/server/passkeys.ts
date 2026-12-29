@@ -94,7 +94,7 @@ export interface AuthDeps {
   admins: Set<string>;
   signedIn(request: Request): Promise<Person>;
   event(me: Person, type: ActivityEvent["type"], title: string): SqlStatement;
-  /** Commits `statements` and answers as every write does: the state, or the overview when asked for. */
+  /** Commits `statements` and answers as every write does, with the overview. */
   answer(me: Person, statements: SqlStatement[]): Promise<Response>;
 }
 

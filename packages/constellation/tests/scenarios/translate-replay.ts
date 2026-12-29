@@ -12,7 +12,7 @@ import type {
   createConstellation,
 } from "../../src/server/index.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
-import { asSeenNow, previewing } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
 
 export interface TranslateReplayHost {
   createConstellation: typeof createConstellation;
@@ -108,7 +108,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       },
     };
     const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
-      previewing(host.createConstellation)({
+      readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],

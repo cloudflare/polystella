@@ -112,7 +112,7 @@ describe("what a format gets", { timeout: Math.max(60_000, SEEDS * 100) }, () =>
       const id = ids[random(ids.length)];
       if (id === undefined) continue;
       const { format, seen } = spy();
-      const answer = await appOn(db, format)("/api/import", { format: "spy", scope: at(id, "global"), content: "" });
+      const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: at(id, "global"), content: "" });
       expect(answer.status, answer.text).toBe(200);
       const [got] = seen;
       if (!got) throw new Error("the format didn't run");
@@ -167,7 +167,7 @@ describe("an import that writes into another project", () => {
     const db = await shop(cart("b", BLOG, "Korb"), cart("d", DOCS, "Korb"));
     const content = "blog:Wagen\ndocs:Karren";
     const { format, seen } = ownLayers(content);
-    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content });
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content });
     expect([answer.status, answer.imported]).toEqual([200, 2]);
     expect(seen.map((ws) => ws.terms.map((t) => t.id))).toEqual([["b"], ["b", "d"]]);
     expect((await draftsIn(db)).map(([ref]) => ref)).toEqual(["term:b", "term:d"]);
@@ -178,7 +178,7 @@ describe("an import that writes into another project", () => {
     const fresh: Entity = { kind: "project", value: project("fresh", ["de-DE"]) };
     await db.batch([myDraft(fresh), myDraft(cart("f", at("fresh", "de-DE"), "Korb"))]);
     const { format, seen } = ownLayers("fresh:Wagen");
-    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
     expect([answer.status, answer.imported]).toEqual([200, 1]);
     expect(seen.map((ws) => [Object.keys(ws.projects), ws.terms.map((t) => t.id)])).toEqual([
       [["blog", "docs", "fresh"], []],
@@ -190,7 +190,7 @@ describe("an import that writes into another project", () => {
   it.each([BLOG, at("nope", "de-DE")])("says an unknown project is unknown, as a save does (target %o)", async (target) => {
     const db = await shop();
     const { format, seen } = ownLayers("nope:Wagen");
-    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: target, content: "" });
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: target, content: "" });
     expect([answer.status, answer.error]).toEqual([400, "There's no project nope"]);
     expect(seen).toHaveLength(target === BLOG ? 1 : 0);
   });
@@ -198,7 +198,7 @@ describe("an import that writes into another project", () => {
   it("doesn't move an entry whose id another project's layer has", async () => {
     const db = await shop(cart("d", DOCS, "Korb"));
     const { format, seen } = spy(() => [cart("d", BLOG, "Wagen")]);
-    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
     expect([answer.status, answer.error]).toEqual([400, "An entry can't move to another layer; delete it and add it there"]);
     expect(seen.map((ws) => ws.terms.map((t) => t.id))).toEqual([[], ["d"]]);
     expect(await draftsIn(db)).toEqual([]);
@@ -211,7 +211,7 @@ describe("an import that writes into another project", () => {
       const [drafted] = ws.terms;
       return [cart("d", BLOG, drafted ? `${drafted.translation}+file` : "file")];
     });
-    const answer = await appOn(db, format)("/api/import", { format: "spy", scope: BLOG, content: "" });
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
     expect(answer.status, answer.text).toBe(200);
     expect(seen).toHaveLength(2);
     expect((await draftsIn(db)).map(([, , after]) => after)).toEqual([cart("d", BLOG, "Korb+file")]);
@@ -240,7 +240,7 @@ describe("a draft saved between what an import's format sees and what's written"
       },
       format,
     );
-    const load = () => call("/api/import", { format: "spy", scope: BLOG, content: "" });
+    const load = () => call("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
     return { db, load, seen };
   }
   const saved = (translation: string, by: string, extra: Partial<Term> = {}) =>

@@ -11,7 +11,7 @@ import type {
   SqlDatabase,
   createConstellation,
 } from "../../src/server/index.js";
-import { previewing } from "../fixtures.js";
+import { previewing, readingEverything } from "../fixtures.js";
 
 export interface ModelPricesHost {
   createConstellation: typeof createConstellation;
@@ -102,7 +102,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         pricesDown && statements.some(touchesPrices) ? Promise.reject(new Error("no such table: model_prices")) : db.batch(statements),
     };
     const build = (options: Partial<ConstellationOptions>): Constellation =>
-      previewing(host.createConstellation)({
+      readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],

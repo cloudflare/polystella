@@ -29,7 +29,20 @@ import {
 } from "../src/server/index.js";
 import { summarizeChanges } from "../src/requests.js";
 import { MAX_DRAFT_BYTES, draftBytes, loadRequests, saveDraft, saveRequest } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, asSeenNow, at, change, inflection, marker, project, rule, previewing, term } from "./fixtures.js";
+import {
+  GLOBAL,
+  SHARED_DE,
+  asSeenNow,
+  at,
+  change,
+  inflection,
+  marker,
+  project,
+  rule,
+  previewing,
+  readingEverything,
+  term,
+} from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -75,7 +88,12 @@ beforeEach(() => {
       return real.batch(statements);
     },
   };
-  app = previewing(createConstellation)({ db, snapshots: memorySnapshots(), identity: async () => user, admins: [ADMIN.email] });
+  app = readingEverything(previewing(createConstellation))({
+    db,
+    snapshots: memorySnapshots(),
+    identity: async () => user,
+    admins: [ADMIN.email],
+  });
 });
 
 type Answer = { status: number; body: Record<string, unknown> & { error?: string } };
@@ -196,7 +214,7 @@ describe("a pending request's changes", () => {
       for (const each of [path, "/api/requests/unknown"]) expect(await call("GET", each, undefined, headers), who).toEqual(refused);
     }
 
-    app = previewing(createConstellation)({
+    app = readingEverything(previewing(createConstellation))({
       db,
       snapshots: memorySnapshots(),
       identity: passkeys({ origin: "https://constellation.test" }),

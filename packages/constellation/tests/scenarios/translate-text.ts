@@ -22,7 +22,7 @@ import type {
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
 import { MAX_BODY_BYTES } from "../../src/server/http.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
-import { asSeenNow, previewing } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
 
 export interface TranslateTextHost {
   createConstellation: typeof createConstellation;
@@ -146,7 +146,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     let logged: Logged[];
 
     const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
-      previewing(host.createConstellation)({
+      readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],

@@ -122,7 +122,6 @@ import {
   loadCaller,
   loadCredentials,
   loadDraftRows,
-  loadDrafts,
   loadDraftsOf,
   loadEntries,
   loadEntriesOf,
@@ -143,7 +142,6 @@ import {
   loadServedRelease,
   loadSourceDelivery,
   loadView,
-  loadWorkspace,
   noPublishSince,
   publishEntities,
   raiseReview,
@@ -203,7 +201,7 @@ export interface ConstellationOptions {
   log?: RequestLog | undefined;
 }
 
-/** What GET /api/state answers, and every write route unless asked for the overview. `workspace` is the published state. */
+/** `ConstellationOverview` without its marks. See there for what `workspace` and `drafts` hold. */
 export interface ConstellationState {
   me: Person & { admin: boolean };
   /** "passkeys" when Constellation signs people in itself, so the app shows invites and sign-out. */
@@ -238,8 +236,8 @@ export interface ConstellationState {
 }
 
 /**
- * What GET /api/overview answers, and a write route with `?answer=overview`: the state, but `workspace` holds only the projects
- * and inflection rules, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
+ * What GET /api/overview answers, and a write route with `?answer=overview`. `workspace` holds only the projects and inflection
+ * rules, as published, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
  */
 export interface ConstellationOverview extends ConstellationState, Marks {
   drafts: PlacedDraft[];
@@ -248,9 +246,10 @@ export interface ConstellationOverview extends ConstellationState, Marks {
   sourcesWithEntries: string[];
 }
 
-/** What a write answers beside the state or the overview. */
+/** What a write answers beside the overview. */
 type Extra = Record<string, unknown>;
 const NOTHING_ELSE: Extra = {};
+type Write = () => Promise<Response | Extra>;
 
 export interface Constellation {
   /** Answers /api/*, /glossaries/*, /health and /ready; everything else is the host's (usually the UI's static files). */
@@ -424,7 +423,7 @@ const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/
 const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
 const KEY = /^cst_[A-Za-z0-9_-]{43}$/;
 /** The requests whose answers use model prices, which also keep them fresh. */
-const SHOWS_PRICES = new Set(["/api/state", "/api/overview", "/api/v1/translate"]);
+const SHOWS_PRICES = new Set(["/api/overview", "/api/v1/translate"]);
 const LAST_USED_EVERY_MS = 60_000;
 
 /** "cst_" makes a leaked key easy to spot; the rest is 32 random bytes. */
@@ -588,68 +587,55 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const event = (me: Actor, type: ActivityEvent["type"], title: string, detail = "", requestId: string | null = null): SqlStatement =>
     insertEvent({ id: crypto.randomUUID(), at: now(), by: me.email, type, title, detail, requestId, credential: me.credential ?? null });
 
-  /** The state with the entries and drafts `loaded` gives. */
-  async function stateWith(me: Person, loaded: Promise<Pick<ConstellationState, "workspace" | "drafts">>): Promise<ConstellationState> {
-    const [
-      { workspace, drafts },
-      releases,
-      people,
-      serviceAccounts,
-      credentials,
-      sourceDelivery,
-      retiredSources,
-      reviews,
-      requests,
-      events,
-      modelSettingRows,
-      priced,
-    ] = await Promise.all([
-      loaded,
-      loadReleases(db),
-      loadPeople(db),
-      loadServiceAccounts(db),
-      loadCredentials(db),
-      loadSourceDelivery(db),
-      loadRetiredSources(db),
-      loadReviews(db),
-      loadRequests(db),
-      loadEvents(db),
-      loadModelSettings(db),
-      prices?.priced(),
-    ]);
-    return {
-      me: { ...me, admin: admins.has(me.email) },
-      signIn: passkeys ? "passkeys" : "external",
-      workspace,
-      drafts,
-      releases: releases.map(({ snapshot: _snapshot, ...release }) => release),
-      people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
-      serviceAccounts,
-      credentials,
-      sourceDelivery,
-      retiredSources,
-      reviews,
-      requests,
-      events,
-      formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
-      models: priced?.catalog ?? null,
-      modelPrices: { from: priced?.from ?? [], refetchable: prices?.refetchable ?? false },
-      modelSettings: modelSettingRows,
-      database: admins.has(me.email) ? size.read() : null,
-    };
-  }
-
-  const everything = async (): Promise<Pick<ConstellationState, "workspace" | "drafts">> => {
-    const [workspace, drafts] = await Promise.all([loadWorkspace(db), loadDrafts(db)]);
-    return { workspace, drafts };
-  };
-  const state = (me: Person): Promise<ConstellationState> => stateWith(me, everything());
-
   async function overview(me: Person): Promise<ConstellationOverview> {
     // Never an error for people publishing all the time: this also answers writes that went through.
-    const { publish, value } = await atOnePublish(db, async () => {
-      const loaded = overviewEntries(db);
-      return { ...(await stateWith(me, loaded)), ...(await loaded) };
+    const { publish, value } = await atOnePublish(db, async (): Promise<Omit<ConstellationOverview, "publish">> => {
+      const [
+        entries,
+        releases,
+        people,
+        serviceAccounts,
+        credentials,
+        sourceDelivery,
+        retiredSources,
+        reviews,
+        requests,
+        events,
+        modelSettingRows,
+        priced,
+      ] = await Promise.all([
+        overviewEntries(db),
+        loadReleases(db),
+        loadPeople(db),
+        loadServiceAccounts(db),
+        loadCredentials(db),
+        loadSourceDelivery(db),
+        loadRetiredSources(db),
+        loadReviews(db),
+        loadRequests(db),
+        loadEvents(db),
+        loadModelSettings(db),
+        prices?.priced(),
+      ]);
+      return {
+        me: { ...me, admin: admins.has(me.email) },
+        signIn: passkeys ? "passkeys" : "external",
+        ...entries,
+        releases: releases.map(({ snapshot: _snapshot, ...release }) => release),
+        people: people.map((p) => ({ ...p, admin: admins.has(p.email) })),
+        serviceAccounts,
+        credentials,
+        sourceDelivery,
+        retiredSources,
+        reviews,
+        requests,
+        events,
+        formats: formats.map((f) => ({ id: f.id, label: f.label, import: f.import !== undefined, export: f.export !== undefined })),
+        models: priced?.catalog ?? null,
+        modelPrices: { from: priced?.from ?? [], refetchable: prices?.refetchable ?? false },
+        modelSettings: modelSettingRows,
+        database: admins.has(me.email) ? size.read() : null,
+      };
     });
     return { ...value, publish };
   }
@@ -1442,7 +1428,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const revision = body.revision ?? 0;
     if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0)
       throw new HttpError(400, "revision must be a whole number");
-    // Read before the state, so a publish or settings change landing after these reads makes this write fail.
+    // Read before the rest, so a publish or settings change landing after these reads makes this write fail.
     const [publishNumber, changeNumber] = await Promise.all([lastPublish(db), lastModelSettingChange(db)]);
     const [projects, rows, retired] = await Promise.all([loadProjects(db), loadModelSettings(db), loadRetiredSources(db)]);
     const published = { projects };
@@ -1804,9 +1790,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function route(request: Request, context: RequestContext, signedIn: (request: Request) => Promise<Person>): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
-    // A page that has all entries on screen gets them back. One that loads them layer by layer asks for the overview.
-    const written = async (me: Person, extra: Extra): Promise<Response> =>
-      json({ ...(url.searchParams.get("answer") === "overview" ? await overview(me) : await state(me)), ...extra });
+    // A page from before an update doesn't ask for the overview and couldn't show it, so it's refused before anything changes.
+    const written = async (me: Person, write: Write): Promise<Response> => {
+      if (url.searchParams.get("answer") !== "overview") throw new HttpError(400, OLD_PAGE);
+      const answer = await write();
+      return answer instanceof Response ? answer : json({ ...(await overview(me)), ...answer });
+    };
     const bundle = BUNDLE_PATH.exec(pathname);
     if (bundle?.[1] && bundle[2] && request.method === "GET") return bundleRoute(request, context, bundle[1], bundle[2], bundle[3]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
@@ -1818,15 +1807,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         admins,
         signedIn,
         event,
-        answer: async (me, statements) => {
-          await commit(statements);
-          return written(me, NOTHING_ELSE);
-        },
+        answer: (me, statements) =>
+          written(me, async () => {
+            await commit(statements);
+            return NOTHING_ELSE;
+          }),
       });
     }
 
     const me = await signedIn(request);
-    if (request.method === "GET" && pathname === "/api/state") return json(await state(me));
+    // Only a page from before an update reads this.
+    if (request.method === "GET" && pathname === "/api/state") throw new HttpError(400, OLD_PAGE);
     if (request.method === "GET" && pathname === "/api/overview") return json(await overview(me));
     if (request.method === "GET" && pathname === "/api/glossary")
       return jsonText(await layerGlossary(db, layerKeys(url.searchParams.getAll("layer"))));
@@ -1844,34 +1835,36 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return answer instanceof Response ? answer : written(me, answer);
   }
 
-  /** What a signed-in person POSTs. A route that gives no response of its own answers the state or the overview. */
-  async function postRoute(me: Person, pathname: string, body: Record<string, unknown>): Promise<Response | Extra> {
+  /** What a signed-in person POSTs. A route that gives no response of its own returns its write, which answers the overview. */
+  async function postRoute(me: Person, pathname: string, body: Record<string, unknown>): Promise<Response | Write> {
     if (pathname === "/api/drafts/headlines") return headlinesRoute(body);
     if (pathname === "/api/drafts") return saveDraftRoute(me, body);
     if (pathname === "/api/drafts/discard") {
-      await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
-      return NOTHING_ELSE;
+      return async () => {
+        await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
+        return NOTHING_ELSE;
+      };
     }
-    if (pathname === "/api/import") return importRoute(me, body);
+    if (pathname === "/api/import") return () => importRoute(me, body);
     if (pathname === "/api/preview") return previewRoute(me, body);
-    if (pathname === "/api/publish") return publishRoute(me, body);
-    if (pathname === "/api/requests") return requestRoute(me, body);
-    if (pathname === "/api/people") return peopleRoute(me, body);
-    if (pathname === "/api/reviews/keep") return keepRoute(me, body);
-    if (pathname === "/api/model-settings") return modelSettingsRoute(me, body);
-    if (pathname === "/api/model-prices") return modelPriceRoute(me, body);
+    if (pathname === "/api/publish") return () => publishRoute(me, body);
+    if (pathname === "/api/requests") return () => requestRoute(me, body);
+    if (pathname === "/api/people") return () => peopleRoute(me, body);
+    if (pathname === "/api/reviews/keep") return () => keepRoute(me, body);
+    if (pathname === "/api/model-settings") return () => modelSettingsRoute(me, body);
+    if (pathname === "/api/model-prices") return () => modelPriceRoute(me, body);
     if (pathname === "/api/model-prices/refresh") return refetchPricesRoute(me);
     if (pathname === "/api/service-accounts") return createAccountRoute(me, body);
-    const account = ACCOUNT_PATH.exec(pathname);
-    if (account?.[1] && account[2] === "keys") return addKeyRoute(me, account[1], body);
-    if (account?.[1] && account[2] === "identities") return linkIdentityRoute(me, account[1], body);
-    if (account?.[1]) return updateAccountRoute(me, account[1], body);
-    const revoke = REVOKE_PATH.exec(pathname);
-    if (revoke?.[1] && revoke[2]) return revokeRoute(me, revoke[1], revoke[2]);
-    const asked = REQUEST_PATH.exec(pathname);
-    if (asked?.[1] && asked[2]) return settleRoute(me, asked[1], asked[2], body);
-    const pin = PIN_PATH.exec(pathname);
-    if (pin?.[1]) return pinRoute(me, pin[1], body);
+    const [, accountId, part] = ACCOUNT_PATH.exec(pathname) ?? [];
+    if (accountId && part === "keys") return addKeyRoute(me, accountId, body);
+    if (accountId && part === "identities") return () => linkIdentityRoute(me, accountId, body);
+    if (accountId) return () => updateAccountRoute(me, accountId, body);
+    const [, holderId, credentialId] = REVOKE_PATH.exec(pathname) ?? [];
+    if (holderId && credentialId) return () => revokeRoute(me, holderId, credentialId);
+    const [, requestId, verb] = REQUEST_PATH.exec(pathname) ?? [];
+    if (requestId && verb) return () => settleRoute(me, requestId, verb, body);
+    const [, pinned] = PIN_PATH.exec(pathname) ?? [];
+    if (pinned) return () => pinRoute(me, pinned, body);
     return json({ error: "Not found" }, 404);
   }
 

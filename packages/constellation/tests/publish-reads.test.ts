@@ -50,7 +50,20 @@ import {
 } from "../src/server/store.js";
 import { loadChanged, reachedProjects } from "../src/server/project-parts.js";
 import { sha256 } from "../src/sha256.js";
-import { at, change, dnt, inflection, marker, project, randomFrom, rule, term, fingerprintOf, previewing } from "./fixtures.js";
+import {
+  at,
+  change,
+  dnt,
+  inflection,
+  marker,
+  project,
+  randomFrom,
+  rule,
+  term,
+  fingerprintOf,
+  previewing,
+  readingEverything,
+} from "./fixtures.js";
 import { Refused, namesOf, wholeDigest, wholePublish, wholeRecord } from "./whole-publish.js";
 
 const ADMIN = "inger@example.com";
@@ -211,7 +224,7 @@ async function runSteps(seed: number, seen: Map<string, number>): Promise<void> 
   await migrate(db);
   const snapshots = memorySnapshots();
   let email = ADMIN;
-  const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), log: () => {} });
+  const app = readingEverything(createConstellation)({ db, snapshots, admins: [ADMIN], identity: async () => ({ email }), log: () => {} });
   const call = async (path: string, body: object, headers: Record<string, string> = {}) => {
     const response = await app.fetch(
       new Request(`https://constellation.test${path}`, {
@@ -463,7 +476,7 @@ describe("publishing, compared with a calculation that reads everything", () => 
 /** The fingerprint for publishing each of `drafts` on its own. */
 async function fingerprintsOf(db: SqlDatabase, drafts: { ref: string }[]): Promise<Map<string, string>> {
   const identity = async () => ({ email: ADMIN });
-  const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
+  const app = readingEverything(createConstellation)({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
   const found = new Map<string, string>();
   for (const draft of drafts) found.set(draft.ref, await fingerprintOf(app, [draft]));
   return found;
@@ -480,7 +493,7 @@ describe("what publishing takes from other projects", () => {
         params: [JSON.stringify(entities.map((entity) => ({ ref: entityRef(entity), entity })))],
       },
     ]);
-    const app = previewing(createConstellation)({
+    const app = readingEverything(previewing(createConstellation))({
       db,
       snapshots,
       admins: [ADMIN],
@@ -605,7 +618,7 @@ describe("what publishing takes from other projects", () => {
         const snapshots = memorySnapshots();
         const { "rule:s": fingerprint } = Object.fromEntries(await fingerprintsOf(raw, drafts));
         const send = (db: SqlDatabase, path: string, ref: string, fingerprint?: string) => {
-          const app = previewing(createConstellation)({
+          const app = readingEverything(previewing(createConstellation))({
             db,
             snapshots,
             admins: [ADMIN],
@@ -659,7 +672,7 @@ describe("what publishing takes from other projects", () => {
       const fingerprints = await fingerprintsOf(raw, drafts);
       const send = (db: SqlDatabase, ref: string) => {
         const identity = async () => ({ email: ADMIN });
-        const app = createConstellation({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
+        const app = readingEverything(createConstellation)({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
         const picked = drafts.filter((d) => d.ref === ref).map((d) => ({ ref: d.ref, version: d.version }));
         const body = JSON.stringify({ drafts: picked, fingerprint: fingerprints.get(ref) });
         const init = { method: "POST", headers: { "content-type": "application/json" }, body };
@@ -692,7 +705,13 @@ describe("what publishing takes from other projects", () => {
       saveDraft(change(named("blog", ["de-DE", "ja-JP"]), null)),
     ]);
     const identity = async () => ({ email: EDITOR });
-    const app = previewing(createConstellation)({ db, snapshots: memorySnapshots(), admins: [ADMIN], identity, log: () => {} });
+    const app = readingEverything(previewing(createConstellation))({
+      db,
+      snapshots: memorySnapshots(),
+      admins: [ADMIN],
+      identity,
+      log: () => {},
+    });
     const drafts = (await loadDrafts(db)).map(({ ref, version }) => ({ ref, version }));
     const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts }) };
     const response = await app.fetch(new Request("https://constellation.test/api/publish", init));
@@ -736,7 +755,13 @@ describe("cases the random workspaces rarely reach, against the same calculation
       savePerson({ email: ADMIN, name: "Inger", grants: [] }),
       ...extra,
     ]);
-    const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+    const app = readingEverything(createConstellation)({
+      db,
+      snapshots,
+      admins: [ADMIN],
+      identity: async () => ({ email: ADMIN }),
+      log: () => {},
+    });
     const call = async (path: string, body: object, headers: Record<string, string> = {}) => {
       const init = { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) };
       const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
@@ -1000,7 +1025,6 @@ describe("cases the random workspaces rarely reach, against the same calculation
     const db: SqlDatabase = {
       ...raw,
       async all(sql, params) {
-        if (/FROM entities\s*$/.test(sql.trim())) log.push("read everything");
         if (sql.includes("layer >= ? ||")) log.push(`read ${String(params?.[0])}`);
         return raw.all(sql, params);
       },
@@ -1011,16 +1035,20 @@ describe("cases the random workspaces rarely reach, against the same calculation
         log.push(`write ${file.split("/")[1]}`);
       },
     };
-    const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+    const app = createConstellation({
+      db,
+      snapshots,
+      admins: [ADMIN],
+      identity: async () => ({ email: ADMIN }),
+      log: () => {},
+    });
     await raw.batch([saveDraft(change(shared, ruled("s", at("shared", "global"), "Kind")))]);
     const drafts = (await loadDrafts(raw)).map(({ ref, version }) => ({ ref, version }));
     const fingerprint = await fingerprintOf(app, drafts);
     log.length = 0;
     const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drafts, fingerprint }) };
-    expect((await app.fetch(new Request("https://constellation.test/api/publish", init))).status).toBe(200);
-    // Only the answer, which shows everything, reads it all; the publish itself is over by then.
-    expect(log.indexOf("read everything")).toBeGreaterThan(log.lastIndexOf("write 2024"));
-    const steps = log.slice(0, log.indexOf("read everything")).filter((line, i, all) => line !== all[i - 1]);
+    expect((await app.fetch(new Request("https://constellation.test/api/publish?answer=overview", init))).status).toBe(200);
+    const steps = log.filter((line, i, all) => line !== all[i - 1]);
     // The shared entries are read once, then each project's in turn, and its two files come before the next read.
     expect(steps).toEqual(["read shared", ...["2024", "a", "a-b", "a_b"].flatMap((id) => [`read ${id}`, `write ${id}`])]);
   });
@@ -1057,7 +1085,13 @@ describe("storing the files of many projects", () => {
       },
     };
     const snapshots = { ...memorySnapshots(), put: () => put(++uploads) };
-    const app = createConstellation({ db, snapshots, admins: [ADMIN], identity: async () => ({ email: ADMIN }), log: () => {} });
+    const app = readingEverything(createConstellation)({
+      db,
+      snapshots,
+      admins: [ADMIN],
+      identity: async () => ({ email: ADMIN }),
+      log: () => {},
+    });
     const fingerprint = (await fingerprintsOf(raw, drafts)).get("rule:s");
     const body = JSON.stringify({ drafts, fingerprint });
     const headers = { "content-type": "application/json" };

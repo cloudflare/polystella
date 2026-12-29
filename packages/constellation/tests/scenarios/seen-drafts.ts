@@ -6,7 +6,7 @@ import { type ApprovalRequest, type Entity, entityRef } from "../../src/index.js
 import type { EntriesNow } from "../../src/server/handler.js";
 import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { saveDraft } from "../../src/server/store.js";
-import { GLOBAL, asSeenNow, at, project, rule, term, previewing } from "../fixtures.js";
+import { GLOBAL, asSeenNow, at, project, rule, term, previewing, readingEverything } from "../fixtures.js";
 
 export interface SeenDraftsHost {
   createConstellation: typeof createConstellation;
@@ -85,7 +85,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const formats = [
         { id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] },
       ];
-      app = previewing(host.createConstellation)({
+      app = readingEverything(previewing(host.createConstellation))({
         db,
         snapshots,
         admins: [ADMIN],
@@ -428,7 +428,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         { sql: "ALTER TABLE drafts DROP COLUMN version" },
         { sql: "DELETE FROM schema_version WHERE version >= 17" },
       ]);
-      const upgraded = previewing(host.createConstellation)({
+      const upgraded = readingEverything(previewing(host.createConstellation))({
         db,
         snapshots: host.storage().snapshots,
         admins: [ADMIN],

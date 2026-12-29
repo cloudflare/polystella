@@ -40,6 +40,7 @@ import {
   term,
   fingerprintOf,
   previewing,
+  readingEverything,
 } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
@@ -176,7 +177,7 @@ describe("service account keys and machine identities", () => {
       },
       batch: (statements) => db.batch(statements),
     };
-    app = previewing(createConstellation)({
+    app = readingEverything(previewing(createConstellation))({
       db: counting,
       snapshots: memorySnapshots(),
       identity: async () => user,
@@ -443,7 +444,7 @@ const brokenFormats: GlossaryFormat[] = [
 beforeEach(() => {
   user = ADMIN;
   db = sqlite();
-  app = previewing(createConstellation)({
+  app = readingEverything(previewing(createConstellation))({
     db,
     snapshots: memorySnapshots(),
     identity: async () => user,
@@ -850,7 +851,7 @@ describe("server", () => {
     const competing = {
       sql: "INSERT INTO releases (project, source, number, locales, note, by, at, snapshot) VALUES ('blog', 'default', 2, '[]', '', '', '', 'x')",
     };
-    app = previewing(createConstellation)({
+    app = readingEverything(previewing(createConstellation))({
       db,
       identity: async () => user,
       admins: [ADMIN.email],
@@ -904,7 +905,7 @@ describe("server", () => {
   });
 
   it("checks what import plugins return", async () => {
-    app = previewing(createConstellation)({
+    app = readingEverything(previewing(createConstellation))({
       db,
       snapshots: memorySnapshots(),
       identity: async () => user,
@@ -1529,7 +1530,12 @@ describe("content sources", () => {
     };
     const { drafts } = await stateOf();
     const fingerprint = await fingerprintOf(app, drafts);
-    app = createConstellation({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    app = readingEverything(createConstellation)({
+      db: racing,
+      identity: async () => user,
+      admins: [ADMIN.email],
+      snapshots: memorySnapshots(),
+    });
     const raced = await call("POST", "/api/publish", { drafts, fingerprint });
     expect([raced.status, raced.body.code]).toEqual([409, "PUBLISHED_SINCE"]);
     const state = await stateOf();
@@ -3518,7 +3524,7 @@ describe("one bundle per content source", () => {
 
   it("stores each source's snapshot under its own key", async () => {
     const snapshots = memorySnapshots();
-    app = previewing(createConstellation)({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    app = readingEverything(previewing(createConstellation))({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     await setup("blog", "www");
     expect([...snapshots.entries.keys()].map((k) => k.replace(/-[\w-]{36}/, "")).sort()).toEqual(
       ["blog/default", "blog/mobile", "www/default", "www/mobile"].flatMap((s) => [`bundles/${s}/1.default.json`, `bundles/${s}/1.json`]),
@@ -3527,7 +3533,7 @@ describe("one bundle per content source", () => {
 
   it("gives sources whose ids differ only in case snapshot keys that differ even in lower case", async () => {
     const snapshots = memorySnapshots();
-    app = previewing(createConstellation)({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
+    app = readingEverything(previewing(createConstellation))({ db, snapshots, identity: async () => user, admins: [ADMIN.email] });
     const sources = [DEFAULT, { id: "Mobile", name: "Mobile" }, { id: "mobile", name: "mobile" }];
     await draft({ kind: "project", value: project("blog", ["de-DE"], { sources }) });
     expect((await publishAll()).status).toBe(200);
@@ -3756,7 +3762,12 @@ describe("one bundle per content source", () => {
       },
       batch: (statements) => db.batch(statements),
     };
-    app = previewing(createConstellation)({ db: racing, identity: async () => user, admins: [ADMIN.email], snapshots: memorySnapshots() });
+    app = readingEverything(previewing(createConstellation))({
+      db: racing,
+      identity: async () => user,
+      admins: [ADMIN.email],
+      snapshots: memorySnapshots(),
+    });
     const { blog } = await setup("blog");
     const events = (await stateOf()).events.length;
     deleting = true;

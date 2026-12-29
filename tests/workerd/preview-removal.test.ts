@@ -6,12 +6,12 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
-import { at, project, term } from "../../packages/constellation/tests/fixtures.js";
+import { at, project, readingEverything, term } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 runs the SQL that a preview and a removal use (json_each, GLOB, json_extract over JSON columns) in its own engine, so a
 // removal's preview, its fingerprint and the write that checks it run here too, not only on SQLite.
 
-const app = createConstellation({
+const app = readingEverything(createConstellation)({
   db: d1(env.DB),
   snapshots: r2(env.SNAPSHOTS),
   admins: ["inger@example.com"],

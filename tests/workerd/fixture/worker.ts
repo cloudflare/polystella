@@ -34,7 +34,7 @@ export default {
       identity: access({ teamDomain: "example.cloudflareaccess.com", audience: "test" }),
       admins: [],
     });
-    const signedOut = await constellation.fetch(new Request("https://example.test/api/state"));
+    const signedOut = await constellation.fetch(new Request("https://example.test/api/overview"));
     // Built on request, by real workerd, which forbids building code from text.
     const openapi = await constellation.fetch(new Request("https://example.test/api/v1/openapi.json"));
 

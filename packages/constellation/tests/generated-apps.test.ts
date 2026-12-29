@@ -13,7 +13,7 @@ import { fileSnapshots, sqlite } from "../src/node/index.js";
 import { init } from "../src/node/init.js";
 import { createConstellation, devIdentity } from "../src/server/index.js";
 import { migrate } from "../src/server/sql.js";
-import { previewing } from "./fixtures.js";
+import { previewing, readingEverything } from "./fixtures.js";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = fileURLToPath(new URL("../../../node_modules/wrangler/bin/wrangler.js", import.meta.url));
@@ -87,7 +87,7 @@ async function seed(send: (path: string, init: RequestInit) => Promise<Response>
   ];
   const { drafts } = (await post("/api/drafts", { items: entities.map((after) => ({ after, base: null })) })) as { drafts: unknown[] };
   const preview = (await post("/api/preview", { drafts })) as { publish: object };
-  await post("/api/publish", { ...preview.publish, note: "" });
+  await post("/api/publish?answer=overview", { ...preview.publish, note: "" });
   const grants = [{ project: "*", source: "*", locale: "*", permissions: ["translate", "glossary:read"] }];
   const account = (await post("/api/service-accounts", { name: "CI", grants, key: { name: "CI" } })) as { key: { secret: string } };
   return account.key.secret;
@@ -224,7 +224,7 @@ describe("the generated Node app", { timeout: 60_000 }, () => {
     fake = pathToFileURL(join(app, "fake-fetch.mjs")).href;
     writeFileSync(join(app, "fake-fetch.mjs"), FAKE_FETCH);
     mkdirSync(join(app, "data"));
-    const seeding = previewing(createConstellation)({
+    const seeding = readingEverything(previewing(createConstellation))({
       db: sqlite(join(app, "data/constellation.sqlite")),
       snapshots: fileSnapshots(join(app, "data/snapshots")),
       admins: [ADMIN],
