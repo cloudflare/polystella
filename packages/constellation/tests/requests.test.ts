@@ -19,7 +19,6 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import {
-  type ConstellationState,
   type MachineIdentity,
   type SignedInUser,
   type SqlDatabase,
@@ -42,6 +41,7 @@ import {
   previewing,
   readingEverything,
   term,
+  type EverythingAnswer,
 } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
@@ -110,7 +110,7 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   const { requestId: _requestId, ...answer } = (await response.json()) as Answer["body"];
   return { status: response.status, body: answer };
 }
-const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
 
 const HELP: ContentSource = { id: "default", name: "Help center" };
 const MOBILE: ContentSource = { id: "mobile", name: "Mobile app" };
@@ -317,7 +317,7 @@ describe("what a removal does to pending requests", () => {
   );
 
   /** `deletionImpact` worked out from every change of `pending`, without their summaries. */
-  function impactFromChanges(state: ConstellationState, changes: Change[], pending: ApprovalRequest[]): DeletionImpact {
+  function impactFromChanges(state: EverythingAnswer, changes: Change[], pending: ApprovalRequest[]): DeletionImpact {
     const impact = deletionImpact({ ...state, requests: [] }, changes);
     if (!impact) throw new Error("nothing is removed");
     const touched = pending.filter((r) => r.changes.some((c) => touchesRemoved(impact.removed, c)));
@@ -345,11 +345,11 @@ describe("what a removal does to pending requests", () => {
       const item = after ? { after: { kind: "project", value: after } } : { ref: "project:shop", after: null };
       expect((await call("POST", "/api/drafts", { items: [item] })).status).toBe(200);
       const asked = await call("POST", "/api/requests", { refs: ["project:shop"], note: "Remove" });
-      const id = (asked.body as unknown as ConstellationState).requests.find((r) => r.note === "Remove")?.id;
+      const id = (asked.body as unknown as EverythingAnswer).requests.find((r) => r.note === "Remove")?.id;
       user = ADMIN;
       const { changes } = (await call("GET", `/api/requests/${id}`)).body as unknown as ApprovalRequest;
       if (stored === "stored before summaries") await forgetSummaries();
-      const approve = async (state: ConstellationState, impact: DeletionImpact) =>
+      const approve = async (state: EverythingAnswer, impact: DeletionImpact) =>
         call("POST", `/api/requests/${id}/approve`, { confirm: await previewDigest(state.workspace, changes, impact) });
 
       // Newest first, as the state lists them.
@@ -409,7 +409,7 @@ describe("a request's summary", () => {
     const asked = await call("POST", "/api/requests", { refs: ["project:shop", "inflection:de"] });
     expect(asked.status).toBe(200);
     const expected = [{ changeCount: 2, scopes: [at("shop", ALL_LOCALES), INFLECTION_SCOPE] }];
-    expect((asked.body as unknown as ConstellationState).requests).toMatchObject(expected);
+    expect((asked.body as unknown as EverythingAnswer).requests).toMatchObject(expected);
     await forgetSummaries();
     expect((await stateOf()).requests).toMatchObject(expected);
   });

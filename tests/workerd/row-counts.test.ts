@@ -1,5 +1,4 @@
 import { type Change, type GlossaryFormat, polystellaYaml } from "@cloudflare/polystella-constellation";
-import type { ConstellationState } from "@cloudflare/polystella-constellation/server";
 
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
 import { createConstellation } from "@cloudflare/polystella-constellation/server";
@@ -11,7 +10,7 @@ import type { ConstellationOverview } from "../../packages/constellation/src/ser
 import type { LayerGlossary } from "../../packages/constellation/src/server/overview.js";
 import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
 import { saveRequest } from "../../packages/constellation/src/server/store.js";
-import { GLOBAL, at, everything, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
+import { GLOBAL, at, everything, project, rule, term, type EverythingAnswer } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
 
@@ -135,7 +134,7 @@ const glossaryOf = (id: string): string => `/api/glossary?layer=${id}:all:de-DE&
 /** Changes one published word and publishes it, then does each thing that writes or reads beside that. */
 async function measure(id: string, translation: string): Promise<Measured> {
   const save = await saveWord(translation, id);
-  const { drafts } = JSON.parse(save.text) as ConstellationState;
+  const { drafts } = JSON.parse(save.text) as EverythingAnswer;
   const ref = `term:${id}-de-DE-0`;
   const list = await call("/api/drafts");
   const headlines = await call("/api/drafts/headlines", { refs: [ref] });
@@ -286,11 +285,11 @@ describe("what D1 reads and the app sends", () => {
     expect([layers["p2:all:de-DE"]?.drafts, drafts]).toEqual([100, []]);
     expect(after[0].rows - before[0].rows).toBeLessThanOrEqual(200);
     expect(after[1].rows).toBe(before[1].rows);
-    await call("/api/drafts/discard?answer=overview", { drafts: (JSON.parse(saved.text) as ConstellationState).drafts });
+    await call("/api/drafts/discard?answer=overview", { drafts: (JSON.parse(saved.text) as EverythingAnswer).drafts });
   });
 
   it("answers a write with the overview, whatever the projects hold", async () => {
-    const saved = JSON.parse((await saveWord("Fünf")).text) as ConstellationState;
+    const saved = JSON.parse((await saveWord("Fünf")).text) as EverythingAnswer;
     const overview = await call("/api/overview");
     const small = await call("/api/drafts/discard?answer=overview", { drafts: saved.drafts });
     expect(small.bytes).toBeLessThan(overview.bytes + 200);
@@ -319,7 +318,7 @@ describe("what D1 reads and the app sends", () => {
       });
       await call("/api/drafts", { items });
       const saved = await saveWord(translation);
-      const { drafts } = JSON.parse(saved.text) as ConstellationState;
+      const { drafts } = JSON.parse(saved.text) as EverythingAnswer;
       await call("/api/drafts/discard?answer=overview", { drafts });
       return saved;
     };
@@ -337,8 +336,8 @@ describe("what D1 reads and the app sends", () => {
       base: null,
     });
     const saved = await call("/api/drafts", { items: [entry("p3", "Korb")] });
-    const ask = (JSON.parse(saved.text) as ConstellationState).drafts.map(({ ref, version }) => ({ ref, version }));
-    const asked = JSON.parse((await call("/api/requests?answer=overview", { drafts: ask, note: "Ask" })).text) as ConstellationState;
+    const ask = (JSON.parse(saved.text) as EverythingAnswer).drafts.map(({ ref, version }) => ({ ref, version }));
+    const asked = JSON.parse((await call("/api/requests?answer=overview", { drafts: ask, note: "Ask" })).text) as EverythingAnswer;
     const id = asked.requests.find((r) => r.status === "pending")?.id;
     await call("/api/drafts", { items: [entry("p4", "Wagen")] });
     await call(`/api/requests/${id}/approve?answer=overview`, { note: "Approve" });

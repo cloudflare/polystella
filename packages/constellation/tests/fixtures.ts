@@ -23,7 +23,7 @@ import {
   type Workspace,
 } from "../src/index.js";
 import { type RequestSummary, summarizeChanges } from "../src/requests.js";
-import type { ConstellationState } from "../src/server/index.js";
+import type { ConstellationOverview } from "../src/server/index.js";
 import type { DraftsPreview } from "../src/server/preview.js";
 import type { SqlDatabase } from "../src/server/sql.js";
 import type { Draft } from "../src/server/store.js";
@@ -52,6 +52,9 @@ export async function everything(db: SqlDatabase): Promise<{ workspace: Workspac
     })),
   };
 }
+
+/** What tests read of what `readingEverything` answers: an overview without its marks, holding every published entry and draft. */
+export type EverythingAnswer = Omit<ConstellationOverview, "drafts" | "publish" | "layers" | "sourcesWithEntries"> & { drafts: Draft[] };
 
 /** The same numbers on every run, so a failure can be run again. */
 export function randomFrom(seed: number): (below: number) => number {
@@ -189,7 +192,7 @@ export const summaryOf = ({ changes, ...request }: ApprovalRequest): RequestSumm
  * What a window opened just now sends: a publish, request or discard that names `refs` gets their drafts as they are in
  * `state`, and a save's items get the text they replace. A ref without a draft gets a made-up version. Every other body stays as it is.
  */
-export async function asSeenNow(body: unknown, state: () => Promise<Partial<ConstellationState>>): Promise<unknown> {
+export async function asSeenNow(body: unknown, state: () => Promise<Partial<EverythingAnswer>>): Promise<unknown> {
   if (typeof body !== "object" || body === null) return body;
   if ("items" in body && Array.isArray(body.items)) {
     const items = body.items as { ref?: string; after: Entity | null; base?: Entity | null }[];

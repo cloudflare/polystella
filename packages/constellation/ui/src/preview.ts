@@ -1,5 +1,5 @@
 import { canDeliver } from "../../src/index.js";
-import type { ConstellationState } from "../../src/server/index.js";
+import type { ConstellationOverview } from "../../src/server/index.js";
 import type { DraftsPreview, SourcePreview } from "../../src/server/preview.js";
 import { plural } from "./describe";
 import { HttpError, messageOf } from "./sync";
@@ -98,7 +98,7 @@ export interface PinWarning {
 
 export const pinWarnings = (
   sources: SourcePreview[],
-  { sourceDelivery, me, retiredSources }: Pick<ConstellationState, "sourceDelivery" | "me" | "retiredSources">,
+  { sourceDelivery, me, retiredSources }: Pick<ConstellationOverview, "sourceDelivery" | "me" | "retiredSources">,
 ): PinWarning[] =>
   sources.flatMap(({ project, source, release }) => {
     const pin = sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;

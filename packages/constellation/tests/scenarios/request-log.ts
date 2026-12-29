@@ -5,13 +5,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type {
   Constellation,
   ConstellationOptions,
-  ConstellationState,
   SnapshotStore,
   SqlDatabase,
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
-import { asSeenNow } from "../fixtures.js";
+import { asSeenNow, type EverythingAnswer } from "../fixtures.js";
 
 export interface RequestLogHost {
   createConstellation: typeof createConstellation;
@@ -353,7 +352,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
 
       const cafe = { ...PROJECT, id: "cafe", sources: [PROJECT.sources[0], { id: "old", name: "Old" }] };
       const publish = async (value: object) => {
-        const read = async () => (await call("/api/overview")).body as unknown as ConstellationState;
+        const read = async () => (await call("/api/overview")).body as unknown as EverythingAnswer;
         await post("/api/drafts", (await asSeenNow({ items: [{ after: { kind: "project", value } }] }, read)) as object);
         const state = await read();
         const preview = await post("/api/preview", { drafts: state.drafts });

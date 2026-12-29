@@ -2,15 +2,8 @@
 // the built package with D1 and R2.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type {
-  Constellation,
-  ConstellationOptions,
-  ConstellationState,
-  SnapshotStore,
-  SqlDatabase,
-  createConstellation,
-} from "../../src/server/index.js";
-import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
+import type { Constellation, ConstellationOptions, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
+import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
 export interface DatabaseSizeHost {
   createConstellation: typeof createConstellation;
@@ -92,7 +85,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       email = who;
       const { status, body } = await call(on, "/api/state");
       expect(status).toBe(200);
-      return (body as unknown as ConstellationState).database;
+      return (body as unknown as EverythingAnswer).database;
     };
     /** Adds about 1.8 MB, in rows D1 takes. */
     const fill = () => db.batch([1, 2].map(() => ({ sql: "INSERT INTO filler (text) VALUES (?)", params: ["x".repeat(900_000)] })));
@@ -235,7 +228,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
           call(app, "/api/state", undefined, { "x-who": name }),
         ),
       );
-      expect(answers.map(({ body }) => (body as unknown as ConstellationState).database?.almostFull ?? null)).toEqual([
+      expect(answers.map(({ body }) => (body as unknown as EverythingAnswer).database?.almostFull ?? null)).toEqual([
         true,
         true,
         true,
@@ -257,8 +250,8 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       const discarded = await call(app, "/api/drafts/discard", { refs: ["rule:r1"] }, as(EDITOR));
       const granted = await call(app, "/api/people", { email: EDITOR, name: "Roberta", grants: [] }, as(ADMIN));
       expect([draft.status, discarded.status, granted.status]).toEqual([200, 200, 200]);
-      expect((granted.body as unknown as ConstellationState).database?.maxBytes).toBe(2_000_000);
-      expect((discarded.body as unknown as ConstellationState).database).toBeNull();
+      expect((granted.body as unknown as EverythingAnswer).database?.maxBytes).toBe(2_000_000);
+      expect((discarded.body as unknown as EverythingAnswer).database).toBeNull();
     });
 
     it.each(OUT_OF_ROOM)("tells people that there is no room left: %s", async (_name, error) => {
@@ -316,7 +309,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       const BUNDLE = "/glossaries/bookshop/default.json";
       const stateOf = async (on: Constellation) => {
         email = ADMIN;
-        return (await call(on, "/api/state")).body as unknown as ConstellationState;
+        return (await call(on, "/api/state")).body as unknown as EverythingAnswer;
       };
       /** What a download leaves behind. */
       const traces = async (on: Constellation) => {
@@ -421,7 +414,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       const project = { ...PROJECT, id: "stationery" };
       await call(app, "/api/drafts", { items: [{ after: { kind: "project", value: project } }] });
       expect(await call(app, "/api/publish", { refs: ["project:stationery"] })).toMatchObject({ status: 507, body: { error: NO_ROOM } });
-      const state = (await call(app, "/api/state")).body as unknown as ConstellationState;
+      const state = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
       expect(state.workspace.projects.stationery).toBeUndefined();
       expect(state.drafts.map((d) => d.ref)).toContain("project:stationery");
     });
@@ -438,14 +431,14 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       state.fail = new Error("D1_ERROR: Exceeded maximum DB size.");
       expect(await call(app, "/api/publish", { refs: ["project:paperclips"] })).toMatchObject({ status: 507, body: { error: NO_ROOM } });
       expect(files.length).toBeGreaterThan(0);
-      const stuck = (await call(app, "/api/state")).body as unknown as ConstellationState;
+      const stuck = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
       expect(stuck.workspace.projects.paperclips).toBeUndefined();
       expect(stuck.releases.filter((r) => r.project === "paperclips")).toEqual([]);
       expect(stuck.drafts.map((d) => d.ref)).toContain("project:paperclips");
 
       state.fail = null;
       expect((await call(app, "/api/publish", { refs: ["project:paperclips"] })).status).toBe(200);
-      const done = (await call(app, "/api/state")).body as unknown as ConstellationState;
+      const done = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
       expect(done.workspace.projects.paperclips).toBeDefined();
       expect(done.releases.filter((r) => r.project === "paperclips")).toMatchObject([{ number: 1 }]);
       expect(done.drafts.map((d) => d.ref)).not.toContain("project:paperclips");
@@ -457,7 +450,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       await call(app, "/api/publish", { refs: ["project:bookshop"] });
       await call(app, "/api/drafts", { items: [ruleItem("bookshop")] });
       await call(app, "/api/requests", { refs: ["rule:r1"], note: "Please" });
-      const requestId = ((await call(app, "/api/state")).body as unknown as ConstellationState).requests[0]?.id;
+      const requestId = ((await call(app, "/api/state")).body as unknown as EverythingAnswer).requests[0]?.id;
       state.fail = new Error("database or disk is full");
       const writes: [string, unknown][] = [
         [`/api/requests/${requestId}/approve`, {}],
@@ -467,7 +460,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
         ["/api/drafts/discard", { refs: ["rule:r1"] }],
       ];
       for (const [path, body] of writes) expect(await call(app, path, body), path).toMatchObject({ status: 507, body: { error: NO_ROOM } });
-      const { requests } = (await call(app, "/api/state")).body as unknown as ConstellationState;
+      const { requests } = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
       expect(requests.find((r) => r.id === requestId)?.status).toBe("pending");
     });
 

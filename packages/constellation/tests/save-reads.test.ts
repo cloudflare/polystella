@@ -2,10 +2,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type Change, type Entity, entityRef, toWorkspace } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
+import { type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { migrate } from "../src/server/sql.js";
 import { loadDrafts, loadWorkspace, publishEntities, saveDraft } from "../src/server/store.js";
-import { GLOBAL, asSeenNow, at, change, marker, project, randomFrom, rule, term, previewing, readingEverything } from "./fixtures.js";
+import {
+  GLOBAL,
+  asSeenNow,
+  at,
+  change,
+  marker,
+  project,
+  randomFrom,
+  rule,
+  term,
+  previewing,
+  readingEverything,
+  type EverythingAnswer,
+} from "./fixtures.js";
 
 function appOn(db: SqlDatabase) {
   const app = readingEverything(previewing(createConstellation))({
@@ -16,11 +29,11 @@ function appOn(db: SqlDatabase) {
     formats: [{ id: "entities", label: "Entities", import: ({ content }) => JSON.parse(content) as Entity[] }],
     log: () => {},
   });
-  return async function call(path: string, body?: unknown): Promise<{ status: number; body: ConstellationState & { error?: string } }> {
+  return async function call(path: string, body?: unknown): Promise<{ status: number; body: EverythingAnswer & { error?: string } }> {
     body = await asSeenNow(body, async () => (await call("/api/state")).body);
     const init = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
-    return { status: response.status, body: (await response.json()) as ConstellationState & { error?: string } };
+    return { status: response.status, body: (await response.json()) as EverythingAnswer & { error?: string } };
   };
 }
 
@@ -53,7 +66,7 @@ describe("a save that reads only what its checks need", () => {
       }
       return { kind: "rule", value: rule(id, id, scope, pick(["Be warm.", "Be brief."])) };
     };
-    const stored = (state: ConstellationState) => ({
+    const stored = (state: EverythingAnswer) => ({
       workspace: state.workspace,
       drafts: state.drafts.map(({ ref, scope, before, after }) => ({ ref, scope, before, after })),
       retired: state.retiredSources,

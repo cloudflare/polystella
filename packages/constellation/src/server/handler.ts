@@ -57,7 +57,7 @@ import {
   modelSettingsSummary,
   shownBreaks,
 } from "../models.js";
-import type { LayerMark, Marks } from "../marks.js";
+import type { Marks } from "../marks.js";
 import { sameEntry } from "../merge.js";
 import { type Release, buildBundle, buildDefaultLocales, defaultLocalesKey, nextReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
@@ -201,14 +201,17 @@ export interface ConstellationOptions {
   log?: RequestLog | undefined;
 }
 
-/** `ConstellationOverview` without its marks. See there for what `workspace` and `drafts` hold. */
-export interface ConstellationState {
+/**
+ * What GET /api/overview answers, and a write route with `?answer=overview`. `workspace` holds only the projects and inflection
+ * rules, as published, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
+ */
+export interface ConstellationOverview extends Marks {
   me: Person & { admin: boolean };
   /** "passkeys" when Constellation signs people in itself, so the app shows invites and sign-out. */
   signIn: "passkeys" | "external";
   workspace: Workspace;
   /** `version` changes each time a draft is stored; publish, request and discard send it back. */
-  drafts: Draft[];
+  drafts: PlacedDraft[];
   releases: Release[];
   /** `admin` people publish everywhere; their stored grants are ignored. */
   people: (Person & { admin: boolean })[];
@@ -233,15 +236,6 @@ export interface ConstellationState {
   modelSettings: LayerModelSettings[];
   /** For admins only; null for everyone else, and when `db` can't tell its size. */
   database: DatabaseSize | null;
-}
-
-/**
- * What GET /api/overview answers, and a write route with `?answer=overview`. `workspace` holds only the projects and inflection
- * rules, as published, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
- */
-export interface ConstellationOverview extends ConstellationState, Marks {
-  drafts: PlacedDraft[];
-  layers: Record<string, LayerMark>;
   /** The content sources with entries of their own, as project:source, with the drafts applied. */
   sourcesWithEntries: string[];
 }

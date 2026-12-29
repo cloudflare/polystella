@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { type Entity, type Scope, applyChanges, entityRef, entityScope, layersFor, scopeKey, toEntities } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
-import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
+import { type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft } from "../src/server/store.js";
 import type { DraftList } from "../src/server/drafts.js";
 import { type Loaded, listLoader } from "../ui/src/draft-list.js";
@@ -23,6 +23,7 @@ import {
   randomFrom,
   rule,
   term,
+  type EverythingAnswer,
 } from "./fixtures.js";
 
 const INGER = "inger@example.com";
@@ -140,7 +141,7 @@ type Office = Awaited<ReturnType<typeof office>>;
 const partOf = (view: Scope): string[] => layersFor(view).map(scopeKey);
 
 /** What someone can read in these layers, as text, in order. */
-function readable(workspace: ConstellationState["workspace"], drafts: ConstellationState["drafts"], layers: string[]): string {
+function readable(workspace: EverythingAnswer["workspace"], drafts: EverythingAnswer["drafts"], layers: string[]): string {
   const here = (e: Entity | null): boolean => e !== null && layers.includes(scopeKey(entityScope(e)));
   const own = (e: Entity): boolean => e.kind !== "project" && e.kind !== "inflection";
   return JSON.stringify([

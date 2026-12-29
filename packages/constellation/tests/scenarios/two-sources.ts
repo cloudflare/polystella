@@ -6,16 +6,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import type * as Model from "../../src/index.js";
 import type { ApprovalRequest, Entity, Project, Release } from "../../src/index.js";
-import type {
-  Constellation,
-  ConstellationState,
-  SignedInUser,
-  SnapshotStore,
-  SqlDatabase,
-  createConstellation,
-} from "../../src/server/index.js";
+import type { Constellation, SignedInUser, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
-import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
 export interface LoadedBundle {
   glossaries: Map<string, Glossary>;
@@ -156,9 +149,9 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
     return { status, body: JSON.parse(text) as Answer["body"] };
   }
 
-  const ok = (answer: Answer): ConstellationState => {
+  const ok = (answer: Answer): EverythingAnswer => {
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
-    return answer.body as unknown as ConstellationState;
+    return answer.body as unknown as EverythingAnswer;
   };
   const state = async () => ok(await call(ADMIN, "GET", "/api/state"));
   const draft = async (by: SignedInUser, ...entities: Entity[]) => {
@@ -183,7 +176,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
   }
   const publishAll = async (by: SignedInUser = ADMIN) => ok(await publish(by));
 
-  const releasesOf = (current: ConstellationState, source: string): Array<[number, string[], string[]]> =>
+  const releasesOf = (current: EverythingAnswer, source: string): Array<[number, string[], string[]]> =>
     current.releases.filter((r) => r.project === "bookshop" && r.source === source).map((r: Release) => [r.number, r.locales, r.dropped]);
 
   async function fetchBundle(source: string, key: string, release?: number) {

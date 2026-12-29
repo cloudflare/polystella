@@ -16,14 +16,7 @@ import {
   scopeKey,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import {
-  type ConstellationState,
-  type MachineIdentity,
-  type SignedInUser,
-  type SqlDatabase,
-  createConstellation,
-  memorySnapshots,
-} from "../src/server/index.js";
+import { type MachineIdentity, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import {
   BLOG,
   BLOG_DE,
@@ -38,6 +31,7 @@ import {
   fingerprintOf,
   previewing,
   readingEverything,
+  type EverythingAnswer,
 } from "./fixtures.js";
 import { migrate } from "../src/server/sql.js";
 import { loadModelSettings, saveModelSettings } from "../src/server/store.js";
@@ -92,7 +86,7 @@ async function call(method: string, path: string, body?: unknown) {
   return { status: response.status, body: (await response.json()) as Record<string, unknown> & { error?: string } };
 }
 
-const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
 const draft = (after: Entity) => call("POST", "/api/drafts", { items: [{ after }] });
 /** What publishing every draft removes, and the fingerprint of its preview. */
 async function preview() {
@@ -261,7 +255,7 @@ describe("model settings routes", () => {
 
     const saved = await setModels(BLOG_DE, { chain: ["deepseek", "gpt"], maxTokens: 4096 });
     expect(saved.status).toBe(200);
-    const after = saved.body as unknown as ConstellationState;
+    const after = saved.body as unknown as EverythingAnswer;
     expect(after.modelSettings).toEqual([{ scope: BLOG_DE, settings: { chain: ["deepseek", "gpt"], maxTokens: 4096 }, revision: 1 }]);
     expect(after.releases).toEqual(before.releases);
     expect(after.drafts).toEqual([]);
@@ -284,8 +278,8 @@ describe("model settings routes", () => {
     ).toEqual({ chain: ["deepseek", "gpt"], maxTokens: 4096 });
 
     const reset = await setModels(BLOG_DE, null);
-    expect((reset.body as unknown as ConstellationState).modelSettings).toEqual([]);
-    expect((reset.body as unknown as ConstellationState).events[0]).toMatchObject({
+    expect((reset.body as unknown as EverythingAnswer).modelSettings).toEqual([]);
+    expect((reset.body as unknown as EverythingAnswer).events[0]).toMatchObject({
       title: "Inger reset the model settings for blog · de-DE",
       detail: "Inherits everything · was: Chain: DeepSeek, then GPT · Max output tokens 4096",
     });
@@ -616,7 +610,7 @@ describe("model settings routes", () => {
     const before = await stateOf();
     const reset = await setModels(BLOG, null);
     expect(reset.status).toBe(200);
-    const after = reset.body as unknown as ConstellationState;
+    const after = reset.body as unknown as EverythingAnswer;
     expect(after.modelSettings).toEqual([]);
     expect(after.events).toEqual(before.events);
   });
@@ -726,7 +720,7 @@ describe("model settings in a removal", () => {
     await dropMobileDe();
     user = EDITOR;
     const asked = (
-      (await call("POST", "/api/requests", { refs: ["project:blog"], note: "Drop de-DE" })).body as unknown as ConstellationState
+      (await call("POST", "/api/requests", { refs: ["project:blog"], note: "Drop de-DE" })).body as unknown as EverythingAnswer
     ).requests.find((r) => r.status === "pending");
     user = ADMIN;
     await setModels(MOBILE_DE, { maxTokens: 2048 });

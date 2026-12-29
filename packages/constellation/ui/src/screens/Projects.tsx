@@ -30,7 +30,7 @@ import {
   sourceLocales,
   toWorkspace,
 } from "../../../src/index.js";
-import type { ConstellationState } from "../../../src/server/index.js";
+import type { ConstellationOverview } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { FORMAT_LABEL, SYNTAX_LABEL, contentSummary, databaseText, formatTime, grantLabel, sourceLocalesText } from "../describe";
 import type { LayerGlossary } from "../../../src/server/overview.js";
@@ -1119,7 +1119,7 @@ function People() {
 }
 
 /** `onLink` is set when Constellation signs people in itself, so admins can send links and remove access. */
-function PersonRow({ person, onLink }: { person: ConstellationState["people"][number]; onLink?: () => void }) {
+function PersonRow({ person, onLink }: { person: ConstellationOverview["people"][number]; onLink?: () => void }) {
   const { server, draft, act } = useStore();
   const [askRevoke, setAskRevoke] = useState(false);
   const [name, setName] = useState(person.name);

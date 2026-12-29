@@ -19,7 +19,7 @@ import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
 import type { LayerMark } from "../src/marks.js";
 import type { LayerGlossary } from "../src/server/overview.js";
-import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
+import { type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
 import { ADMIN, LOCALES, RULE_IDS, world } from "./random-world.js";
 import {
@@ -36,6 +36,7 @@ import {
   randomFrom,
   rule,
   term,
+  type EverythingAnswer,
 } from "./fixtures.js";
 
 const SEEDS = Number(process.env.SEEDS ?? 100);
@@ -125,7 +126,7 @@ const loadable = (layers: string[], known: Set<string>): string[] => layers.filt
 async function load(seed: number) {
   const { db, random } = await world(seed);
   const get = signedIn(db);
-  const state = (await get<ConstellationState>("/api/state")).body;
+  const state = (await get<EverythingAnswer>("/api/state")).body;
   const overview = (await get<ConstellationOverview>("/api/overview")).body;
   const draft = applyChanges(state.workspace, state.drafts);
   const scopes = [...toEntities(state.workspace).map(entityScope), ...state.drafts.map((d) => d.scope)];
@@ -298,7 +299,7 @@ describe("what a glossary sends", () => {
     const { db, published, get } = await setUp();
     await db.batch([saveDraft({ ...change(published, null), at: "2026-12-10" })]);
     const { drafts } = (await get<LayerGlossary>(glossaryPath(["blog:all:de-DE"]))).body;
-    const state = (await get<ConstellationState>("/api/state")).body;
+    const state = (await get<EverythingAnswer>("/api/state")).body;
     expect(withoutStored(drafts)).toEqual(state.drafts);
     expect(drafts[0]?.version).toMatch(/^[0-9a-f]{16}$/);
   });
@@ -375,7 +376,7 @@ describe("entries made through the routes", LONG, () => {
       const response = await app.fetch(
         new Request(`https://constellation.test${path}`, { ...init, headers: { "x-user": user, "content-type": "application/json" } }),
       );
-      return { status: response.status, body: (await response.json()) as ConstellationState & { error?: string } };
+      return { status: response.status, body: (await response.json()) as EverythingAnswer & { error?: string } };
     };
     const call = async (path: string, body: unknown, user = ADMIN) =>
       fetched(path, user, await asSeenNow(body, async () => (await fetched("/api/state", user)).body));
@@ -397,7 +398,7 @@ describe("entries made through the routes", LONG, () => {
       }
     };
     const compared = async (where: string) => {
-      const state = (await get<ConstellationState>("/api/state")).body;
+      const state = (await get<EverythingAnswer>("/api/state")).body;
       const overview = (await get<ConstellationOverview>("/api/overview")).body;
       const draft = applyChanges(state.workspace, state.drafts);
       const known = new Set(["shared", ...Object.keys(state.workspace.projects), ...state.drafts.map((d) => d.scope.project)]);
@@ -417,7 +418,7 @@ describe("entries made through the routes", LONG, () => {
     let moved = 0;
     for (let step = 0; step < 40; step++) {
       const where = `seed ${seed}, step ${step}`;
-      const state = (await get<ConstellationState>("/api/state")).body;
+      const state = (await get<EverythingAnswer>("/api/state")).body;
       const published = toEntities(state.workspace).filter((e) => e.kind !== "project");
       const roll = random(10);
       if (roll < 3) {

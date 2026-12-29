@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { d1 } from "../src/cloudflare.js";
 import { sqlite } from "../src/node/index.js";
-import { type ConstellationState, createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
-import { GLOBAL, asSeenNow, project, rule, term, previewing, readingEverything } from "./fixtures.js";
+import { createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
+import { GLOBAL, asSeenNow, project, rule, term, previewing, readingEverything, type EverythingAnswer } from "./fixtures.js";
 import { defineDatabaseSizeScenario } from "./scenarios/database-size.js";
 import { translationApp } from "./translate-app.js";
 
@@ -32,7 +32,7 @@ function appOn(db = sqlite()) {
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
-  const state = async (): Promise<ConstellationState> => (await call("/api/state")).body as unknown as ConstellationState;
+  const state = async (): Promise<EverythingAnswer> => (await call("/api/state")).body as unknown as EverythingAnswer;
   const save = (...entities: unknown[]) => call("/api/drafts", { items: entities.map((after) => ({ after })) });
   return { db, call, state, save };
 }

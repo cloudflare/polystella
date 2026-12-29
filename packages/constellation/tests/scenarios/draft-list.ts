@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { type Entity, type Scope, entityRef, findConflicts } from "../../src/index.js";
 import type { DraftList, FullDraft, Headline } from "../../src/server/drafts.js";
-import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
+import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import type { DraftsPreview } from "../../src/server/preview.js";
 import {
   BLOG,
@@ -20,6 +20,7 @@ import {
   project,
   rule,
   term,
+  type EverythingAnswer,
 } from "../fixtures.js";
 
 export interface DraftListHost {
@@ -47,7 +48,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
     const routes: string[] = [];
     const records: string[] = [];
 
-    async function call<T = ConstellationState>(path: string, body?: unknown, key?: string) {
+    async function call<T = EverythingAnswer>(path: string, body?: unknown, key?: string) {
       const init =
         body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
       const request = new Request(`https://constellation.test${path}`, init);
@@ -57,7 +58,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
     }
     const state = async () => (await call("/api/state")).body;
     /** Sends what a window opened just now would: `refs` become the drafts as they are. */
-    const act = async <T = ConstellationState>(path: string, body: object) => call<T>(path, await asSeenNow(body, state));
+    const act = async <T = EverythingAnswer>(path: string, body: object) => call<T>(path, await asSeenNow(body, state));
     const save = async (...entities: Entity[]) => {
       const { status, body } = await act("/api/drafts", { items: entities.map((after) => ({ after })) });
       expect(status, body.error).toBe(200);

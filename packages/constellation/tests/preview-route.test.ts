@@ -24,15 +24,7 @@ import { sqlite } from "../src/node/index.js";
 import { HEADLINES_AT_ONCE } from "../src/labels.js";
 import type { DraftList, FullDraft, Headline, OpenedRequest } from "../src/server/drafts.js";
 import type { DraftsPreview, RemovalPreview, RequestPreview } from "../src/server/preview.js";
-import {
-  type ConstellationState,
-  type SqlDatabase,
-  type SqlRow,
-  createConstellation,
-  memorySnapshots,
-  migrate,
-  parseEntity,
-} from "../src/server/index.js";
+import { type SqlDatabase, type SqlRow, createConstellation, memorySnapshots, migrate, parseEntity } from "../src/server/index.js";
 import {
   insertServiceAccount,
   loadDrafts,
@@ -57,7 +49,20 @@ import {
 } from "./app-calculation.js";
 import { type PublishSummary, summaryOf as rowsOf } from "../ui/src/summary.js";
 import { describeChange } from "./describe-change.js";
-import { GLOBAL, at, change, dnt, inflection, marker, project, randomFrom, rule, term, readingEverything } from "./fixtures.js";
+import {
+  GLOBAL,
+  at,
+  change,
+  dnt,
+  inflection,
+  marker,
+  project,
+  randomFrom,
+  rule,
+  term,
+  readingEverything,
+  type EverythingAnswer,
+} from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
 const EDITOR = "roberta@example.com";
@@ -81,7 +86,7 @@ function signedIn(db: SqlDatabase, email = ADMIN, snapshots = memorySnapshots(),
     models,
     log: () => {},
   });
-  return async <T = ConstellationState>(path: string, body?: object) => {
+  return async <T = EverythingAnswer>(path: string, body?: object) => {
     const init = body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     return { status: response.status, body: (await response.json()) as T & { error?: string; code?: string } };
@@ -228,7 +233,7 @@ async function world(seed: number, crowded = false) {
  * whole number comes first. And the entries a removal deletes count for the releases, which only matters to one that names
  * no language.
  */
-function summaryOf(state: ConstellationState, changes: Change[], impact: DeletionImpact | null): PublishSummary {
+function summaryOf(state: EverythingAnswer, changes: Change[], impact: DeletionImpact | null): PublishSummary {
   const { workspace: published, releases } = state;
   const { rows, unchanged } = summarizeSources(published, changes, releases);
   const edited = applyChanges(published, changes);
@@ -253,7 +258,7 @@ function summaryOf(state: ConstellationState, changes: Change[], impact: Deletio
   return plain({ rows: right.toSorted((a, b) => order.indexOf(a.project) - order.indexOf(b.project)), unchanged });
 }
 
-const removalOf = (state: ConstellationState, changes: Change[], impact: DeletionImpact | null): RemovalPreview | null =>
+const removalOf = (state: EverythingAnswer, changes: Change[], impact: DeletionImpact | null): RemovalPreview | null =>
   impact && {
     title: removalTitle(state.workspace, impact.removed),
     lines: impactLines(state, changes, impact),
@@ -265,7 +270,7 @@ const removalOf = (state: ConstellationState, changes: Change[], impact: Deletio
 /** Compares the list, the headlines and each full draft with what the state's drafts say. Resolves to every draft's title. */
 async function compareDraftRoutes(
   call: ReturnType<typeof signedIn>,
-  { workspace, drafts }: ConstellationState,
+  { workspace, drafts }: EverythingAnswer,
   where: string,
 ): Promise<Map<string, string>> {
   const conflicts = new Set(findConflicts(workspace, drafts).map((c) => c.ref));

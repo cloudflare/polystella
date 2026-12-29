@@ -5,10 +5,10 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Entity, entityRef, entityScope, scopeKey } from "../../src/index.js";
 import { type Marks, markOf } from "../../src/marks.js";
 import type { ConstellationOverview, EntriesNow } from "../../src/server/handler.js";
-import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
+import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import type { LayerGlossary } from "../../src/server/overview.js";
 import { type PlacedDraft, publishEntities, saveDraft, savePerson } from "../../src/server/store.js";
-import { GLOBAL, asSeenNow, at, change, previewing, readingEverything, project, rule, term } from "../fixtures.js";
+import { GLOBAL, asSeenNow, at, change, previewing, readingEverything, project, rule, term, type EverythingAnswer } from "../fixtures.js";
 
 export interface MarksHost {
   createConstellation: typeof createConstellation;
@@ -40,7 +40,7 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
     let beforeWrite: (() => Promise<unknown>) | undefined;
     let afterWrite: (() => Promise<unknown>) | undefined;
 
-    async function call<T = ConstellationState>(path: string, body?: unknown) {
+    async function call<T = EverythingAnswer>(path: string, body?: unknown) {
       const init =
         body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
       const response = await app.fetch(new Request(`https://constellation.test${path}`, init));

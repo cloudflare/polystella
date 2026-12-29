@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { type ActivityType, type Change, type RequestStatus, SERVICE_ACCOUNT_PREFIX, canPublish } from "../../../src/index.js";
 import { REQUEST_CLOSED } from "../../../src/requests.js";
 import type { ChangeWords, OpenedRequest } from "../../../src/server/drafts.js";
-import type { ConstellationState } from "../../../src/server/index.js";
+import type { ConstellationOverview } from "../../../src/server/index.js";
 import type { RequestPreview } from "../../../src/server/preview.js";
 import { requestLabel } from "../../../src/server/removal-text.js";
 import { RemovalImpact } from "../RemovalImpact";
@@ -143,7 +143,7 @@ export function Activity() {
 const MOVED = "This now publishes something else";
 
 /** Starts closed: its changes load the first time it's opened. `onClosed` runs when someone else had settled it by then. */
-function RequestCard({ request, onClosed }: { request: ConstellationState["requests"][number]; onClosed: () => void }) {
+function RequestCard({ request, onClosed }: { request: ConstellationOverview["requests"][number]; onClosed: () => void }) {
   const { server, act, read, setError, label } = useStore();
   const [open, setOpen] = useState(false);
   // A pending request's changes never change, so once loaded they stay right.

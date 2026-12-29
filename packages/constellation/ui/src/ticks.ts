@@ -1,9 +1,9 @@
 import { ALL_LOCALES, ALL_SOURCES, type Project, SHARED, type Scope, sameScope, scopeKey } from "../../src/index.js";
 import type { DraftList, Headline } from "../../src/server/drafts.js";
-import type { ConstellationState } from "../../src/server/index.js";
+import type { ConstellationOverview } from "../../src/server/index.js";
 
 /** A pending change with the version the server last gave it. */
-export type Draft = ConstellationState["drafts"][number];
+export type Draft = Omit<ConstellationOverview["drafts"][number], "stored">;
 
 /** One glossary with changes: a line in the publish window. */
 export type Line = DraftList["layers"][number];

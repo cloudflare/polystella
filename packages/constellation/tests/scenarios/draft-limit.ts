@@ -3,9 +3,9 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { type Change, type Entity, type Rule, entityRef } from "../../src/index.js";
-import type { ConstellationState, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
+import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { MAX_DRAFT_BYTES, saveDraft } from "../../src/server/store.js";
-import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
 export interface DraftLimitHost {
   createConstellation: typeof createConstellation;
@@ -39,14 +39,14 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       path: string,
       body?: unknown,
       headers: Record<string, string> = {},
-    ): Promise<{ status: number; body: ConstellationState & { error?: string; id: string } }> {
+    ): Promise<{ status: number; body: EverythingAnswer & { error?: string; id: string } }> {
       body = await asSeenNow(body, async () => (await call("/api/state")).body);
       const init =
         body === undefined
           ? {}
           : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) };
       const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
-      return { status: response.status, body: (await response.json()) as ConstellationState & { error?: string; id: string } };
+      return { status: response.status, body: (await response.json()) as EverythingAnswer & { error?: string; id: string } };
     }
 
     /** What the drafts take, counted here rather than by the database. Their versions don't count. */

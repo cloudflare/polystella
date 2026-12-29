@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConstellationState } from "../../src/server/index.js";
+import type { ConstellationOverview } from "../../src/server/index.js";
 import type { DraftsPreview, SourcePreview } from "../../src/server/preview.js";
 import {
   NOTHING,
@@ -234,7 +234,7 @@ describe("pinWarnings", () => {
       me: { grants: [{ project: "shop", source: "*", locale: "*" }] },
       sourceDelivery: ["shop", "blog", "quiet"].map((project) => ({ project, source: "default", pin: 1 })),
       retiredSources: [],
-    } as unknown as ConstellationState;
+    } as unknown as ConstellationOverview;
     const sources = [source("shop", 3), source("blog", 7), source("quiet", null), source("unpinned", 2)];
     expect(pinWarnings(sources, state)).toEqual([PIN, { project: "blog", source: "default", pin: 1, next: 7, movable: false }]);
   });
@@ -244,13 +244,13 @@ describe("put", () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
 
-  const STATE = { drafts: [] } as unknown as ConstellationState;
-  const NEWER = { drafts: [] } as unknown as ConstellationState;
+  const STATE = { drafts: [] } as unknown as ConstellationOverview;
+  const NEWER = { drafts: [] } as unknown as ConstellationOverview;
   const behind = new HttpError("One of these drafts changed", 409);
   const elapse = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
   /** One screen. `answers` are the server's in turn, an error for a refusal, and `reloads` what each reload brings. */
-  function screen(answers: unknown[], reloads: (ConstellationState | null | Promise<ConstellationState | null>)[] = []) {
+  function screen(answers: unknown[], reloads: (ConstellationOverview | null | Promise<ConstellationOverview | null>)[] = []) {
     const replies: Reply<unknown>[] = [];
     const ask = vi.fn((_body: object, _signal: AbortSignal): Promise<unknown> => {
       const next = answers.shift();

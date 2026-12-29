@@ -13,7 +13,6 @@ import type { Entity, Permission, Project } from "../../src/index.js";
 import type {
   Constellation,
   ConstellationOptions,
-  ConstellationState,
   SnapshotStore,
   SqlDatabase,
   TranslatorLimits,
@@ -22,7 +21,7 @@ import type {
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
 import { MAX_BODY_BYTES } from "../../src/server/http.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
-import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
 export interface TranslateTextHost {
   createConstellation: typeof createConstellation;
@@ -179,21 +178,21 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
         ...options,
       });
 
-    async function admin(path: string, body: unknown): Promise<ConstellationState> {
-      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+    async function admin(path: string, body: unknown): Promise<EverythingAnswer> {
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
       body = await asSeenNow(body, state);
       const response = await app.fetch(new Request(`${ORIGIN}${path}`, { method: "POST", headers: JSON_BODY, body: JSON.stringify(body) }));
-      const answer = (await response.json()) as ConstellationState & { error?: string };
+      const answer = (await response.json()) as EverythingAnswer & { error?: string };
       expect(response.status, answer.error).toBe(200);
       return answer;
     }
-    async function publish(...entities: Entity[]): Promise<ConstellationState> {
+    async function publish(...entities: Entity[]): Promise<EverythingAnswer> {
       const { drafts } = await admin("/api/drafts", { items: entities.map((after) => ({ after })) });
       return admin("/api/publish", { drafts, note: "" });
     }
     const pin = (id: string, release: number | null) => admin(`/api/projects/${id}/pin`, { source: "default", release });
     async function setModels(scope: ReturnType<typeof at>, settings: object | null): Promise<void> {
-      const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
       const current = state.modelSettings.find(({ scope: s }) =>
         (["project", "source", "locale"] as const).every((k) => s[k] === scope[k]),
       );
@@ -932,7 +931,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
 
     it("cuts no release for an upgrade or an unrelated publish, and one that moves no locale for what only translations use", async () => {
       const calm = async () => {
-        const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+        const state = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
         return state.releases.filter((r) => r.project === "calm").map((r) => r.locales);
       };
       const bundle = async () => {
@@ -1347,7 +1346,7 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       expect(refused.status).toBe(500);
       expect(await refused.text()).not.toContain(PROVIDER_WORDS);
       expect(tried).toHaveLength(2);
-      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as ConstellationState;
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
       const before = await state();
       expect(before.releases.filter((r) => r.project === "flaky")).toEqual([]);
       expect(before.workspace.projects).not.toHaveProperty("flaky");

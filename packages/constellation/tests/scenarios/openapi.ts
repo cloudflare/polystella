@@ -7,13 +7,12 @@ import { type Entity, INFLECTION_SCOPE } from "../../src/index.js";
 import type {
   Constellation,
   ConstellationOptions,
-  ConstellationState,
   SnapshotStore,
   SqlDatabase,
   createConstellation,
   passkeys,
 } from "../../src/server/index.js";
-import { asSeenNow, previewing, readingEverything } from "../fixtures.js";
+import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 import { conforming } from "./conforming.js";
 
 export interface OpenApiHost {
@@ -96,10 +95,10 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
       const headers = { "content-type": "application/json" };
       const response = await app.fetch(new Request(`${ORIGIN}${path}`, { method: "POST", headers, body: JSON.stringify(body) }));
       expect(response.status).toBe(200);
-      return (await response.json()) as ConstellationState & { key: { secret: string } };
+      return (await response.json()) as EverythingAnswer & { key: { secret: string } };
     };
     const publish = async (...entities: Entity[]) => {
-      const read = async () => (await (await get("/api/state")).json()) as ConstellationState;
+      const read = async () => (await (await get("/api/state")).json()) as EverythingAnswer;
       await post("/api/drafts", await asSeenNow({ items: entities.map((after) => ({ after })) }, read));
       await post("/api/publish", { drafts: (await read()).drafts, note: "" });
     };

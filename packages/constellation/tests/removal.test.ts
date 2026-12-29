@@ -12,7 +12,7 @@ import {
   previewDigest,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
-import { type ConstellationState, type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
+import { type SignedInUser, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft, saveRequest, withinRemoved } from "../src/server/store.js";
 import {
   GLOBAL,
@@ -26,6 +26,7 @@ import {
   fingerprintOf,
   previewing,
   readingEverything,
+  type EverythingAnswer,
 } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
@@ -77,7 +78,7 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   return { status: response.status, body: answer };
 }
 
-const stateOf = async () => (await call("GET", "/api/state")).body as unknown as ConstellationState;
+const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
 const draft = (...entities: Entity[]) => call("POST", "/api/drafts", { items: entities.map((after) => ({ after })) });
 const termAt = (id: string, scope: Scope): Entity => ({ kind: "term", value: term(id, scope, id, `${id}!`) });
 const setGrants = (person: { email: string; name: string }, grants: Scope[]) =>
@@ -97,7 +98,7 @@ async function publish(refs: string[], fingerprint?: string) {
 
 async function request(refs: string[], note = "") {
   const answer = await call("POST", "/api/requests", { refs, note });
-  const asked = (answer.body as unknown as ConstellationState).requests.find((r) => r.note === note && r.status === "pending");
+  const asked = (answer.body as unknown as EverythingAnswer).requests.find((r) => r.note === note && r.status === "pending");
   return asked && ((await call("GET", `/api/requests/${asked.id}`)).body as unknown as ApprovalRequest);
 }
 
@@ -115,7 +116,7 @@ async function approveDigest(r: ApprovalRequest | undefined) {
   return { digest: await previewDigest(state.workspace, changes, deletionImpact(state, changes, r?.id)) };
 }
 
-const ids = (state: ConstellationState) => [...state.workspace.rules, ...state.workspace.terms].map((e) => e.id).sort();
+const ids = (state: EverythingAnswer) => [...state.workspace.rules, ...state.workspace.terms].map((e) => e.id).sort();
 
 async function seed(extra: Partial<Project> = {}, entities: Entity[] = []) {
   await draft(

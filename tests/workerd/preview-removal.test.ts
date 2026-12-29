@@ -1,12 +1,10 @@
-import type { ConstellationState } from "@cloudflare/polystella-constellation/server";
-
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
 import { createConstellation } from "@cloudflare/polystella-constellation/server";
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
-import { at, project, readingEverything, term } from "../../packages/constellation/tests/fixtures.js";
+import { at, project, readingEverything, term, type EverythingAnswer } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 runs the SQL that a preview and a removal use (json_each, GLOB, json_extract over JSON columns) in its own engine, so a
 // removal's preview, its fingerprint and the write that checks it run here too, not only on SQLite.
@@ -19,7 +17,7 @@ const app = readingEverything(createConstellation)({
   log: () => {},
 });
 
-async function call<T = ConstellationState>(path: string, body?: unknown) {
+async function call<T = EverythingAnswer>(path: string, body?: unknown) {
   const init = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
   const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
   return { status: response.status, body: (await response.json()) as T & { error?: string; code?: string } };
@@ -28,7 +26,7 @@ async function call<T = ConstellationState>(path: string, body?: unknown) {
 const count = async (table: string, where = "1"): Promise<number> =>
   (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).first<number>("n")) ?? -1;
 const inApp = "ref GLOB 'term:*' AND json_extract(entity, '$.value.scope.source') = 'app'";
-const seen = (drafts: ConstellationState["drafts"]) => drafts.map(({ ref, version }) => ({ ref, version }));
+const seen = (drafts: EverythingAnswer["drafts"]) => drafts.map(({ ref, version }) => ({ ref, version }));
 
 /** Published entries, put in the database the way a publish does. The app has to have opened first, to create the tables. */
 async function publishedAlready(entities: { kind: string; value: { id: string } }[]): Promise<void> {

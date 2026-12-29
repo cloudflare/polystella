@@ -3,15 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelPrice } from "@cloudflare/polystella-core";
-import type {
-  Constellation,
-  ConstellationOptions,
-  ConstellationState,
-  SnapshotStore,
-  SqlDatabase,
-  createConstellation,
-} from "../../src/server/index.js";
-import { previewing, readingEverything } from "../fixtures.js";
+import type { Constellation, ConstellationOptions, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
+import { previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
 export interface ModelPricesHost {
   createConstellation: typeof createConstellation;
@@ -124,7 +117,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
     async function pricesOf(app: Constellation): Promise<Record<string, ModelPrice | undefined>> {
       const response = await app.fetch(new Request("https://constellation.test/api/state"));
       expect(response.status).toBe(200);
-      const { models } = (await response.json()) as ConstellationState;
+      const { models } = (await response.json()) as EverythingAnswer;
       return Object.fromEntries((models?.available ?? []).map((m) => [m.id, m.price]));
     }
     /** The prices once a refresh this app starts is over. */
@@ -150,8 +143,8 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       );
     const setPrice = (app: Constellation, model: string, price: unknown) => send(app, "/api/model-prices", { model, price });
     const refetch = (app: Constellation) => send(app, "/api/model-prices/refresh", {});
-    async function stateOf(app: Constellation): Promise<ConstellationState> {
-      return (await (await app.fetch(new Request("https://constellation.test/api/state"))).json()) as ConstellationState;
+    async function stateOf(app: Constellation): Promise<EverythingAnswer> {
+      return (await (await app.fetch(new Request("https://constellation.test/api/state"))).json()) as EverythingAnswer;
     }
     /** Where each price comes from, in the models' order. */
     const originsOf = async (app: Constellation) => (await stateOf(app)).modelPrices.from.map((p) => `${p.model}: ${p.source}`);
@@ -345,7 +338,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         useShared: { rules: true, dnt: true, terms: true },
         sources: [{ id: "default", name: "Default" }],
       };
-      const { drafts } = await post<ConstellationState>("/api/drafts", {
+      const { drafts } = await post<EverythingAnswer>("/api/drafts", {
         items: [{ after: { kind: "project", value: project }, base: null }],
       });
       await post("/api/publish", { drafts, note: "first" });
