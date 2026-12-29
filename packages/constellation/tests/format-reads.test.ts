@@ -17,7 +17,7 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import { type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
-import { publishEntities, saveDraft } from "../src/server/store.js";
+import { insertPublish, publishEntities, saveDraft } from "../src/server/store.js";
 import { at, change, everything, project, randomFrom, term } from "./fixtures.js";
 import { ADMIN, world } from "./random-world.js";
 
@@ -39,6 +39,7 @@ function appOn(db: SqlDatabase, ...formats: GlossaryFormat[]) {
     admins: [ADMIN],
     identity: async (request) => ({ email: request.headers.get("x-user") ?? ADMIN }),
     formats,
+    models: { available: [{ id: "a" }] },
     log: () => {},
   });
   return async (path: string, body?: unknown, user = ADMIN): Promise<Answer> => {
@@ -204,6 +205,41 @@ describe("an import that writes into another project", () => {
     expect(await draftsIn(db)).toEqual([]);
   });
 
+  it("counts a project that exists only as a draft as the target too", async () => {
+    const db = await shop();
+    const fresh = at("fresh", "de-DE");
+    await db.batch([myDraft({ kind: "project", value: project("fresh", ["de-DE"]) }), myDraft(cart("f", fresh, "Korb"))]);
+    const { format, seen } = spy((ws) => [cart("f", fresh, `${ws.terms[0]?.translation}+file`)]);
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: fresh, content: "" });
+    expect([answer.status, answer.imported]).toEqual([200, 1]);
+    expect(seen.map((ws) => ws.terms.map((t) => t.id))).toEqual([["f"]]);
+    expect((await draftsIn(db)).map(([ref, , after]) => [ref, after])).toContainEqual(["term:f", cart("f", fresh, "Korb+file")]);
+  });
+
+  const MOVE = "An entry can't move to another layer; delete it and add it there";
+  const SHARED_DE = at(SHARED, "de-DE");
+  it.each([
+    ["published in the shared lists", SHARED_DE, "published"],
+    ["drafted over a published one in another project", DOCS, "edited"],
+    ["drafted over a published one in the shared lists", SHARED_DE, "edited"],
+  ] as const)("doesn't move an entry whose id is %s", async (_name, layer, how) => {
+    const db = await shop(cart("d", layer, "Korb"));
+    if (how === "edited") await db.batch([myDraft(cart("d", layer, "Karren"))]);
+    const { format } = spy(() => [cart("d", BLOG, "Wagen")]);
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    expect([answer.status, answer.error]).toEqual([400, MOVE]);
+    expect((await draftsIn(db)).map(([, , after]) => after)).toEqual(how === "edited" ? [cart("d", layer, "Karren")] : []);
+  });
+
+  it("runs again when a draft moved the entry with that id into another project, and the file puts it back", async () => {
+    const db = await shop(cart("d", BLOG, "Korb"));
+    await db.batch([saveDraft({ ...change(cart("d", BLOG, "Korb"), cart("d", DOCS, "Korb")), by: ADMIN })]);
+    const { format, seen } = spy(() => [cart("d", BLOG, "Wagen")]);
+    const answer = await appOn(db, format)("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    expect(answer.status, answer.text).toBe(200);
+    expect(seen.map((ws) => ws.terms.map((t) => t.scope.project))).toEqual([["docs"], ["docs"]]);
+  });
+
   it("shows the format a draft of that id in another project before writing over it", async () => {
     const db = await shop();
     await db.batch([myDraft(cart("d", DOCS, "Korb"))]);
@@ -269,6 +305,62 @@ describe("a draft saved between what an import's format sees and what's written"
     expect((await draftsIn(db)).map(([, , after]) => after)).toEqual([cart("b", BLOG, "Korb+file")]);
   });
 
+  const published = (translation: string) => [...publishEntities([change(null, cart("b", BLOG, translation))], 1), insertPublish(1)];
+
+  it("is seen by the format on another run when it was a publish, so the file's text lands on what's published now", async () => {
+    const { db, load, seen } = await racing((raw) => raw.batch(published("Wagen")));
+    expect((await load()).status).toBe(200);
+    expect(seen.map((ws) => ws.terms[0]?.translation)).toEqual(["Korb", "Wagen"]);
+    expect((await draftsIn(db)).map(([, , after]) => after)).toEqual([cart("b", BLOG, "Wagen+file")]);
+  });
+
+  it("is seen by the format on another run when it published someone's draft of the same entry", async () => {
+    const { db, load, seen } = await racing((raw) =>
+      raw.batch([...published("Wagen"), { sql: "DELETE FROM drafts WHERE ref = 'term:b'" }]),
+    );
+    await db.batch([saved("Wagen", EDITOR)]);
+    const answer = await load();
+    expect([answer.status, answer.imported, answer.conflicts]).toEqual([200, 1, []]);
+    expect(seen.map((ws) => ws.terms[0]?.translation)).toEqual(["Wagen", "Wagen"]);
+    expect((await draftsIn(db)).map(([, , after]) => after)).toEqual([cart("b", BLOG, "Wagen+file")]);
+  });
+
+  it.each([
+    ["a draft that deleted it is discarded", change({ kind: "project", value: project("docs", ["de-DE"]) }, null), "docs"],
+    ["someone drafts it", change(null, { kind: "project", value: project("fresh", ["de-DE"]) }), "fresh"],
+  ])("runs again when the format wrote into a project it didn't have, and %s meanwhile", async (_, projectChange, id) => {
+    const theirs = cart("c", at(id, "de-DE"), "Korb");
+    const db = await shop();
+    const record = saveDraft({ ...projectChange, by: EDITOR });
+    const entry = myDraft(theirs);
+    let meanwhile: (() => Promise<void>) | undefined;
+    const file = ownLayers(`${id}:Wagen`);
+    const { format, seen } = spy((ws, target) => {
+      const entries = file.format.import?.({ workspace: ws, target, content: `${id}:Wagen` }) ?? [];
+      if (seen.length === 1)
+        meanwhile = () =>
+          db.batch(projectChange.after ? [record, entry] : [{ sql: "DELETE FROM drafts WHERE ref = ?", params: [projectChange.ref] }]);
+      return entries;
+    });
+    await db.batch(projectChange.after ? [] : [record, entry]);
+    const call = appOn(
+      {
+        ...db,
+        async all(sql, params) {
+          const run = meanwhile;
+          meanwhile = undefined;
+          await run?.();
+          return db.all(sql, params);
+        },
+      },
+      format,
+    );
+    const answer = await call("/api/import?answer=overview", { format: "spy", scope: BLOG, content: "" });
+    expect([answer.status, answer.imported], answer.text).toEqual([200, 1]);
+    expect((await draftsIn(db)).map(([ref]) => ref).filter((ref) => ref.startsWith("term:"))).toEqual(["term:c"]);
+    expect(seen.length).toBeGreaterThan(1);
+  });
+
   it("gives up after three runs, writing nothing", async () => {
     const random = randomFrom(1);
     const { db, load, seen } = await racing((raw) => raw.batch([saved(`Wagen ${random(1e9)}`, ADMIN)]), Infinity);
@@ -278,5 +370,62 @@ describe("a draft saved between what an import's format sees and what's written"
     expect((await draftsIn(db)).map(([, , after]) => (after?.kind === "term" ? after.value.translation : ""))).toEqual([
       expect.stringMatching(/^Wagen \d+$/),
     ]);
+  });
+});
+
+describe("the other routes that read less", () => {
+  const HOSTILE = ["constructor", "toString", "hasOwnProperty"];
+
+  it.each(HOSTILE)("says a project called %s that doesn't exist is unknown to a pin, and an export gives what it gave", async (name) => {
+    const db = await shop();
+    const call = appOn(db, polystellaYaml);
+    const pin = await call(`/api/projects/${name}/pin?answer=overview`, { source: "default", release: 1 });
+    expect([pin.status, pin.error]).toEqual([404, `No project called ${name}`]);
+
+    // What the file makes of every project and every entry, as the export gave it before it read less.
+    const { workspace } = await everything(db);
+    const exported = await call(`/api/export?format=polystella-yaml&project=${name}&locale=de-DE`);
+    expect([exported.status, exported.error]).toEqual(
+      (() => {
+        try {
+          polystellaYaml.export?.({ workspace, releases: [], project: name, locale: "de-DE" });
+          return [200, undefined];
+        } catch (error) {
+          return [400, (error as Error).message];
+        }
+      })(),
+    );
+  });
+
+  it.each(HOSTILE)("says a project called %s that doesn't exist is unknown to an import and to model settings", async (name) => {
+    const db = await shop();
+    const call = appOn(db, spy().format);
+    const target = at(name, "de-DE");
+    const imported = await call("/api/import?answer=overview", { format: "spy", scope: target, content: "" });
+    expect([imported.status, imported.error]).toEqual([400, `There's no project ${name}`]);
+    const settings = await call("/api/model-settings?answer=overview", { scope: target, settings: { chain: ["a"] }, revision: 0 });
+    expect([settings.status, settings.error]).toEqual([400, `There's no project ${name}`]);
+  });
+
+  it("pins and sets model settings for a project it reads on its own", async () => {
+    const db = await shop(cart("b", BLOG, "Korb"));
+    const call = appOn(db);
+    await db.batch([
+      {
+        sql: "INSERT INTO releases (project, source, number, locales, dropped, note, by, at, snapshot) VALUES ('blog', 'default', 1, '[]', '[]', '', 'x', '', '')",
+      },
+    ]);
+    const pin = await call("/api/projects/blog/pin?answer=overview", { source: "default", release: 1 });
+    expect([pin.status, pin.error]).toEqual([200, undefined]);
+    const missing = await call("/api/projects/blog/pin?answer=overview", { source: "nope", release: 1 });
+    expect([missing.status, missing.error]).toEqual([404, "blog has no source nope"]);
+    const settings = await call("/api/model-settings?answer=overview", { scope: BLOG, settings: { chain: ["a"] }, revision: 0 });
+    expect([settings.status, settings.error]).toEqual([200, undefined]);
+    const badLocale = await call("/api/model-settings?answer=overview", {
+      scope: at("blog", "ja-JP"),
+      settings: { chain: ["a"] },
+      revision: 0,
+    });
+    expect(badLocale.status).toBe(400);
   });
 });

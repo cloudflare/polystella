@@ -122,6 +122,34 @@ describe("a tab from before the update", () => {
     await write(`${path}/credentials/${key.body.id}/revoke`, {});
   });
 
+  it("asks for a sign-in before it refuses, on every write route", async () => {
+    const { call, stored, signOut } = await office();
+    const routes = [
+      "/api/drafts/discard",
+      "/api/import",
+      "/api/publish",
+      "/api/requests",
+      "/api/requests/x/approve",
+      "/api/requests/x/return",
+      "/api/requests/x/withdraw",
+      "/api/people",
+      "/api/reviews/keep",
+      "/api/model-settings",
+      "/api/model-prices",
+      "/api/projects/blog/pin",
+      "/api/service-accounts/x",
+      "/api/service-accounts/x/identities",
+      "/api/service-accounts/x/credentials/y/revoke",
+    ];
+    await call("/api/overview");
+    const before = await stored();
+    for (const path of routes) expect(await call(path, {}), path).toMatchObject({ status: 400, body: RELOAD });
+    expect(await stored()).toEqual(before);
+    signOut();
+    for (const path of routes) expect((await call(path, {})).status, path).toBe(401);
+    for (const path of routes) expect((await call(`${path}?answer=overview`, {})).status, path).toBe(401);
+  });
+
   it("keeps what answers on its own: draft saves, headlines, previews and new accounts and keys", async () => {
     const { call } = await office();
     const saved = await call("/api/drafts", { items: [{ after: { kind: "project", value: project("blog", ["ja-JP"]) }, base: null }] });

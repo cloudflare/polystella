@@ -891,9 +891,9 @@ The first two also have `sources`, with each content source's release and change
 
 ### How much it can hold
 
-Nothing reads everything at once: opening the app reads an overview and one glossary, saving an edit only the entries it changes, what they are checked against and the size of each draft, and an import or export the shared lists and one project. What's left to plan for is **how big one project gets** and **the drafts**. On Workers, **memory is the first limit you meet**: a Worker has 128 MB for everything it does at one moment, for everyone using it.
+Nothing reads everything at once: opening the app reads an overview and one glossary, saving an edit only the entries it changes, what they are checked against and the size of each draft, an export the shared lists and one project, and an import also each other project it writes into. What's left to plan for is **how big one project gets** and **the drafts**. On Workers, **memory is the first limit you meet**: a Worker has 128 MB for everything it does at one moment, for everyone using it.
 
-**One project.** Published entries have no limit, but keep a project to about **5 MB, which is comfortable, and 10 MB at most**. With short texts, 10 MB is about 44,000 preferred translations. This is how much one project with one language needed:
+**One project.** Published entries have no limit, but about **5 MB in one project is comfortable, and 10 MB is the most that fits**. With short texts, 10 MB is about 44,000 preferred translations. This is how much one project with one language needed:
 
 | Published in one project | Open it, once and twice at once | Publish one word | Import, once and twice at once |
 | :----------------------- | :------------------------------ | :--------------- | :----------------------------- |
@@ -914,7 +914,7 @@ Publishing many drafts at once takes the most memory. With 10 MB published over 
 
 So full drafts publish in one go, but two people previewing all of them at the same moment can be too much. With everything in one project, publishing 10 MB of drafts needed 160 MB.
 
-**When a publish is too large** for the Worker, it fails. Reload to see what went through, then publish the rest in parts: tick fewer drafts, say one project or language at a time. A publish reads each project it changes as a whole, so parts don't help a project that is too big on its own.
+**When a publish is too large** for the Worker, it fails. It publishes all or nothing, so reload to see whether it went through. If it didn't, publish in parts: tick fewer drafts, say one project or language at a time. A publish reads each project it changes as a whole, so parts don't help a project that is too big on its own.
 
 - **How this was measured:** in Node, as the smallest heap that worked, in steps of 16 MB, with short preferred translations into Japanese and the way D1 hands over its rows imitated. **A deployed Worker wasn't measured.** Long texts need less memory per MB than many short ones.
 - **Releases** count too, at about 400 bytes each, or 2.4 kB with the longest note.

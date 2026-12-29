@@ -378,7 +378,7 @@ const priceSummary = ({ inputPerMillion, outputPerMillion, cachedInputPerMillion
 /** Why an entry can't live in `scope`, or null when its project and source exist in `ws` and use its locale. */
 function missingScope(ws: Pick<Workspace, "projects">, scope: Scope): string | null {
   if (scope.project === SHARED) return null;
-  const project = ws.projects[scope.project];
+  const project = Object.hasOwn(ws.projects, scope.project) ? ws.projects[scope.project] : undefined;
   if (!project) return `There's no project ${scope.project}`;
   const source = project.sources.find((s) => s.id === scope.source);
   if (scope.source !== ALL_SOURCES && !source) return `${project.name} has no source ${scope.source}`;
@@ -1040,10 +1040,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         for (const project of elsewhere) loaded.add(project);
         continue;
       }
-      // A draft saved since the format looked would be overwritten by what it made of the older text.
+      // A draft saved since the format looked would be overwritten by what it made of the older text, and one of a
+      // project's record changes whether the project the format wrote into was there.
+      const read = new Set([...refs, ...parsed.map((e) => `project:${entityScope(e).project}`)]);
       const seen = new Map(view.drafts.map((d) => [d.ref, d.version]));
       const now = new Map(save.drafts.map((d) => [d.ref, d.version]));
-      if ([...refs].some((ref) => seen.get(ref) !== now.get(ref))) throw new Raced(KEEPS_CHANGING);
+      if ([...read].some((ref) => seen.get(ref) !== now.get(ref))) throw new Raced(KEEPS_CHANGING);
       return { parsed, save };
     }
   }
