@@ -127,9 +127,10 @@ describe("a pending request's changes", () => {
   });
 
   it("open for everyone signed in, with or without grants", async () => {
+    const words = request.changes.map((c) => ({ kind: "New rule", title: c.after?.kind === "rule" ? c.after.value.category : "" }));
     for (const person of [ADMIN, EDITOR, NO_GRANTS]) {
       user = person;
-      expect(await call("GET", path), person.name).toEqual({ status: 200, body: JSON.parse(JSON.stringify(request)) });
+      expect(await call("GET", path), person.name).toEqual({ status: 200, body: JSON.parse(JSON.stringify({ ...request, words })) });
     }
   });
 

@@ -239,6 +239,7 @@ describe("the page and the server", LONG, () => {
       await page.quiet();
       await expectCurrent(page, parts, `seed ${seed}, opened`);
 
+      let listed = { list: JSON.stringify(await sync.ask("/api/drafts")), overview: page.screen().kept.overview };
       for (let step = 1; step <= STEPS; step++) {
         const what = `seed ${seed}, step ${step}`;
         const before = page.requests.length;
@@ -319,6 +320,10 @@ describe("the page and the server", LONG, () => {
         expect(page.requests.slice(once), what).toEqual(["/api/overview"]);
         expect(page.screen().kept).toBe(kept);
         if (once - from > 1) seen.twice++;
+        // The publish window loads its list again only when the overview changed.
+        const list = JSON.stringify(await sync.ask("/api/drafts"));
+        if (list !== listed.list) expect(kept.overview, `${what}: list`).not.toBe(listed.overview);
+        listed = { list, overview: kept.overview };
       }
     }
     expect(Math.min(...Object.values(seen))).toBeGreaterThan(SEEDS / 2);

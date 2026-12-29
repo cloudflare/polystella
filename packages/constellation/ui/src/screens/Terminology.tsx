@@ -664,7 +664,6 @@ function AddTermsDialog({
   );
 }
 
-/** Every language side by side. They load one after another, so its columns fill in from the left. */
 type TermsBySource = ReadonlyMap<string, EffectiveTerm>;
 
 /** What each language has, by source term, worked out again only for a language whose layers changed. */
@@ -695,6 +694,7 @@ function useTermsByLocale(view: Scope, locales: string[]): ReadonlyMap<string, T
   }, [kept, edits, view, wanted]);
 }
 
+/** Every language side by side. They load one after another, so its columns fill in from the left. */
 export function Coverage() {
   const { draft: everywhere, view, setView, label, screen, retry } = useStore();
   const area = useRef<HTMLDivElement>(null);

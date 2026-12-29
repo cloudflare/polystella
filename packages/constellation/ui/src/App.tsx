@@ -30,6 +30,7 @@ import { Rules } from "./screens/Rules";
 import { Projects } from "./screens/Projects";
 import { Coverage, Terminology } from "./screens/Terminology";
 import { type Tab, partStatus, useLayers, useStore } from "./state";
+import { openGlossary } from "./ticks";
 import { Avatar, Card, ErrorBanner, LISTS, LinkDialog, ScopeBadge, type SignInLink, plural } from "./ui";
 
 const TABS: { value: Tab; label: string }[] = [
@@ -52,7 +53,7 @@ export function App() {
   ).length;
   const noProjects = Object.keys(draft.projects).length === 0;
   // Inflection rules belong to languages, not to a project or locale.
-  const scoped = tab !== "projects" && tab !== "activity" && tab !== "inflections" && !noProjects;
+  const scoped = openGlossary(tab, view) !== null && !noProjects;
   const inOneGlossary = tab === "rules" || tab === "humans" || tab === "dnt" || (tab === "terms" && view.locale !== ALL_LOCALES);
   const tabs = TABS.filter((t) => t.value !== "models" || server.models !== null).map((t) =>
     t.value === "activity" && pending > 0

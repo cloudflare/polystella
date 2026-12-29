@@ -736,6 +736,18 @@ describe("asking a question", () => {
     expect(await after).toBe(true);
   });
 
+  it("waits for the edits before it also when it has no body, which makes it a GET", async () => {
+    const { server, sync } = await setup();
+    const before = sync.save(saveRule("a"));
+    const asking = sync.ask("/api/drafts");
+    await server.answer(saved("a"));
+    await before;
+    await flush();
+    expect(server.calls).toEqual(["POST /api/drafts", "GET /api/drafts"]);
+    await server.answer(new Response(JSON.stringify({ layers: [] })));
+    expect(await asking).toEqual({ layers: [] });
+  });
+
   it("throws the server's error with its code, and shows nothing itself", async () => {
     const { server, sync, errors } = await setup();
     const asking = sync.ask("/api/preview", {}).catch((e: unknown) => e);

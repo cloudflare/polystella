@@ -20,6 +20,8 @@ import {
   toEntities,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
+import { HEADLINES_AT_ONCE } from "../src/labels.js";
+import type { DraftList, FullDraft, Headline, OpenedRequest } from "../src/server/drafts.js";
 import type { DraftsPreview, RemovalPreview, RequestPreview } from "../src/server/preview.js";
 import {
   type ConstellationState,
@@ -53,6 +55,7 @@ import {
   summarizeSources,
 } from "./app-calculation.js";
 import { type PublishSummary, summaryOf as rowsOf } from "../ui/src/summary.js";
+import { describeChange } from "./describe-change.js";
 import { at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
@@ -251,6 +254,43 @@ const removalOf = (state: ConstellationState, changes: Change[], impact: Deletio
     who: whoCanPublish(state, changes, impact),
   };
 
+/** Compares the list, the headlines and each full draft with what the state's drafts say. Resolves to every draft's title. */
+async function compareDraftRoutes(
+  call: ReturnType<typeof signedIn>,
+  { workspace, drafts }: ConstellationState,
+  where: string,
+): Promise<Map<string, string>> {
+  const conflicts = new Set(findConflicts(workspace, drafts).map((c) => c.ref));
+  const layerOf = ({ scope }: { scope: Scope }) => JSON.stringify(scope);
+  const { layers } = (await call<DraftList>("/api/drafts")).body;
+  expect(layers.map(layerOf).toSorted(), where).toEqual([...new Set(drafts.map(layerOf))].toSorted());
+  for (const layer of layers) {
+    const own = drafts.filter((d) => layerOf(d) === layerOf(layer));
+    expect(layer.drafts, where).toEqual(own.map((d) => [d.ref, d.version]));
+    expect(layer.conflicts, where).toEqual(own.filter((d) => conflicts.has(d.ref)).map((d) => d.ref));
+    expect(new Set(layer.by), where).toEqual(new Set(own.map((d) => d.by)));
+  }
+  if (drafts.length === 0) return new Map();
+  expect(drafts.length, where).toBeLessThanOrEqual(HEADLINES_AT_ONCE);
+  const view = applyChanges(workspace, drafts);
+  const refs = drafts.map((d) => d.ref);
+  const { headlines } = (await call<{ headlines: Headline[] }>("/api/drafts/headlines", { refs })).body;
+  expect(headlines.length, where).toBe(drafts.length);
+  for (const [i, draft] of drafts.entries()) {
+    const { ref, version, by, at: time } = draft;
+    const { kind, title } = describeChange(draft, view);
+    const isOverride = kind === "New override";
+    // Only an opened draft says what it overrides.
+    const shown = isOverride ? `New ${ref.startsWith("rule:") ? "rule" : "term"}` : kind;
+    expect(headlines[i], `${where}, ${ref}`).toEqual({ ref, version, by, at: time, title, kind: shown });
+    const { draft: whole, overrides } = (await call<FullDraft>(`/api/drafts/${encodeURIComponent(ref)}`)).body;
+    expect([whole, overrides !== null], `${where}, ${ref}`).toEqual([draft, isOverride]);
+    count("a draft that overrides another", isOverride);
+  }
+  count("a draft published over", conflicts.size > 0);
+  return new Map(headlines.map((h) => [h.ref, h.title]));
+}
+
 describe("a preview, compared with what the app works out from everything", () => {
   /** Refusals a publish gives for reasons a preview doesn't look at, or shows in another way. */
   const REFUSED =
@@ -270,6 +310,8 @@ describe("a preview, compared with what the app works out from everything", () =
       const published = state.workspace;
       const versions = (drafts: { ref: string; version: string }[]) => drafts.map(({ ref, version }) => ({ ref, version }));
 
+      const titles = await compareDraftRoutes(call, state, `seed ${seed}, the list of drafts`);
+
       let last: DraftsPreview | undefined;
       let removing: DeletionImpact | null = null;
       for (let round = 0; round < 4; round++) {
@@ -286,6 +328,7 @@ describe("a preview, compared with what the app works out from everything", () =
         expect(byRef(preview.request?.drafts ?? []), where).toEqual(byRef(needsApproval));
         expect(new Map(preview.discarded.flatMap(({ why, refs }) => refs.map((ref) => [ref, why]))), where).toEqual(plan.discarded);
         expect(preview.conflicts, where).toEqual(findConflicts(published, chosen).map((c) => c.ref));
+        expect(preview.titles, where).toEqual(chosen.slice(0, 5).map((c) => titles.get(c.ref)));
         expect(plain(rowsOf(preview, state.workspace.projects)), where).toEqual(summary);
         expect(preview.publish?.removes ?? null, where).toEqual(plain(removalOf(state, direct, impact)));
         expect(preview.request?.removes ?? null, where).toEqual(plain(removalOf(state, needsApproval, requestImpact)));
@@ -307,7 +350,15 @@ describe("a preview, compared with what the app works out from everything", () =
         [last, removing] = [preview, impact];
       }
 
+      const drafted = applyChanges(state.workspace, state.drafts);
       for (const request of requests) {
+        const { words } = (await call<OpenedRequest>(`/api/requests/${request.id}`)).body;
+        const expected = request.changes.map((c) => describeChange(c, drafted));
+        expect(words, `seed ${seed}, ${request.id}`).toEqual(expected.map(({ kind, title }) => ({ kind, title })));
+        for (const { kind, title } of words) {
+          count("a request that overrides another entry", kind === "New override");
+          count("a request that turns a rule on or off, by its name", title.startsWith("Rule: "));
+        }
         const where = `seed ${seed}, request ${request.id}`;
         const impact = deletionImpact(state, request.changes, request.id);
         const summary = summaryOf(state, request.changes, impact);

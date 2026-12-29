@@ -1,3 +1,4 @@
+import type { Change } from "@cloudflare/polystella-constellation";
 import type { ConstellationState } from "@cloudflare/polystella-constellation/server";
 
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
@@ -5,17 +6,19 @@ import { createConstellation } from "@cloudflare/polystella-constellation/server
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import type { OpenedRequest } from "../../packages/constellation/src/server/drafts.js";
 import type { ConstellationOverview } from "../../packages/constellation/src/server/handler.js";
 import type { LayerGlossary } from "../../packages/constellation/src/server/overview.js";
 import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
+import { saveRequest } from "../../packages/constellation/src/server/store.js";
 import { GLOBAL, at, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
 
-/** What still costs more with every project. Take a line out once it doesn't, and never add one. */
-const STILL_GROWS: Action[] = ["open"];
+/** What still costs more with every project. The app never asks for the state; a tab from before it stopped still does. Never add a line. */
+const STILL_GROWS: Action[] = ["state"];
 
-const ACTIONS = ["open", "glossary", "save", "preview", "publish"] as const;
+const ACTIONS = ["state", "glossary", "save", "list", "headlines", "full", "preview", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
 type Cost = { rows: number; written: number; bytes: number };
 type Measured = Record<Action, Cost> & { glossary: { text: string } };
@@ -97,11 +100,15 @@ function saveWord(opened: { text: string }, translation: string, id = "p0") {
 /** The layers of one project's German glossary that hold something here. */
 const glossaryOf = (id: string): string => `/api/glossary?layer=${id}:all:de-DE&layer=shared:all:global`;
 
-/** Opens the app, then changes one published word and publishes it. A publish answers with everything, which `open` measures. */
+/** Loads the state, then changes one published word and publishes it. This publish answers with the state, which isn't its own cost. */
 async function measure(id: string, translation: string): Promise<Measured> {
-  const open = await call("/api/state");
-  const save = await saveWord(open, translation, id);
+  const state = await call("/api/state");
+  const save = await saveWord(state, translation, id);
   const { drafts } = JSON.parse(save.text) as ConstellationState;
+  const ref = `term:${id}-de-DE-0`;
+  const list = await call("/api/drafts");
+  const headlines = await call("/api/drafts/headlines", { refs: [ref] });
+  const full = await call(`/api/drafts/${encodeURIComponent(ref)}`);
   // With the new draft in it.
   const glossary = await call(glossaryOf(id));
   const preview = await call("/api/preview", { drafts });
@@ -109,9 +116,12 @@ async function measure(id: string, translation: string): Promise<Measured> {
   const publish = await call("/api/publish", { drafts, fingerprint });
   const answer = await call("/api/state");
   return {
-    open,
+    state,
     glossary,
     save,
+    list,
+    headlines,
+    full,
     preview,
     publish: { rows: publish.rows - answer.rows, written: publish.written, bytes: publish.bytes - answer.bytes },
   };
@@ -151,6 +161,77 @@ describe("what D1 reads and the app sends", () => {
     expect(many.save.written).toBe(4);
   });
 
+  it("reads each layer below a request's new entries once to name them, however many there are", async () => {
+    const opened = async (id: string, count: number) => {
+      const changes = Array.from({ length: count }, (_, i): Change => {
+        const value = term(`${id}-${i}`, at("p2", "de-DE", "default"), `Product term ${i}`, "Neu");
+        return {
+          id: `${id}-${i}`,
+          ref: `term:${id}-${i}`,
+          scope: value.scope,
+          before: null,
+          after: { kind: "term", value },
+          by: "",
+          at: "",
+        };
+      });
+      const waiting = { status: "pending", settledBy: null, settledAt: null, comment: "", preview: "" } as const;
+      await db.batch([saveRequest({ ...waiting, id, by: "inger@example.com", at: "2026-12-01", note: "", changes })]);
+      const answer = await call(`/api/requests/${id}`);
+      await db.batch([{ sql: "DELETE FROM requests WHERE id = ?", params: [id] }]);
+      const { words } = JSON.parse(answer.text) as OpenedRequest;
+      expect(words.filter((w) => w.kind === "New override")).toHaveLength(Math.min(count, TERMS));
+      return answer;
+    };
+    const one = await opened("one", 1);
+    // Three for each entry of the project's German layer, and the few drafts there are.
+    expect(one.rows).toBeLessThan(TERMS * 3 + 100);
+    expect((await opened("many", 3 * TERMS)).rows).toBe(one.rows);
+  });
+
+  it("writes nothing for a preview or for reading drafts", () => {
+    for (const action of ["preview", "list", "headlines", "full"] as const) expect(many[action].written, action).toBe(0);
+  });
+
+  it("reads at most two rows for each draft in the list, about three for each headline and a few for one draft, however many there are", async () => {
+    const rules = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => rule(`d${from + i}`, `d${from + i}`, GLOBAL, "Be warm. ".repeat(100)));
+    const add = (from: number, to: number) =>
+      call("/api/drafts", { items: rules(from, to).map((value) => ({ after: { kind: "rule", value }, base: null })) });
+    const read = async () => ({
+      list: await call("/api/drafts"),
+      headlines: await call("/api/drafts/headlines", { refs: rules(0, 100).map((r) => `rule:${r.id}`) }),
+      full: await call("/api/drafts/rule%3Ad0"),
+    });
+    await add(0, 100);
+    const few = await read();
+    await add(100, 500);
+    const more = await read();
+    const { drafts } = JSON.parse((await call("/api/state")).text) as ConstellationState;
+    await call("/api/drafts/discard", { drafts });
+    expect(drafts).toHaveLength(500);
+    expect(few.list.rows).toBeLessThanOrEqual(200);
+    expect(more.list.rows).toBeLessThanOrEqual(1000);
+    // Each says 900 characters, and none of that is in the list.
+    expect(more.list.bytes).toBeLessThan(500 * 60);
+    expect(few.headlines.rows).toBeLessThan(310);
+    expect(few.full.rows).toBeLessThan(10);
+    for (const action of ["headlines", "full"] as const)
+      expect([more[action].rows, more[action].bytes]).toEqual([few[action].rows, few[action].bytes]);
+  });
+
+  it("reads a new translation's lower layers, and nothing else, to say what it overrides", async () => {
+    const value = term("own", at("p2", "de-DE", "default"), "Product term 7", "Eigenes");
+    await call("/api/drafts", { items: [{ after: { kind: "term", value }, base: null }] });
+    const full = await call("/api/drafts/term%3Aown");
+    const { drafts } = JSON.parse((await call("/api/state")).text) as ConstellationState;
+    await call("/api/drafts/discard", { drafts });
+    expect(JSON.parse(full.text)).toMatchObject({ overrides: at("p2", "de-DE") });
+    // The project's 100 translations into German, each looked up in the entries and in the drafts.
+    expect(full.rows).toBeGreaterThan(TERMS);
+    expect(full.rows).toBeLessThan(TERMS * 4 + 30);
+  });
+
   it("reads a few rows for each project in the overview, and none of their entries", () => {
     // Eight more projects, with 1,600 entries.
     expect(overview.many.rows - overview.few.rows).toBeLessThanOrEqual(40);
@@ -176,10 +257,6 @@ describe("what D1 reads and the app sends", () => {
     expect(after[0].rows - before[0].rows).toBeLessThanOrEqual(200);
     expect(after[1].rows).toBe(before[1].rows);
     await call("/api/drafts/discard", { drafts: (JSON.parse(saved.text) as ConstellationState).drafts });
-  });
-
-  it("writes nothing for a preview", () => {
-    expect(many.preview.written).toBe(0);
   });
 
   it("answers a write with the overview for a page that asks for it, whatever the projects hold", async () => {
