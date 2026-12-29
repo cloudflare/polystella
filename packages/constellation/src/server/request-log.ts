@@ -52,6 +52,8 @@ const ROUTES = [
   "/api/import",
   "/api/drafts",
   "/api/drafts/discard",
+  "/api/drafts/headlines",
+  "/api/drafts/{ref}",
   "/api/preview",
   "/api/publish",
   "/api/requests",

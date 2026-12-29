@@ -67,6 +67,8 @@ import { TranslationRequestError, type TranslationRequestErrorCode } from "../tr
 import { type Wait, setUp } from "../translation/setup.js";
 import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
+import { HEADLINES_AT_ONCE } from "../labels.js";
+import { draftList, fullDraft, headlines } from "./drafts.js";
 import { healthRoute } from "./health.js";
 import { json, jsonText, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -406,6 +408,7 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
 
 // Exactly two segments. Ids never contain "@" or ".", so the optional release suffix can't be mistaken for part of the source.
 const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]{1,100})\/([A-Za-z0-9_-]{1,100})(?:@(\d+))?\.json$/;
+const DRAFT_PATH = /^\/api\/drafts\/([^/]+)$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
 const RULE_PATH = /^\/api\/rules\/([A-Za-z0-9_-]{1,100})\/overrides$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
@@ -1076,6 +1079,29 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const versions = new Map(drafts.map((d) => [d.ref, d.version]));
     if (seen.some((s) => versions.get(s.ref) !== s.version)) throw new HttpError(409, UNSEEN_DRAFTS);
     return drafts.map(({ version: _version, ...change }) => change);
+  }
+
+  async function headlinesRoute(body: Record<string, unknown>): Promise<Response> {
+    const refs: unknown[] = Array.isArray(body.refs) ? body.refs : [];
+    if (refs.length === 0 || refs.length > HEADLINES_AT_ONCE) throw new HttpError(400, `Send between 1 and ${HEADLINES_AT_ONCE} refs`);
+    return json({
+      headlines: await headlines(
+        db,
+        refs.map((ref, i) => string(ref, `refs[${i}]`, 300)),
+      ),
+    });
+  }
+
+  async function fullDraftRoute(encoded: string): Promise<Response> {
+    let ref: string;
+    try {
+      ref = decodeURIComponent(encoded);
+    } catch {
+      throw new HttpError(400, "The draft's name in the address is broken");
+    }
+    const found = await fullDraft(db, ref);
+    if (!found) throw new HttpError(404, "This draft is no longer there.");
+    return json(found);
   }
 
   /** `movePins` lists the pinned sources whose pin should follow the release this publish cuts for them. */
@@ -1766,6 +1792,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
     const asked = REQUEST_PATH.exec(pathname);
     if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await pendingRequest(asked[1]));
+    if (request.method === "GET" && pathname === "/api/drafts") return json(await draftList(db));
+    const draftAt = DRAFT_PATH.exec(pathname);
+    if (request.method === "GET" && draftAt?.[1]) return fullDraftRoute(draftAt[1]);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
     const answer = await postRoute(me, pathname, await readJson(request));
     return answer instanceof Response ? answer : written(me, answer);
@@ -1773,6 +1802,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   /** What a signed-in person POSTs. A route that gives no response of its own answers the state or the overview. */
   async function postRoute(me: Person, pathname: string, body: Record<string, unknown>): Promise<Response | Extra> {
+    if (pathname === "/api/drafts/headlines") return headlinesRoute(body);
     if (pathname === "/api/drafts") return saveDraftRoute(me, body);
     if (pathname === "/api/drafts/discard") {
       await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));

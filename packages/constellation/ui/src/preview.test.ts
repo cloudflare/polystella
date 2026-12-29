@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConstellationState } from "../../src/server/index.js";
 import type { DraftsPreview, SourcePreview } from "../../src/server/preview.js";
-import { NOTHING, type PinWarning, type Question, type Reply, type Shown, pinWarnings, publishShown, put } from "./preview";
+import {
+  NOTHING,
+  type PinWarning,
+  type Question,
+  type Reply,
+  type Shown,
+  actionText,
+  noteFor,
+  pinWarnings,
+  publishShown,
+  put,
+} from "./preview";
 import { HttpError } from "./sync";
 
 const source = (project: string, number: number | null): SourcePreview => ({
@@ -185,6 +196,36 @@ describe("publishShown", () => {
       expect(await press([refusal], shown("2.b"))).toEqual({ error: refusal.message, sent: ["1.a"], looked: 0 });
     },
   );
+});
+
+describe("what the button and the release note say", () => {
+  const refs = (n: number) => Array.from({ length: n }, (_, i) => ({ ref: `term:${i}`, version: "v1" }));
+  const removes = (blockedBy: string[]) => ({ title: "Deletes shop", lines: [], blockedBy, needs: [], who: [] });
+  const publish = (n: number, blockedBy?: string[]) => ({
+    drafts: refs(n),
+    removes: blockedBy ? removes(blockedBy) : null,
+    fingerprint: "1",
+  });
+  const request = (n: number) => ({ drafts: refs(n), removes: null, needs: [] });
+
+  it("counts the changes", () => {
+    expect(actionText({ publish: publish(1), request: null })).toBe("Publish 1 change");
+    expect(actionText({ publish: publish(2340), request: null })).toBe("Publish 2,340 changes");
+    expect(actionText({ publish: publish(40), request: request(12) })).toBe("Publish 40, request 12");
+    expect(actionText({ publish: null, request: request(12) })).toBe("Request approval for 12 changes");
+    expect(actionText({ publish: publish(2, ["Ada's request"]), request: null })).toBe("Blocked by a pending request");
+    expect(actionText({ publish: publish(2, []), request: null })).toBe("Publish 2 changes");
+    expect(actionText(NOTHING)).toBe("Publish");
+  });
+
+  it("names the first titles, and counts the rest", () => {
+    const note = (titles: string[], ...parts: [number, number]) =>
+      noteFor({ ...NOTHING, titles, publish: parts[0] ? publish(parts[0]) : null, request: parts[1] ? request(parts[1]) : null });
+    expect(note(["Cart", "Refund"], 2, 0)).toBe("Cart, Refund");
+    expect(note(["Cart", "Refund"], 1, 2)).toBe("Cart, Refund and 1 more");
+    expect(note(["Cart"], 0, 1001)).toBe("Cart and 1,000 more");
+    expect(noteFor(NOTHING)).toBe("");
+  });
 });
 
 describe("pinWarnings", () => {

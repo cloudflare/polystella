@@ -18,16 +18,21 @@ export interface Preview<T> {
 }
 
 /**
- * The server's preview of `body`, as JSON (null asks nothing), looked up again whenever `body` or the state changes.
- * `onError` hears of an error at once, also when a reload follows.
+ * The server's preview of `body`, as JSON (null asks nothing), looked up again whenever `body`, the state or `list` changes.
+ * `onError` hears of an error at once, also when a reload follows. `list` is what the body was made from, when that isn't the state.
  */
-export function usePreview<T>(body: string | null, onError?: (message: string) => void): Preview<T> {
+export function usePreview<T>(
+  body: string | null,
+  { onError, list }: { onError?: (message: string) => void; list?: { now: object; load: () => Promise<object | null> } } = {},
+): Preview<T> {
   const { server, ask, reload } = useStore();
+  const state = list?.now ?? server;
+  const load = list?.load ?? reload;
   const [attempt, setAttempt] = useState(0);
   const question = useMemo(
     (): Question | null => (body === null ? null : { body: JSON.parse(body) as object }),
     // A new state or attempt asks the same body again.
-    [body, server, attempt],
+    [body, server, state, attempt],
   );
   const [reply, setReply] = useState<Reply<T> | null>(null);
   const [last, setLast] = useState<T | null>(null);
@@ -45,11 +50,11 @@ export function usePreview<T>(body: string | null, onError?: (message: string) =
         if (!signal.aborted) heard.current?.(messageOf(e));
         throw e;
       });
-    return put<T>(question, { delay, ask: askServer, state: server, reload, reloaded: reloaded.current }, (r) => {
+    return put<T>(question, { delay, ask: askServer, state, reload: load, reloaded: reloaded.current }, (r) => {
       if ("answer" in r) setLast(r.answer);
       setReply(r);
     });
-  }, [question, server, ask, reload]);
+  }, [question, state, ask, load]);
 
   const now = reply?.question === question ? reply : null;
   return {

@@ -21,21 +21,32 @@ import {
   entryKey,
   hasFrontMatter,
   ignoresCase,
-  layersFor,
   sameScope,
-  termsOverlap,
   translationsOf,
 } from "../../src/index.js";
 import type { EntriesNow } from "../../src/server/handler.js";
 import type { ConstellationState } from "../../src/server/index.js";
-import { grantLabel, languageName, personName, projectName, readmeFile, scopeLabel, sourceName, titleOf } from "../../src/labels.js";
+import {
+  changeWords,
+  grantLabel,
+  languageName,
+  markedRule,
+  overriddenLayer,
+  personName,
+  projectName,
+  readmeFile,
+  ruleMarkerOf,
+  scopeLabel,
+  sourceName,
+  titleOf,
+} from "../../src/labels.js";
 import { builtInRules } from "./inflections";
 
 type Projects = Record<string, Project>;
 
 export { grantLabel, languageName, personName, projectName, readmeFile, scopeLabel, sourceName, titleOf };
 
-export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+export const plural = (n: number, word: string): string => `${n.toLocaleString("en")} ${word}${n === 1 ? "" : "s"}`;
 
 /** "415.2 MB of 500 MB", or only the first without a maximum. */
 export function databaseText({ usedBytes, maxBytes }: { usedBytes: number; maxBytes: number | null }): string {
@@ -201,18 +212,6 @@ export function linesOf(e: Entity): string[] {
   ];
 }
 
-const NOUN: Record<Entity["kind"], string> = {
-  rule: "rule",
-  dnt: "term",
-  term: "term",
-  readme: "README",
-  project: "project",
-  marker: "marker",
-  inflection: "inflection rules",
-};
-
-const LIST_NAME: Record<ListKind, string> = { rules: "Rule", dnt: "Do not translate", terms: "Preferred translation" };
-
 /** What a row can do in `view`: reset this layer's marker, or turn an inherited entry off or on. Own versions have their own buttons. */
 export type EntryStateAction = { kind: "reset"; marker: Marker } | { kind: "off" | "on" };
 
@@ -252,15 +251,6 @@ export const SETTING_OFF: Record<keyof BulkOff, string> = {
 export const offText = (offBy: OffReason, projects: Projects): string =>
   typeof offBy === "string" ? `Off: ${SETTING_OFF[offBy]}` : `Turned off in ${scopeLabel(offBy.scope, projects)}`;
 
-/** True when a lower layer has the same rule or term, so the new entity overrides it. */
-function overridesLowerLayer(e: Entity, ws: Workspace): boolean {
-  if (e.kind !== "rule" && e.kind !== "term") return false;
-  const lower = layersFor(e.value.scope).slice(1);
-  const inLower = (scope: Scope) => lower.some((l) => sameScope(l, scope));
-  if (e.kind === "rule") return ws.rules.some((r) => r.ruleId === e.value.ruleId && inLower(r.scope));
-  return ws.terms.some((t) => inLower(t.scope) && termsOverlap(t.source, ignoresCase(t), e.value.source, ignoresCase(e.value)));
-}
-
 /** Lines only `before` has, then lines only `after` has. Good enough to show what an edit changed. */
 function lineDiff(before: string[], after: string[]): DiffLine[] {
   return [
@@ -275,29 +265,21 @@ export interface ChangeSummary {
   diff: DiffLine[];
 }
 
+/** What a pending change does to the text of its entry. */
+export function changeDiff({ before, after }: Pick<Change, "before" | "after">): DiffLine[] {
+  const subject = after ?? before;
+  // Without stored rules a language uses PolyStella's built-in ones, so adding or removing rules diffs against those.
+  const absent = subject?.kind === "inflection" ? inflectionLines({ ...subject.value, suffixes: undefined, words: undefined }) : [];
+  return lineDiff(before ? linesOf(before) : absent, after ? linesOf(after) : absent);
+}
+
 /** How a pending change reads in lists. `ws` is the draft view, used to spot overrides. */
 export function describeChange(change: Change, ws: Workspace): ChangeSummary {
   const subject = change.after ?? change.before;
-  if (!subject) return { kind: "Change", title: change.ref, diff: [] };
-  // Without stored rules a language uses PolyStella's built-in ones, so adding or removing rules diffs against those.
-  const absent = subject.kind === "inflection" ? inflectionLines({ ...subject.value, suffixes: undefined, words: undefined }) : [];
-  const diff = lineDiff(change.before ? linesOf(change.before) : absent, change.after ? linesOf(change.after) : absent);
-  if (subject.kind === "marker") {
-    const m = subject.value;
-    // Rule markers link by id, so they read better under the rule's name.
-    const name = m.list === "rules" ? (ws.rules.find((r) => r.ruleId === m.key)?.category ?? m.key) : m.key;
-    return { kind: change.after ? `Turned ${m.state}` : "Reset", title: `${LIST_NAME[m.list]}: ${name}`, diff };
-  }
-  if (subject.kind === "project" && change.before && change.after) return { kind: "Project setting", title: subject.value.name, diff };
-  const noun = NOUN[subject.kind];
-  const kind = !change.before
-    ? overridesLowerLayer(subject, ws)
-      ? "New override"
-      : `New ${noun}`
-    : change.after
-      ? `Edited ${noun}`
-      : `Removed ${noun}`;
-  return { kind, title: titleOf(subject), diff };
+  const marker = ruleMarkerOf(change);
+  const { kind, title } = changeWords(change, marker && markedRule(marker, ws.rules)?.category);
+  const overrides = subject && !change.before && overriddenLayer(subject, ws) !== null;
+  return { kind: overrides ? "New override" : kind, title, diff: changeDiff(change) };
 }
 
 /** Who changed the entry `ref` while someone was editing it, and what it says now: null when it is deleted. */
