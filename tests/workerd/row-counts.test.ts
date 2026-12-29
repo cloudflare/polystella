@@ -1,4 +1,4 @@
-import type { Change } from "@cloudflare/polystella-constellation";
+import { type Change, type GlossaryFormat, polystellaYaml } from "@cloudflare/polystella-constellation";
 import type { ConstellationState } from "@cloudflare/polystella-constellation/server";
 
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
@@ -11,14 +11,31 @@ import type { ConstellationOverview } from "../../packages/constellation/src/ser
 import type { LayerGlossary } from "../../packages/constellation/src/server/overview.js";
 import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
 import { saveRequest } from "../../packages/constellation/src/server/store.js";
-import { GLOBAL, at, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
+import { GLOBAL, at, everything, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
 
 /** What still costs more with every project. The app never asks for the state; a tab from before it stopped still does. Never add a line. */
 const STILL_GROWS: Action[] = ["state"];
 
-const ACTIONS = ["state", "glossary", "save", "list", "headlines", "full", "preview", "publish"] as const;
+/** These also read each project's own settings, a few rows for each. */
+const READS_EVERY_PROJECT: Action[] = ["import", "export", "models"];
+
+const ACTIONS = [
+  "state",
+  "glossary",
+  "save",
+  "list",
+  "headlines",
+  "full",
+  "preview",
+  "publish",
+  "import",
+  "export",
+  "keep",
+  "pin",
+  "models",
+] as const;
 type Action = (typeof ACTIONS)[number];
 type Cost = { rows: number; written: number; bytes: number };
 type Measured = Record<Action, Cost> & { glossary: { text: string } };
@@ -51,7 +68,19 @@ const db: ReturnType<typeof d1> = {
   },
 };
 
+/** Rewords one German word of the target's project, as a file about it would. */
+const reword: GlossaryFormat = {
+  id: "reword",
+  label: "Reword",
+  import: ({ content, target, workspace }) =>
+    workspace.terms
+      .filter((t) => t.id === `${target.project}-de-DE-2`)
+      .map((t) => ({ kind: "term", value: { ...t, translation: content } })),
+};
+
 const app = createConstellation({
+  formats: [reword, polystellaYaml],
+  models: { available: [{ id: "a", label: "A" }], limits: { maxTokens: 8192 } },
   db,
   snapshots: r2(env.SNAPSHOTS),
   admins: ["inger@example.com"],
@@ -66,6 +95,13 @@ async function call(path: string, body?: unknown): Promise<Cost & { text: string
   const text = await response.text();
   expect(response.status, text.slice(0, 300)).toBe(200);
   return { rows: rowsRead - before.read, written: rowsWritten - before.written, bytes: new TextEncoder().encode(text).length, text };
+}
+
+/** What a write costs beyond the overview it answers with. */
+async function write(path: string, body: unknown): Promise<Cost> {
+  const done = await call(`${path}?answer=overview`, body);
+  const answer = await call("/api/overview");
+  return { rows: done.rows - answer.rows, written: done.written, bytes: done.bytes - answer.bytes };
 }
 
 /** Publishes projects `from` to `to`, each with the same number of preferred translations. */
@@ -100,7 +136,7 @@ function saveWord(opened: { text: string }, translation: string, id = "p0") {
 /** The layers of one project's German glossary that hold something here. */
 const glossaryOf = (id: string): string => `/api/glossary?layer=${id}:all:de-DE&layer=shared:all:global`;
 
-/** Loads the state, then changes one published word and publishes it. This publish answers with the state, which isn't its own cost. */
+/** Loads the state, changes one published word and publishes it, then does each thing that writes or reads beside that. */
 async function measure(id: string, translation: string): Promise<Measured> {
   const state = await call("/api/state");
   const save = await saveWord(state, translation, id);
@@ -113,18 +149,17 @@ async function measure(id: string, translation: string): Promise<Measured> {
   const glossary = await call(glossaryOf(id));
   const preview = await call("/api/preview", { drafts });
   const { fingerprint } = (JSON.parse(preview.text) as DraftsPreview).publish ?? {};
-  const publish = await call("/api/publish", { drafts, fingerprint });
-  const answer = await call("/api/state");
-  return {
-    state,
-    glossary,
-    save,
-    list,
-    headlines,
-    full,
-    preview,
-    publish: { rows: publish.rows - answer.rows, written: publish.written, bytes: publish.bytes - answer.bytes },
-  };
+  const publish = await write("/api/publish", { drafts, fingerprint });
+  const imported = await write("/api/import", { format: "reword", scope: at(id, "global"), content: translation });
+  await call("/api/drafts/discard", { drafts: (await everything(db)).drafts });
+  const exported = await call(`/api/export?format=polystella-yaml&project=${id}&locale=de-DE`);
+  const flag = { ref: `term:${id}-de-DE-1`, at: "2026-12-01" };
+  await db.batch([{ sql: "INSERT INTO reviews (ref, reason, at) VALUES (?, 'Its parent changed', ?)", params: [flag.ref, flag.at] }]);
+  const keep = await write("/api/reviews/keep", { flags: [flag] });
+  const pin = await write(`/api/projects/${id}/pin`, { source: "default", release: 1 });
+  await write(`/api/projects/${id}/pin`, { source: "default", release: null });
+  const models = await write("/api/model-settings", { scope: at(id, "de-DE"), settings: { chain: ["a"] }, revision: 0 });
+  return { state, glossary, save, list, headlines, full, preview, publish, import: imported, export: exported, keep, pin, models };
 }
 
 describe("what D1 reads and the app sends", () => {
@@ -147,6 +182,9 @@ describe("what D1 reads and the app sends", () => {
     const added = 8 * LOCALES.length * TERMS;
     if (STILL_GROWS.includes(action)) {
       expect(many[action].rows - few[action].rows, "take this out of STILL_GROWS").toBeGreaterThan(added / 2);
+    } else if (READS_EVERY_PROJECT.includes(action)) {
+      expect(many[action].rows - few[action].rows).toBeLessThanOrEqual(8 * 8);
+      expect(Math.abs(many[action].bytes - few[action].bytes)).toBeLessThan(100);
     } else {
       expect(many[action]).toMatchObject({ rows: few[action].rows });
       // A glossary sends each entry's position, which has more digits in a later project.
@@ -189,8 +227,8 @@ describe("what D1 reads and the app sends", () => {
     expect((await opened("many", 3 * TERMS)).rows).toBe(one.rows);
   });
 
-  it("writes nothing for a preview or for reading drafts", () => {
-    for (const action of ["preview", "list", "headlines", "full"] as const) expect(many[action].written, action).toBe(0);
+  it("writes nothing for a preview, an export or for reading drafts", () => {
+    for (const action of ["preview", "list", "headlines", "full", "export"] as const) expect(many[action].written, action).toBe(0);
   });
 
   it("reads at most two rows for each draft in the list, about three for each headline and a few for one draft, however many there are", async () => {

@@ -208,6 +208,22 @@ export async function loadRelated(
   return { published, drafts };
 }
 
+const VIEWED = `SELECT ref FROM entities WHERE ref GLOB 'project:*'
+  UNION ALL SELECT ref FROM drafts WHERE ref GLOB 'project:*'
+  UNION ALL SELECT e.ref FROM json_each(?) AS p JOIN entities AS e ON e.layer >= p.value || ':' AND e.layer < p.value || ';'
+  UNION ALL SELECT d.ref FROM json_each(?) AS p JOIN drafts AS d ON d.layer >= p.value || ':' AND d.layer < p.value || ';'`;
+
+/**
+ * Every project's record, and what's in the layers of `projects`, each entry as published and as drafted: a draft can be
+ * in another layer than the entry it changes, and then both come.
+ */
+export async function loadView(db: SqlDatabase, projects: string[]): Promise<{ published: Workspace; drafts: Draft[] }> {
+  const where = `WHERE ref IN (${VIEWED})`;
+  const params = [JSON.stringify(projects), JSON.stringify(projects)];
+  const [published, drafts] = await Promise.all([loadWorkspace(db, where, params), loadDrafts(db, where, params)]);
+  return { published, drafts };
+}
+
 export const saveDraft = (c: Change): SqlStatement => ({
   sql: `INSERT INTO drafts (ref, id, scope, before, after, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(ref) DO UPDATE SET id = excluded.id, scope = excluded.scope, before = excluded.before, after = excluded.after, by = excluded.by, at = excluded.at`,

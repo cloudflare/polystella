@@ -16,6 +16,7 @@ import {
   SHARED,
   applyChanges,
   toEntities,
+  toWorkspace,
   type Scope,
   type Project,
   type Term,
@@ -24,6 +25,33 @@ import {
 import { type RequestSummary, summarizeChanges } from "../src/requests.js";
 import type { ConstellationState } from "../src/server/index.js";
 import type { DraftsPreview } from "../src/server/preview.js";
+import type { SqlDatabase } from "../src/server/sql.js";
+import type { Draft } from "../src/server/store.js";
+
+/**
+ * Every published entry and draft: what the other ways of reading are compared with. Its own two queries, so it shares none
+ * of the code it checks.
+ */
+export async function everything(db: SqlDatabase): Promise<{ workspace: Workspace; drafts: Draft[] }> {
+  const [entries, drafts] = await Promise.all([
+    db.all("SELECT entity FROM entities ORDER BY position, rowid"),
+    db.all("SELECT ref, id, scope, before, after, by, at, version FROM drafts ORDER BY at, rowid"),
+  ]);
+  const parsed = <T>(value: unknown): T | null => (value === null ? null : (JSON.parse(String(value)) as T));
+  return {
+    workspace: toWorkspace(entries.map((r) => JSON.parse(String(r.entity)) as Entity)),
+    drafts: drafts.map((r) => ({
+      id: String(r.id),
+      ref: String(r.ref),
+      scope: parsed(r.scope) as Scope,
+      before: parsed<Entity>(r.before),
+      after: parsed<Entity>(r.after),
+      by: String(r.by),
+      at: String(r.at),
+      version: String(r.version),
+    })),
+  };
+}
 
 /** The same numbers on every run, so a failure can be run again. */
 export function randomFrom(seed: number): (below: number) => number {

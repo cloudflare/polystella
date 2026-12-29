@@ -8,7 +8,15 @@ export interface ExportFile {
   content: string;
 }
 
-/** A file format the team can export to or import from. Deployments add their own next to the built-ins. */
+/**
+ * A file format the team can export to or import from. Deployments add their own next to the built-ins.
+ *
+ * `workspace` has every project, but only the entries of the shared lists and of one project: the `project` you export, or
+ * the project of `target` when you import. An export sees the published entries, an import sees them with the drafts
+ * applied. If `import` returns an entry for a layer of another project, it runs again with that project's entries too, and
+ * only what it returns the last time is saved. So a file with its own layers should return an entry for every layer it
+ * names, also where it found no match.
+ */
 export interface GlossaryFormat {
   id: string;
   label: string;
@@ -16,8 +24,8 @@ export interface GlossaryFormat {
   export?: ((input: { workspace: Workspace; releases: Release[]; project: string; locale: string }) => ExportFile) | undefined;
   /**
    * Entities to add to the draft. `target` is the layer the user picked; formats that carry their own layers may ignore it.
-   * `workspace` is the draft view, so matching existing entries makes a re-import update them instead of duplicating.
-   * It can run again for the same file, when someone saves or publishes meanwhile.
+   * Matching existing entries in `workspace` makes a re-import update them instead of duplicating.
+   * It also runs again for the same file when someone saves or publishes meanwhile.
    */
   import?: ((input: { content: string; target: Scope; workspace: Workspace }) => Entity[]) | undefined;
 }

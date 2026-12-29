@@ -124,11 +124,14 @@ import {
   loadDraftRows,
   loadDrafts,
   loadDraftsOf,
+  loadEntries,
+  loadEntriesOf,
   loadEvents,
   loadModelSettings,
   loadPeople,
   loadPerson,
   loadProject,
+  loadProjects,
   loadRelated,
   loadReleases,
   loadRequest,
@@ -139,6 +142,7 @@ import {
   loadServiceAccounts,
   loadServedRelease,
   loadSourceDelivery,
+  loadView,
   loadWorkspace,
   noPublishSince,
   publishEntities,
@@ -373,7 +377,7 @@ const priceSummary = ({ inputPerMillion, outputPerMillion, cachedInputPerMillion
   `$${inputPerMillion} in, ${cachedInputPerMillion === undefined ? "" : `$${cachedInputPerMillion} cached in, `}$${outputPerMillion} out per million tokens`;
 
 /** Why an entry can't live in `scope`, or null when its project and source exist in `ws` and use its locale. */
-function missingScope(ws: Workspace, scope: Scope): string | null {
+function missingScope(ws: Pick<Workspace, "projects">, scope: Scope): string | null {
   if (scope.project === SHARED) return null;
   const project = ws.projects[scope.project];
   if (!project) return `There's no project ${scope.project}`;
@@ -1010,16 +1014,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return format;
   };
 
-  async function importRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
-    const format = formatOf(body.format, "import");
-    const target = scope(body.scope, "scope");
-    const content = string(body.content, "content", 5_000_000);
-    let conflicts: Entity[] = [];
-    let theirs: Draft[] = [];
-    const { items } = await draft(me, async () => {
-      // A format gets the whole draft view, so this reads everything.
-      const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
-      const workspace = applyChanges(published, drafts);
+  /** What `format` makes of a file, and what a save of that is checked against. */
+  async function readImport(format: GlossaryFormat, content: string, target: Scope): Promise<{ parsed: Entity[]; save: Save }> {
+    // A format sees the shared lists, the target's project and each project it turns out to write into.
+    const loaded = new Set([SHARED, target.project]);
+    for (;;) {
+      const view = await loadView(db, [...loaded]);
+      const workspace = applyChanges(view.published, view.drafts);
       const missing = missingScope(workspace, target);
       if (missing) throw new HttpError(400, missing);
       let entities: Entity[];
@@ -1031,18 +1032,54 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       // Plugins are trusted code, but their output goes through the same checks as the UI's.
       if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
       if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
+      const parsed = entities.map(parseEntity);
+      const named = parsed.map((e) => entityScope(e).project).filter((p) => !loaded.has(p) && Object.hasOwn(workspace.projects, p));
+      if (named.length > 0) {
+        for (const project of named) loaded.add(project);
+        continue;
+      }
+
+      const save = await withRelated(parsed.map((after) => ({ ref: entityRef(after), after })));
+      const refs = new Set(parsed.map(entityRef));
+      // An entry with one of these ids can be somewhere the format hasn't looked yet.
+      const elsewhere = [
+        ...toEntities(save.published)
+          .filter((e) => refs.has(entityRef(e)))
+          .map(entityScope),
+        ...save.drafts.filter((d) => refs.has(d.ref)).map((d) => d.scope),
+      ]
+        .map((s) => s.project)
+        .filter((p) => !loaded.has(p));
+      if (elsewhere.length > 0) {
+        for (const project of elsewhere) loaded.add(project);
+        continue;
+      }
+      // A draft saved since the format looked would be overwritten by what it made of the older text.
+      const seen = new Map(view.drafts.map((d) => [d.ref, d.version]));
+      const now = new Map(save.drafts.map((d) => [d.ref, d.version]));
+      if ([...refs].some((ref) => seen.get(ref) !== now.get(ref))) throw new Raced(KEEPS_CHANGING);
+      return { parsed, save };
+    }
+  }
+
+  async function importRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
+    const format = formatOf(body.format, "import");
+    const target = scope(body.scope, "scope");
+    const content = string(body.content, "content", 5_000_000);
+    let conflicts: Entity[] = [];
+    let theirs: Draft[] = [];
+    const { items } = await draft(me, async () => {
+      const { parsed, save } = await readImport(format, content, target);
       // Someone else's draft stays, unless the file says the same. The person importing sees both and chooses.
-      const others = new Map(drafts.filter((d) => d.by !== me.email).map((d) => [d.ref, d.after]));
+      const others = new Map(save.drafts.filter((d) => d.by !== me.email).map((d) => [d.ref, d.after]));
       const differs = (e: Entity): boolean => {
         const text = others.get(entityRef(e));
         return text !== undefined && !sameText(text, e);
       };
-      const parsed = entities.map(parseEntity);
       conflicts = parsed.filter(differs);
       const left = new Set(conflicts.map(entityRef));
-      theirs = drafts.filter((d) => left.has(d.ref));
-      const items = parsed.filter((e) => !differs(e)).map((after) => ({ ref: entityRef(after), after }));
-      return { items, published, drafts, retired };
+      theirs = save.drafts.filter((d) => left.has(d.ref));
+      return { ...save, items: save.items.filter(({ after }) => after && !differs(after)) };
     });
     return { imported: items.length, conflicts, theirs };
   }
@@ -1051,7 +1088,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const format = formatOf(url.searchParams.get("format"), "export");
     const project = url.searchParams.get("project") === SHARED ? SHARED : id(url.searchParams.get("project"), "project");
     const loc = locale(url.searchParams.get("locale"), "locale");
-    const [workspace, releases] = await Promise.all([loadWorkspace(db), loadReleases(db)]);
+    const [records, shared, own, releases] = await Promise.all([
+      loadEntries(db, "WHERE ref GLOB 'project:*'", []),
+      loadEntriesOf(db, SHARED),
+      project === SHARED ? [] : loadEntriesOf(db, project),
+      loadReleases(db),
+    ]);
+    const workspace = workspaceOf(records, shared, own);
     let file;
     try {
       file = format.export?.({ workspace, releases, project, locale: loc });
@@ -1325,20 +1368,20 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function keepRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     const items: unknown[] = Array.isArray(body.flags) ? body.flags : [];
     if (items.length === 0 || items.length > 5000) throw new HttpError(400, "Send between 1 and 5000 flags");
-    const [flags, published, retired] = await Promise.all([loadReviews(db), loadWorkspace(db), loadRetiredSources(db)]);
-    const entities = new Map(toEntities(published).map((e) => [entityRef(e), e]));
+    const [flags, retired] = await Promise.all([loadReviews(db), loadRetiredSources(db)]);
     const byRef = new Map(
       items.map((item, i) => {
         const f = object(item, `flags[${i}]`);
         return [string(f.ref, `flags[${i}].ref`, 300), string(f.at, `flags[${i}].at`, 100)] as const;
       }),
     );
+    // A flag raised again after it was shown needs a fresh look.
+    const flagged = flags.filter((flag) => byRef.get(flag.ref) === flag.at).map((flag) => flag.ref);
+    const entries = await loadEntries(db, "WHERE ref IN (SELECT value FROM json_each(?))", [JSON.stringify(flagged)]);
+    const entities = new Map(entries.map((e) => [e.ref, e.entity]));
     const kept = [...byRef].map(([ref, at]) => {
       const entity = entities.get(ref);
-      // A flag raised again after it was shown needs a fresh look.
-      if (!entity || !flags.some((flag) => flag.ref === ref && flag.at === at)) {
-        throw new HttpError(409, "This review changed since you looked. Reload and check it again.");
-      }
+      if (!entity) throw new HttpError(409, "This review changed since you looked. Reload and check it again.");
       return { ref, at, scope: entityScope(entity) };
     });
     const denied = [...new Set(kept.filter((k) => !canPublish(me.grants, k.scope, retired)).map((k) => scopeKey(k.scope)))];
@@ -1355,7 +1398,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const source = id(body.source, "source");
     if (!canPin(me, { project, source }, retired))
       throw new HttpError(403, `You can't change how ${pinKey({ project, source })} is delivered`);
-    const config = (await loadWorkspace(db)).projects[project];
+    const config = await loadProject(db, project);
     if (!config) throw new HttpError(404, `No project called ${project}`);
     if (!config.sources.some((x) => x.id === source)) throw new HttpError(404, `${config.name} has no source ${source}`);
     const label = sourceLabel(config, source);
@@ -1401,7 +1444,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       throw new HttpError(400, "revision must be a whole number");
     // Read before the state, so a publish or settings change landing after these reads makes this write fail.
     const [publishNumber, changeNumber] = await Promise.all([lastPublish(db), lastModelSettingChange(db)]);
-    const [published, rows, retired] = await Promise.all([loadWorkspace(db), loadModelSettings(db), loadRetiredSources(db)]);
+    const [projects, rows, retired] = await Promise.all([loadProjects(db), loadModelSettings(db), loadRetiredSources(db)]);
+    const published = { projects };
     const name = layerName(published, target);
     if (!canPublish(me.grants, target, retired))
       throw new HttpError(403, `You can't change model settings for ${name}: that needs publish rights on it`);

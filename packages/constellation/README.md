@@ -748,6 +748,8 @@ const myFormat: GlossaryFormat = {
 createConstellation({ /* … */ formats: [...builtInFormats, myFormat] });
 ```
 
+`workspace` has every project, but only the entries of the shared lists and of one project: the `project` you export, or the project of `target` when you import. An export sees the published entries, an import sees them with the drafts applied. If `import` returns an entry for a layer of another project, it runs again with that project's entries too, and only what it returns the last time is saved. So a file with its own layers should return an entry for every layer it names, also where it found no match.
+
 Imported entries go through the same validation as edits from the app.
 
 ## API
