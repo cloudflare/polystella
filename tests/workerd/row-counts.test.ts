@@ -201,9 +201,9 @@ describe("what D1 reads and the app sends", () => {
     expect(full.rows).toBeLessThan(TERMS * 4 + 30);
   });
 
-  it("reads a row or two for each project in the overview, and none of their entries", () => {
+  it("reads a few rows for each project in the overview, and none of their entries", () => {
     // Eight more projects, with 1,600 entries.
-    expect(overview.many.rows - overview.few.rows).toBeLessThan(20);
+    expect(overview.many.rows - overview.few.rows).toBeLessThanOrEqual(40);
     expect(overview.many.bytes).toBeLessThan(5_000);
   });
 
@@ -213,7 +213,7 @@ describe("what D1 reads and the app sends", () => {
     expect(many.glossary.rows).toBeLessThan(TERMS + 20);
   });
 
-  it("reads one row more for each draft anywhere in the overview, to count them, and a glossary none for other layers'", async () => {
+  it("reads up to two rows more for each draft anywhere in the overview, for its marks, and a glossary none for other layers'", async () => {
     const before = [await call("/api/overview"), await call(glossaryOf("p0"))] as const;
     const items = Array.from({ length: 100 }, (_, i) => {
       const value = term(`new-${i}`, at("p2", "de-DE"), `New term ${i}`, "Neu");
@@ -221,17 +221,41 @@ describe("what D1 reads and the app sends", () => {
     });
     const saved = await call("/api/drafts", { items });
     const after = [await call("/api/overview"), await call(glossaryOf("p0"))] as const;
-    const { draftCounts, drafts } = JSON.parse(after[0].text) as ConstellationOverview;
-    expect([draftCounts["p2:all:de-DE"], drafts]).toEqual([100, []]);
-    expect(after[0].rows - before[0].rows).toBeLessThanOrEqual(100);
+    const { layers, drafts } = JSON.parse(after[0].text) as ConstellationOverview;
+    expect([layers["p2:all:de-DE"]?.drafts, drafts]).toEqual([100, []]);
+    expect(after[0].rows - before[0].rows).toBeLessThanOrEqual(200);
     expect(after[1].rows).toBe(before[1].rows);
     await call("/api/drafts/discard", { drafts: (JSON.parse(saved.text) as ConstellationState).drafts });
   });
 
-  it("reads one more row for each draft there is when saving a word, for the size limit, and answers the same", async () => {
+  it("answers a write with the overview for a page that asks for it, whatever the projects hold", async () => {
+    const opened = await call("/api/state");
+    const saved = JSON.parse((await saveWord(opened, "Fünf")).text) as ConstellationState;
+    const overview = await call("/api/overview");
+    const small = await call("/api/drafts/discard?answer=overview", { drafts: saved.drafts });
+    expect(small.bytes).toBeLessThan(overview.bytes + 200);
+    expect(small.rows).toBeLessThan(overview.rows + 20);
+    expect(opened.rows).toBeGreaterThan(10 * small.rows);
+  });
+
+  it("reads one language of every project to say where one of its entries ends up", async () => {
+    const query = new URLSearchParams({ list: "terms", text: "product TERM 7", view: "shared:all:de-DE" }).toString();
+    const everywhere = await call(`/api/glossary/same?${query}`);
+    const { entries } = JSON.parse(everywhere.text) as LayerGlossary;
+    expect(entries.map(({ entity }) => entity.kind === "term" && entity.value.scope.locale)).toEqual(Array(10).fill("de-DE"));
+    // Beside the entries, a few rows for each of the 42 layers.
+    expect(everywhere.rows).toBeLessThan(10 * TERMS + 42 * 15);
+    const oneProject = await call(`/api/glossary/same?${query.replace("shared", "p1")}`);
+    expect(oneProject.rows).toBeLessThan(TERMS + 6 * 25);
+  });
+
+  it.each([
+    ["one more row for each draft there is", at("p2", "global"), 1],
+    ["two for each in the same glossary, for its mark", GLOBAL, 2],
+  ])("reads %s when saving a word, for the size limit, and answers about the same", async (_, scope, rows) => {
     const saveBeside = async (from: number, to: number, translation: string) => {
       const items = Array.from({ length: to - from }, (_, i) => {
-        const value = rule(`r${from + i}`, `r${from + i}`, GLOBAL, "Be warm.");
+        const value = rule(`r${from + i}`, `r${from + i}`, scope, "Be warm.");
         return { after: { kind: "rule", value }, base: null };
       });
       await call("/api/drafts", { items });
@@ -242,8 +266,10 @@ describe("what D1 reads and the app sends", () => {
     };
     const beside100 = await saveBeside(0, 100, "Drei");
     const beside300 = await saveBeside(100, 300, "Vier");
-    expect(beside300.rows - beside100.rows).toBeLessThanOrEqual(200);
-    expect(beside300.bytes).toBe(beside100.bytes);
+    expect(beside300.rows - beside100.rows).toBeLessThanOrEqual(200 * rows);
+    // A mark has a digit or two more for more drafts.
+    expect(Math.abs(beside300.bytes - beside100.bytes)).toBeLessThan(10);
+    await call("/api/drafts/discard", { drafts: (JSON.parse((await call("/api/state")).text) as ConstellationState).drafts });
   });
 
   it("gives D1 the same view as the whole state, also for an entry an approval left beside a draft in another layer", async () => {

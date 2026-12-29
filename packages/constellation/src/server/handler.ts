@@ -36,6 +36,7 @@ import {
   canPublish,
   credentialActive,
   isDeletedProject,
+  layersFor,
   sameScope,
   scopeKey,
   serviceAccountLabel,
@@ -56,6 +57,7 @@ import {
   modelSettingsSummary,
   shownBreaks,
 } from "../models.js";
+import type { LayerMark, Marks } from "../marks.js";
 import { sameEntry } from "../merge.js";
 import { type Release, buildBundle, buildDefaultLocales, defaultLocalesKey, nextReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
@@ -75,6 +77,7 @@ import {
   credentialFields,
   id,
   layerKeys,
+  textQuery,
   locale,
   machineSubject,
   modelPrice,
@@ -88,7 +91,7 @@ import {
 import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
-import { layerGlossary, overviewEntries, ruleLayers } from "./overview.js";
+import { atOnePublish, layerGlossary, marksOf, overviewEntries, ruleLayers, sourcesWithEntries, textGlossary } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
@@ -118,6 +121,7 @@ import {
   lastPublish,
   loadCaller,
   loadCredentials,
+  loadDraftRows,
   loadDrafts,
   loadDraftsOf,
   loadEvents,
@@ -147,6 +151,7 @@ import {
   savePerson,
   saveRequest,
   takeDrafts,
+  toPlacedDraft,
   touchCredential,
   updateServiceAccount,
   workspaceOf,
@@ -158,6 +163,15 @@ export interface EntriesNow {
   drafts: Draft[];
   /** Entries without a draft, with what's published, or null when nothing is. */
   gone: { ref: string; published: Entity | null }[];
+}
+
+type FoundEntries<D extends Change> = Omit<EntriesNow, "drafts"> & { drafts: D[] };
+
+/** `EntriesNow` with what tells the app whether anyone changed something else in the same glossary. */
+interface EntriesAnswer extends EntriesNow, Marks {
+  drafts: PlacedDraft[];
+  /** Whether each content source the entries belong to, as project:source, still has entries of its own. */
+  sourcesWithEntries: Record<string, boolean>;
 }
 
 export interface ConstellationOptions {
@@ -185,7 +199,7 @@ export interface ConstellationOptions {
   log?: RequestLog | undefined;
 }
 
-/** What GET /api/state and every write route answer. `workspace` is the published state. */
+/** What GET /api/state answers, and every write route unless asked for the overview. `workspace` is the published state. */
 export interface ConstellationState {
   me: Person & { admin: boolean };
   /** "passkeys" when Constellation signs people in itself, so the app shows invites and sign-out. */
@@ -220,14 +234,19 @@ export interface ConstellationState {
 }
 
 /**
- * What GET /api/overview answers: the state, but `workspace` holds only the projects and inflection rules, and `drafts`
- * only theirs. `GET /api/glossary` has the rest, one layer at a time.
+ * What GET /api/overview answers, and a write route with `?answer=overview`: the state, but `workspace` holds only the projects
+ * and inflection rules, and `drafts` only theirs. `GET /api/glossary` has the rest, one layer at a time.
  */
-export interface ConstellationOverview extends ConstellationState {
+export interface ConstellationOverview extends ConstellationState, Marks {
   drafts: PlacedDraft[];
-  /** How many drafts each layer that has any holds, by `scopeKey`. */
-  draftCounts: Record<string, number>;
+  layers: Record<string, LayerMark>;
+  /** The content sources with entries of their own, as project:source, with the drafts applied. */
+  sourcesWithEntries: string[];
 }
+
+/** What a write answers beside the state or the overview. */
+type Extra = Record<string, unknown>;
+const NOTHING_ELSE: Extra = {};
 
 export interface Constellation {
   /** Answers /api/*, /glossaries/*, /health and /ready; everything else is the host's (usually the UI's static files). */
@@ -623,10 +642,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   const state = (me: Person): Promise<ConstellationState> => stateWith(me, everything());
 
   async function overview(me: Person): Promise<ConstellationOverview> {
-    const loaded = overviewEntries(db);
-    const answer = await stateWith(me, loaded);
-    const { drafts, draftCounts } = await loaded;
-    return { ...answer, drafts, draftCounts };
+    // Never an error for people publishing all the time: this also answers writes that went through.
+    const { publish, value } = await atOnePublish(db, async () => {
+      const loaded = overviewEntries(db);
+      return { ...(await stateWith(me, loaded)), ...(await loaded) };
+    });
+    return { ...value, publish };
   }
 
   /** Runs a write batch, turning the database's race guards into 409s. */
@@ -915,10 +936,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     });
 
   /** What `refs` say, given what's published and the drafts on top. */
-  function entriesNow(refs: Iterable<string>, published: Workspace, drafts: Draft[]): EntriesNow {
+  function entriesNow<D extends Change>(refs: Iterable<string>, published: Workspace, drafts: D[]): FoundEntries<D> {
     const byRef = new Map(drafts.map((d) => [d.ref, d]));
     const entries = new Map(toEntities(published).map((e) => [entityRef(e), e]));
-    const now: EntriesNow = { drafts: [], gone: [] };
+    const now: FoundEntries<D> = { drafts: [], gone: [] };
     for (const ref of new Set(refs)) {
       const found = byRef.get(ref);
       if (found) now.drafts.push(found);
@@ -929,9 +950,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
 
   async function saveDraftRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
     const items = seenItemsOf(body);
-    const refs = items.map((i) => i.ref);
+    const refs = new Set(items.map((i) => i.ref));
+    const saved = items.flatMap((i) => (i.after ? [entityScope(i.after)] : []));
     try {
-      const { published, pending } = await draft(me, async () => {
+      const { published, drafts, pending } = await draft(me, async () => {
         const save = await withRelated(items);
         const texts = new Map(toEntities(applyChanges(save.published, save.drafts)).map((e) => [entityRef(e), e]));
         const unseen = items.flatMap(({ ref, base, after }) => {
@@ -941,16 +963,45 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         if (unseen.length > 0) throw new Conflict(entriesNow(unseen, save.published, save.drafts));
         return save;
       });
-      const stored = await loadDraftsOf(db, refs);
-      const versions = new Map(stored.map((d) => [JSON.stringify([d.ref, d.before, d.after]), d.version]));
-      // Someone may have stored another text since. This answers what this save stored, with a version no draft has, so the
-      // next save or publish from here is still told about theirs.
-      const saved = pending.map((d): Draft => ({ ...d, version: versions.get(JSON.stringify([d.ref, d.before, d.after])) ?? "replaced" }));
-      return json(entriesNow(refs, published, saved));
+      // A deleted draft of an entry nobody published leaves nothing else that says where it was.
+      const replaced = drafts.flatMap((d) => (refs.has(d.ref) ? [d.scope] : []));
+      return json(await entriesAnswer(entriesNow(refs, published, pending), [...saved, ...replaced]));
     } catch (error) {
-      if (error instanceof Conflict) return json({ error: error.message, ...error.now }, 409);
+      if (error instanceof Conflict) return json({ error: error.message, ...(await entriesAnswer(error.now, saved)) }, 409);
       throw error;
     }
+  }
+
+  /**
+   * `now` with the marks of the glossaries it and `saved` are in, read after the write: they cover edits by others from before and
+   * after it, and the app loads a layer again when its own drafts with `now` in them give another mark.
+   */
+  async function entriesAnswer(now: FoundEntries<Change>, saved: Scope[]): Promise<EntriesAnswer> {
+    const scopes = [
+      ...saved,
+      ...now.drafts.map((d) => d.scope),
+      ...now.gone.flatMap((g) => (g.published ? [entityScope(g.published)] : [])),
+    ];
+    const layers = [...new Set(scopes.flatMap(layersFor).map(scopeKey))];
+    const sources = [...new Set(scopes.filter((s) => s.source !== ALL_SOURCES).map((s) => `${s.project}:${s.source}`))];
+    const [rows, marks, filled] = await Promise.all([
+      loadDraftRows(db, "WHERE ref IN (SELECT value FROM json_each(?))", [JSON.stringify(now.drafts.map((d) => d.ref))]),
+      marksOf(db, layers),
+      sourcesWithEntries(db, sources),
+    ]);
+    const textKey = (d: Change): string => JSON.stringify([d.ref, d.before, d.after]);
+    const placed = new Map(rows.map(toPlacedDraft).map((d) => [textKey(d), d]));
+    return {
+      // Someone may have stored another text since. This answers the one it was asked about, with a version no draft has, so the
+      // next save or publish from here is still told about theirs. It's no hex number, so the app's mark never matches either.
+      drafts: now.drafts.map((d) => {
+        const { version, stored } = placed.get(textKey(d)) ?? { version: "replaced", stored: 0 };
+        return { ...d, version, stored };
+      }),
+      gone: now.gone,
+      ...marks,
+      sourcesWithEntries: Object.fromEntries(sources.map((s) => [s, filled.includes(s)])),
+    };
   }
 
   const formatOf = (value: unknown, capability: "import" | "export"): GlossaryFormat => {
@@ -959,11 +1010,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return format;
   };
 
-  async function importRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+  async function importRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     const format = formatOf(body.format, "import");
     const target = scope(body.scope, "scope");
     const content = string(body.content, "content", 5_000_000);
     let conflicts: Entity[] = [];
+    let theirs: Draft[] = [];
     const { items } = await draft(me, async () => {
       // A format gets the whole draft view, so this reads everything.
       const [published, drafts, retired] = await Promise.all([loadWorkspace(db), loadDrafts(db), loadRetiredSources(db)]);
@@ -980,17 +1032,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
       if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
       // Someone else's draft stays, unless the file says the same. The person importing sees both and chooses.
-      const theirs = new Map(drafts.filter((d) => d.by !== me.email).map((d) => [d.ref, d.after]));
+      const others = new Map(drafts.filter((d) => d.by !== me.email).map((d) => [d.ref, d.after]));
       const differs = (e: Entity): boolean => {
-        const text = theirs.get(entityRef(e));
+        const text = others.get(entityRef(e));
         return text !== undefined && !sameText(text, e);
       };
       const parsed = entities.map(parseEntity);
       conflicts = parsed.filter(differs);
+      const left = new Set(conflicts.map(entityRef));
+      theirs = drafts.filter((d) => left.has(d.ref));
       const items = parsed.filter((e) => !differs(e)).map((after) => ({ ref: entityRef(after), after }));
       return { items, published, drafts, retired };
     });
-    return json({ ...(await state(me)), imported: items.length, conflicts });
+    return { imported: items.length, conflicts, theirs };
   }
 
   async function exportRoute(url: URL): Promise<Response> {
@@ -1063,7 +1117,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return new Set(sources.map(pinKey));
   }
 
-  async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+  async function publishRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     // A tab from before previews has none, and can't say what its user saw.
     if (body.fingerprint === undefined) throw new HttpError(400, OLD_PAGE);
     const seen = seenDrafts(body);
@@ -1078,7 +1132,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       (names) => [...takeDrafts(seen, { mayBeGone: false }), event(me, "publish", `${me.name} published ${names}`, note)],
       { fingerprint, drafts: seen },
     );
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   /** What a publish, an approval or a change to a project would do. It writes nothing, and a publish checks everything again. */
@@ -1132,11 +1186,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return request.id;
   }
 
-  async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+  async function requestRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     const seen = seenDrafts(body);
     const sequence = await lastPublish(db);
     await submitRequest(me, await pickDrafts(seen), noteOf(body), [...takeDrafts(seen, { mayBeGone: false }), noPublishSince(sequence)]);
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   /** glossary:draft: the items become an approval request straight away, never drafts in the shared pool. */
@@ -1262,13 +1316,13 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     );
   }
 
-  async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Response> {
+  async function settleRoute(me: Person, requestId: string, action: string, body: Record<string, unknown>): Promise<Extra> {
     await retryRaced(() => settle(me, requestId, action, body));
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   /** Keeps flagged entries as they are. Changes no bundle, so it applies at once for people who can publish the entry's layer. */
-  async function keepRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+  async function keepRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     const items: unknown[] = Array.isArray(body.flags) ? body.flags : [];
     if (items.length === 0 || items.length > 5000) throw new HttpError(400, "Send between 1 and 5000 flags");
     const [flags, published, retired] = await Promise.all([loadReviews(db), loadWorkspace(db), loadRetiredSources(db)]);
@@ -1293,10 +1347,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       ...kept.map((k) => ({ sql: "DELETE FROM reviews WHERE ref = ? AND at = ?", params: [k.ref, k.at] })),
       event(me, "publish", `${me.name} kept ${kept.length === 1 ? "1 entry" : `${kept.length} entries`} after a parent change`),
     ]);
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
-  async function pinRoute(me: Person, project: string, body: Record<string, unknown>): Promise<Response> {
+  async function pinRoute(me: Person, project: string, body: Record<string, unknown>): Promise<Extra> {
     const retired = await loadRetiredSources(db);
     const source = id(body.source, "source");
     if (!canPin(me, { project, source }, retired))
@@ -1320,10 +1374,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         pin === null ? `${me.name} moved ${label} to the latest release` : `${me.name} pinned ${label} to release ${pin}`,
       ),
     ]);
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
-  async function peopleRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+  async function peopleRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     if (!admins.has(me.email)) throw new HttpError(403, "Only admins can manage people");
     if (!Array.isArray(body.grants)) throw new HttpError(400, "grants must be a list");
     const grants: unknown[] = body.grants;
@@ -1334,11 +1388,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     };
     if (!person.email.includes("@")) throw new HttpError(400, "email must be an email address");
     await commit([savePerson(person), event(me, "people", `${me.name} updated ${person.name}'s publish rights`)]);
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   /** Sets or resets one layer's model settings. They apply at once: no draft, no approval and no release. */
-  async function modelSettingsRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+  async function modelSettingsRoute(me: Person, body: Record<string, unknown>): Promise<Response | Extra> {
     if (!catalog) throw new HttpError(400, "This installation has no models configured");
     const target = scope(body.scope, "scope");
     const settings = body.settings === null ? null : modelSettings(body.settings, catalog);
@@ -1363,7 +1417,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (missing) throw new HttpError(400, missing);
     if ((current?.revision ?? 0) !== revision)
       throw new HttpError(409, `Someone changed the model settings for ${name} since you loaded them. Reload and try again.`);
-    if (!settings && !current) return json(await state(me));
+    if (!settings && !current) return NOTHING_ELSE;
     const edit = checkModelSettingsEdit(catalog, published, rows, target, settings);
     if (edit.problems.length > 0) throw new HttpError(400, edit.problems.join(" "));
     if (edit.breaks.length > 0) {
@@ -1391,7 +1445,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         throw new HttpError(409, "Someone changed model settings or published at the same time. Reload and try again.");
       throw error;
     }
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   /** Prices hold for the whole installation, so changing one takes the right to publish in every layer below. */
@@ -1404,7 +1458,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Sets one model's price for estimates, over any other source, or removes the one set here. The last save wins. */
-  async function modelPriceRoute(me: Person, body: Record<string, unknown>): Promise<Response> {
+  async function modelPriceRoute(me: Person, body: Record<string, unknown>): Promise<Extra> {
     const { catalog, prices } = pricesFor(me);
     const model = string(body.model, "model", 200);
     if (!catalog.available.some((m) => m.id === model)) throw new HttpError(400, "model must be one this installation offers");
@@ -1412,7 +1466,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const before = await prices.priced({ strict: true });
     const old = before.catalog.available.find((m) => m.id === model)?.price;
     const entered = before.from.some((p) => p.model === model && p.source === SCREEN);
-    if (!price && !entered) return json(await state(me));
+    if (!price && !entered) return NOTHING_ELSE;
     const name = modelLabel(catalog, model);
     await db.batch([
       price ? saveModelPrices([{ model, source: SCREEN, price }], Date.now()) : deleteModelPrice(model, SCREEN),
@@ -1423,7 +1477,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         [price && priceSummary(price), old && `was: ${priceSummary(old)}`].filter(Boolean).join(" · "),
       ),
     ]);
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   /** Reads the price sources now. The answer has no state, so the web app can send this beside its other changes. */
@@ -1479,7 +1533,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json({ id: account.id, ...(key ? { key: { id: key.id, secret: key.secret } } : {}) });
   }
 
-  async function updateAccountRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Response> {
+  async function updateAccountRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Extra> {
     assertAdmin(me);
     const before = await loadServiceAccount(db, { id: accountId });
     if (!before) throw new HttpError(404, "No such service account");
@@ -1487,7 +1541,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const after: ServiceAccount = { ...before, ...accountFields(body), disabled: body.disabled };
     const verb = after.disabled === before.disabled ? "updated" : after.disabled ? "disabled" : "enabled";
     await commit([updateServiceAccount(after), event(me, "people", `${me.name} ${verb} ${serviceAccountLabel(after)}`)]);
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   async function adminAccount(me: Person, accountId: string): Promise<ServiceAccount> {
@@ -1505,7 +1559,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** Lets a machine identity the deployment verifies, such as an Access service token, act as the account. */
-  async function linkIdentityRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Response> {
+  async function linkIdentityRoute(me: Person, accountId: string, body: Record<string, unknown>): Promise<Extra> {
     const account = await adminAccount(me, accountId);
     const identity: Credential = {
       id: crypto.randomUUID(),
@@ -1533,10 +1587,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       if (String(error).includes("UNIQUE")) throw new HttpError(409, "That machine identity is already linked. Revoke that link first.");
       throw error;
     }
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
-  async function revokeRoute(me: Person, accountId: string, credentialId: string): Promise<Response> {
+  async function revokeRoute(me: Person, accountId: string, credentialId: string): Promise<Extra> {
     const account = await adminAccount(me, accountId);
     const [credential] = await loadCredentials(db, { id: credentialId });
     if (credential?.account !== account.id) throw new HttpError(404, "This service account has no such key or identity");
@@ -1546,7 +1600,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       revokeCredential(credential.id, now(), me.email),
       event(me, "people", `${me.name} revoked the ${what} “${credential.name}” of ${serviceAccountLabel(account)}`),
     ]);
-    return json(await state(me));
+    return NOTHING_ELSE;
   }
 
   /**
@@ -1706,6 +1760,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   async function route(request: Request, context: RequestContext, signedIn: (request: Request) => Promise<Person>): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+    // A page that has all entries on screen gets them back. One that loads them layer by layer asks for the overview.
+    const written = async (me: Person, extra: Extra): Promise<Response> =>
+      json({ ...(url.searchParams.get("answer") === "overview" ? await overview(me) : await state(me)), ...extra });
     const bundle = BUNDLE_PATH.exec(pathname);
     if (bundle?.[1] && bundle[2] && request.method === "GET") return bundleRoute(request, context, bundle[1], bundle[2], bundle[3]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
@@ -1719,7 +1776,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         event,
         answer: async (me, statements) => {
           await commit(statements);
-          return json(await state(me));
+          return written(me, NOTHING_ELSE);
         },
       });
     }
@@ -1729,6 +1786,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (request.method === "GET" && pathname === "/api/overview") return json(await overview(me));
     if (request.method === "GET" && pathname === "/api/glossary")
       return jsonText(await layerGlossary(db, layerKeys(url.searchParams.getAll("layer"))));
+    if (request.method === "GET" && pathname === "/api/glossary/same") return jsonText(await textGlossary(db, textQuery(url.searchParams)));
     const overridden = RULE_PATH.exec(pathname);
     if (request.method === "GET" && overridden?.[1]) return json({ layers: await ruleLayers(db, overridden[1]) });
     if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
@@ -1738,12 +1796,17 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const draftAt = DRAFT_PATH.exec(pathname);
     if (request.method === "GET" && draftAt?.[1]) return fullDraftRoute(draftAt[1]);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
-    const body = await readJson(request);
+    const answer = await postRoute(me, pathname, await readJson(request));
+    return answer instanceof Response ? answer : written(me, answer);
+  }
+
+  /** What a signed-in person POSTs. A route that gives no response of its own answers the state or the overview. */
+  async function postRoute(me: Person, pathname: string, body: Record<string, unknown>): Promise<Response | Extra> {
     if (pathname === "/api/drafts/headlines") return headlinesRoute(body);
     if (pathname === "/api/drafts") return saveDraftRoute(me, body);
     if (pathname === "/api/drafts/discard") {
       await commit(takeDrafts(seenDrafts(body), { mayBeGone: true }));
-      return json(await state(me));
+      return NOTHING_ELSE;
     }
     if (pathname === "/api/import") return importRoute(me, body);
     if (pathname === "/api/preview") return previewRoute(me, body);
@@ -1761,6 +1824,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (account?.[1]) return updateAccountRoute(me, account[1], body);
     const revoke = REVOKE_PATH.exec(pathname);
     if (revoke?.[1] && revoke[2]) return revokeRoute(me, revoke[1], revoke[2]);
+    const asked = REQUEST_PATH.exec(pathname);
     if (asked?.[1] && asked[2]) return settleRoute(me, asked[1], asked[2], body);
     const pin = PIN_PATH.exec(pathname);
     if (pin?.[1]) return pinRoute(me, pin[1], body);

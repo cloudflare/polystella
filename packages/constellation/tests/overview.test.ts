@@ -19,9 +19,11 @@ import {
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
+import type { LayerMark } from "../src/marks.js";
 import type { LayerGlossary } from "../src/server/overview.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
+import { entriesIn } from "../ui/src/sources.js";
 import { GLOBAL, asSeenNow, at, change, dnt, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
@@ -216,7 +218,7 @@ describe("the overview and one glossary at a time", LONG, () => {
     let counted = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
       const { state, overview } = await load(seed);
-      const { workspace, drafts, draftCounts, ...rest } = overview;
+      const { workspace, drafts, layers, publish, sourcesWithEntries, ...rest } = overview;
       const { workspace: full, drafts: every, ...stateRest } = state;
       expect({ ...rest, database: null }).toEqual({ ...stateRest, database: null });
       // As text, because the order of projects and inflection rules matters.
@@ -226,18 +228,30 @@ describe("the overview and one glossary at a time", LONG, () => {
       expect(withoutStored(drafts)).toEqual(every.filter((d) => /^(project|inflection):/.test(d.ref)));
       const counts: Record<string, number> = {};
       for (const d of every) counts[scopeKey(d.scope)] = (counts[scopeKey(d.scope)] ?? 0) + 1;
-      expect(draftCounts).toEqual(counts);
+      const drafted = Object.entries(layers).filter(([, l]) => l.drafts > 0);
+      expect(Object.fromEntries(drafted.map(([layer, l]) => [layer, l.drafts]))).toEqual(counts);
+      expect(publish).toBe(0);
+      const draft = applyChanges(full, every);
+      const filled = Object.values(draft.projects).flatMap((p) =>
+        p.sources.filter((s) => entriesIn(draft, p.id, s.id) > 0).map((s) => `${p.id}:${s.id}`),
+      );
+      expect(sourcesWithEntries.toSorted(), `seed ${seed}`).toEqual(filled.toSorted());
       counted += every.length;
     }
     expect(counted).toBeGreaterThan(SEEDS);
   });
 
   it("holds every entry and draft of the state once across all layers", async () => {
+    let movedMarks = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
-      const { state, scopes, glossary } = await load(seed);
+      const { state, overview, scopes, glossary } = await load(seed);
       const layers = [...new Set(scopes.map(scopeKey))];
       if (layers.length === 0) continue;
-      const { entries, drafts } = await glossary(layers);
+      const { entries, drafts, layers: marks } = await glossary(layers);
+      // The overview's marks are the glossary's, as the app compares them. Only layers with drafts, or a moved one's entry, are listed.
+      const listed = (all: Record<string, LayerMark>) => Object.entries(all).filter(([, l]) => l.drafts > 0 || l.moved !== undefined);
+      expect(Object.fromEntries(listed(marks)), `seed ${seed}`).toEqual(overview.layers);
+      movedMarks += Object.values(overview.layers).filter((l) => l.moved !== undefined).length;
       // Sent in order of `position`, which is the state's order.
       const positions = entries.map((e) => e.position);
       expect(positions, `seed ${seed}`).toEqual(positions.toSorted((a, b) => a - b));
@@ -246,6 +260,7 @@ describe("the overview and one glossary at a time", LONG, () => {
       expect(entries).toHaveLength(toEntities(state.workspace).length);
       expect(withoutStored(drafts), `seed ${seed}`).toEqual(state.drafts);
     }
+    expect(movedMarks).toBeGreaterThan(0);
   });
 
   it("gives every view what the whole state gives it, in the same order", async () => {
@@ -335,7 +350,9 @@ describe("what a glossary sends", () => {
     const { get } = await setUp();
     const answer = await get<LayerGlossary>(glossaryPath(["gone:all:de-DE"]));
     expect(answer.status).toBe(200);
-    expect(answer.text).toBe(`{"entries":[{"position":5,"entity":${left}}],"drafts":[]}`);
+    expect(answer.text).toBe(
+      `{"publish":0,"layers":{"gone:all:de-DE":{"drafts":0,"mark":"0:0"}},"entries":[{"position":5,"entity":${left}}],"drafts":[]}`,
+    );
     const overview = await get<ConstellationOverview>("/api/overview");
     expect(Object.keys(overview.body.workspace.projects)).toEqual(["blog"]);
   });

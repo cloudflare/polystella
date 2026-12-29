@@ -173,6 +173,15 @@ export function layerKeys(values: string[]): string[] {
   return keys;
 }
 
+/** What `GET /api/glossary/same` looks for: `list`, `text`, and `view`, a layer of a project or of the shared lists. */
+export function textQuery(params: URLSearchParams): { list: ListKind; text: string; view: Scope } {
+  const list = (["rules", "dnt", "terms"] as const).find((kind) => kind === params.get("list")) ?? fail("list must be rules, dnt or terms");
+  const [key = ""] = layerKeys([params.get("view") ?? ""]);
+  const [project = "", source = "", loc = ""] = key.split(":");
+  if (source !== ALL_SOURCES) fail(`view.source must be "${ALL_SOURCES}": one content source gets what its own layers say`);
+  return { list, text: nonEmpty(params.get("text"), "text", 500), view: { project, source, locale: loc } };
+}
+
 export const TOO_MANY_FIELDS = `Use at most ${MAX_FIELDS} fields. One with a wildcard, such as products.*.name, covers many texts`;
 
 /** Why a format can't take a key path, or null when it can. */

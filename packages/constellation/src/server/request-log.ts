@@ -46,6 +46,7 @@ const ROUTES = [
   "/api/state",
   "/api/overview",
   "/api/glossary",
+  "/api/glossary/same",
   "/api/rules/{rule}/overrides",
   "/api/export",
   "/api/import",

@@ -54,6 +54,7 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
     "state",
     "overview",
     "glossary",
+    "glossary/same",
     "export",
     "import",
     "drafts",
