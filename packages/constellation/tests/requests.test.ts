@@ -29,7 +29,7 @@ import {
 } from "../src/server/index.js";
 import { summarizeChanges } from "../src/requests.js";
 import { MAX_DRAFT_BYTES, draftBytes, loadRequests, saveDraft, saveRequest } from "../src/server/store.js";
-import { GLOBAL, SHARED_DE, asSeenNow, at, change, inflection, project, rule, previewing } from "./fixtures.js";
+import { GLOBAL, SHARED_DE, asSeenNow, at, change, inflection, marker, project, rule, previewing, term } from "./fixtures.js";
 
 const ADMIN = { email: "inger@example.com", name: "Inger" };
 const EDITOR = { email: "roberta@example.com", name: "Roberta" };
@@ -41,6 +41,8 @@ let realDb: SqlDatabase;
 let app: ReturnType<typeof createConstellation>;
 /** Every query, how many read a full request, and the size of the largest result. */
 let reads: { queries: number; full: number; largest: number };
+/** The projects whose entries each query read, without the shared lists. */
+let projectsRead: Set<string>[];
 /** Runs once, just before the next batch is written: what someone else does between a route's reads and its write. */
 let beforeBatch: (() => Promise<void>) | undefined;
 
@@ -48,6 +50,7 @@ beforeEach(() => {
   user = ADMIN;
   beforeBatch = undefined;
   reads = { queries: 0, full: 0, largest: 0 };
+  projectsRead = [];
   const real = sqlite();
   realDb = real;
   db = {
@@ -55,6 +58,13 @@ beforeEach(() => {
       reads.queries++;
       if (sql.includes("* FROM requests")) reads.full++;
       const rows = await real.all(sql, params);
+      projectsRead.push(
+        new Set(
+          sql.includes("json_each")
+            ? [...JSON.stringify(rows).matchAll(/project\\*":\\*"([a-z]+)/g)].flatMap(([, id]) => (id && id !== "shared" ? [id] : []))
+            : [],
+        ),
+      );
       reads.largest = Math.max(reads.largest, JSON.stringify(rows).length);
       return rows;
     },
@@ -124,6 +134,40 @@ describe("a pending request's changes", () => {
   it("stay out of the state, which counts them and lists their layers once", async () => {
     const { changes: _changes, ...rest } = request;
     expect((await stateOf()).requests).toEqual([{ ...rest, changeCount: 3, scopes: [at("shop", "de-DE"), GLOBAL] }]);
+  });
+
+  it("are named with one project's entries in memory at a time, however many projects they are in", async () => {
+    const projects = ["shop", "www", "docs", "blog"];
+    const entry = (id: string, scope: Scope): Change => change(null, { kind: "term", value: term(id, scope, "Cart", "Wagen") });
+    const items = [
+      ...["docs", "blog"].map((id) => ({ after: { kind: "project", value: project(id, ["de-DE"]) } })),
+      ...projects.flatMap((id) => [addRule(`${id}-rule`, at(id, "global")), entry(`${id}-term`, at(id, "de-DE"))]),
+      addRule("everywhere", GLOBAL),
+    ];
+    expect((await call("POST", "/api/drafts", { items: items.map(({ after }) => ({ after })) })).status).toBe(200);
+    const changes = projects.flatMap((id) => [
+      entry(`${id}-new`, at(id, "de-DE", "default")),
+      entry(`${id}-other`, at(id, "ja-JP")),
+      change(null, { kind: "rule", value: rule(`${id}-new-rule`, `${id}-rule`, at(id, "de-DE"), "x") }),
+      change(null, { kind: "rule", value: rule(`${id}-global`, "everywhere", at(id, "global"), "x") }),
+      change(null, { kind: "marker", value: marker(`${id}-off`, at(id, "de-DE"), "rules", `${id}-rule`, "off") }),
+      change(null, { kind: "marker", value: marker(`${id}-off-2`, at(id, "de-DE"), "rules", "everywhere", "off") }),
+    ]);
+    await db.batch([saveRequest(pendingRequest("r-2", 1, changes))]);
+    projectsRead = [];
+    const { body } = await call("GET", "/api/requests/r-2");
+    expect((body.words as { kind: string; title: string }[]).map((w) => `${w.kind}, ${w.title}`)).toEqual(
+      projects.flatMap((id) => [
+        "New override, Cart",
+        "New term, Cart",
+        `New override, ${id}-rule`,
+        "New override, everywhere",
+        `Turned off, Rule: ${id}-rule`,
+        "Turned off, Rule: everywhere",
+      ]),
+    );
+    expect(Math.max(...projectsRead.map((read) => read.size))).toBe(1);
+    expect(new Set(projectsRead.flatMap((read) => [...read]))).toEqual(new Set(projects));
   });
 
   it("open for everyone signed in, with or without grants", async () => {

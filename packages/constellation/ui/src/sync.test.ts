@@ -5,7 +5,7 @@ import type { ConstellationOverview, EntriesAnswer } from "../../src/server/hand
 import type { LayerGlossary } from "../../src/server/overview.js";
 import type { PlacedDraft } from "../../src/server/store.js";
 import { GLOBAL, project, rule, workspace } from "../../tests/fixtures.js";
-import { glossaryOf } from "./layers";
+import { draftCount, glossaryOf } from "./layers";
 import { type DraftItem, type Screen, type SeenItem, UNSAVED, createSync, partKey } from "./sync";
 
 const LAYER = scopeKey(GLOBAL);
@@ -81,6 +81,9 @@ const saved = (id: string) => new Response(JSON.stringify(entries([draftOf(id)])
 const noConflict = () => Promise.reject(new Error("Nothing conflicts here"));
 const ok = (body: object) => new Response(JSON.stringify(body));
 const failure = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
+const failNow = (): never => {
+  throw new Error("Nothing was shown");
+};
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** A fetch whose requests stay open until the test answers them, oldest first. */
@@ -834,7 +837,7 @@ describe("one glossary at a time", () => {
       const last = shown.at(-1);
       return last && glossaryOf(last.kept, part, last.edits).drafts.map((d) => d.ref);
     };
-    return { server, sync, paths, errors, isReady, problem, refs };
+    return { server, sync, paths, errors, isReady, problem, refs, shown };
   }
 
   async function opened(...parts: string[][]) {
@@ -991,6 +994,26 @@ describe("one glossary at a time", () => {
     await server.answer(overview(2, { [LAYER]: mark("a") }));
     await server.answer(answerFor([LAYER], 2, "a"));
     expect([await again, problem([LAYER]), refs([LAYER])]).toEqual([true, undefined, ["rule:a"]]);
+  });
+
+  it("keeps the entries from before a publish when loading them again fails, counts the drafts it left, and settles on retry", async () => {
+    const { server, sync, errors, shown, isReady, problem, refs } = await opened([LAYER]);
+    const first = sync.load(true);
+    await server.answer(overview(2, { [LAYER]: mark("a") }));
+    await server.answer(answerFor([LAYER], 2, "a"));
+    await first;
+    expect([refs([LAYER]), draftCount(shown.at(-1)?.kept ?? failNow(), [])]).toEqual([["rule:a"], 1]);
+    const publishing = sync.write("/api/publish", {});
+    // The publish took the draft, and the glossary that shows it can't be loaded.
+    await server.answer(overview(3));
+    await server.answer(new TypeError("Failed to fetch"));
+    expect(await publishing).not.toBeNull();
+    expect([refs([LAYER]), problem([LAYER]), isReady([LAYER]), errors]).toEqual([["rule:a"], "Failed to fetch", true, []]);
+    expect(draftCount(shown.at(-1)?.kept ?? failNow(), [])).toBe(0);
+    sync.retry();
+    await server.answer(answerFor([LAYER], 3));
+    expect([refs([LAYER]), problem([LAYER]), isReady([LAYER])]).toEqual([[], undefined, true]);
+    expect(draftCount(shown.at(-1)?.kept ?? failNow(), [])).toBe(0);
   });
 
   it("doesn't show a shared layer that is out of date under the name of another glossary", async () => {

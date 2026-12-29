@@ -4,7 +4,10 @@ import { type Entity, type Scope, applyChanges, entityRef, entityScope, layersFo
 import { sqlite } from "../src/node/index.js";
 import { type ConstellationState, type SqlDatabase, createConstellation, memorySnapshots } from "../src/server/index.js";
 import { saveDraft } from "../src/server/store.js";
+import type { DraftList } from "../src/server/drafts.js";
+import { type Loaded, listLoader } from "../ui/src/draft-list.js";
 import { draftCount, glossaryOf, toLoad } from "../ui/src/layers.js";
+import { type Question, type Reply, put } from "../ui/src/preview.js";
 import { type Screen, createSync, partKey } from "../ui/src/sync.js";
 import { asSeenNow, at, change, hasEntries, inflection, marker, previewing, project, randomFrom, rule, term } from "./fixtures.js";
 
@@ -65,9 +68,15 @@ async function office() {
   /** Whether the person keeps the colleague's text when asked. */
   let keepsTheirs = () => false;
   let screen!: Screen;
+  /** Called with each screen drawn, as a component's render is. */
+  let drawn = (_screen: Screen) => {};
+  /** Holds a request from the page back until the promise it answers is done. */
+  let holds: (path: string) => Promise<void> | undefined = () => undefined;
   const sync = createSync({
     async fetch(path, init) {
       requests.push(path);
+      const wait = holds(path);
+      if (wait) await wait;
       if (broken?.(path)) {
         unanswered++;
         throw new TypeError("Failed to fetch");
@@ -75,7 +84,7 @@ async function office() {
       init?.signal?.throwIfAborted();
       return send(INGER, path, init);
     },
-    show: (s) => (screen = s),
+    show: (s) => drawn((screen = s)),
     fail: (m) => errors.push(m),
     decide: async (_, now) => {
       conflicts.push(...now.drafts.flatMap((d) => d.after ?? []));
@@ -104,6 +113,8 @@ async function office() {
     nothingDuring: () => (meanwhile = null),
     breaks: (when: ((path: string) => boolean) | null) => (broken = when),
     choosesTheirs: (when: () => boolean) => (keepsTheirs = when),
+    watch: (render: (screen: Screen) => void) => (drawn = render),
+    holds: (when: (path: string) => Promise<void> | undefined) => (holds = when),
   };
 }
 type Office = Awaited<ReturnType<typeof office>>;
@@ -328,5 +339,173 @@ describe("the page and the server", LONG, () => {
     }
     expect(Math.min(...Object.values(seen))).toBeGreaterThan(SEEDS / 2);
     expect(Math.min(...Object.values(also))).toBeGreaterThan(SEEDS / 10);
+  });
+});
+
+/**
+ * The publish window's preview as `usePreview` runs it: a question is asked again when its body, the overview or the list changes,
+ * or after `retry`, and a 409 reloads what the window is made from. `mode` is what the window reloads: the list, or the overview.
+ */
+function previewWindow(page: Office, mode: "list" | "overview", bodyOf: (list: DraftList | null) => object | null) {
+  let loaded: Loaded = { list: null, error: null };
+  const load = listLoader(page.sync.ask, (now) => ((loaded = now), render()));
+  // The dialog reloads the overview too, since names and rights come from it.
+  const catchUp = async () => {
+    const now = await load();
+    void page.sync.reload();
+    return now;
+  };
+  const reloaded: { body: string | null } = { body: null };
+  const asked: string[] = [];
+  type Asked = { question: Question; reply: Reply<unknown> | null; inputs: unknown[] };
+  let current = null as Asked | null;
+  let stop = () => {};
+  let attempt = 0;
+  let lastServer: unknown = null;
+  function render() {
+    const { server } = page.screen();
+    if (server !== lastServer) void load();
+    lastServer = server;
+    const body = bodyOf(loaded.list);
+    const state = mode === "list" ? loaded.list : server;
+    const inputs = [JSON.stringify(body), server, state, attempt];
+    if (current && inputs.every((x, i) => x === current?.inputs[i])) return;
+    stop();
+    current = null;
+    if (body === null || state === null) return;
+    const question: Question = { body };
+    const now: Asked = { question, reply: null, inputs };
+    current = now;
+    stop = put(
+      question,
+      {
+        delay: 0,
+        ask: (b, signal) => (asked.push(JSON.stringify(b)), page.sync.ask("/api/preview", b, signal)),
+        state,
+        reload: mode === "list" ? catchUp : page.sync.reload,
+        reloaded,
+      },
+      (reply) => {
+        now.reply = reply;
+      },
+    );
+  }
+  page.watch(render);
+  render();
+  return {
+    asked,
+    retry: () => (attempt++, render()),
+    reply: () => current?.reply ?? null,
+    list: () => loaded.list,
+  };
+}
+
+describe("the publish window's preview after a 409", LONG, () => {
+  const versionsIn = (list: DraftList | null) => ({
+    drafts: (list?.layers ?? []).flatMap((l) => l.drafts).map(([ref, version]) => ({ ref, version })),
+  });
+  const aRule = (id: string, text = "x"): Entity => ({ kind: "rule", value: rule(id, id, at("shared", "global"), text) });
+
+  async function opened() {
+    const page = await office();
+    await page.roberta("/api/drafts", { items: [{ after: aRule("a") }] });
+    page.sync.open([["shared:all:global"]]);
+    await page.sync.load();
+    await page.quiet();
+    return { page, versionOf: async () => (await page.state()).drafts.find((d) => d.ref === "rule:a")?.version ?? "" };
+  }
+  const count = (page: Office, path: string) => page.requests.filter((r) => r === path).length;
+
+  it.each(["list", "overview"] as const)(
+    "asks again with what it reloaded, once, when the drafts it asked about changed (%s)",
+    async (mode) => {
+      const { page, versionOf } = await opened();
+      const window = previewWindow(page, mode, versionsIn);
+      await page.quiet();
+      const first = await versionOf();
+      expect(window.reply(), "first answer").toMatchObject({ answer: expect.anything() });
+      // Someone saves again while the window is open. Its list is old until it reloads.
+      await page.roberta("/api/drafts", { items: [{ after: aRule("a", "y") }] });
+      const overviews = count(page, "/api/overview");
+      window.retry();
+      await page.quiet();
+      const second = await versionOf();
+      expect(second).not.toBe(first);
+      expect(window.asked.map((b) => JSON.parse(b).drafts[0].version)).toEqual([first, first, second]);
+      expect(window.reply()).toMatchObject({ answer: expect.anything() });
+      expect(count(page, "/api/overview") - overviews).toBeLessThanOrEqual(2);
+    },
+  );
+
+  it.each(["list", "overview"] as const)("ends in an error after one reload when the body it asks with stays old (%s)", async (mode) => {
+    const { page, versionOf } = await opened();
+    const stale = { drafts: [{ ref: "rule:a", version: await versionOf() }] };
+    const window = previewWindow(page, mode, (list) => (list ? stale : null));
+    await page.quiet();
+    await page.roberta("/api/drafts", { items: [{ after: aRule("a", "y") }] });
+    const overviews = count(page, "/api/overview");
+    window.retry();
+    await page.quiet();
+    expect(window.reply()).toMatchObject({ error: expect.objectContaining({ status: 409 }) });
+    expect(window.asked).toHaveLength(3);
+    expect(count(page, "/api/overview") - overviews).toBeLessThanOrEqual(2);
+    // And the next time it asks, which it may do again after a reload.
+    window.retry();
+    await page.quiet();
+    expect(window.reply()).toMatchObject({ error: expect.objectContaining({ status: 409 }) });
+    expect(window.asked.length).toBeLessThanOrEqual(6);
+  });
+
+  it.each(["list", "overview"] as const)("ends in an error after one look when nothing changed (%s)", async (mode) => {
+    const { page } = await opened();
+    const window = previewWindow(page, mode, (list) => (list ? { drafts: [{ ref: "rule:a", version: "made up" }] } : null));
+    await page.quiet();
+    expect(window.reply()).toMatchObject({ error: expect.objectContaining({ status: 409 }) });
+    expect(window.asked).toHaveLength(1);
+  });
+
+  it.each([
+    ["the glossary of the open layers fails", "/api/glossary", "overview"],
+    ["the overview fails", "/api/overview", "overview"],
+    ["the list fails", "/api/drafts", "list"],
+  ] as const)("ends in an error, with no loop, when what it reloads fails: %s", async (_what, path, mode) => {
+    const { page, versionOf } = await opened();
+    const stale = { drafts: [{ ref: "rule:a", version: await versionOf() }] };
+    const window = previewWindow(page, mode, (list) => (list ? stale : null));
+    await page.quiet();
+    await page.roberta("/api/drafts", { items: [{ after: aRule("a", "y") }] });
+    page.breaks((asked) => asked.startsWith(path) && !asked.includes("answer="));
+    window.retry();
+    await page.quiet();
+    page.breaks(null);
+    expect(window.reply()).toMatchObject({ error: expect.objectContaining({ status: 409 }) });
+    expect(window.asked.length).toBeLessThanOrEqual(3);
+    expect(page.errors).toEqual([]);
+  });
+
+  it.each(["list", "overview"] as const)("doesn't wait for good while an edit to a project is on its way (%s)", async (mode) => {
+    const { page, versionOf } = await opened();
+    const stale = { drafts: [{ ref: "rule:a", version: await versionOf() }] };
+    const window = previewWindow(page, mode, (list) => (list ? stale : null));
+    await page.quiet();
+    // The window asks; before the server reads, someone saves again and this page starts to save a project, which is held back.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    page.holds((path) => (path === "/api/drafts" ? gate : undefined));
+    page.during(0, async () => {
+      await page.roberta("/api/drafts", { items: [{ after: aRule("a", "y") }] });
+      void page.sync.save([{ after: { kind: "project", value: project("blog", LOCALES) } }]);
+    });
+    window.retry();
+    await page.quiet();
+    expect(page.sync.pending()).toBe(true);
+    release();
+    await page.quiet();
+    page.holds(() => undefined);
+    expect(page.sync.pending()).toBe(false);
+    expect(window.reply()).toMatchObject({ error: expect.objectContaining({ status: 409 }) });
+    // Each screen drawn with the edit on top asks again, and the 409 that follows reloads once.
+    expect(window.asked.length).toBeLessThanOrEqual(6);
+    expect(page.errors).toEqual([]);
   });
 });

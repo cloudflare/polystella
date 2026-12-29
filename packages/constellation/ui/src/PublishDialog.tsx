@@ -192,8 +192,9 @@ function Review({ list, listError, load, onDone, onClose }: ReviewProps) {
         return refused;
       };
       const lookAgain = async () => {
-        const now = await reload();
-        const again = now && (await ask<DraftsPreview>("/api/preview", JSON.parse(body) as object).catch(() => null));
+        // The glossary behind the window can fail to load, which doesn't change what this publishes.
+        const now = (await reload()) ?? server;
+        const again = await ask<DraftsPreview>("/api/preview", JSON.parse(body) as object).catch(() => null);
         return again && { answer: again, pins: pinWarnings(again.sources, now) };
       };
       const refused = await publishShown({ answer: confirmed, pins: pinned }, send, lookAgain);

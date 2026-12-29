@@ -17,6 +17,7 @@ import {
   planReleases,
   previewDigest,
   recordChange,
+  scopeKey,
   toEntities,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
@@ -56,7 +57,7 @@ import {
 } from "./app-calculation.js";
 import { type PublishSummary, summaryOf as rowsOf } from "../ui/src/summary.js";
 import { describeChange } from "./describe-change.js";
-import { at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
+import { GLOBAL, at, change, dnt, inflection, marker, project, randomFrom, rule, term } from "./fixtures.js";
 
 const ADMIN = "inger@example.com";
 const EDITOR = "roberta@example.com";
@@ -110,8 +111,8 @@ async function world(seed: number, crowded = false) {
   };
   const inOneLanguage = (scope: Scope): Scope => (scope.locale === "global" ? { ...scope, locale: pick(LOCALES) } : scope);
   const entry = (scope: Scope, id = `e${++made}`, kind = random(12)): Entity => {
-    const text = pick(["Acme", "acme", "Cart"]);
-    const flags = random(3) === 0 ? { inflections: true } : {};
+    const text = pick(["Acme", "acme", "ACME", "Cart", "İ", "i\u0307"]);
+    const flags = { ...(random(3) === 0 ? { inflections: true } : {}), ...(random(3) === 0 ? { ignoreCase: random(2) > 0 } : {}) };
     const category = pick(["tone", "length", "dates"]);
     if (kind < 5) return parseEntity({ kind: "rule", value: rule(id, category, scope, pick(["Warm", "Brief", "Kind"])) });
     if (kind < 7) return parseEntity({ kind: "dnt", value: dnt(id, scope, text, flags) });
@@ -1387,5 +1388,187 @@ describe("what a preview says about the things around a removal", () => {
       const answer = await call(path, { drafts: [draft, { ...draft, version: "old" }], fingerprint: "0.x" });
       expect([path, answer.status]).toEqual([path, 409]);
     }
+  });
+});
+
+describe("what a request's words say, next to the app's own", () => {
+  const ASKING = {
+    by: EDITOR,
+    at: "2026-12-01",
+    note: "",
+    status: "pending" as const,
+    settledBy: null,
+    settledAt: null,
+    comment: "",
+    preview: "",
+  };
+  const MOBILE_DE = at("blog", "de-DE", "mobile");
+  const blog = () =>
+    named("blog", ["de-DE", "ja-JP"], {
+      sources: [
+        { id: "default", name: "Default" },
+        { id: "mobile", name: "Mobile" },
+      ],
+    });
+  const newRule = (id: string, scope: Scope, name = id): Change =>
+    change(null, { kind: "rule", value: rule(id, id, scope, "x", { category: name }) });
+  const aRule = (ruleId: string, scope: Scope, category: string, id = `${ruleId}@${scopeKey(scope)}`): Entity => ({
+    kind: "rule",
+    value: rule(id, ruleId, scope, "x", { category }),
+  });
+
+  /** Saves `changes` as a request, opens it, and returns its words once they equal what the app works out from every draft. */
+  async function wordsOf(entities: Entity[], drafts: Change[], changes: Change[]) {
+    const { db, call } = await opened(entities, ...drafts);
+    await db.batch([saveRequest({ ...ASKING, id: "r", changes })]);
+    const { workspace, drafts: kept } = (await call("/api/state")).body;
+    const drafted = applyChanges(workspace, kept);
+    const answer = (await call<OpenedRequest>("/api/requests/r")).body;
+    expect(answer.words).toEqual(changes.map((c) => describeChange(c, drafted)).map(({ kind, title }) => ({ kind, title })));
+    return answer.words;
+  }
+
+  it("say New override exactly when a layer below has the entry, however it got there and whatever the Ignore capitalisation", async () => {
+    const below = [at("blog", "global", "mobile"), at("blog", "de-DE"), at("blog", "global"), at("shared", "de-DE"), GLOBAL];
+    const apart = [at("blog", "de-DE", "default"), at("blog", "ja-JP"), at("shared", "ja-JP"), at("elsewhere", "de-DE"), MOBILE_DE];
+    const flags = [{}, { ignoreCase: false }, { ignoreCase: true }];
+    // İ is two characters in lower case, and lower-cases to something that is not a plain i.
+    const texts = [
+      ["Acme", "Acme"],
+      ["Acme", "acme"],
+      ["acme", "ACME"],
+      ["İstanbul", "i\u0307stanbul"],
+      ["İstanbul", "istanbul"],
+      ["i\u0307stanbul", "İSTANBUL"],
+    ] as const;
+    const pairs = texts.flatMap(([up, low]) => flags.flatMap((upFlags) => flags.map((lowFlags) => ({ up, low, upFlags, lowFlags }))));
+    const makes = pairs.map((p, n) => {
+      const folds = p.upFlags.ignoreCase === true || p.lowFlags.ignoreCase === true;
+      const same = folds ? p.up.toLowerCase() === p.low.toLowerCase() : p.up === p.low;
+      return { ...p, n, same };
+    });
+    const states = [
+      "published",
+      "drafted",
+      "deleted by a draft",
+      "edited by a draft",
+      "moved away by a draft",
+      "moved in by a draft",
+    ] as const;
+    let overrides = 0;
+    for (const layer of [...below, ...apart]) {
+      // A term needs a language; rules don't.
+      const withTerms = layer.locale !== "global";
+      const entries = (scope: Scope): Entity[] => [
+        aRule("tone", scope, "tone", "below"),
+        ...(scope.locale === "global"
+          ? []
+          : makes.map((m): Entity => ({ kind: "term", value: term(`t${m.n}`, scope, `${m.n}:${m.low}`, "x", m.lowFlags) }))),
+      ];
+      const edited = (e: Entity): Entity =>
+        e.kind === "term"
+          ? { kind: "term", value: { ...e.value, translation: "z" } }
+          : e.kind === "rule"
+            ? { kind: "rule", value: { ...e.value, instruction: "z" } }
+            : e;
+      const away = withTerms ? at("blog", "ja-JP", "mobile") : at("blog", "global", "default");
+      const other = withTerms ? at("blog", "de-DE", "default") : at("blog", "global", "default");
+      for (const state of states) {
+        const own = entries(layer);
+        const [published, drafts] = ((): [Entity[], Change[]] => {
+          if (state === "published") return [own, []];
+          if (state === "drafted") return [[], own.map((e) => change(null, e))];
+          if (state === "deleted by a draft") return [own, own.map((e) => change(e, null))];
+          if (state === "edited by a draft") return [own, own.map((e) => change(e, edited(e)))];
+          if (state === "moved away by a draft") return [own, own.map((e, i) => change(e, entries(away)[i] ?? null))];
+          return [entries(other), entries(other).map((e, i) => change(e, own[i] ?? null))];
+        })();
+        const asked = [
+          newRule("tone", MOBILE_DE),
+          ...makes.map((m) => change(null, { kind: "term", value: term(`u${m.n}`, MOBILE_DE, `${m.n}:${m.up}`, "y", m.upFlags) })),
+        ];
+        const words = await wordsOf([blog(), ...published], drafts, asked);
+        const reached = below.includes(layer) && !["deleted by a draft", "moved away by a draft"].includes(state);
+        const expected = [
+          reached ? "New override" : "New rule",
+          ...makes.map((m) => (reached && withTerms && m.same ? "New override" : "New term")),
+        ];
+        expect(
+          words.map((w) => w.kind),
+          `${scopeKey(layer)}, ${state}`,
+        ).toEqual(expected);
+        overrides += expected.filter((kind) => kind === "New override").length;
+      }
+    }
+    expect(overrides).toBeGreaterThan(200);
+  });
+
+  it("name the rule a marker turns on or off by the nearest layer's name for it, as drafts leave it", async () => {
+    const mark = (key: string, list: "rules" | "dnt" | "terms" = "rules", scope = MOBILE_DE) =>
+      ({ kind: "marker", value: marker(`m-${key}`, scope, list, key, "on") }) as Entity;
+    const [far, near, source] = [GLOBAL, at("blog", "global"), at("blog", "global", "mobile")];
+    const published = [
+      blog(),
+      aRule("rA", far, "Global A"),
+      aRule("rA", near, "Blog A"),
+      aRule("rB", far, "Global B"),
+      aRule("rC", far, "Global C"),
+      aRule("rC", at("blog", "de-DE"), "Blog C"),
+      aRule("rD", at("blog", "de-DE"), "Blog D"),
+      aRule("rE", far, "Global E"),
+      aRule("rE", at("blog", "de-DE"), "Blog E", "e"),
+      aRule("rF", at("blog", "de-DE", "default"), "Elsewhere F"),
+      aRule("rH", near, "Blog H"),
+      aRule("rH", source, "Source H"),
+      aRule("rI", far, "Global I"),
+      aRule("rI", at("blog", "de-DE", "default"), "Blog I", "i"),
+      aRule("rJ", near, "Blog J"),
+      aRule("rO", near, "Blog O"),
+      aRule("rO", MOBILE_DE, "Own O"),
+      aRule("rK", at("gone", "global"), "Gone K"),
+    ];
+    const drafts = [
+      change(null, aRule("rB", at("blog", "de-DE"), "Draft B")),
+      change(aRule("rC", at("blog", "de-DE"), "Blog C"), null),
+      change(aRule("rD", at("blog", "de-DE"), "Blog D"), aRule("rD", at("blog", "de-DE"), "Renamed D")),
+      change(aRule("rE", at("blog", "de-DE"), "Blog E", "e"), aRule("rE", at("blog", "de-DE", "default"), "Blog E", "e")),
+      change(aRule("rI", at("blog", "de-DE", "default"), "Blog I", "i"), aRule("rI", at("blog", "de-DE"), "Blog I", "i")),
+    ];
+    const asked = [
+      ...["rA", "rB", "rC", "rD", "rE", "rF", "rG", "rH", "rI", "rO"].map((key) => change(null, mark(key))),
+      change(null, mark("rK", "rules", at("gone", "de-DE", "mobile"))),
+      change(mark("rJ"), null),
+      change(mark("Acme", "terms"), mark("Acme", "terms")),
+      change(null, mark("rA", "dnt")),
+    ];
+    const words = await wordsOf(published, drafts, asked);
+    expect(words.map((w) => `${w.kind}: ${w.title}`)).toEqual([
+      "Turned on: Rule: Blog A",
+      "Turned on: Rule: Draft B",
+      "Turned on: Rule: Global C",
+      "Turned on: Rule: Renamed D",
+      "Turned on: Rule: Global E",
+      "Turned on: Rule: rF",
+      "Turned on: Rule: rG",
+      "Turned on: Rule: Source H",
+      "Turned on: Rule: Blog I",
+      "Turned on: Rule: Own O",
+      "Turned on: Rule: Gone K",
+      "Reset: Rule: Blog J",
+      "Turned on: Preferred translation: Acme",
+      "Turned on: Do not translate: rA",
+    ]);
+  });
+
+  it("keeps a long title whole, and still opens with nothing below, nothing asked, or the project gone", async () => {
+    const long = `İ${"x".repeat(299)}`;
+    const [title] = (await wordsOf([blog()], [], [change(null, { kind: "term", value: term("t", at("blog", "de-DE"), long, "y") })])).map(
+      (w) => w.title,
+    );
+    expect(title).toBe(long);
+    expect(await wordsOf([], [], [])).toEqual([]);
+    expect((await wordsOf([], [], [newRule("tone", at("blog", "de-DE"))])).map((w) => w.kind)).toEqual(["New rule"]);
+    const gone = [newRule("tone", at("gone", "de-DE")), change({ kind: "project", value: project("gone", ["de-DE"]) }, null)];
+    expect((await wordsOf([aRule("tone", GLOBAL, "tone")], [], gone)).map((w) => w.kind)).toEqual(["New override", "Removed project"]);
   });
 });
