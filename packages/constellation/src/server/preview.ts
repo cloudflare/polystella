@@ -18,6 +18,7 @@ import type { GlossaryLine } from "../preview.js";
 import type { ReleasePlan } from "../releases.js";
 import { sha256 } from "../sha256.js";
 import { loadChanged, projectParts, releasePart } from "./project-parts.js";
+import { wordsOf } from "./drafts.js";
 import { type RemovalImpact, impactIn, loadRemovalState } from "./removal.js";
 import { type ImpactLine, NAMES_SHOWN, discardedBy, impactLines, removalTitle, requestLabel, unusedLocales } from "./removal-text.js";
 import type { SqlDatabase } from "./sql.js";
@@ -76,6 +77,8 @@ export interface DraftsPreview extends SourcesPreview {
   request: { drafts: SeenDraft[]; removes: RemovalPreview | null; needs: string[] } | null;
   /** Drafts, picked or not, that a picked removal discards. */
   discarded: { why: string; refs: string[] }[];
+  /** The first few titles of the picked drafts a removal doesn't discard, for the release note. */
+  titles: string[];
 }
 
 export interface RequestPreview extends SourcesPreview {
@@ -85,6 +88,8 @@ export interface RequestPreview extends SourcesPreview {
   /** It does something else than when it was asked for. */
   moved: boolean;
 }
+
+const TITLES_IN_NOTE = 5;
 
 export interface PreviewContext {
   db: SqlDatabase;
@@ -278,6 +283,7 @@ export async function previewDrafts(
         ? null
         : { drafts: named(rest), removes: await seen.removes(rest), needs: uncovered(seen.layersOf(rest, impactOf(rest))) },
     discarded: [...discarded].map(([why, refs]) => ({ why, refs })),
+    titles: (await wordsOf(context.db, chosen.slice(0, TITLES_IN_NOTE))).map((w) => w.title),
     conflicts: seen.conflicts(chosen),
     ...(await sourcesOf(context.db, previewed, seen.changed, impactOf(previewed))),
   };

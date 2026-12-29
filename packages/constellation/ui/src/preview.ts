@@ -1,10 +1,20 @@
 import { canDeliver } from "../../src/index.js";
 import type { ConstellationState } from "../../src/server/index.js";
 import type { DraftsPreview, SourcePreview } from "../../src/server/preview.js";
+import { plural } from "./describe";
 import { HttpError, messageOf } from "./sync";
 
 /** What a preview says when nothing is ticked, which needs no question. */
-export const NOTHING: DraftsPreview = { publish: null, request: null, discarded: [], conflicts: [], sources: [], lines: [], unchanged: [] };
+export const NOTHING: DraftsPreview = {
+  publish: null,
+  request: null,
+  discarded: [],
+  titles: [],
+  conflicts: [],
+  sources: [],
+  lines: [],
+  unchanged: [],
+};
 
 /** One question to the server. A new object is a new question, also with the same body. */
 export interface Question {
@@ -17,9 +27,9 @@ export interface Asking<T> {
   /** Milliseconds to wait first. */
   delay: number;
   ask: (body: object, signal: AbortSignal) => Promise<T>;
-  /** The state the question is about. */
-  state: ConstellationState;
-  reload: () => Promise<ConstellationState | null>;
+  /** What on screen the question is about, and what loads that again. */
+  state: object | null;
+  reload: () => Promise<object | null>;
   /** The body a 409 last reloaded for. One object for each screen, kept from question to question. */
   reloaded: { body: string | null };
 }
@@ -57,6 +67,23 @@ export function put<T>(
     clearTimeout(timer);
     stop.abort();
   };
+}
+
+/** What the button does to the ticked changes, as the server divides them. */
+export function actionText({ publish, request }: Pick<DraftsPreview, "publish" | "request">): string {
+  if (!publish && !request) return "Publish";
+  if (publish?.removes?.blockedBy.length) return "Blocked by a pending request";
+  if (publish && request)
+    return `Publish ${publish.drafts.length.toLocaleString("en")}, request ${request.drafts.length.toLocaleString("en")}`;
+  return publish
+    ? `Publish ${plural(publish.drafts.length, "change")}`
+    : `Request approval for ${plural(request?.drafts.length ?? 0, "change")}`;
+}
+
+/** The release note until someone writes their own: the first few titles, and how many more there are. */
+export function noteFor({ publish, request, titles }: DraftsPreview): string {
+  const more = (publish?.drafts.length ?? 0) + (request?.drafts.length ?? 0) - titles.length;
+  return `${titles.join(", ")}${more > 0 ? ` and ${more.toLocaleString("en")} more` : ""}`;
 }
 
 /** A source that gets a release but stays on its pin. */

@@ -58,6 +58,7 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
     "import",
     "drafts",
     "drafts/discard",
+    "drafts/headlines",
     "preview",
     "publish",
     "requests",

@@ -168,8 +168,10 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
   const retired = server.retiredSources;
   const canApprove = !mine && request.scopes.every((s) => canPublish(me.grants, s, retired));
   // Worked out against what's published now: inherited entries may have moved since the request was made.
-  const preview = usePreview<RequestPreview>(changes && !busy ? JSON.stringify({ request: request.id }) : null, (message) => {
-    if (message === REQUEST_CLOSED) onClosed();
+  const preview = usePreview<RequestPreview>(changes && !busy ? JSON.stringify({ request: request.id }) : null, {
+    onError: (message) => {
+      if (message === REQUEST_CLOSED) onClosed();
+    },
   });
   const shown = preview.last;
   const removes = shown?.removes ?? null;

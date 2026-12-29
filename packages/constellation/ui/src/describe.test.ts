@@ -160,6 +160,16 @@ describe("describeChange", () => {
     expect(describeChange(change(null, gone), ws).title).toBe("Rule: deleted-rule");
   });
 
+  it("names a marked rule by the nearest version the marker's layer sees, whatever another project calls its own", () => {
+    const named = (id: string, scope: Scope, category: string) => rule(id, "voice", scope, "Be friendly.", { category });
+    const elsewhere = named("w-voice", { ...BLOG, project: "www" }, "Voice at www");
+    const off: Entity = { kind: "marker", value: marker("x", BLOG_DE, "rules", "voice", "off") };
+    const titleWith = (...rules: Workspace["rules"]) => describeChange(change(null, off), { ...ws, rules }).title;
+    expect(titleWith(elsewhere, named("g-voice", GLOBAL, "Voice"))).toBe("Rule: Voice");
+    expect(titleWith(elsewhere, named("g-voice", GLOBAL, "Voice"), named("b-voice", BLOG, "Voice at blog"))).toBe("Rule: Voice at blog");
+    expect(titleWith(elsewhere)).toBe("Rule: voice");
+  });
+
   it("lists only the project settings that changed", () => {
     const before = project("blog", ["de-DE"]);
     const after = { ...before, locales: ["de-DE", "ja-JP"], useShared: { ...before.useShared, dnt: false } };

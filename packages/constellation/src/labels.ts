@@ -1,13 +1,20 @@
-import type { Entity } from "./changes.js";
+import { type Change, type Entity, entityScope } from "./changes.js";
+import { ignoresCase, termsOverlap } from "./merge.js";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
+  type ListKind,
+  type Marker,
   type Person,
   type Project,
   type PublishGrant,
+  type Rule,
   SHARED,
   type Scope,
   type ServiceAccount,
+  type Workspace,
+  layersFor,
+  sameScope,
   serviceAccountLabel,
   serviceAccountRef,
 } from "./model.js";
@@ -77,3 +84,54 @@ export const titleOf = (e: Entity): string =>
             : e.kind === "inflection"
               ? languageName(e.value.language)
               : e.value.name;
+
+const NOUN: Record<Entity["kind"], string> = {
+  rule: "rule",
+  dnt: "term",
+  term: "term",
+  readme: "README",
+  project: "project",
+  marker: "marker",
+  inflection: "inflection rules",
+};
+
+const LIST_NAME: Record<ListKind, string> = { rules: "Rule", dnt: "Do not translate", terms: "Preferred translation" };
+
+/** For how many drafts one request can ask what `changeWords` says. */
+export const HEADLINES_AT_ONCE = 100;
+
+/** What a pending change does and to what, as lists name it. `ruleName` is the rule a marker links to by id, which reads better. */
+export function changeWords(change: Pick<Change, "ref" | "before" | "after">, ruleName?: string): { kind: string; title: string } {
+  const subject = change.after ?? change.before;
+  if (!subject) return { kind: "Change", title: change.ref };
+  if (subject.kind === "marker") {
+    const { list, key, state } = subject.value;
+    return { kind: change.after ? `Turned ${state}` : "Reset", title: `${LIST_NAME[list]}: ${ruleName ?? key}` };
+  }
+  if (subject.kind === "project" && change.before && change.after) return { kind: "Project setting", title: subject.value.name };
+  const did = !change.before ? "New" : change.after ? "Edited" : "Removed";
+  return { kind: `${did} ${NOUN[subject.kind]}`, title: titleOf(subject) };
+}
+
+/** The rule a marker turns on or off: the nearest version its layer sees. */
+export const markedRule = (marker: Marker, rules: Rule[]): Rule | undefined =>
+  layersFor(marker.scope)
+    .map((layer) => rules.find((r) => r.ruleId === marker.key && sameScope(r.scope, layer)))
+    .find((rule) => rule !== undefined);
+
+/** The marker of a rule that a change is about, before or after it. */
+export function ruleMarkerOf({ before, after }: Pick<Change, "before" | "after">): Marker | undefined {
+  const subject = after ?? before;
+  return subject?.kind === "marker" && subject.value.list === "rules" ? subject.value : undefined;
+}
+
+/** The nearest lower layer with the same rule or preferred translation, which `e` overrides; null without one. */
+export function overriddenLayer(e: Entity, ws: Pick<Workspace, "rules" | "terms">): Scope | null {
+  if (e.kind !== "rule" && e.kind !== "term") return null;
+  const same =
+    e.kind === "rule"
+      ? ws.rules.filter((r) => r.ruleId === e.value.ruleId)
+      : ws.terms.filter((t) => termsOverlap(t.source, ignoresCase(t), e.value.source, ignoresCase(e.value)));
+  const lower = layersFor(entityScope(e)).slice(1);
+  return lower.find((layer) => same.some((v) => sameScope(v.scope, layer))) ?? null;
+}
