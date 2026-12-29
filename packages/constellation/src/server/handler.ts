@@ -372,7 +372,7 @@ const priceSummary = ({ inputPerMillion, outputPerMillion, cachedInputPerMillion
 /** Why an entry can't live in `scope`, or null when its project and source exist in `ws` and use its locale. */
 function missingScope(ws: Pick<Workspace, "projects">, scope: Scope): string | null {
   if (scope.project === SHARED) return null;
-  const project = Object.hasOwn(ws.projects, scope.project) ? ws.projects[scope.project] : undefined;
+  const project = ws.projects[scope.project];
   if (!project) return `There's no project ${scope.project}`;
   const source = project.sources.find((s) => s.id === scope.source);
   if (scope.source !== ALL_SOURCES && !source) return `${project.name} has no source ${scope.source}`;
@@ -1013,7 +1013,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       if (!Array.isArray(entities)) throw new HttpError(400, `The ${format.label} format returned no entries`);
       if (entities.length > 5000) throw new HttpError(413, "Import at most 5000 entries at a time");
       const parsed = entities.map(parseEntity);
-      const named = parsed.map((e) => entityScope(e).project).filter((p) => !loaded.has(p) && Object.hasOwn(workspace.projects, p));
+      const named = parsed.map((e) => entityScope(e).project).filter((p) => !loaded.has(p) && workspace.projects[p]);
       if (named.length > 0) {
         for (const project of named) loaded.add(project);
         continue;

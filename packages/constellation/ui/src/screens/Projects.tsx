@@ -750,9 +750,10 @@ function useOwnTerms(project: Project, source: string, wanted: boolean): number 
   const { server, ask } = useStore();
   const some = server.sourcesWithEntries.includes(`${project.id}:${source}`);
   const [count, setCount] = useState<number | null>(null);
-  const query = new URLSearchParams(
-    project.locales.map((locale) => ["layer", scopeKey({ project: project.id, source, locale })]),
-  ).toString();
+  const layers = project.locales.map((locale) => scopeKey({ project: project.id, source, locale }));
+  const query = new URLSearchParams(layers.map((layer) => ["layer", layer])).toString();
+  // Changes with every edit in these layers and every publish, so nobody's edit elsewhere looks this up again.
+  const marks = JSON.stringify([server.publish, layers.map((layer) => server.layers[layer])]);
   useEffect(() => {
     if (!wanted || !some) return;
     const stop = new AbortController();
@@ -764,7 +765,7 @@ function useOwnTerms(project: Project, source: string, wanted: boolean): number 
       // The line then goes without the number.
       .catch(() => undefined);
     return () => stop.abort();
-  }, [wanted, some, query, project.id, source, server, ask]);
+  }, [wanted, some, query, project.id, source, marks, ask]);
   return some ? count : 0;
 }
 

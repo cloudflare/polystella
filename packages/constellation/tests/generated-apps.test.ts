@@ -454,6 +454,14 @@ export class FakeAI extends WorkerEntrypoint {
 export default { fetch: () => new Response() };
 `;
 
+/** The D1 database `wrangler dev` keeps for `app`, read from disk so that no request reaches the app. */
+function localDatabase(app: string) {
+  const directory = join(app, ".wrangler/state/v3/d1/miniflare-D1DatabaseObject");
+  const files = readdirSync(directory).filter((name) => name.endsWith(".sqlite") && name !== "metadata.sqlite");
+  expect(files).toHaveLength(1);
+  return sqlite(join(directory, String(files[0])));
+}
+
 describe("the generated Workers app, in workerd", () => {
   let app: string;
   /** The config as `init` wrote it, but for the date and the web app's files, which only a full build has. */
@@ -524,8 +532,9 @@ describe("the generated Workers app, in workerd", () => {
       answer: { results: { "fr-FR": { content: "Votre panier est vide.", modelsUsed: ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"] } } },
     });
     expect(first.text).not.toContain("estimatedCostUsd");
-    // No request comes in meanwhile, so only `waitUntil` keeps the refresh alive.
-    await new Promise((done) => setTimeout(done, 3000));
+    // No request comes in meanwhile, so only `waitUntil` keeps the refresh alive. Its end is read from the database's file.
+    const database = localDatabase(app);
+    await expect.poll(() => database.all("SELECT 1 FROM model_prices"), { timeout: 20_000 }).not.toHaveLength(0);
     expect(await translate(on.url, key, "Your basket is empty.")).toMatchObject({
       answer: { usage: { estimatedCostUsd: expect.closeTo(0.00012, 10) } },
     });

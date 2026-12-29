@@ -1115,6 +1115,7 @@ describe("cases the random workspaces rarely reach, against the same calculation
     const db: SqlDatabase = {
       ...raw,
       async all(sql, params) {
+        if (/FROM entities\s*$/.test(sql.trim())) log.push("read everything");
         if (sql.includes("(layer, ref) > (?, ?)")) log.push(`read ${String(params?.[2])}`);
         return raw.all(sql, params);
       },
