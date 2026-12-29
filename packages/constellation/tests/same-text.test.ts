@@ -4,7 +4,6 @@ import {
   type Change,
   type Entity,
   type Scope,
-  type Workspace,
   applyChanges,
   effectiveDnt,
   effectiveRules,
@@ -13,7 +12,6 @@ import {
   entryKey,
   recordChange,
   scopeKey,
-  toWorkspace,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
@@ -21,6 +19,7 @@ import { type ConstellationState, createConstellation, memorySnapshots, migrate 
 import { type SameText, sameTextWhere } from "../src/server/overview.js";
 import { publishEntities, saveDraft } from "../src/server/store.js";
 import { type EntryRow, dntRows, endsUp, ruleRows, termRows } from "../ui/src/glossary-view.js";
+import { sameTextOf } from "../ui/src/layers.js";
 import { at, change, dnt, marker, project, randomFrom, rule, term } from "./fixtures.js";
 
 const SEEDS = Number(process.env.SEEDS ?? 60);
@@ -137,10 +136,8 @@ describe("everything with the same text", LONG, () => {
         for (const row of open.filter((_, i) => i % 5 === seed % 5)) {
           const { status, body } = await get<SameText>(pathOf(row.list, entryKey(row.entry), view));
           expect(status, body.error).toBe(200);
-          const seen: Workspace = applyChanges({ ...toWorkspace(body.entries.map((e) => e.entity)), projects: workspace.projects }, [
-            ...body.drafts,
-            ...drafts,
-          ]);
+          // As the page does: the projects and inflection rules of the overview, with its drafts on top, and what the server found.
+          const seen = sameTextOf(body, applyChanges(workspace, drafts));
           const expected = endsUp(row, view, whole);
           expect(endsUp(row, view, seen), `seed ${seed}, ${scopeKey(view)}, ${row.list} ${entryKey(row.entry)}`).toEqual(expected);
           rows++;

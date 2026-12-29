@@ -32,6 +32,7 @@ import {
   rulePattern,
   sameScope,
   scopeKey,
+  scopeOfKey,
 } from "../model.js";
 import { MODEL_LIMIT_KEYS, type ModelCatalog, type ModelSettings, limitRange, withinLimit } from "../models.js";
 
@@ -177,9 +178,9 @@ export function layerKeys(values: string[]): string[] {
 export function textQuery(params: URLSearchParams): { list: ListKind; text: string; view: Scope } {
   const list = (["rules", "dnt", "terms"] as const).find((kind) => kind === params.get("list")) ?? fail("list must be rules, dnt or terms");
   const [key = ""] = layerKeys([params.get("view") ?? ""]);
-  const [project = "", source = "", loc = ""] = key.split(":");
-  if (source !== ALL_SOURCES) fail(`view.source must be "${ALL_SOURCES}": one content source gets what its own layers say`);
-  return { list, text: nonEmpty(params.get("text"), "text", 500), view: { project, source, locale: loc } };
+  const view = scopeOfKey(key);
+  if (view.source !== ALL_SOURCES) fail(`view.source must be "${ALL_SOURCES}": one content source gets what its own layers say`);
+  return { list, text: nonEmpty(params.get("text"), "text", 500), view };
 }
 
 export const TOO_MANY_FIELDS = `Use at most ${MAX_FIELDS} fields. One with a wildcard, such as products.*.name, covers many texts`;

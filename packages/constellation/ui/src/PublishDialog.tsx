@@ -3,6 +3,7 @@ import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-i
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { releaseLabel, sourceLabel } from "../../src/index.js";
 import type { DraftList } from "../../src/server/drafts.js";
+import type { ConstellationOverview } from "../../src/server/handler.js";
 import type { DraftsPreview } from "../../src/server/preview.js";
 import { DraftLines, LoadError, Loading } from "./DraftLines";
 import { NOTHING, actionText, noteFor, pinWarnings, publishShown } from "./preview";
@@ -192,7 +193,9 @@ function Review({ list, listError, load, onDone, onClose }: ReviewProps) {
         return refused;
       };
       const lookAgain = async () => {
-        const now = await reload();
+        // Not `reload`, which also fails when only the glossary behind the window can't be loaded. Without the pins as they are
+        // now, nobody can tell whether the window still shows everything.
+        const now = await ask<ConstellationOverview>("/api/overview").catch(() => null);
         const again = now && (await ask<DraftsPreview>("/api/preview", JSON.parse(body) as object).catch(() => null));
         return again && { answer: again, pins: pinWarnings(again.sources, now) };
       };

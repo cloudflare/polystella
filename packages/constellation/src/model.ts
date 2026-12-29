@@ -18,6 +18,12 @@ export interface Scope {
 }
 
 export const scopeKey = (s: Scope): string => `${s.project}:${s.source}:${s.locale}`;
+
+/** The layer a `scopeKey` names. */
+export function scopeOfKey(key: string): Scope {
+  const [project = "", source = "", locale = ""] = key.split(":");
+  return { project, source, locale };
+}
 export const sameScope = (a: Scope, b: Scope): boolean => a.project === b.project && a.source === b.source && a.locale === b.locale;
 
 /** Layers that feed a view, highest priority first: source beats project beats shared, then locale beats all locales within each. */
@@ -222,7 +228,8 @@ export interface Workspace {
 }
 
 /** Every locale some project uses: the locales that get shared layers. */
-export const allLocales = (ws: Workspace): string[] => [...new Set(Object.values(ws.projects).flatMap((s) => s.locales))].sort();
+export const allLocales = (ws: Pick<Workspace, "projects">): string[] =>
+  [...new Set(Object.values(ws.projects).flatMap((s) => s.locales))].sort();
 
 /** How one content source's bundle is fetched. Changes apply right away, without a release. */
 export interface SourceDelivery {

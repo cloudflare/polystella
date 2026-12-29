@@ -172,6 +172,79 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       expect((await act("/api/publish", { refs: ["rule:edited"], note: "" })).body.error).toMatch(/Someone published over/);
     });
 
+    it("never changes without the overview changing: saves, discards, publishes, imports, requests of every outcome, and conflicts", async () => {
+      const key = await keyOf("shared", "glossary:draft");
+      const look = async () => ({
+        list: JSON.stringify((await call<DraftList>("/api/drafts")).body),
+        overview: JSON.stringify((await call("/api/overview")).body),
+      });
+      const pending = async () => (await state()).requests.filter((r) => r.status === "pending").at(-1)?.id ?? "";
+      const as = async <T>(who: string, run: () => Promise<T>): Promise<T> => {
+        const before = email;
+        email = who;
+        try {
+          return await run();
+        } finally {
+          email = before;
+        }
+      };
+      const settle = async (action: string, body: object = {}) => {
+        const { status, body: answer } = await call(`/api/requests/${await pending()}/${action}`, body);
+        expect(status, answer.error).toBe(200);
+      };
+      const ask = async (...refs: string[]) => {
+        const { status, body } = await as(EDITOR, () => act("/api/requests", { refs, note: "" }));
+        expect(status, body.error).toBe(200);
+      };
+      const entities = JSON.stringify([aRule("imported", GLOBAL, "From a file.")]);
+      const steps: [string, () => Promise<unknown>][] = [
+        ["a save", () => save(aRule("one", GLOBAL, "A."), aRule("two", GLOBAL), aTerm("cart", SHARED_DE, "Cart"))],
+        ["the same text saved again", () => save(aRule("one", GLOBAL, "A."))],
+        ["a colleague's save", () => as(EDITOR, () => save(aRule("three", GLOBAL)))],
+        ["a discard", () => act("/api/drafts/discard", { refs: ["rule:two"] })],
+        ["a publish", () => publish("rule:one", "term:cart")],
+        ["an import", () => call("/api/import", { format: "entities", scope: GLOBAL, content: entities })],
+        ["an edit of what is published", () => as(EDITOR, () => save(aRule("one", GLOBAL, "Mine.")))],
+        ["a request", () => ask("rule:three")],
+        ["a request sent back", () => settle("return", { comment: "No" })],
+        ["a request again, and withdrawn", async () => (await ask("rule:three"), as(EDITOR, () => settle("withdraw")))],
+        [
+          "a request, a newer draft of it, and its approval",
+          async () => (await ask("rule:three"), await as(EDITOR, () => save(aRule("three", GLOBAL, "Newer."))), await settle("approve")),
+        ],
+        [
+          "a tool's request that publishes over a draft",
+          async () => {
+            const asked = await call<{ id: string }>("/api/v1/requests", { items: [{ after: aRule("one", GLOBAL, "From a tool.") }] }, key);
+            expect(asked.status, asked.body.error).toBe(200);
+            await call(`/api/requests/${asked.body.id}/approve`, {});
+          },
+        ],
+        [
+          "a publish of the drafts that aren't in conflict",
+          async () => {
+            const conflicts = (await list()).flatMap((l) => l.conflicts);
+            expect(conflicts).toEqual(["rule:one"]);
+            await publish(...(await state()).drafts.map((d) => d.ref).filter((ref) => !conflicts.includes(ref)));
+          },
+        ],
+      ];
+      let before = await look();
+      let changed = 0;
+      for (const [name, step] of steps) {
+        await step();
+        const now = await look();
+        if (now.list !== before.list) {
+          expect(now.overview, name).not.toBe(before.overview);
+          changed++;
+        }
+        before = now;
+      }
+      // Each step but the one that saves the same text again changes the list, so none was a no-op.
+      expect(changed).toBeGreaterThanOrEqual(steps.length - 2);
+      expect((await state()).drafts.map((d) => d.ref)).toEqual(["rule:one"]);
+    });
+
     it("names up to 100 drafts, and leaves out those that are gone", async () => {
       const long = `${"x".repeat(118)}${"\u{1F600}".repeat(3)}`;
       await save(aRule("long", GLOBAL, "Be warm.", "long", long), aRule("fits", GLOBAL, "Be warm.", "fits", "y".repeat(120)));

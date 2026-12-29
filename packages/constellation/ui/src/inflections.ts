@@ -3,7 +3,7 @@ import { INFLECTION_SCOPE, type InflectionRules, type Workspace, languageOf, sou
 import { parseEntity } from "../../src/server/parse.js";
 
 /** Languages people may want rules for: every locale and source locale projects and their sources use, plus any that already has rules. */
-export const inflectionLanguages = (ws: Workspace): string[] =>
+export const inflectionLanguages = (ws: Pick<Workspace, "projects" | "inflections">): string[] =>
   [
     ...new Set([
       ...Object.values(ws.projects).flatMap((p) => [...p.locales, p.sourceLocale, ...p.sources.map((s) => s.sourceLocale)].map(languageOf)),
@@ -14,7 +14,7 @@ export const inflectionLanguages = (ws: Workspace): string[] =>
     .sort();
 
 /** What is written in a language: a project's name when all its content sources are, else each source that is. */
-export const writtenIn = (ws: Workspace, language: string): string[] =>
+export const writtenIn = (ws: Pick<Workspace, "projects" | "inflections">, language: string): string[] =>
   Object.values(ws.projects).flatMap((p) => {
     const sources = p.sources.filter((s) => languageOf(sourceLocaleOf(p, s.id)) === language);
     return sources.length === p.sources.length ? [p.name] : sources.map((s) => sourceLabel(p, s.id));

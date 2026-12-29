@@ -17,7 +17,7 @@ import {
 } from "../../../src/index.js";
 import { formatTime, readmeFile } from "../describe";
 import { usesLocale } from "../sources";
-import { personName, useStore } from "../state";
+import { personName, useGlossary, useStore } from "../state";
 import { Card, SectionHeader } from "../ui";
 
 /** Just enough Markdown for headings, lists and paragraphs. */
@@ -59,7 +59,8 @@ function renderMarkdown(text: string): ReactNode[] {
 }
 
 export function ForHumans() {
-  const { draft, view } = useStore();
+  const { view } = useStore();
+  const { draft } = useGlossary();
   return <ReadmeEditor key={scopeKey(view)} readme={draft.readmes.find((r) => sameScope(r.scope, view))} />;
 }
 

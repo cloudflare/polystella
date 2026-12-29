@@ -1,20 +1,14 @@
 import { Badge, Banner, Button, Input, Loader, Tabs } from "@cloudflare/kumo";
 import { CaretDownIcon, CaretRightIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-  type ActivityType,
-  type ApprovalRequest,
-  type Change,
-  type RequestStatus,
-  SERVICE_ACCOUNT_PREFIX,
-  canPublish,
-} from "../../../src/index.js";
+import { type ActivityType, type Change, type RequestStatus, SERVICE_ACCOUNT_PREFIX, canPublish } from "../../../src/index.js";
 import { REQUEST_CLOSED } from "../../../src/requests.js";
+import type { ChangeWords, OpenedRequest } from "../../../src/server/drafts.js";
 import type { ConstellationState } from "../../../src/server/index.js";
 import type { RequestPreview } from "../../../src/server/preview.js";
 import { requestLabel } from "../../../src/server/removal-text.js";
 import { RemovalImpact } from "../RemovalImpact";
-import { describeChange, formatTime } from "../describe";
+import { changeDiff, formatTime } from "../describe";
 import { pinWarnings } from "../preview";
 import { Expander, PreviewArea, SourceSummary } from "../SourceSummary";
 import { credentialNote } from "../sources";
@@ -150,10 +144,10 @@ const MOVED = "This now publishes something else";
 
 /** Starts closed: its changes load the first time it's opened. `onClosed` runs when someone else had settled it by then. */
 function RequestCard({ request, onClosed }: { request: ConstellationState["requests"][number]; onClosed: () => void }) {
-  const { server, draft, act, read, setError, label } = useStore();
+  const { server, act, read, setError, label } = useStore();
   const [open, setOpen] = useState(false);
   // A pending request's changes never change, so once loaded they stay right.
-  const [loaded, setLoaded] = useState<Change[] | null>(null);
+  const [loaded, setLoaded] = useState<(Change & ChangeWords)[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const detailId = useId();
@@ -190,21 +184,20 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
       changes && (
         <ul className="mt-2 flex flex-col gap-1.5">
           {changes.map((c) => {
-            const { title, kind, diff } = describeChange(c, draft);
             return (
               <li key={c.id} className="text-sm">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {title}
-                  <Badge variant="neutral">{kind}</Badge>
+                  {c.title}
+                  <Badge variant="neutral">{c.kind}</Badge>
                   <ScopeBadge scope={c.scope} />
                 </div>
-                <Diff lines={diff} />
+                <Diff lines={changeDiff(c)} />
               </li>
             );
           })}
         </ul>
       ),
-    [changes, draft],
+    [changes],
   );
   const pinned = shown ? pinWarnings(shown.sources, server) : [];
   const moved = shown?.moved ?? false;
@@ -215,8 +208,8 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
   };
   const load = () => {
     setLoadError(null);
-    read<ApprovalRequest>(`/api/requests/${request.id}`).then(
-      (full) => setLoaded(full.changes),
+    read<OpenedRequest>(`/api/requests/${request.id}`).then(
+      ({ changes, words }) => setLoaded(changes.map((c, i) => ({ ...c, ...(words[i] ?? { kind: "Change", title: c.ref }) }))),
       (e: unknown) => (messageOf(e) === REQUEST_CLOSED ? onClosed() : setLoadError(messageOf(e))),
     );
   };
@@ -338,7 +331,7 @@ function RequestCard({ request, onClosed }: { request: ConstellationState["reque
                 variant="alert"
                 icon={<WarningCircleIcon />}
                 title="Someone published over part of this"
-                description={`${conflicts.map((c) => describeChange(c, draft).title).join(", ")} changed after this request was made. Ask for changes so ${authorName} can redo ${conflicts.length === 1 ? "it" : "them"}.`}
+                description={`${conflicts.map((c) => c.title).join(", ")} changed after this request was made. Ask for changes so ${authorName} can redo ${conflicts.length === 1 ? "it" : "them"}.`}
               />
             ) : null}
           </>

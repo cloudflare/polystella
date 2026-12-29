@@ -1,3 +1,4 @@
+import type { Change } from "@cloudflare/polystella-constellation";
 import type { ConstellationState } from "@cloudflare/polystella-constellation/server";
 
 import { d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
@@ -5,17 +6,19 @@ import { createConstellation } from "@cloudflare/polystella-constellation/server
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import type { OpenedRequest } from "../../packages/constellation/src/server/drafts.js";
 import type { ConstellationOverview } from "../../packages/constellation/src/server/handler.js";
 import type { LayerGlossary } from "../../packages/constellation/src/server/overview.js";
 import type { DraftsPreview } from "../../packages/constellation/src/server/preview.js";
+import { saveRequest } from "../../packages/constellation/src/server/store.js";
 import { GLOBAL, at, project, rule, term } from "../../packages/constellation/tests/fixtures.js";
 
 // D1 bills the rows a query reads, counts them again when it sorts, and only it reports them, so this runs in workerd alone.
 
-/** What still costs more with every project. Take a line out once it doesn't, and never add one. */
-const STILL_GROWS: Action[] = ["open"];
+/** What still costs more with every project. The app never asks for the state; a tab from before it stopped still does. Never add a line. */
+const STILL_GROWS: Action[] = ["state"];
 
-const ACTIONS = ["open", "glossary", "save", "list", "headlines", "full", "preview", "publish"] as const;
+const ACTIONS = ["state", "glossary", "save", "list", "headlines", "full", "preview", "publish"] as const;
 type Action = (typeof ACTIONS)[number];
 type Cost = { rows: number; written: number; bytes: number };
 type Measured = Record<Action, Cost> & { glossary: { text: string } };
@@ -97,10 +100,10 @@ function saveWord(opened: { text: string }, translation: string, id = "p0") {
 /** The layers of one project's German glossary that hold something here. */
 const glossaryOf = (id: string): string => `/api/glossary?layer=${id}:all:de-DE&layer=shared:all:global`;
 
-/** Opens the app, then changes one published word and publishes it. A publish answers with everything, which `open` measures. */
+/** Loads the state, then changes one published word and publishes it. This publish answers with the state, which isn't its own cost. */
 async function measure(id: string, translation: string): Promise<Measured> {
-  const open = await call("/api/state");
-  const save = await saveWord(open, translation, id);
+  const state = await call("/api/state");
+  const save = await saveWord(state, translation, id);
   const { drafts } = JSON.parse(save.text) as ConstellationState;
   const ref = `term:${id}-de-DE-0`;
   const list = await call("/api/drafts");
@@ -113,7 +116,7 @@ async function measure(id: string, translation: string): Promise<Measured> {
   const publish = await call("/api/publish", { drafts, fingerprint });
   const answer = await call("/api/state");
   return {
-    open,
+    state,
     glossary,
     save,
     list,
@@ -156,6 +159,34 @@ describe("what D1 reads and the app sends", () => {
     expect(many.save.bytes).toBeLessThan(5_000);
     // A new draft's row, its two index rows, and its version, which writes neither index again.
     expect(many.save.written).toBe(4);
+  });
+
+  it("reads each layer below a request's new entries once to name them, however many there are", async () => {
+    const opened = async (id: string, count: number) => {
+      const changes = Array.from({ length: count }, (_, i): Change => {
+        const value = term(`${id}-${i}`, at("p2", "de-DE", "default"), `Product term ${i}`, "Neu");
+        return {
+          id: `${id}-${i}`,
+          ref: `term:${id}-${i}`,
+          scope: value.scope,
+          before: null,
+          after: { kind: "term", value },
+          by: "",
+          at: "",
+        };
+      });
+      const waiting = { status: "pending", settledBy: null, settledAt: null, comment: "", preview: "" } as const;
+      await db.batch([saveRequest({ ...waiting, id, by: "inger@example.com", at: "2026-12-01", note: "", changes })]);
+      const answer = await call(`/api/requests/${id}`);
+      await db.batch([{ sql: "DELETE FROM requests WHERE id = ?", params: [id] }]);
+      const { words } = JSON.parse(answer.text) as OpenedRequest;
+      expect(words.filter((w) => w.kind === "New override")).toHaveLength(Math.min(count, TERMS));
+      return answer;
+    };
+    const one = await opened("one", 1);
+    // Three for each entry of the project's German layer, and the few drafts there are.
+    expect(one.rows).toBeLessThan(TERMS * 3 + 100);
+    expect((await opened("many", 3 * TERMS)).rows).toBe(one.rows);
   });
 
   it("writes nothing for a preview or for reading drafts", () => {

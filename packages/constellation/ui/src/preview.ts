@@ -96,7 +96,10 @@ export interface PinWarning {
   movable: boolean;
 }
 
-export const pinWarnings = (sources: SourcePreview[], { sourceDelivery, me, retiredSources }: ConstellationState): PinWarning[] =>
+export const pinWarnings = (
+  sources: SourcePreview[],
+  { sourceDelivery, me, retiredSources }: Pick<ConstellationState, "sourceDelivery" | "me" | "retiredSources">,
+): PinWarning[] =>
   sources.flatMap(({ project, source, release }) => {
     const pin = sourceDelivery.find((d) => d.project === project && d.source === source)?.pin ?? null;
     if (!release || pin === null) return [];

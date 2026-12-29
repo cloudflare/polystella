@@ -1,6 +1,6 @@
 import { Badge, Banner, Button, Checkbox, ClipboardText, Dialog, Input, InputArea, Select, Switch, Table, Tabs } from "@cloudflare/kumo";
 import { LinkIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UserMinusIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   ALL_LOCALES,
   ALL_SOURCES,
@@ -19,18 +19,31 @@ import {
   type Project,
   accountGrantProblem,
   allLocales,
+  applyChanges,
   canDeliver,
   hasFrontMatter,
   isDeletedProject,
   latestRelease,
   localeVersion,
+  scopeKey,
   sourceLabel,
   sourceLocales,
+  toWorkspace,
 } from "../../../src/index.js";
 import type { ConstellationState } from "../../../src/server/index.js";
 import { ID, canonicalLocale } from "../../../src/server/parse.js";
 import { FORMAT_LABEL, SYNTAX_LABEL, contentSummary, databaseText, formatTime, grantLabel, sourceLocalesText } from "../describe";
-import { type SourceForm, type SourceFormErrors, sourceForm, sourceFromForm, sourceLocaleEffects, takesFields } from "../source-settings";
+import type { LayerGlossary } from "../../../src/server/overview.js";
+import { useOpenedForm } from "../opened-form";
+import {
+  type SourceForm,
+  type SourceFormErrors,
+  changesLanguage,
+  sourceForm,
+  sourceFromForm,
+  sourceLocaleEffects,
+  takesFields,
+} from "../source-settings";
 import {
   bundleReaders,
   credentialStatus,
@@ -638,11 +651,18 @@ function Sources({ project }: { project: Project }) {
         <ul className="mt-3 flex flex-col divide-y divide-kumo-hairline">
           {project.sources.map((source) => (
             <SourceRow
-              key={JSON.stringify(source)}
+              key={source.id}
               source={source}
               project={project}
               unpublished={!published.some((s) => s.id === source.id)}
-              onSave={(next) => saveSources(project.sources.map((s) => (s.id === source.id ? next : s)))}
+              // The rest of the project as it's on screen, so an earlier save of one's own never counts as someone else's.
+              onSave={(next, opened) => {
+                const withRow = (row: ContentSource) => ({
+                  ...project,
+                  sources: project.sources.map((s) => (s.id === source.id ? row : s)),
+                });
+                return saveProject(withRow(next), withRow(opened));
+              }}
               // A published source shows what deleting it removes instead.
               onDelete={() =>
                 published.some((s) => s.id === source.id)
@@ -694,7 +714,7 @@ function Sources({ project }: { project: Project }) {
         <Dialog className="p-6" size="lg">
           <Dialog.Title className="text-lg font-semibold">Delete {deleting?.name}?</Dialog.Title>
           <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
-            {deleting ? deleteSummary(draftsIn(server.drafts, project.id, deleting.id)) : ""}
+            {deleting ? deleteSummary(draftsIn(server.layers, project.id, deleting.id)) : ""}
           </Dialog.Description>
           <div className="mt-6 flex flex-wrap justify-end gap-2">
             <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
@@ -725,6 +745,30 @@ function deleteSummary(drafts: number): string {
   return `It was never published, so this only changes the draft. ${pending}`;
 }
 
+/** How many preferred translations a source has itself, looked up when `wanted`. Null until that's known. */
+function useOwnTerms(project: Project, source: string, wanted: boolean): number | null {
+  const { server, ask } = useStore();
+  const some = server.sourcesWithEntries.includes(`${project.id}:${source}`);
+  const [count, setCount] = useState<number | null>(null);
+  const layers = project.locales.map((locale) => scopeKey({ project: project.id, source, locale }));
+  const query = new URLSearchParams(layers.map((layer) => ["layer", layer])).toString();
+  // Changes with every edit in these layers and every publish, so nobody's edit elsewhere looks this up again.
+  const marks = JSON.stringify([server.publish, layers.map((layer) => server.layers[layer])]);
+  useEffect(() => {
+    if (!wanted || !some) return;
+    const stop = new AbortController();
+    ask<LayerGlossary>(`/api/glossary?${query}`, undefined, stop.signal)
+      .then(({ entries, drafts }) => {
+        const { terms } = applyChanges(toWorkspace(entries.map((e) => e.entity)), drafts);
+        setCount(terms.filter((t) => t.scope.project === project.id && t.scope.source === source).length);
+      })
+      // The line then goes without the number.
+      .catch(() => undefined);
+    return () => stop.abort();
+  }, [wanted, some, query, project.id, source, marks, ask]);
+  return some ? count : 0;
+}
+
 function SourceRow({
   source,
   project,
@@ -735,23 +779,35 @@ function SourceRow({
   source: ContentSource;
   project: Project;
   unpublished: boolean;
-  onSave: (source: ContentSource) => void;
+  /** `opened` is the source as the form opened it. */
+  onSave: (source: ContentSource, opened: ContentSource) => Promise<boolean>;
   onDelete: () => void;
 }) {
-  const { draft } = useStore();
-  const [form, setForm] = useState(() => sourceForm(source));
+  const { opened, form, edited, setForm, reset, saved } = useOpenedForm(source, sourceForm);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<"locales" | "content" | null>(null);
   const patch = (change: Partial<SourceForm>) => setForm({ ...form, ...change });
   const toggle = (section: "locales" | "content") => setEditing(editing === section ? null : section);
   const parsed = sourceFromForm(source.id, form);
-  const next = "source" in parsed ? parsed.source : null;
+  // The project may have lost a locale since the form was opened.
+  const next = "source" in parsed ? (trimSources([parsed.source], project.locales)[0] ?? null) : null;
   const errors = "errors" in parsed ? parsed.errors : {};
   const dirty = JSON.stringify(next) !== JSON.stringify(source);
+  const own = useOwnTerms(project, source.id, next !== null && changesLanguage(project, next));
+
+  const save = async () => {
+    if (!next) return;
+    setBusy(true);
+    if (await onSave(next, opened)) saved(next);
+    setBusy(false);
+  };
 
   return (
     <li className="flex flex-col gap-2 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <Input
+          ref={nameInput}
           size="sm"
           className="w-48"
           aria-label={`Name of source ${source.id}`}
@@ -777,7 +833,22 @@ function SourceRow({
         {source.id === DEFAULT_SOURCE ? null : (
           <Button size="xs" variant="ghost" shape="square" icon={<TrashIcon />} aria-label={`Delete ${source.name}`} onClick={onDelete} />
         )}
-        <Button size="xs" variant="primary" disabled={!dirty || !next?.name} onClick={() => next && onSave(next)}>
+        {edited ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={`Reset ${source.name}`}
+            disabled={busy}
+            onClick={() => {
+              reset();
+              // The button goes, and focus with it.
+              nameInput.current?.focus();
+            }}
+          >
+            Reset
+          </Button>
+        ) : null}
+        <Button size="xs" variant="primary" disabled={!dirty || !next?.name || busy} onClick={() => void save()}>
           Save to draft
         </Button>
       </div>
@@ -799,7 +870,7 @@ function SourceRow({
         ))
       )}
       {next
-        ? sourceLocaleEffects(draft, project, next).map((effect) => (
+        ? sourceLocaleEffects(own, project, next).map((effect) => (
             <p key={effect} className="text-xs text-kumo-warning">
               {effect}
             </p>

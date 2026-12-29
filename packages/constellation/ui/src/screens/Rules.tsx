@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import {
   type Rule,
   SHARED,
+  type Scope,
   type SendMode,
   effectiveRules,
   entityRef,
@@ -11,6 +12,7 @@ import {
   rulePattern,
   sameScope,
   scopeKey,
+  scopeOfKey,
 } from "../../../src/index.js";
 import {
   EmptyDetail,
@@ -26,8 +28,9 @@ import {
 import { MarkdownEditor } from "../MarkdownEditor";
 import { offText } from "../describe";
 import { type EntryRow, offCount, rowKey, ruleRows, visibleRows } from "../glossary-view";
-import { newId, useStore } from "../state";
-import { Card, EntryStateButton, ScopeBadge, SectionHeader, UnmatchedMarkers } from "../ui";
+import { newId, useGlossary, useStore } from "../state";
+import { messageOf } from "../sync";
+import { Card, EntryStateButton, ScopeBadge, SectionHeader, UnmatchedMarkers, WaitButton } from "../ui";
 
 const SEND_LABEL: Record<SendMode, string> = { always: "Always", contains: "When text contains", matches: "When text matches" };
 
@@ -43,7 +46,8 @@ function ruleApplies(r: Rule, text: string): boolean {
 const ruleRef = (rule: Rule): string => entityRef({ kind: "rule", value: rule });
 
 export function Rules() {
-  const { draft, view, label, setView } = useStore();
+  const { view, label, setView } = useStore();
+  const { draft } = useGlossary();
   const rows = useMemo(
     () => ruleRows(effectiveRules(draft.rules, view, draft.projects, draft.markers, { includeOff: true })),
     [draft, view],
@@ -172,7 +176,8 @@ export function Rules() {
 }
 
 function NewRule({ rule, onDone }: { rule: Rule; onDone: (ruleId?: string) => void }) {
-  const { draft, label } = useStore();
+  const { label } = useStore();
+  const { draft } = useGlossary();
   const isOverride = draft.rules.some((r) => r.ruleId === rule.ruleId && r.id !== rule.id);
   return (
     <Card className="self-start">
@@ -221,14 +226,15 @@ function RuleEditor({
   isNew?: boolean;
   onDone: (ruleId?: string) => void;
 }) {
-  const { draft, edit, label } = useStore();
+  const { edit, label, ask, reload, setError } = useStore();
   // What this form was opened with, so a save can tell whether someone changed the rule since.
   const [opened, setOpened] = useState(isNew ? null : rule);
   const base = opened && { kind: "rule" as const, value: opened };
   const [form, setForm] = useState(rule);
   const [termsText, setTermsText] = useState(rule.terms.join(", "));
-  const [askRename, setAskRename] = useState(false);
-  const [askDelete, setAskDelete] = useState(false);
+  /** The question on screen, and the layers with their own version of this rule that it's about. */
+  const [asking, setAsking] = useState<{ about: "rename" | "delete"; layers: Scope[] } | null>(null);
+  const [checking, setChecking] = useState<"rename" | "delete" | null>(null);
   const [busy, setBusy] = useState(false);
   const cleaned: Rule = {
     ...form,
@@ -243,13 +249,21 @@ function RuleEditor({
   const dirty = isNew || JSON.stringify(cleaned) !== JSON.stringify(rule);
   const valid =
     cleaned.category !== "" && cleaned.instruction !== "" && !patternError && (form.send !== "contains" || cleaned.terms.length > 0);
-  const overrides = draft.rules.filter((r) => r.ruleId === rule.ruleId && r.id !== rule.id);
-  // Overrides above this rule lose what they replace and stay on as rules of their own.
-  const standAlone = overrides.filter((r) =>
-    layersFor(r.scope)
-      .slice(1)
-      .some((l) => sameScope(l, rule.scope)),
-  );
+
+  /** The other layers with their own version of this rule, in every project. Null after showing why they couldn't be looked up. */
+  const versionsElsewhere = async (about: "rename" | "delete"): Promise<Scope[] | null> => {
+    setChecking(about);
+    try {
+      const { layers } = await ask<{ layers: string[] }>(`/api/rules/${rule.ruleId}/overrides`);
+      return layers.map(scopeOfKey).filter((layer) => !sameScope(layer, rule.scope));
+    } catch (e) {
+      setError(`Couldn't check which other layers have this rule, so nothing was changed: ${messageOf(e)}`);
+      void reload();
+      return null;
+    } finally {
+      setChecking(null);
+    }
+  };
 
   // Detached overrides get a review flag when this is published, since what they replaced is gone.
   const saveRule = async (detachOverrides = false) => {
@@ -267,9 +281,24 @@ function RuleEditor({
     if (await edit([{ ref: ruleRef(rule), after: null, base }])) onDone();
   };
 
-  const onSave = () => {
-    if (!isNew && form.category.trim() !== rule.category && overrides.length > 0) setAskRename(true);
+  const onSave = async () => {
+    const layers = !isNew && form.category.trim() !== rule.category ? await versionsElsewhere("rename") : [];
+    if (!layers) return;
+    if (layers.length > 0) setAsking({ about: "rename", layers });
     else void saveRule();
+  };
+
+  const onDelete = async () => {
+    const layers = await versionsElsewhere("delete");
+    // Overrides above this rule lose what they replace and stay on as rules of their own.
+    const standAlone = layers?.filter((layer) =>
+      layersFor(layer)
+        .slice(1)
+        .some((l) => sameScope(l, rule.scope)),
+    );
+    if (!standAlone) return;
+    if (standAlone.length > 0) setAsking({ about: "delete", layers: standAlone });
+    else void deleteRule();
   };
 
   const set = (patch: Partial<Rule>) => setForm((f) => ({ ...f, ...patch }));
@@ -322,14 +351,16 @@ function RuleEditor({
       </div>
       <div className="mt-5 flex flex-wrap items-center gap-2">
         {!isNew ? (
-          <Button
+          <WaitButton
             size="sm"
             variant="secondary-destructive"
             icon={<TrashIcon />}
-            onClick={() => (standAlone.length > 0 ? setAskDelete(true) : void deleteRule())}
+            waiting={checking === "delete"}
+            disabled={busy || checking !== null}
+            onClick={() => void onDelete()}
           >
             {replaces ? "Remove override" : "Delete"}
-          </Button>
+          </WaitButton>
         ) : null}
         <span className="flex-1" />
         <Button
@@ -344,23 +375,29 @@ function RuleEditor({
         >
           {isNew ? "Cancel" : "Reset"}
         </Button>
-        <Button size="sm" variant="primary" disabled={!dirty || !valid || busy} loading={busy} onClick={onSave}>
+        <WaitButton
+          size="sm"
+          variant="primary"
+          disabled={!dirty || !valid || checking !== null}
+          waiting={busy || checking === "rename"}
+          onClick={() => void onSave()}
+        >
           Save to draft
-        </Button>
+        </WaitButton>
       </div>
 
-      <Dialog.Root open={askRename} onOpenChange={setAskRename}>
+      <Dialog.Root open={asking?.about === "rename"} onOpenChange={(open) => !open && setAsking(null)}>
         <Dialog className="p-6" size="lg">
           <Dialog.Title className="text-lg font-semibold">Is this still the same rule?</Dialog.Title>
           <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
-            “{rule.category}” also has versions in {overrides.map((r) => label(r.scope)).join(", ")}. If it's the same rule with a new name,
-            they stay linked. If it's a new rule, they're detached and flagged for review.
+            “{rule.category}” also has versions in {asking?.layers.map(label).join(", ")}. If it's the same rule with a new name, they stay
+            linked. If it's a new rule, they're detached and flagged for review.
           </Dialog.Description>
           <div className="mt-6 flex flex-wrap justify-end gap-2">
             <Button
               variant="secondary"
               onClick={() => {
-                setAskRename(false);
+                setAsking(null);
                 void saveRule(true);
               }}
             >
@@ -369,7 +406,7 @@ function RuleEditor({
             <Button
               variant="primary"
               onClick={() => {
-                setAskRename(false);
+                setAsking(null);
                 void saveRule();
               }}
             >
@@ -379,19 +416,18 @@ function RuleEditor({
         </Dialog>
       </Dialog.Root>
 
-      <Dialog.Root open={askDelete} onOpenChange={setAskDelete}>
+      <Dialog.Root open={asking?.about === "delete"} onOpenChange={(open) => !open && setAsking(null)}>
         <Dialog className="p-6" size="lg">
           <Dialog.Title className="text-lg font-semibold">Delete “{rule.category}”?</Dialog.Title>
           <Dialog.Description className="mt-2 text-sm text-kumo-subtle">
-            Its overrides in {standAlone.map((r) => label(r.scope)).join(", ")} stay as stand-alone rules. Delete them there too if they
-            should go.
+            Its overrides in {asking?.layers.map(label).join(", ")} stay as stand-alone rules. Delete them there too if they should go.
           </Dialog.Description>
           <div className="mt-6 flex flex-wrap justify-end gap-2">
             <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
             <Button
               variant="destructive"
               onClick={() => {
-                setAskDelete(false);
+                setAsking(null);
                 void deleteRule();
               }}
             >

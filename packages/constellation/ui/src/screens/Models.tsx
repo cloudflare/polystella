@@ -45,7 +45,7 @@ export function Models() {
   const breaks = modelSettingsBreaks(catalog, ws, rows);
   const index = modelSettingsIndex(rows);
   const ignored = ignoredWarnings(catalog, ws, rows);
-  const unpickable = unpickableRows(draft, rows);
+  const unpickable = unpickableRows(draft, server.sourcesWithEntries, rows);
   const views = modelViews(ws).filter(
     (v) =>
       (view.project === SHARED || v.project === view.project) &&

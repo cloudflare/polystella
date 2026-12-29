@@ -5,7 +5,6 @@ import {
   MAX_FIELDS,
   type MessageSyntax,
   type Project,
-  type Workspace,
   hasOtherLanguage,
   languageOf,
   sourceLocaleOf,
@@ -68,18 +67,29 @@ export function sourceFromForm(id: string, form: SourceForm): { source: ContentS
   };
 }
 
-/** What saving `next` does to preferred translations when it changes the language the source is written in, one line each. */
-export function sourceLocaleEffects(ws: Workspace, project: Project, next: ContentSource): string[] {
-  const after = { ...project, sources: project.sources.map((s) => (s.id === next.id ? next : s)) };
-  if (languageOf(sourceLocaleOf(project, next.id)) === languageOf(sourceLocaleOf(after, next.id))) return [];
-  const own = ws.terms.filter((t) => t.scope.project === project.id && t.scope.source === next.id).length;
+const withSource = (project: Project, next: ContentSource): Project => ({
+  ...project,
+  sources: project.sources.map((s) => (s.id === next.id ? next : s)),
+});
+
+/** Whether saving `next` changes the language the source is written in. */
+export const changesLanguage = (project: Project, next: ContentSource): boolean =>
+  languageOf(sourceLocaleOf(project, next.id)) !== languageOf(sourceLocaleOf(withSource(project, next), next.id));
+
+/**
+ * What saving `next` does to preferred translations when it changes the language the source is written in, one line each. `own` is how
+ * many the source has itself, or null when that isn't known.
+ */
+export function sourceLocaleEffects(own: number | null, project: Project, next: ContentSource): string[] {
+  if (!changesLanguage(project, next)) return [];
+  const after = withSource(project, next);
   const [was, is] = [hasOtherLanguage(project, next.id), hasOtherLanguage(after, next.id)];
   return [
     ...(is && !was ? [`Inherited preferred translations turn off here: they're written for ${project.sourceLocale}.`] : []),
     ...(was && !is ? ["Inherited preferred translations apply here again."] : []),
-    ...(own > 0
+    ...(own !== 0
       ? [
-          `Check the ${plural(own, "preferred translation")} added in this source: text in ${sourceLocaleOf(after, next.id)} uses them from now on.`,
+          `Check the ${own === null ? "preferred translations" : plural(own, "preferred translation")} added in this source: text in ${sourceLocaleOf(after, next.id)} uses them from now on.`,
         ]
       : []),
   ];

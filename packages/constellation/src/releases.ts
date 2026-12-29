@@ -257,7 +257,7 @@ export function sourceLabel(project: Project, source: string): string {
 }
 
 /** `sourceLabel` and the release number, as the activity feed and publish dialog name a release. */
-export const releaseLabel = (ws: Workspace, r: Pick<Release, "project" | "source" | "number">): string => {
+export const releaseLabel = (ws: Pick<Workspace, "projects">, r: Pick<Release, "project" | "source" | "number">): string => {
   const project = ws.projects[r.project];
   return `${project ? sourceLabel(project, r.source) : `${r.project}/${r.source}`} ${r.number}`;
 };

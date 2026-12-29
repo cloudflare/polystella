@@ -251,7 +251,7 @@ function breaksAt(catalog: ModelCatalog, index: ModelSettingsIndex, view: Scope)
 }
 
 /** Every project, source and locale a request can name. */
-export function modelViews(ws: Workspace): Scope[] {
+export function modelViews(ws: Pick<Workspace, "projects">): Scope[] {
   return Object.values(ws.projects).flatMap((project) =>
     project.sources.flatMap((source) =>
       requestLocales(project, source.id).map((locale) => ({ project: project.id, source: source.id, locale })),
@@ -260,7 +260,11 @@ export function modelViews(ws: Workspace): Scope[] {
 }
 
 /** Every view whose requests would fail with these settings. */
-export function modelSettingsBreaks(catalog: ModelCatalog, ws: Workspace, rows: LayerModelSettings[]): ModelSettingsBreak[] {
+export function modelSettingsBreaks(
+  catalog: ModelCatalog,
+  ws: Pick<Workspace, "projects">,
+  rows: LayerModelSettings[],
+): ModelSettingsBreak[] {
   const index = modelSettingsIndex(rows);
   return modelViews(ws).flatMap((view) => breaksAt(catalog, index, view));
 }
@@ -280,7 +284,7 @@ export function layerName(ws: Pick<Workspace, "projects">, scope: Scope): string
 }
 
 /** One plain sentence: what breaks and how to fix it. `editing` is the layer whose edit would cause it, if any. */
-export function describeBreak(catalog: ModelCatalog, ws: Workspace, b: ModelSettingsBreak, editing?: Scope): string {
+export function describeBreak(catalog: ModelCatalog, ws: Pick<Workspace, "projects">, b: ModelSettingsBreak, editing?: Scope): string {
   const where = layerName(ws, b.view);
   const models = b.models.map((id) => modelLabel(catalog, id)).join(", ");
   const from = b.from ? layerName(ws, b.from) : "the deployment";
@@ -314,7 +318,7 @@ const alreadyBroken = (before: ModelSettingsBreak[], b: ModelSettingsBreak): boo
   before.some((old) => sameScope(old.view, b.view) && old.problem === b.problem && b.models.every((id) => old.models.includes(id)));
 
 /** Whether `scope` is a layer that exists in `ws`: its project, source and locale are in use. */
-export function liveLayer(ws: Workspace, scope: Scope): boolean {
+export function liveLayer(ws: Pick<Workspace, "projects">, scope: Scope): boolean {
   if (scope.project === SHARED)
     return scope.source === ALL_SOURCES && (scope.locale === ALL_LOCALES || allLocales(ws).includes(scope.locale));
   const project = ws.projects[scope.project];
@@ -340,7 +344,7 @@ export interface ModelSettingsEdit {
  */
 export function checkModelSettingsEdit(
   catalog: ModelCatalog,
-  ws: Workspace,
+  ws: Pick<Workspace, "projects">,
   rows: LayerModelSettings[],
   scope: Scope,
   settings: ModelSettings | null,

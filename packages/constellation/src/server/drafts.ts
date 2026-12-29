@@ -1,6 +1,6 @@
-import { type Change, type EntityKind, applyChanges } from "../changes.js";
+import { type ApprovalRequest, type Change, type EntityKind, applyChanges, entityScope } from "../changes.js";
 import { changeWords, markedRule, overriddenLayer, ruleMarkerOf } from "../labels.js";
-import { type Scope, type Workspace, layersFor, scopeKey } from "../model.js";
+import { SHARED, type Scope, type Workspace, layersFor, scopeKey } from "../model.js";
 import type { SqlDatabase } from "./sql.js";
 import { type Draft, loadDraftList, loadDrafts, loadDraftsOf, loadEntries, workspaceOf } from "./store.js";
 
@@ -68,16 +68,84 @@ const shortened = (title: string): string => {
   return characters.length > TITLE_LENGTH ? `${characters.slice(0, TITLE_LENGTH - 1).join("")}…` : title;
 };
 
-/** What each of `changes` is called in a list. Only a marker of a rule needs more than the change: the rule's name. */
-export async function wordsOf(db: SqlDatabase, changes: Change[]): Promise<{ kind: string; title: string }[]> {
-  const markers = changes.map(ruleMarkerOf);
-  const layers = markers.flatMap((m) => (m ? layersFor(m.scope) : []));
-  const rules = layers.length > 0 ? (await draftView(db, layers, "rule")).rules : [];
-  return changes.map((change, i) => {
-    const marker = markers[i];
-    const { kind, title } = changeWords(change, marker && markedRule(marker, rules)?.category);
-    return { kind, title: shortened(title) };
+/** What a list calls a change. */
+export interface ChangeWords {
+  kind: string;
+  title: string;
+}
+
+/**
+ * The layers each change needs, one project after another and the shared lists last, as they are the lowest layers. A request
+ * can touch every glossary there is, so only one project's entries are in memory at a time.
+ */
+async function* projectByProject(db: SqlDatabase, kind: EntityKind, needed: { change: Change; layers: Scope[] }[]) {
+  const pairs = needed.flatMap(({ change, layers }) => layers.map((layer) => ({ change, layer })));
+  const byProject = Map.groupBy(pairs, ({ layer }) => layer.project);
+  const shared = byProject.get(SHARED) ?? [];
+  byProject.delete(SHARED);
+  for (const part of [...byProject.values(), shared]) {
+    if (part.length === 0) continue;
+    const { rules, terms } = await draftView(
+      db,
+      part.map(({ layer }) => layer),
+      kind,
+    );
+    yield {
+      changes: new Set(part.map(({ change }) => change)),
+      // By what makes two of them the same entry, so thousands of changes don't each look through thousands of entries.
+      rules: Map.groupBy(rules, (r) => r.ruleId),
+      terms: Map.groupBy(terms, (t) => t.source.toLowerCase()),
+    };
+  }
+}
+
+/** What each of `changes` is called. Only a marker of a rule needs more than the change: the rule's name. */
+async function fullWordsOf(db: SqlDatabase, changes: Change[]): Promise<ChangeWords[]> {
+  const names = new Map<Change, string>();
+  const needed = changes.flatMap((change) => {
+    const marker = ruleMarkerOf(change);
+    return marker ? [{ change, layers: layersFor(marker.scope) }] : [];
   });
+  for await (const part of projectByProject(db, "rule", needed)) {
+    for (const change of part.changes) {
+      const marker = ruleMarkerOf(change);
+      const rule = marker && !names.has(change) && markedRule(marker, part.rules.get(marker.key) ?? []);
+      if (rule) names.set(change, rule.category);
+    }
+  }
+  return changes.map((change) => changeWords(change, names.get(change)));
+}
+
+/** The same for a list, where a long title is cut off. */
+export const wordsOf = async (db: SqlDatabase, changes: Change[]): Promise<ChangeWords[]> =>
+  (await fullWordsOf(db, changes)).map(({ kind, title }) => ({ kind, title: shortened(title) }));
+
+/** `GET /api/requests/{id}`: a pending request, with `words` for each of its `changes`, in the same order. */
+export type OpenedRequest = ApprovalRequest & { words: ChangeWords[] };
+
+export async function openedRequest(db: SqlDatabase, request: ApprovalRequest): Promise<OpenedRequest> {
+  const words = await fullWordsOf(db, request.changes);
+  const overriding = new Set<Change>();
+  for (const kind of ["rule", "term"] as const) {
+    const needed = request.changes.flatMap((change) =>
+      !change.before && change.after?.kind === kind ? [{ change, layers: layersFor(entityScope(change.after)).slice(1) }] : [],
+    );
+    for await (const part of projectByProject(db, kind, needed)) {
+      for (const change of part.changes) {
+        const { after } = change;
+        const rules = (after?.kind === "rule" && part.rules.get(after.value.ruleId)) || [];
+        const terms = (after?.kind === "term" && part.terms.get(after.value.source.toLowerCase())) || [];
+        if (after && overriddenLayer(after, { rules, terms })) overriding.add(change);
+      }
+    }
+  }
+  return {
+    ...request,
+    words: request.changes.map((change, i) => {
+      const { kind, title } = words[i] ?? changeWords(change);
+      return { kind: overriding.has(change) ? "New override" : kind, title };
+    }),
+  };
 }
 
 /** The headlines of the drafts `refs` names, without those that are gone. */

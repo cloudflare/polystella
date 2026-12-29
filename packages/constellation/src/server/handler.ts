@@ -68,7 +68,7 @@ import { type Wait, setUp } from "../translation/setup.js";
 import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { HEADLINES_AT_ONCE } from "../labels.js";
-import { draftList, fullDraft, headlines } from "./drafts.js";
+import { draftList, fullDraft, headlines, openedRequest } from "./drafts.js";
 import { healthRoute } from "./health.js";
 import { json, jsonText, newToken, readJson, sha256 } from "./http.js";
 import {
@@ -168,7 +168,7 @@ export interface EntriesNow {
 type FoundEntries<D extends Change> = Omit<EntriesNow, "drafts"> & { drafts: D[] };
 
 /** `EntriesNow` with what tells the app whether anyone changed something else in the same glossary. */
-interface EntriesAnswer extends EntriesNow, Marks {
+export interface EntriesAnswer extends EntriesNow, Marks {
   drafts: PlacedDraft[];
   /** Whether each content source the entries belong to, as project:source, still has entries of its own. */
   sourcesWithEntries: Record<string, boolean>;
@@ -1791,7 +1791,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (request.method === "GET" && overridden?.[1]) return json({ layers: await ruleLayers(db, overridden[1]) });
     if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
     const asked = REQUEST_PATH.exec(pathname);
-    if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await pendingRequest(asked[1]));
+    if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await openedRequest(db, await pendingRequest(asked[1])));
     if (request.method === "GET" && pathname === "/api/drafts") return json(await draftList(db));
     const draftAt = DRAFT_PATH.exec(pathname);
     if (request.method === "GET" && draftAt?.[1]) return fullDraftRoute(draftAt[1]);

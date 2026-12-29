@@ -17,7 +17,6 @@ import {
   type Project,
   type Term,
   type Version,
-  type Workspace,
   entryKey,
   hasFrontMatter,
   ignoresCase,
@@ -26,20 +25,7 @@ import {
 } from "../../src/index.js";
 import type { EntriesNow } from "../../src/server/handler.js";
 import type { ConstellationState } from "../../src/server/index.js";
-import {
-  changeWords,
-  grantLabel,
-  languageName,
-  markedRule,
-  overriddenLayer,
-  personName,
-  projectName,
-  readmeFile,
-  ruleMarkerOf,
-  scopeLabel,
-  sourceName,
-  titleOf,
-} from "../../src/labels.js";
+import { grantLabel, languageName, personName, projectName, readmeFile, scopeLabel, sourceName, titleOf } from "../../src/labels.js";
 import { builtInRules } from "./inflections";
 
 type Projects = Record<string, Project>;
@@ -259,27 +245,12 @@ function lineDiff(before: string[], after: string[]): DiffLine[] {
   ];
 }
 
-export interface ChangeSummary {
-  kind: string;
-  title: string;
-  diff: DiffLine[];
-}
-
 /** What a pending change does to the text of its entry. */
 export function changeDiff({ before, after }: Pick<Change, "before" | "after">): DiffLine[] {
   const subject = after ?? before;
   // Without stored rules a language uses PolyStella's built-in ones, so adding or removing rules diffs against those.
   const absent = subject?.kind === "inflection" ? inflectionLines({ ...subject.value, suffixes: undefined, words: undefined }) : [];
   return lineDiff(before ? linesOf(before) : absent, after ? linesOf(after) : absent);
-}
-
-/** How a pending change reads in lists. `ws` is the draft view, used to spot overrides. */
-export function describeChange(change: Change, ws: Workspace): ChangeSummary {
-  const subject = change.after ?? change.before;
-  const marker = ruleMarkerOf(change);
-  const { kind, title } = changeWords(change, marker && markedRule(marker, ws.rules)?.category);
-  const overrides = subject && !change.before && overriddenLayer(subject, ws) !== null;
-  return { kind: overrides ? "New override" : kind, title, diff: changeDiff(change) };
 }
 
 /** Who changed the entry `ref` while someone was editing it, and what it says now: null when it is deleted. */
