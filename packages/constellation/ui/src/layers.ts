@@ -205,8 +205,9 @@ export function glossaryOf(kept: Kept, keys: string[], edits: SeenItem[] = []): 
     workspace: { ...toWorkspace(ordered), projects, inflections },
     drafts: inOrder([...kept.overview.drafts, ...[...drafts.values()].filter((d) => !inOverview(d.ref))]),
   };
-  const here = (e: SeenItem): boolean =>
-    inOverview(e.ref) || entries.has(e.ref) || drafts.has(e.ref) || (e.after !== null && asked.has(homeOf(e.after)));
+  // With every edit of what one of them puts here, so taking that back or moving it away shows as well.
+  const added = new Set(edits.flatMap((e) => (e.after && asked.has(homeOf(e.after)) ? [e.ref] : [])));
+  const here = ({ ref }: SeenItem): boolean => inOverview(ref) || entries.has(ref) || drafts.has(ref) || added.has(ref);
   return withEdits(shown, edits.filter(here), kept.overview.me.email);
 }
 

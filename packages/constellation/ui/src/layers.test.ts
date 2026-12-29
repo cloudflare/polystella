@@ -4,8 +4,8 @@ import { markOf } from "../../src/marks.js";
 import type { ConstellationOverview, EntriesAnswer } from "../../src/server/handler.js";
 import type { LayerGlossary } from "../../src/server/overview.js";
 import type { PlacedDraft } from "../../src/server/store.js";
-import { at, change, inflection, project, term } from "../../tests/fixtures.js";
-import { type Kept, draftCount, glossaryOf, overviewWith, toLoad, withGlossary, withOverview, withSaved } from "./layers";
+import { at, change, inflection, project, randomFrom, term } from "../../tests/fixtures.js";
+import { type Kept, type SeenItem, draftCount, glossaryOf, overviewWith, toLoad, withGlossary, withOverview, withSaved } from "./layers";
 
 const HERE = "blog:all:ja-JP";
 const THERE = "docs:all:ja-JP";
@@ -58,8 +58,8 @@ const overview = (drafts: PlacedDraft[] = [], layers: ConstellationOverview["lay
     sourcesWithEntries: [],
   }) as unknown as ConstellationOverview;
 
-const translations = (kept: Kept, keys: string[]) => {
-  const { workspace, drafts } = glossaryOf(kept, keys);
+const translations = (kept: Kept, keys: string[], edits: SeenItem[] = []) => {
+  const { workspace, drafts } = glossaryOf(kept, keys, edits);
   return applyChanges(workspace, drafts).terms.map((t) => `${t.scope.project} ${t.translation}`);
 };
 const start = withOverview(null, overview());
@@ -105,6 +105,58 @@ describe("an entry whose draft is in another layer", () => {
     });
     for (const part of [[HERE], [THERE], keys]) expect(translations(saved, part), part.join()).toEqual(["docs 働"]);
     expect(toLoad(saved, keys)).toEqual([]);
+  });
+});
+
+describe("edits whose save has no answer yet", () => {
+  const edit = (id: string, before: Entity | null, after: Entity | null) => ({ ref: `term:${id}`, base: before, after });
+
+  it("show an entry that was added and removed again, or moved away, as gone", () => {
+    const kept = withGlossary(start, [HERE], answer([HERE], [], []));
+    const added = edit("one", null, word("one", "いち"));
+    const seen = (...edits: SeenItem[]) => translations(kept, [HERE], edits);
+    expect(seen(added)).toEqual(["blog いち"]);
+    expect(seen(added, edit("one", added.after, null))).toEqual([]);
+    expect(seen(added, edit("one", added.after, word("one", "いち", at("docs", "ja-JP"))))).toEqual(["docs いち"]);
+  });
+
+  it("leave one glossary as it is among all of them, whatever people add, change, move and remove", () => {
+    const layers = [at("blog", "ja-JP"), at("docs", "ja-JP")];
+    const removed = { added: 0, loaded: 0 };
+    for (let seed = 1; seed <= 300; seed++) {
+      const random = randomFrom(seed);
+      const some = () => (random(3) === 0 ? null : word("", `${random(100)}`, layers[random(2)]));
+      const named = (id: string, entity: Entity | null) =>
+        entity?.kind === "term" ? word(id, entity.value.translation, entity.value.scope) : null;
+      const ids = ["a", "b", "c", "d"];
+      const published = new Map(ids.map((id) => [id, named(id, some())]));
+      const drafts = ids.flatMap((id, i) => {
+        const [before, after] = [published.get(id) ?? null, named(id, some())];
+        return random(2) === 0 && (before || after) ? [draft(before, after, `${i + 1}`)] : [];
+      });
+      const both = [HERE, THERE];
+      const kept = withGlossary(
+        start,
+        both,
+        answer(
+          both,
+          [...published.values()].flatMap((e) => e ?? []),
+          drafts,
+        ),
+      );
+      const edits = Array.from({ length: 1 + random(5) }, () => {
+        const id = ids[random(4)] ?? "a";
+        const after = named(id, some());
+        if (!after) removed[published.get(id) || drafts.some((d) => d.ref === `term:${id}`) ? "loaded" : "added"]++;
+        return edit(id, null, after);
+      });
+      const inBlog = (keys: string[]) =>
+        translations(kept, keys, edits)
+          .filter((t) => t.startsWith("blog"))
+          .toSorted();
+      expect(inBlog([HERE]), `seed ${seed}`).toEqual(inBlog(both));
+    }
+    expect(Math.min(removed.added, removed.loaded)).toBeGreaterThan(30);
   });
 });
 
