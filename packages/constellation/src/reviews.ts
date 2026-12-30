@@ -39,10 +39,10 @@ const versionsOf = (ws: Workspace, list: ListKind): Version[] => (list === "rule
 
 const groupKey = (list: ListKind, e: Version | Marker): string => `${list}:${entryKey(e).toLowerCase()}`;
 
-/** Every version and marker by list and lowercased key, so each check only looks at entries that can link. */
-function byKey(ws: Workspace): Map<string, { versions: Version[]; markers: Marker[] }> {
+/** The versions and markers of the groups in `keys`, so each check only looks at entries that can link. */
+function byKey(ws: Workspace, keys: ReadonlySet<string>): Map<string, { versions: Version[]; markers: Marker[] }> {
   const groups = new Map<string, { versions: Version[]; markers: Marker[] }>();
-  const group = (key: string) => groups.get(key) ?? groups.set(key, { versions: [], markers: [] }).get(key);
+  const group = (key: string) => (keys.has(key) ? (groups.get(key) ?? groups.set(key, { versions: [], markers: [] }).get(key)) : undefined);
   for (const list of ["rules", "terms", "dnt"] as const) for (const v of versionsOf(ws, list)) group(groupKey(list, v))?.versions.push(v);
   for (const m of ws.markers) group(groupKey(m.list, m))?.markers.push(m);
   return groups;
@@ -92,27 +92,26 @@ function inherited(
 export function raisedReviews(before: Workspace, after: Workspace): { ref: string; reason: ReviewReason }[] {
   const beforeEntities = toEntities(before);
   const afterEntities = toEntities(after);
-  const was = new Map(beforeEntities.map((e) => [entityRef(e), JSON.stringify(e)]));
-  const now = new Map(afterEntities.map((e) => [entityRef(e), JSON.stringify(e)]));
+  const was = new Map(beforeEntities.map((e) => [entityRef(e), e]));
+  const now = new Map(afterEntities.map((e) => [entityRef(e), e]));
+  // Applying changes keeps the values it doesn't touch, so nearly all of a large project is never written out to compare.
+  const unchanged = (ref: string): boolean =>
+    was.get(ref)?.value === now.get(ref)?.value || JSON.stringify(was.get(ref)) === JSON.stringify(now.get(ref));
   // Only entries linked to something that changed can inherit something new.
   const touched = new Set<string>();
-  for (const [entities, mine, other] of [
-    [beforeEntities, was, now],
-    [afterEntities, now, was],
-  ] as const) {
+  for (const entities of [beforeEntities, afterEntities]) {
     for (const e of entities) {
       const entry = listEntry(e);
-      const ref = entityRef(e);
-      if (entry && mine.get(ref) !== other.get(ref)) touched.add(groupKey(entry.list, entry.value));
+      if (entry && !unchanged(entityRef(e))) touched.add(groupKey(entry.list, entry.value));
     }
   }
   if (touched.size === 0) return [];
-  const [beforeGroups, afterGroups] = [byKey(before), byKey(after)];
+  const [beforeGroups, afterGroups] = [byKey(before, touched), byKey(after, touched)];
   const raised: { ref: string; reason: ReviewReason }[] = [];
   for (const e of afterEntities) {
     const entry = listEntry(e);
     const ref = entityRef(e);
-    if (!entry || was.get(ref) !== now.get(ref) || (e.kind === "marker" && e.value.state === "on")) continue;
+    if (!entry || !unchanged(ref) || (e.kind === "marker" && e.value.state === "on")) continue;
     const key = groupKey(entry.list, entry.value);
     if (!touched.has(key)) continue;
     const views = viewLocales(after, entry.value.scope).map((locale) => ({

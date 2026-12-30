@@ -66,6 +66,16 @@ import {
 } from "./fixtures.js";
 import { Refused, namesOf, wholeDigest, wholePublish, wholeRecord } from "./whole-publish.js";
 
+/** How many entries of a project are read at once. Few, so that small projects are read in parts too. */
+const parts = vi.hoisted(() => ({ atOnce: 10_000 }));
+vi.mock("../src/server/store.js", async (original) => {
+  const store = await original<typeof import("../src/server/store.js")>();
+  return { ...store, loadEntriesInParts: (db: SqlDatabase, project: string) => store.loadEntriesInParts(db, project, parts.atOnce) };
+});
+afterEach(() => {
+  parts.atOnce = 10_000;
+});
+
 const ADMIN = "inger@example.com";
 const EDITOR = "roberta@example.com";
 const KEY = `cst_${"k".repeat(43)}`;
@@ -219,6 +229,7 @@ const texts = (drafts: Change[]) => plain(drafts.map(({ ref, scope, before, afte
 
 async function runSteps(seed: number, seen: Map<string, number>): Promise<void> {
   const random = randomFrom(seed * 7919);
+  parts.atOnce = 1 + (seed % 5);
   const { pick, some, newProject, entry, anyLayer, changeTo } = maker(random);
   const db = sqlite();
   await migrate(db);
@@ -597,6 +608,8 @@ describe("what publishing takes from other projects", () => {
   it.each(["publish", "requests"])(
     "never uses what someone else's publish made old, whichever read that lands before: %s",
     async (route) => {
+      // So that it also lands between two parts of one project.
+      parts.atOnce = 1;
       const shared = ruled("s", "tone", everywhere, "Warm");
       const answers: number[] = [];
       // One round for each read. The last rounds land after the publish is written, while its answer is read.
@@ -659,6 +672,83 @@ describe("what publishing takes from other projects", () => {
       }
       // Before it reads the publish number (too late for a publish, which has the number of its preview), in between, and after its write.
       expect(answers.join(" ")).toMatch(route === "publish" ? /^(409 ){6,}(200 ?)+$/ : /^(200 )+(409 ){5,}(200 ?)+$/);
+    },
+  );
+
+  // Their publish adds, deletes or moves an entry in the rows being read, so a part can miss it or see it twice.
+  it.each(["publish", "approve"].flatMap((route) => ["adds", "deletes", "moves"].map((theirs) => [route, theirs])))(
+    "leaves nothing half done: %s, while someone else's publish %s an entry between two parts",
+    async (route, theirs) => {
+      parts.atOnce = 1;
+      const [shared, old] = [ruled("s", "tone", everywhere, "Warm"), ruled("old", "length", everywhere, "Short")];
+      const theirChange = {
+        adds: change(null, ruled("theirs", "dates", everywhere, "Brief")),
+        deletes: change(old, null),
+        moves: change(old, ruled("old", "length", german, "Short")),
+      }[theirs as "adds"];
+      const answers: number[] = [];
+      let betweenParts = 0;
+      for (let read = 0; answers.length === read; read++) {
+        const raw = sqlite();
+        await migrate(raw);
+        const snapshots = memorySnapshots();
+        const identity = async () => ({ email: ADMIN });
+        const app = (db: SqlDatabase) =>
+          readingEverything(previewing(createConstellation))({ db, snapshots, admins: [ADMIN], identity, log: () => {} });
+        const send = (db: SqlDatabase, path: string, body: object) => {
+          const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+          return app(db).fetch(new Request(`https://constellation.test/api/${path}`, init));
+        };
+        const entities = [...all.map((id) => named(id)), shared, old];
+        await raw.batch([
+          ...publishEntities(
+            entities.map((e) => change(null, e)),
+            1,
+          ),
+          insertPublish(1),
+        ]);
+        const ours = change(shared, ruled("s", "tone", everywhere, "Kind"));
+        await raw.batch([saveDraft(ours), saveDraft(theirChange)]);
+        const drafts = await loadDrafts(raw);
+        const seen = (ref: string) => drafts.filter((d) => d.ref === ref).map((d) => ({ ref, version: d.version }));
+        const fingerprint = (await fingerprintsOf(raw, drafts)).get("rule:s");
+        let requestId = "";
+        if (route === "approve") {
+          expect((await send(raw, "requests", { drafts: seen("rule:s"), note: "ours" })).status).toBe(200);
+          requestId = String((await raw.all("SELECT id FROM requests"))[0]?.id);
+        }
+        let left = read;
+        const interrupted: SqlDatabase = {
+          ...raw,
+          async all(sql, params) {
+            if (left-- === 0) {
+              if (sql.includes("(layer, ref) > (?, ?)") && params?.[1] !== "") betweenParts++;
+              expect((await send(raw, "publish", { drafts: seen(theirChange.ref) })).status).toBe(200);
+            }
+            return raw.all(sql, params);
+          },
+        };
+        const { status } = await (route === "approve"
+          ? send(interrupted, `requests/${requestId}/approve`, { note: "ok" })
+          : send(interrupted, "publish", { drafts: seen("rule:s"), fingerprint }));
+        if (left >= 0) break;
+        answers.push(status);
+        const rules = (await loadWorkspace(raw)).rules;
+        expect(rules.find((r) => r.id === "s")?.instruction).toBe(status === 200 ? "Kind" : "Warm");
+        expect(rules.some((r) => r.id === "old")).toBe(theirs !== "deletes");
+        expect(rules.find((r) => r.id === "old")?.scope.locale).toBe(
+          { adds: "global", deletes: undefined, moves: "de-DE" }[theirs as "adds"],
+        );
+        for (const id of all) {
+          const release = (await loadReleases(raw, { project: id, source: "default" })).at(-1);
+          const file = JSON.parse(snapshots.entries.get(release?.snapshot ?? "") ?? "{}") as GlossaryBundle;
+          const inFile = file.locales["de-DE"]?.styleRules.map((r) => r.instruction).sort();
+          expect(inFile).toEqual(rules.map((r) => r.instruction).sort());
+        }
+      }
+      // A publish after the read of the publish number fails this one, and an approval reads again and succeeds.
+      expect(answers.join(" ")).toMatch(route === "publish" ? /^(409 ){6,}(200 ?)+$/ : /^(200 ?)+$/);
+      expect(betweenParts).toBeGreaterThan(1);
     },
   );
 
@@ -1026,7 +1116,7 @@ describe("cases the random workspaces rarely reach, against the same calculation
       ...raw,
       async all(sql, params) {
         if (/FROM entities\s*$/.test(sql.trim())) log.push("read everything");
-        if (sql.includes("layer >= ? ||")) log.push(`read ${String(params?.[0])}`);
+        if (sql.includes("(layer, ref) > (?, ?)")) log.push(`read ${String(params?.[2])}`);
         return raw.all(sql, params);
       },
     };
@@ -1081,7 +1171,7 @@ describe("storing the files of many projects", () => {
     const db: SqlDatabase = {
       ...raw,
       async all(sql, params) {
-        if (sql.includes("layer >= ? ||") && params?.[0] !== "shared") await read(++reads);
+        if (sql.includes("(layer, ref) > (?, ?)") && params?.[2] !== "shared") await read(++reads);
         return raw.all(sql, params);
       },
     };

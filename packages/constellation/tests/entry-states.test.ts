@@ -372,6 +372,26 @@ describe("review flag edge cases", () => {
     expect(publish(both, edit).reviews).toEqual([{ ref: "marker:o", reason: "changed" }]);
   });
 
+  it("flags an entry whose parent moves to another source's layer, and not the moved entry itself", () => {
+    const parent = rule("p", "tone", BOOKSHOP, "Be warm.");
+    const elsewhere = { ...parent, scope: at("bookshop", "global", "default") };
+    const { reviews } = publish(base({ rules: [parent, mobile] }), [
+      { kind: "rule", value: parent },
+      { kind: "rule", value: elsewhere },
+    ]);
+    expect(reviews).toEqual([{ ref: "rule:m", reason: "unmatched" }]);
+  });
+
+  it("flags an off marker when a term whose key differs only in capitals is edited", () => {
+    const parent = term("t", SHARED_FR, "basket", "Panier", { ignoreCase: true });
+    const off = marker("o", BOOKSHOP_FR, "terms", "BASKET", "off");
+    const { reviews } = publish(base({ terms: [parent], markers: [off] }), [
+      { kind: "term", value: parent },
+      { kind: "term", value: { ...parent, translation: "Caddie" } },
+    ]);
+    expect(reviews).toEqual([{ ref: "marker:o", reason: "changed" }]);
+  });
+
   it("flags a term marker when its parent's Ignore capitalisation change stops it linking", () => {
     const parent = term("t", SHARED_FR, "basket", "Panier", { ignoreCase: true });
     const off = marker("o", BOOKSHOP_FR, "terms", "Basket", "off");
