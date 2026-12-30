@@ -914,7 +914,7 @@ Publishing many drafts at once takes the most memory. With 10 MB published over 
 | 5 MB   | 48 MB            | 96 MB                                  |
 | 10 MB  | 80 MB            | 128 MB                                 |
 
-So full drafts publish in one go, but two people previewing all of them at the same moment can be too much: it worked on a deployed Worker, but in the test of this version only one pair shared one. With everything in one project, publishing 10 MB of drafts needed 112 MB.
+So full drafts publish in one go, but two people previewing all of them at the same moment can be too much: it worked on a deployed Worker, but only one pair of previews ran in the same Worker at once when we tested this version, so that says little about the room left. With everything in one project, publishing 10 MB of drafts needed 112 MB.
 
 **When a publish is too large** for the Worker, it fails. It publishes all or nothing, so reload to see whether it went through. If it didn't, publish in parts: tick fewer drafts, say one project or language at a time. A publish reads each project it changes as a whole, so parts don't help a project that is too big on its own.
 
