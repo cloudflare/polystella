@@ -893,7 +893,7 @@ The first two also have `sources`, with each content source's release and change
 
 Nothing reads everything at once: opening the app reads an overview and one glossary, saving an edit only the entries it changes, what they are checked against and the size of each draft, an export the shared lists and one project, and an import also each other project it writes into. What's left to plan for is **how big one project gets** and **the drafts**. On Workers, **memory is the first limit you meet**: a Worker has 128 MB for everything it does at one moment, for everyone using it.
 
-**One project.** Published entries have no limit, but about **5 MB in one project is comfortable, and 10 MB is the most that fits**. With short texts, 10 MB is about 44,000 preferred translations. This is how much one project with one language needed:
+**One project.** Published entries have no limit, but about **5 MB in one project is comfortable, and 10 MB works**. 10 MB is also the most we tried on a deployed Worker. With short texts, 10 MB is about 44,000 preferred translations. This is how much one project with one language needed:
 
 | Published in one project | Open it, once and twice at once | Publish one word | Import, once and twice at once |
 | :----------------------- | :------------------------------ | :--------------- | :----------------------------- |
@@ -901,7 +901,7 @@ Nothing reads everything at once: opening the app reads an overview and one glos
 | 10 MB                    | 96 and 128 MB                   | 80 MB            | 80 and 112 MB                  |
 | 20 MB                    | 192 and 224 MB                  | 96 MB            | 112 and 208 MB                 |
 
-With 10 MB in the project, previewing that word took 80 MB too, also for two people at once. One previewing while another publishes took 96 MB. A preview and a publish each read a project 10,000 entries at a time, so 44,000 entries take five queries instead of one.
+With 10 MB in the project, previewing that word took 80 MB too, also for two people at once. One previewing while another publishes took 96 MB. A preview and a publish each read a project 10,000 entries at a time, so 44,000 entries take five queries instead of one. Each is one more trip to D1: with the database on another continent, this added 2 to 4 seconds to a preview or a publish of one word.
 
 The same entries spread over more projects and languages take much less: 10 MB over 10 projects in 5 languages each needed 48 MB at most for any of these.
 
@@ -914,11 +914,12 @@ Publishing many drafts at once takes the most memory. With 10 MB published over 
 | 5 MB   | 48 MB            | 96 MB                                  |
 | 10 MB  | 80 MB            | 128 MB                                 |
 
-So full drafts publish in one go, but two people previewing all of them at the same moment can be too much. With everything in one project, publishing 10 MB of drafts needed 112 MB.
+So full drafts publish in one go, but two people previewing all of them at the same moment can be too much: it worked on a deployed Worker, but in the test of this version only one pair shared one. With everything in one project, publishing 10 MB of drafts needed 112 MB.
 
 **When a publish is too large** for the Worker, it fails. It publishes all or nothing, so reload to see whether it went through. If it didn't, publish in parts: tick fewer drafts, say one project or language at a time. A publish reads each project it changes as a whole, so parts don't help a project that is too big on its own.
 
-- **How this was measured:** in Node, as the smallest heap that worked, in steps of 16 MB, with short preferred translations into Japanese and the way D1 hands over its rows imitated. For publishing and previewing, 8 of 8 runs had to work; opening and importing were measured with single runs. **A deployed Worker wasn't measured.** Long texts need less memory per MB than many short ones.
+- **How this was measured:** in Node, as the smallest heap that worked, in steps of 16 MB, with short preferred translations into Japanese and the way D1 hands over its rows imitated. For publishing and previewing, 8 of 8 runs had to work; opening and importing were measured with single runs. Long texts need less memory per MB than many short ones.
+- **On a deployed Worker** we tried 10 MB published, in one project and over 10 projects, and 10 MB of drafts over 10 projects. Everything worked, with at most 4.3 s of CPU time per request. A Worker doesn't report its memory, so this shows what worked, not how much room was left. Not tried there: 20 MB, 10 MB of drafts in one project, one person previewing while another publishes, two imports at once, and long texts.
 - **Releases** count too, at about 400 bytes each, or 2.4 kB with the longest note.
 - **D1** also stops a query whose result is over about 50 MB. Memory runs out long before that.
 - **On Node** the process has the memory you give it, so there the limit is yours.
