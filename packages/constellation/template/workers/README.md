@@ -54,6 +54,16 @@ The Worker serves a reference of its HTTP API at `/reference/`, with **Try it** 
 
 **A full database takes no more drafts or releases.** One D1 database holds 500 MB on the Workers Free plan and 10 GB on Workers Paid. The app starts with the first, as `maxDatabaseBytes` in `src/worker.ts`: **on Workers Paid, change it to `10_000_000_000`**, or the warning comes too early. Admins see the size at the bottom of **Projects & releases**, and a warning from 80% on. See [When the database fills up](https://github.com/cloudflare/polystella/tree/main/packages/constellation#when-the-database-fills-up) for how to make room.
 
+## Run it near the database
+
+Switch this on if most people and builds that use the app are far from its database. A Worker runs near whoever calls it, and many requests here ask the database several things one after another, each a long trip. A [Placement Hint](https://developers.cloudflare.com/workers/configuration/placement/) runs the Worker near the database instead, so only the request and its answer travel far. What needs little from the database can get slower for someone far from it. The web app's own files are still served near each person.
+
+1. Run `npx wrangler d1 info {{name}}` and find `running_in_region`.
+2. In `wrangler.jsonc`, uncomment `"placement"` and set the nearest cloud region: `aws:us-west-1` for `WNAM` (Western North America), `aws:us-east-1` for `ENAM` (Eastern North America), `aws:eu-west-2` for `WEUR` (Western Europe), `aws:eu-central-1` for `EEUR` (Eastern Europe), `aws:ap-southeast-1` for `APAC` (Asia-Pacific) or `aws:ap-southeast-2` for `OC` (Oceania). `gcp:` and `azure:` regions work too. D1 names only a wide area, `APAC` most of all, so this is near the database, not the same place.
+3. Run `npm run deploy`, open the app, and in your browser's developer tools look at the `cf-placement` header of an `/api/` request. `remote-LHR` means the Worker ran near London instead of where the request came in. `local-EWR` means it ran where the request came in, which is right only if that is already near the database. Cloudflare says it may remove this header later. Compare how long `/api/` requests take before and after, and try another region if they don't get faster.
+
+To undo it, comment the line out again and deploy.
+
 ## Connect a project
 
 In the app, add the project, its source locale and its locales, and publish it. Every content source of the project has its own bundle URL (a project with one source uses `default`). On a source in **How it connects**, an admin uses **Create read token**, which makes a service account that can download only that source's glossary, and copies its key. The source's build fetches its glossary with that key:
