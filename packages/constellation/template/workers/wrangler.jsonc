@@ -15,6 +15,8 @@
   // Create these with `npx wrangler d1 create {{name}}` and `npx wrangler r2 bucket create {{name}}-snapshots`.
   "d1_databases": [{ "binding": "DB", "database_name": "{{name}}", "database_id": "<id from wrangler d1 create>" }],
   "r2_buckets": [{ "binding": "SNAPSHOTS", "bucket_name": "{{name}}-snapshots" }],
+  // Database far from the people who use this? Uncomment to run the Worker near it (see README).
+  // "placement": { "region": "<cloud region, such as aws:us-east-1>" },
   // Translation: uncomment this and set AI_PROVIDER below. `wrangler dev` then needs `wrangler login`, and is billed.
   // "ai": { "binding": "AI" },
   "vars": {

@@ -51,6 +51,7 @@ describe("init", () => {
     expect(manifest.dependencies["@cloudflare/polystella-core"]).toBe(`^${coreVersion}`);
     // Uncommented, the binding would make `wrangler dev` ask a glossary-only developer to sign in to Cloudflare.
     expect(read("wrangler.jsonc")).toContain('// "ai": { "binding": "AI" },');
+    expect(read("wrangler.jsonc")).toContain('// "placement": { "region":');
     expect(read("wrangler.jsonc")).toContain('"AI_PROVIDER": ""');
     expect(read("wrangler.jsonc")).toContain(`"compatibility_date": "${new Date().toISOString().slice(0, 10)}"`);
     expect(read("wrangler.jsonc")).toContain('"bucket_name": "my-glossary-snapshots"');

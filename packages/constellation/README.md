@@ -158,6 +158,8 @@ export default {
 }
 ```
 
+**With the database far from the people who use the app,** every query is a long trip, because a Worker runs near whoever calls it. A [Placement Hint](https://developers.cloudflare.com/workers/configuration/placement/) such as `"placement": { "region": "aws:us-east-1" }` in `wrangler.jsonc` runs it near the database instead. `npx wrangler d1 info <database name>` prints the database's area as `running_in_region`, such as `WEUR` for Western Europe: take a cloud region there. What needs little from the database can then get slower for someone far from it. An `/api/*` answer's `cf-placement` header starts with `remote-` when the request was moved, though Cloudflare may remove that header later. To undo it, remove the setting and deploy.
+
 **On the Workers Free plan, approving a change to the shared lists fits about 190 projects** with one content source each, or about 120 with two: it can cut a release for every content source, and one request may make [1,000 calls to D1 and R2 together](https://developers.cloudflare.com/workers/platform/limits/#subrequests) there and 10,000 on the Paid plan. The [10 ms of CPU time](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) of the Free plan can run out sooner.
 
 ### On Node
