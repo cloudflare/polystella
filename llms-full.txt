@@ -326,7 +326,9 @@ adapts `node:sqlite`, the filesystem and `node:http`
 ([`node/http.ts`](./packages/constellation/src/node/http.ts)). The web UI lives in
 [`packages/constellation/ui/`](./packages/constellation/ui/) and ships prebuilt
 in `dist/ui`, with the API reference that [`docs/installation/`](./docs/installation/)
-builds from `openapi.json` under `dist/ui/reference`. Deployment-specific wiring and formats belong to the host, not
+builds from `openapi.json` under `dist/ui/reference`.
+[`workspace/`](./packages/constellation/workspace/) is a private Astro test app for
+the next web UI; it is not packed. Deployment-specific wiring and formats belong to the host, not
 this package. The `polystella-constellation init` bin
 ([`node/init.ts`](./packages/constellation/src/node/init.ts)) copies
 [`template/`](./packages/constellation/template/): `common/` plus `workers/`
@@ -590,6 +592,7 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - **Translation requests**: [`src/translation/`](./src/translation/) checks and translates one request; [`handler.ts`](./src/server/handler.ts) starts its time limit, authenticates, reads the body and the prices, and maps codes to statuses, so this folder knows nothing about HTTP. [`request.ts`](./src/translation/request.ts) has the schema and error codes, [`plan.ts`](./src/translation/plan.ts) the order of the checks, [`content.ts`](./src/translation/content.ts) the readers and hints, [`write.ts`](./src/translation/write.ts) the writers and the proof that only the texts changed, [`markup.ts`](./src/translation/markup.ts) the check of each translation, [`translate.ts`](./src/translation/translate.ts) the whole run, [`setup.ts`](./src/translation/setup.ts) the time limit of everything before the first call, [`outcomes.ts`](./src/translation/outcomes.ts) its result and error codes, [`glossary.ts`](./src/translation/glossary.ts) the release it uses, [`calls.ts`](./src/translation/calls.ts) the metered provider calls, [`gate.ts`](./src/translation/gate.ts) how many run at once, in which order, and the wait after a rate limit, [`limits.ts`](./src/translation/limits.ts) the deployment's limits with their defaults, [`replay.ts`](./src/translation/replay.ts) the life of an `Idempotency-Key`, and [`markdown-size.ts`](./src/translation/markdown-size.ts) the check that refuses Markdown and MDX the parser would be slow to read.
 - **Node** (`/node`, bin): SQLite, file snapshots, `node:http` bridge, `init` and `recover` in [`src/node/`](./src/node/).
 - **UI**: React app in [`ui/`](./ui/), built to `dist/ui`. It reuses `src/` logic so screens match the server.
+- **New workspace (test app)**: Astro app in [`workspace/`](./workspace/), private and not packed. Made-up data only. See [New workspace](#new-workspace).
 - **API reference**: [`docs/installation/`](../../docs/installation/) builds `openapi.json` into `dist/ui/reference` (`build:reference`, after `build:ui`, which empties `dist/ui`). The website's copy is [`docs/src/pages/api-reference/`](../../docs/src/pages/api-reference/).
 - **Templates**: apps written by `init`, in [`template/`](./template/) (`common/`, `workers/`, `node/`).
 - Policy (who may publish, token and sign-in rules) is in [`.oss-scanner/threat_model.md`](../../.oss-scanner/threat_model.md#identity-and-tokens-constellation); link it, don't restate it here.
@@ -606,6 +609,13 @@ Root rules, invariants and the completion contract live in [`AGENTS.md`](../../A
 - **Node host or CLI** — [`node/http.ts`](./src/node/http.ts), [`node/cli.ts`](./src/node/cli.ts). Tests: [`node-http.test.ts`](./tests/node-http.test.ts), [`init.test.ts`](./tests/init.test.ts); sign-in and `recover` are in [`passkeys.test.ts`](./tests/passkeys.test.ts).
 - **Generated app template** — edit [`template/`](./template/) and [`init.ts`](./src/node/init.ts); example entry files are [`worker.ts`](./template/workers/src/worker.ts) and [`server.ts`](./template/node/src/server.ts). Test: [`init.test.ts`](./tests/init.test.ts).
 - **UI screen** — [`ui/src/screens/`](./ui/src/screens/) and pure helpers like [`describe.ts`](./ui/src/describe.ts) ([`describe.test.ts`](./ui/src/describe.test.ts)). What a list row or an entry detail shows (states, visible rows, layer stack, where an entry ends up) is decided in [`glossary-view.ts`](./ui/src/glossary-view.ts) ([`glossary-view.test.ts`](./ui/src/glossary-view.test.ts)) from the rows `merge.ts` already resolved, never by resolving precedence again in the UI. Look at it with `pnpm playground:constellation:dev`.
+
+## New workspace
+
+- Start it with `pnpm playground:constellation-workspace:dev`. Test it with `pnpm --filter @cloudflare/polystella-constellation test:workspace` (once first: `pnpm --filter @cloudflare/polystella-constellation exec playwright install chromium`). It builds for Node and for Workers without `nodejs_compat`, then runs Playwright; CI runs it, `pnpm verify` doesn't.
+- Give each new page `testPage("/path", "Main heading")` from [`checks.ts`](./workspace/tests/checks.ts) (WCAG 2.2 AA in light and dark at 320, 768 and 1280 px, no sideways scrolling, reduced motion), and import `test` from there, so a call to another origin or an error in the browser fails. Server code must not `fetch`: it stops the Node test server. Only that server has this guard; the workerd one does not.
+- A Kumo component without a client directive is plain HTML: it sends no JavaScript, so its buttons and menus do nothing. Add `client:*` only to what must respond.
+- Compose Kumo parts that share React context (such as `Sidebar`) in one `.tsx` file: in `.astro` each part is drawn alone, the render throws, and the page is cut off with status 200.
 
 ## Local rules
 
