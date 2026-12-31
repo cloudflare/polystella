@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Capacity, CapacityAnswer, Permit } from "../src/capacity/capacity.js";
+import type { Capacity, CapacityAnswer, Permit, PoolLimits } from "../src/capacity/capacity.js";
 import type { CapacityCoordinator } from "../src/capacity/coordinator.js";
 import { nodeCapacity, sqlite } from "../src/node/index.js";
 import type { CapacityLimits, WaitingLocale } from "../src/server/index.js";
 import { startOnNode } from "./capacity-world.js";
+import { randomFrom } from "./fixtures.js";
 import { defineCapacityFailureScenario } from "./scenarios/capacity-failures.js";
 
 beforeEach(() => void vi.useFakeTimers({ now: 1_800_000_000_000 }));
@@ -57,6 +58,64 @@ describe("two processes on one database file", () => {
     }
     expect(calls).toBeGreaterThan(10);
     expect(calls).toBeLessThanOrEqual(20);
+  });
+
+  // A save to a file each time, which takes long on a busy machine.
+  it("never pass a limit in force when each of them groups the models another way", { timeout: 60_000 }, async () => {
+    const room = { callsAtOnce: 4, requestsPerMinute: 8 };
+    const sides: Record<string, PoolLimits>[] = [
+      { a: room, b: room, c: room },
+      { ab: { models: ["a", "b"], ...room }, c: room },
+      { bc: { models: ["b", "c"], ...room }, a: room },
+    ];
+    const processes = sides.map((pools) => nodeCapacity(sqlite(file), { ...quiet, limits: { pools } }));
+    const random = randomFrom(1);
+    let held: { permit: Permit; side: number }[] = [];
+    const calls: { model: string; at: number }[] = [];
+    const waits = new Map<string, number>();
+    const granted = [0, 0, 0];
+    for (let round = 0; round < 400; round += 1) {
+      const side = random(3);
+      const capacity = processes[side] as CapacityCoordinator;
+      // The first save of one that didn't save last fails, and then it reads what the others did.
+      const twice = <T>(ask: () => Promise<T>) => ask().catch(ask);
+      const answers = await Promise.allSettled(
+        Array.from({ length: 1 + random(4) }, (_, index) => {
+          const call = { ...CALL, model: ["a", "b", "c"][random(3)] as string };
+          const turn = { ...call, jobId: `job ${side} ${index}`, locale: "pt-PT" };
+          return twice(() => (random(2) ? capacity.acquireImmediate(call) : capacity.acquireBackground(turn)));
+        }),
+      );
+      const now = Date.now();
+      held = held.filter(({ permit }) => permit.expiresAt > now);
+      const fresh = permitsOf(answers);
+      held.push(...fresh.map((permit) => ({ permit, side })));
+      calls.push(...fresh.map(({ model }) => ({ model, at: now })));
+      granted[side] = (granted[side] ?? 0) + fresh.length;
+      for (const { model } of fresh) {
+        const [name, pool] = Object.entries(sides[side] ?? {}).find(([name, { models = [name] }]) => models.includes(model)) as [
+          string,
+          PoolLimits,
+        ];
+        const members = pool.models ?? [name];
+        expect(held.length, `round ${round}: slots`).toBeLessThanOrEqual(8);
+        expect(held.filter(({ permit }) => members.includes(permit.model)).length, `round ${round}: at once`).toBeLessThanOrEqual(4);
+        const lastMinute = calls.filter((call) => members.includes(call.model) && call.at > now - 60_000);
+        expect(lastMinute.length, `round ${round}: requests`).toBeLessThanOrEqual(8);
+        for (const member of members) expect(waits.get(member) ?? 0, `round ${round}: a provider's wait`).toBeLessThanOrEqual(now);
+      }
+      // Its own permits, as each process gives back its own.
+      const own = held.filter((other) => other.side === side);
+      const over = own[random(own.length)];
+      if (over && random(3) > 0) {
+        const retryAfterMs = random(10) === 0 ? 1 + random(20_000) : undefined;
+        await twice(() => capacity.release(over.permit, { retryAfterMs }));
+        held = held.filter((other) => other !== over);
+        if (retryAfterMs) waits.set(over.permit.model, Math.max(waits.get(over.permit.model) ?? 0, now + retryAfterMs));
+      }
+      await vi.advanceTimersByTimeAsync(random(8_000));
+    }
+    expect(Math.min(...granted)).toBeGreaterThan(30);
   });
 
   it("never renew a permit that the other one took back", async () => {
