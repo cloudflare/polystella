@@ -1,6 +1,7 @@
 import { DurableObject, waitUntil } from "cloudflare:workers";
 import {
   type BackgroundCall,
+  type Call,
   type CallReport,
   type Capacity,
   type CapacityAnswer,
@@ -134,14 +135,21 @@ export function durableCapacity(namespace: CapacityNamespace): Capacity {
   const giveBack = async (answer: CapacityAnswer): Promise<void> => {
     if (answer.granted) await ask((object) => object.release(answer.permit));
   };
+  const askForPermit = async (question: (object: Capacity) => Promise<CapacityAnswer>, { model }: Call, waitMs?: number) => {
+    const answer = await ask(question, waitMs, giveBack);
+    if (!answer.granted || answer.permit.model === model) return answer;
+    // Right after a deploy the object can still run a version that doesn't know models, and then it checked no pool's limits.
+    await giveBack(answer).catch(() => undefined);
+    throw new CapacityUnavailableError({ cause: new Error("The capacity object still runs another version") });
+  };
   return {
     async acquireImmediate(call) {
       checkCall(call);
-      return ask((object) => object.acquireImmediate(call), call.waitMs, giveBack);
+      return askForPermit((object) => object.acquireImmediate(call), call, call.waitMs);
     },
     async acquireBackground(call) {
       checkCall(call);
-      return ask((object) => object.acquireBackground(call), 0, giveBack);
+      return askForPermit((object) => object.acquireBackground(call), call);
     },
     leave: (locale) => ask((object) => object.leave(locale)),
     async renew(permit, tokens, last) {

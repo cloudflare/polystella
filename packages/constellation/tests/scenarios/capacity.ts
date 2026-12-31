@@ -1182,6 +1182,33 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         expect(status.backgroundRunning).toBe(false);
       });
 
+      it("starts nothing until its permits are over when it still counts by pool, and then passes no limit", async () => {
+        await begin({ pools: { shared: { models: [MODEL, THIRD_MODEL], requestsPerMinute: 4 }, [OTHER_MODEL]: {} } });
+        const now = Date.now();
+        const end = now + PERMIT_MS;
+        // As version 1 saved it.
+        await world.rewriteState(() => ({
+          version: 1,
+          reservedUntil: end,
+          providerWaits: [[OTHER_MODEL, now + 5 * MINUTE]],
+          closedUntil: 0,
+          lastTurn: now,
+          permits: [{ id: "old", kind: "background", pool: MODEL, tokens: 1, calls: 1, expiresAt: end }],
+          started: [[MODEL, [{ kind: "immediate", at: now, requests: 3, tokens: 3 }]]],
+          turns: [[JSON.stringify(["pool", "immediate", MODEL]), now]],
+          lastGrantAt: { immediate: now, background: now },
+          blocked: { immediate: 0, background: 0 },
+        }));
+        expect(await user()).toEqual({ granted: false, reason: "busy", retryAfterMs: PERMIT_MS });
+        expect(await world.capacity.renew({ id: "old", model: MODEL }, 1)).toEqual({ granted: false, reason: "ended" });
+        await world.advance(PERMIT_MS - 1);
+        expect(await user()).toEqual({ granted: false, reason: "busy", retryAfterMs: 1 });
+        await world.advance(1);
+        await permits(4, (index) => user({ model: [MODEL, THIRD_MODEL][index % 2] as string }));
+        expect(await user()).toMatchObject({ granted: false, reason: "rate" });
+        expect(await user({ model: OTHER_MODEL })).toEqual({ granted: false, reason: "provider", retryAfterMs: 5 * MINUTE - PERMIT_MS });
+      });
+
       it("waits at least for the minute of calls it can't read", async () => {
         await begin();
         await world.capacity.release(await granted(user()));

@@ -101,6 +101,19 @@ describe("the way to the capacity object", () => {
     await vi.waitFor(async () => expect(await inUse()).toBe(0));
   });
 
+  it("takes no permit from an object of before calls named a model, which checked no pool's limits, and gives it back", async () => {
+    const released: string[] = [];
+    const { capacity } = await startInWorkerd({});
+    const answer = async () => ({ granted: true, permit: { id: "old", pool: undefined, expiresAt: Date.now() + 165_000 } }) as never;
+    const release = async ({ id }: { id: string }) => released.push(id) > 0;
+    const old = durableCapacity({ getByName: () => ({ ...capacity, acquireImmediate: answer, acquireBackground: answer, release }) });
+    const call = { model: "model", project: "bookshop", tokens: 1 };
+    const unavailable = { name: "CapacityUnavailableError", retriable: true };
+    await expect(old.acquireImmediate({ ...call, waitMs: 0 })).rejects.toMatchObject(unavailable);
+    await expect(old.acquireBackground({ ...call, ...LOCALE })).rejects.toMatchObject(unavailable);
+    expect(released).toEqual(["old", "old"]);
+  });
+
   it("ends in a clear, retriable error when nobody answers", async () => {
     const call = { model: "model", project: "bookshop", tokens: 1 };
     const unavailable = { name: "CapacityUnavailableError", retriable: true };
