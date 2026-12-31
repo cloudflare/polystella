@@ -654,9 +654,33 @@ describe("a validator that comes, goes or is cut short", () => {
     await expect(run).rejects.toBe(cancelled);
     expect(saves).toBe(3);
     const world = providers(good);
-    const { result } = await turn(path(), world.model, last);
+    const { result, error } = await turn(path(), world.model, last);
+    expect(error).toBeUndefined();
     expect(world.sent).toEqual([]);
-    expect(result?.translations?.size).toBe(result?.outcomes?.size);
+    expect(result?.translations?.size).toBe(last?.calls[0]?.segmentIds.length);
+  });
+
+  it("ends as cancelled during the last save of a translation that failed, and fails the same when continued", async () => {
+    const run = plain({
+      partialResults: false,
+      maxRetries: 0,
+      validator: ({ translations }) => translations.map(({ segment: { id } }) => ({ id, severity: "blocking", message: "no" })),
+    });
+    const expected = await turn(run, providers(good).model);
+    expect(expected.seen).toHaveLength(3);
+    expect(described(expected.error)).toMatchObject({ message: expect.stringContaining("validator blocked") as unknown });
+    const controller = new AbortController();
+    const cancelled = new Error("cancelled");
+    let saves = 0;
+    const onCheckpoint = () => {
+      saves += 1;
+      if (saves === 3) controller.abort(cancelled);
+    };
+    await expect(run(providers(good).model, { signal: controller.signal, onCheckpoint })).rejects.toBe(cancelled);
+    const world = providers(good);
+    const again = await turn(run, world.model, expected.seen.at(-1));
+    expect(world.sent).toEqual([]);
+    expect(described(again.error)).toEqual(described(expected.error));
   });
 
   it("judges the rest later when the deadline cut a document between two batches", async () => {
