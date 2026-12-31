@@ -843,17 +843,31 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
     describe("models that share a limit, under attack", () => {
       const both = [MODEL, OTHER_MODEL];
 
-      it.each([
-        { what: "calls of the last minute", reason: "rate", make: () => permits(4, () => user({ model: OTHER_MODEL })), isOver: true },
-        { what: "running calls", reason: "busy", make: () => permits(4, () => user({ model: OTHER_MODEL })), isOver: false },
+      // Each with the only limit that can hold it: 4 running calls are also 4 of the last minute, and then the answer is `rate`.
+      it.each<{ what: string; limit: PoolLimits; reason: string; make: () => Promise<Permit[] | void>; isOver: boolean }>([
+        {
+          what: "calls of the last minute",
+          limit: { requestsPerMinute: 4 },
+          reason: "rate",
+          make: () => permits(4, () => user({ model: OTHER_MODEL })),
+          isOver: true,
+        },
+        {
+          what: "running calls",
+          limit: { callsAtOnce: 4 },
+          reason: "busy",
+          make: () => permits(4, () => user({ model: OTHER_MODEL })),
+          isOver: false,
+        },
         {
           what: "provider's wait",
+          limit: {},
           reason: "provider",
           make: async () => void (await release(await granted(user({ model: OTHER_MODEL })), { retryAfterMs: 5 * MINUTE })),
           isOver: false,
         },
-      ])("still count the $what of one that a typo puts in a second pool", async ({ reason, make, isOver }) => {
-        const shared = ["shared", { models: both, requestsPerMinute: 4, callsAtOnce: 4 }] as const;
+      ])("still count the $what of one that a typo puts in a second pool", async ({ limit, reason, make, isOver }) => {
+        const shared = ["shared", { models: both, ...limit }] as const;
         // Whichever of the two pools comes first in the setting.
         for (const isSharedFirst of [true, false]) {
           const pools = (models: string[]) => {

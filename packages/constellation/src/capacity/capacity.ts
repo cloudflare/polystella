@@ -28,7 +28,7 @@ export interface CapacityLimits {
   permitMs: number;
   /**
    * By pool. Without any, only the slots count. As soon as there is one, each model that is called has to be in exactly one: with
-   * `{}` only the slots hold it.
+   * `{}` only the slots hold it. Keep a pool's name when you take a model out: that model's last calls count in the pool of that name.
    */
   pools: Readonly<Record<string, PoolLimits>>;
 }
@@ -55,7 +55,7 @@ export function sharesOf(limit: number, { slots, userSlots, backgroundSlots }: C
 export interface CheckedLimits {
   /** With the defaults for those that were left out. */
   limits: CapacityLimits;
-  /** The pool a model's calls count in. One of its own when there are no pools. Undefined: it isn't in any. */
+  /** The pool a model's calls count in. Undefined: it isn't in exactly one. */
   poolOf(model: string): string | undefined;
   /**
    * Why no call to the model may start, for whoever runs the app. Undefined: nothing is wrong. A mistake never means "no limit", and
@@ -106,10 +106,11 @@ export function checkLimits(own: Partial<CapacityLimits> = {}): CheckedLimits {
     if (!Array.isArray(models)) return { name, models: [name], problem: "models must be a list" };
     return { name, models: models as unknown[], problem: wrongNumber(values, POOL_LIMITS) ?? tooSmallToShare(values, limits) };
   });
-  const poolNames = new Map(pools.flatMap(({ name, models }) => models.map((model) => [model, name])));
+  const poolNames = new Map<unknown, string | undefined>();
+  for (const { name, models } of pools) for (const model of new Set(models)) poolNames.set(model, poolNames.has(model) ? undefined : name);
   return {
     limits,
-    poolOf: (model) => (pools.length === 0 ? model : poolNames.get(model)),
+    poolOf: (model) => poolNames.get(model),
     problemWith(model) {
       if (problem !== undefined || pools.length === 0) return problem;
       const [pool, other] = pools.filter(({ models }) => models.includes(model));

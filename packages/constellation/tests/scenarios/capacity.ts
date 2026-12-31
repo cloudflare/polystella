@@ -918,6 +918,35 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         await permits(4, () => user());
       });
 
+      const together = { shared: { models: both, requestsPerMinute: 4 } };
+      it.each<[string, Record<string, unknown>, string]>([
+        ["pools that aren't set", { pools: undefined }, "shared"],
+        ["a typo that puts it in a second pool", { pools: { ...together, [THIRD_MODEL]: { models: [OTHER_MODEL] } } }, "shared"],
+        ["no pools at all", { pools: {} }, "shared"],
+        ["the pool under another name", { pools: { renamed: together.shared } }, "renamed"],
+      ])("count the calls of one that is taken out after a deploy with %s", async (_, between, name) => {
+        for (const isSavedBetween of [false, true]) {
+          await begin({ pools: together });
+          const calls = await permits(3, () => user({ model: OTHER_MODEL }));
+          if (!isSavedBetween) for (const permit of calls) await world.capacity.release(permit);
+          await world.restart(between as Partial<CapacityLimits>);
+          await world.capacity.status();
+          if (isSavedBetween) for (const permit of calls) await world.capacity.release(permit);
+          await world.restart({ pools: { [name]: { models: [MODEL], requestsPerMinute: 4 } } });
+          await granted(user());
+          expect(await user(), `saved between: ${isSavedBetween}`).toMatchObject({ granted: false, reason: "rate" });
+        }
+      });
+
+      it("have nothing to do with each other while there are no pools", async () => {
+        await begin({ pools: together });
+        await world.capacity.release(await granted(user()));
+        await world.capacity.release(await granted(user({ model: OTHER_MODEL })), { retryAfterMs: MINUTE });
+        await world.restart({ pools: {} });
+        expect(await user({ model: OTHER_MODEL })).toMatchObject({ granted: false, reason: "provider" });
+        await permits(8, () => user());
+      });
+
       it("never pass a limit in random events while they are grouped another way again and again", { timeout: 120_000 }, async () => {
         const seen = { immediate: 0, background: 0, renewed: 0, regrouped: 0, misconfigured: 0 };
         for (let seed = 1; seed <= seeds; seed += 1) await randomGroups(seed, seen);

@@ -75,7 +75,7 @@ export interface SavedCapacity {
   permits: HeldPermit[];
   /** The calls of the last minute. By model, so they count in whatever pool it is in now. */
   started: [model: string, calls: StartedCalls[]][];
-  /** Where the models above and those of the permits count, for one that is in no pool later on. */
+  /** The last pool of the models above and those of the permits, for one that isn't in exactly one later on. */
   pools: [model: string, pool: string][];
   turns: [who: string, turn: number][];
   lastGrantAt: Partial<Record<CallKind, number>>;
@@ -110,6 +110,8 @@ const isWait = (entry: unknown): entry is [string, number] => Array.isArray(entr
 export class CapacityDecisions {
   readonly #limits: CapacityLimits;
   readonly #poolOf: (model: string) => string;
+  /** The same, but the last pool it was in while there are no pools: they can come back without the model. */
+  readonly #lastPoolOf: (model: string) => string;
   readonly #problemWith: CheckedLimits["problemWith"];
   #pausedAt: number | undefined;
   /** Nothing is granted before this. */
@@ -133,7 +135,8 @@ export class CapacityDecisions {
   constructor({ limits, poolOf, problemWith }: CheckedLimits, { state, waiting }: LoadedCapacity, now: number) {
     this.#limits = limits;
     const lastPools = new Map(isCurrent(state) ? state.pools : []);
-    this.#poolOf = (model) => poolOf(model) ?? lastPools.get(model) ?? model;
+    this.#lastPoolOf = (model) => poolOf(model) ?? lastPools.get(model) ?? model;
+    this.#poolOf = Object.keys(limits.pools).length === 0 ? (model) => model : this.#lastPoolOf;
     this.#problemWith = problemWith;
     if (state === undefined) return;
     if (isCurrent(state)) {
@@ -147,6 +150,8 @@ export class CapacityDecisions {
       this.#lastGrantAt = state.lastGrantAt;
       this.#blocked = state.blocked;
       this.#background = new Map(waiting);
+      // The next deploy has to know these pools, also when nobody asks for a call until then.
+      this.#isChanged = state.pools.some(([model, pool]) => this.#lastPoolOf(model) !== pool);
       this.#expire(now);
       // The limits may be others than when this was saved.
       const offered = [...this.#permits.values()].flatMap(({ offeredTo }) => offeredTo ?? []);
@@ -318,7 +323,7 @@ export class CapacityDecisions {
         lastTurn: this.#lastTurn,
         permits,
         started: [...this.#started],
-        pools: [...counted].map((model) => [model, this.#poolOf(model)]),
+        pools: [...counted].map((model) => [model, this.#lastPoolOf(model)]),
         turns: [...this.#turns],
         lastGrantAt: this.#lastGrantAt,
         blocked: this.#blocked,
