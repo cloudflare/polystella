@@ -86,7 +86,7 @@ async function call(method: string, path: string, body?: unknown) {
   return { status: response.status, body: (await response.json()) as Record<string, unknown> & { error?: string } };
 }
 
-const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
 const draft = (after: Entity) => call("POST", "/api/drafts", { items: [{ after }] });
 /** What publishing every draft removes, and the fingerprint of its preview. */
 async function preview() {

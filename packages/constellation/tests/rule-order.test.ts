@@ -45,7 +45,7 @@ async function releasedBefore() {
   };
   const publish = async (...entities: Entity[]) => {
     await call("/api/drafts", { items: entities.map((after) => ({ after, base: null })) });
-    return call("/api/publish", { drafts: (await call("/api/state")).drafts });
+    return call("/api/publish", { drafts: (await call("/api/everything")).drafts });
   };
   const blog = (state: EverythingAnswer) => state.releases.filter((r) => r.project === "blog");
   const newest = async () => {
@@ -72,7 +72,7 @@ const orderOf = (bundle: GlossaryBundle, locale: string) => bundle.locales[local
 it("releases nothing by itself: a stored release keeps its order until the project's next one", async () => {
   const { snapshots, call, publish, blog, newest } = await releasedBefore();
   const stored = new Map(snapshots.entries);
-  expect(blog(await call("/api/state"))).toHaveLength(1);
+  expect(blog(await call("/api/everything"))).toHaveLength(1);
   // Nor does someone else's publish.
   expect(blog(await publish(ruled("shop-tone", "Tone", at("shop", "global"))))).toHaveLength(1);
   for (const [key, file] of stored) expect(snapshots.entries.get(key)).toBe(file);

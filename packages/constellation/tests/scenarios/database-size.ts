@@ -75,7 +75,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       body?: unknown,
       headers: Record<string, string> = {},
     ): Promise<{ status: number; body: Record<string, unknown> }> {
-      body = await asSeenNow(body, async () => (await call(on, "/api/state", undefined, headers)).body);
+      body = await asSeenNow(body, async () => (await call(on, "/api/everything", undefined, headers)).body);
       const init =
         body === undefined
           ? { headers }
@@ -85,7 +85,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
     }
     const sizeFor = async (who: string, on: Constellation) => {
       email = who;
-      const { status, body } = await call(on, "/api/state");
+      const { status, body } = await call(on, "/api/everything");
       expect(status).toBe(200);
       return (body as unknown as EverythingAnswer).database;
     };
@@ -169,7 +169,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       await call(app, "/health");
       expect(warnings).toEqual([]);
       email = null;
-      expect((await call(app, "/api/state")).status).toBe(401);
+      expect((await call(app, "/api/everything")).status).toBe(401);
       await sizeFor(EDITOR, app);
       await sizeFor(ADMIN, app);
       expect(warnings).toEqual([expect.stringMatching(/^The database is almost full: \d{7} of 2000000 bytes \(maxDatabaseBytes\)\./)]);
@@ -216,7 +216,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       ];
       expect(others.map(({ status }) => status)).toEqual([200, 200, 200]);
       email = null;
-      others.push(await call(app, "/api/state"), await call(app, "/api/state", undefined, key));
+      others.push(await call(app, "/api/everything"), await call(app, "/api/everything", undefined, key));
       expect(others.map(({ status }) => status).slice(3)).toEqual([401, 401]);
       for (const { body } of others) expect(JSON.stringify(body)).not.toMatch(/usedBytes|maxBytes|almostFull|2000000/);
     });
@@ -227,7 +227,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       await fill();
       const answers = await Promise.all(
         [ADMIN, "ulrich@example.com", ADMIN, EDITOR, "ulrich@example.com", EDITOR].map((name) =>
-          call(app, "/api/state", undefined, { "x-who": name }),
+          call(app, "/api/everything", undefined, { "x-who": name }),
         ),
       );
       expect(answers.map(({ body }) => (body as unknown as EverythingAnswer).database?.almostFull ?? null)).toEqual([
@@ -267,7 +267,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
         expect(records.at(-1)).toMatchObject({ status: 507, error: expect.stringContaining(error.message.slice(0, 30)) as string });
       }
       // Reading goes on, and so does the readiness check.
-      expect((await call(app, "/api/state")).status).toBe(200);
+      expect((await call(app, "/api/everything")).status).toBe(200);
       expect((await call(app, "/ready")).status).toBe(200);
     });
 
@@ -276,7 +276,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
         all: (sql, params) => (/FROM drafts/.test(sql) ? Promise.reject(new Error("database or disk is full")) : db.all(sql, params)),
         batch: (statements) => db.batch(statements),
       };
-      const answer = await call(build({ db: usedUpDisk }), "/api/state");
+      const answer = await call(build({ db: usedUpDisk }), "/api/everything");
       expect(answer).toMatchObject({ status: 500, body: { error: "Something went wrong" } });
       expect(records.at(-1)?.error).toContain("database or disk is full");
     });
@@ -311,7 +311,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       const BUNDLE = "/glossaries/bookshop/default.json";
       const stateOf = async (on: Constellation) => {
         email = ADMIN;
-        return (await call(on, "/api/state")).body as unknown as EverythingAnswer;
+        return (await call(on, "/api/everything")).body as unknown as EverythingAnswer;
       };
       /** What a download leaves behind. */
       const traces = async (on: Constellation) => {
@@ -388,7 +388,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
           ["a disabled account", 401, BUNDLE, disabled.headers],
           ["missing rights", 404, BUNDLE, unentitled.headers],
           ["a project that doesn't exist", 404, "/glossaries/nowhere/default.json", good],
-          ["an unknown person", 401, "/api/state", {}],
+          ["an unknown person", 401, "/api/everything", {}],
         ];
         for (const [name, status, path, headers] of refusals) {
           state.fail = FULL;
@@ -406,7 +406,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
         state.fail = new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
         expect((await call(app, BUNDLE, undefined, key)).status).toBe(500);
         email = `visitor-${crypto.randomUUID()}@example.com`;
-        expect((await call(app, "/api/state")).status).toBe(500);
+        expect((await call(app, "/api/everything")).status).toBe(500);
       });
     });
 
@@ -416,7 +416,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       const project = { ...PROJECT, id: "stationery" };
       await call(app, "/api/drafts", { items: [{ after: { kind: "project", value: project } }] });
       expect(await call(app, "/api/publish", { refs: ["project:stationery"] })).toMatchObject({ status: 507, body: { error: NO_ROOM } });
-      const state = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
+      const state = (await call(app, "/api/everything")).body as unknown as EverythingAnswer;
       expect(state.workspace.projects.stationery).toBeUndefined();
       expect(state.drafts.map((d) => d.ref)).toContain("project:stationery");
     });
@@ -433,14 +433,14 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       state.fail = new Error("D1_ERROR: Exceeded maximum DB size.");
       expect(await call(app, "/api/publish", { refs: ["project:paperclips"] })).toMatchObject({ status: 507, body: { error: NO_ROOM } });
       expect(files.length).toBeGreaterThan(0);
-      const stuck = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
+      const stuck = (await call(app, "/api/everything")).body as unknown as EverythingAnswer;
       expect(stuck.workspace.projects.paperclips).toBeUndefined();
       expect(stuck.releases.filter((r) => r.project === "paperclips")).toEqual([]);
       expect(stuck.drafts.map((d) => d.ref)).toContain("project:paperclips");
 
       state.fail = null;
       expect((await call(app, "/api/publish", { refs: ["project:paperclips"] })).status).toBe(200);
-      const done = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
+      const done = (await call(app, "/api/everything")).body as unknown as EverythingAnswer;
       expect(done.workspace.projects.paperclips).toBeDefined();
       expect(done.releases.filter((r) => r.project === "paperclips")).toMatchObject([{ number: 1 }]);
       expect(done.drafts.map((d) => d.ref)).not.toContain("project:paperclips");
@@ -452,7 +452,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
       await call(app, "/api/publish", { refs: ["project:bookshop"] });
       await call(app, "/api/drafts", { items: [ruleItem("bookshop")] });
       await call(app, "/api/requests", { refs: ["rule:r1"], note: "Please" });
-      const requestId = ((await call(app, "/api/state")).body as unknown as EverythingAnswer).requests[0]?.id;
+      const requestId = ((await call(app, "/api/everything")).body as unknown as EverythingAnswer).requests[0]?.id;
       state.fail = new Error("database or disk is full");
       const writes: [string, unknown][] = [
         [`/api/requests/${requestId}/approve`, {}],
@@ -462,7 +462,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
         ["/api/drafts/discard", { refs: ["rule:r1"] }],
       ];
       for (const [path, body] of writes) expect(await call(app, path, body), path).toMatchObject({ status: 507, body: { error: NO_ROOM } });
-      const { requests } = (await call(app, "/api/state")).body as unknown as EverythingAnswer;
+      const { requests } = (await call(app, "/api/everything")).body as unknown as EverythingAnswer;
       expect(requests.find((r) => r.id === requestId)?.status).toBe("pending");
     });
 

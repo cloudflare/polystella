@@ -58,7 +58,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       const response = await app.fetch(request);
       return { status: response.status, body: (await response.json()) as T & { error?: string } };
     }
-    const state = async () => (await call("/api/state")).body;
+    const state = async () => (await call("/api/everything")).body;
     /** Sends what a window opened just now would: `refs` become the drafts as they are. */
     const act = async <T = EverythingAnswer>(path: string, body: object) => call<T>(path, await asSeenNow(body, state));
     const save = async (...entities: Entity[]) => {

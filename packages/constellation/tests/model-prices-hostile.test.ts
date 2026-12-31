@@ -47,7 +47,7 @@ describe("price sources that send what they shouldn't", () => {
       log: () => {},
     });
   async function state(app: Constellation): Promise<{ prices: Record<string, ModelPrice | undefined>; text: string }> {
-    const response = await app.fetch(new Request("https://constellation.test/api/state"));
+    const response = await app.fetch(new Request("https://constellation.test/api/everything"));
     const text = await response.text();
     expect(response.status).toBe(200);
     const { models } = JSON.parse(text) as EverythingAnswer;

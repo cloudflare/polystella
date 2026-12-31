@@ -239,7 +239,7 @@ internal one from those for the web app (`workspace`). A test keeps them equal t
 the committed [`openapi.json`](./packages/constellation/openapi.json) and
 [`workspace-openapi.json`](./packages/constellation/workspace-openapi.json),
 which is neither served nor published, and another lists the operations that no
-document has yet. `GET /api/state` has no operation: it only refuses old pages.
+document has yet.
 `/cloudflare` adapts D1, R2 and Access; `/node` (the only Node-only directory)
 adapts `node:sqlite`, the filesystem and `node:http`
 ([`node/http.ts`](./packages/constellation/src/node/http.ts)). The web UI lives in

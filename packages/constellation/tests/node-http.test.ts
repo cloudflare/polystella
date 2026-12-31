@@ -223,13 +223,13 @@ describe("nodeHandler", () => {
   });
 
   it("refuses absolute-form targets", async () => {
-    const res = await call("http://evil.example/api/state");
+    const res = await call("http://evil.example/api/overview");
     expect(res.status).toBe(400);
     expect(JSON.parse(res.body)).toEqual({ error: expect.any(String) });
   });
 
   it("passes /api/ to the app, as JSON reads and writes", async () => {
-    const state = await call("/api/state");
+    const state = await call("/api/overview");
     expect(state.status).toBe(200);
     expect(state.headers["content-type"]).toMatch(/^application\/json/);
 
@@ -465,7 +465,7 @@ describe("nodeHandler", () => {
   });
 
   it("answers HEAD on API paths without a body", async () => {
-    const res = await call("/api/state", { method: "HEAD" });
+    const res = await call("/api/overview", { method: "HEAD" });
     expect(res.body).toBe("");
   });
 

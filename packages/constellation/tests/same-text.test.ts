@@ -121,7 +121,7 @@ describe("everything with the same text", LONG, () => {
     let elsewhere = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
       const get = await world(seed);
-      const state = (await get<EverythingAnswer>("/api/state")).body;
+      const state = (await get<EverythingAnswer>("/api/everything")).body;
       const { workspace, drafts } = (await get<ConstellationOverview>("/api/overview")).body;
       const whole = applyChanges(state.workspace, state.drafts);
       const all = { includeOff: true };

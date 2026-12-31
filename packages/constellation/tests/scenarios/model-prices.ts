@@ -81,7 +81,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         return modelsDev();
       });
       // D1 keeps its rows between tests.
-      await build({}).fetch(new Request("https://constellation.test/api/state"));
+      await build({}).fetch(new Request("https://constellation.test/api/everything"));
       await db.batch([{ sql: "DELETE FROM model_prices" }, { sql: "DELETE FROM model_price_refreshes" }]);
     });
     afterEach(() => {
@@ -117,7 +117,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
     const settle = async (): Promise<void> => void (await Promise.all(refreshes));
     /** The prices the app answers with, before any refresh this read starts. */
     async function pricesOf(app: Constellation): Promise<Record<string, ModelPrice | undefined>> {
-      const response = await app.fetch(new Request("https://constellation.test/api/state"));
+      const response = await app.fetch(new Request("https://constellation.test/api/everything"));
       expect(response.status).toBe(200);
       const { models } = (await response.json()) as EverythingAnswer;
       return Object.fromEntries((models?.available ?? []).map((m) => [m.id, m.price]));
@@ -146,7 +146,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
     const setPrice = (app: Constellation, model: string, price: unknown) => send(app, "/api/model-prices", { model, price });
     const refetch = (app: Constellation) => send(app, "/api/model-prices/refresh", {});
     async function stateOf(app: Constellation): Promise<EverythingAnswer> {
-      return (await (await app.fetch(new Request("https://constellation.test/api/state"))).json()) as EverythingAnswer;
+      return (await (await app.fetch(new Request("https://constellation.test/api/everything"))).json()) as EverythingAnswer;
     }
     /** Where each price comes from, in the models' order. */
     const originsOf = async (app: Constellation) => (await stateOf(app)).modelPrices.from.map((p) => `${p.model}: ${p.source}`);
@@ -622,7 +622,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
       catalog = () => new Promise(() => {});
       const app = build({ modelPrices: { workersAI: { binding } } });
       user = null;
-      expect((await app.fetch(new Request("https://constellation.test/api/state"))).status).toBe(401);
+      expect((await app.fetch(new Request("https://constellation.test/api/everything"))).status).toBe(401);
       await app.fetch(new Request("https://constellation.test/ready"));
       expect((await app.fetch(new Request("https://constellation.test/api/v1/translate", { ...POST, body: "{}" }))).status).toBe(401);
       expect(refreshes).toEqual([]);

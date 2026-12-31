@@ -238,7 +238,7 @@ export const previewing =
   };
 
 /**
- * `create`, whose apps answer `GET /api/state`, and a write that asks for nothing else, with the overview holding every published
+ * `create`, whose apps answer `GET /api/everything`, and a write that asks for nothing else, with the overview holding every published
  * entry and draft as `everything` reads them. What tests look at is there, whichever glossary it's in.
  */
 export const readingEverything =
@@ -249,7 +249,7 @@ export const readingEverything =
       ...app,
       async fetch(request: Request) {
         const url = new URL(request.url);
-        if (request.method === "GET" && url.pathname === "/api/state") url.pathname = "/api/overview";
+        if (request.method === "GET" && url.pathname === "/api/everything") url.pathname = "/api/overview";
         else if (request.method === "POST" && /^\/api\/(?!v1\/)/.test(url.pathname) && !url.searchParams.has("answer"))
           url.searchParams.set("answer", "overview");
         else return app.fetch(request);

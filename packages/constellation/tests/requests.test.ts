@@ -110,7 +110,7 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   const { requestId: _requestId, ...answer } = (await response.json()) as Answer["body"];
   return { status: response.status, body: answer };
 }
-const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
 
 const HELP: ContentSource = { id: "default", name: "Help center" };
 const MOBILE: ContentSource = { id: "mobile", name: "Mobile app" };

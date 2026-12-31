@@ -32,7 +32,7 @@ function appOn(db = sqlite()) {
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
-  const state = async (): Promise<EverythingAnswer> => (await call("/api/state")).body as unknown as EverythingAnswer;
+  const state = async (): Promise<EverythingAnswer> => (await call("/api/everything")).body as unknown as EverythingAnswer;
   const save = (...entities: unknown[]) => call("/api/drafts", { items: entities.map((after) => ({ after })) });
   return { db, call, state, save };
 }

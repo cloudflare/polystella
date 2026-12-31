@@ -80,7 +80,7 @@ async function invite(adminCookie: string, email: string, name: string) {
 describe("passkey sign-in", () => {
   it("sets up the first admin, then signs in with the same passkey", async () => {
     expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: true });
-    expect((await call("GET", "/api/state")).status).toBe(401);
+    expect((await call("GET", "/api/everything")).status).toBe(401);
     expect((await call("POST", "/api/auth/register/options", { email: "roberta@example.com" })).status).toBe(403);
 
     const options = optionsOf(await call("POST", "/api/auth/register/options", { email: "Inger@example.com", name: "Inger" }));
@@ -88,7 +88,7 @@ describe("passkey sign-in", () => {
     const { key, cookie, setCookie } = await setUp();
     expect(setCookie).toMatch(/^__Host-constellation-session=[\w-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
 
-    const { body } = await call("GET", "/api/state", undefined, cookie);
+    const { body } = await call("GET", "/api/everything", undefined, cookie);
     expect(body.me).toMatchObject({ email: ADMIN, name: "Inger", admin: true });
     expect(body.signIn).toBe("passkeys");
     expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: false });
@@ -96,7 +96,7 @@ describe("passkey sign-in", () => {
 
     const again = await signIn(key);
     expect(again.status).toBe(200);
-    expect((await call("GET", "/api/state", undefined, again.cookie)).body.me).toMatchObject({ email: ADMIN });
+    expect((await call("GET", "/api/everything", undefined, again.cookie)).body.me).toMatchObject({ email: ADMIN });
   });
 
   it.each([
@@ -165,7 +165,7 @@ describe("passkey sign-in", () => {
     expect((await call("POST", "/api/auth/links", { email: "roberta@example.com" })).status).toBe(401);
     const link = await call("POST", "/api/auth/links", { email: "Roberta@example.com" }, admin.cookie);
     expect(String(link.body.url)).toMatch(/^https:\/\/glossary\.test\/#sign-in=[\w-]{43}$/);
-    const listed = await call("GET", "/api/state", undefined, admin.cookie);
+    const listed = await call("GET", "/api/everything", undefined, admin.cookie);
     expect(listed.body.people).toContainEqual(expect.objectContaining({ email: "roberta@example.com", grants: [] }));
 
     const token = String(link.body.url).split("#sign-in=")[1];
@@ -174,7 +174,7 @@ describe("passkey sign-in", () => {
     expect(options.user?.name).toBe("roberta@example.com");
     const done = await call("POST", "/api/auth/register/verify", { credential: await key.register(options), token, name: "Roberta" });
     expect(done.status).toBe(200);
-    expect((await call("GET", "/api/state", undefined, done.cookie)).body.me).toMatchObject({
+    expect((await call("GET", "/api/everything", undefined, done.cookie)).body.me).toMatchObject({
       email: "roberta@example.com",
       name: "Roberta",
       admin: false,
@@ -227,16 +227,16 @@ describe("passkey sign-in", () => {
 
     const stale = await call("POST", "/api/auth/revoke?answer=state", { email: "roberta@example.com" }, admin.cookie);
     expect([stale.status, stale.body.error]).toEqual([400, "This page is from before an update. Reload it, then try again."]);
-    expect((await call("GET", "/api/state", undefined, roberta.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, roberta.cookie)).status).toBe(200);
     const revoked = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
     expect(revoked.status).toBe(200);
     expect(revoked.body.events).toContainEqual(expect.objectContaining({ title: "Inger removed roberta@example.com's access" }));
-    expect((await call("GET", "/api/state", undefined, roberta.cookie)).status).toBe(401);
+    expect((await call("GET", "/api/everything", undefined, roberta.cookie)).status).toBe(401);
     expect((await signIn(roberta.key)).status).toBe(401);
 
     const out = await call("POST", "/api/auth/sign-out", {}, admin.cookie);
     expect(out.setCookie).toContain("Max-Age=0");
-    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(401);
+    expect((await call("GET", "/api/everything", undefined, admin.cookie)).status).toBe(401);
   });
 
   it("gives sign-in and setup answers a request id next to their session cookie, and logs neither", async () => {
@@ -277,7 +277,7 @@ describe("passkey sign-in", () => {
       admins: [ADMIN],
     });
     expect((await call("GET", "/api/auth/status")).status).toBe(404);
-    expect((await call("GET", "/api/state")).body.signIn).toBe("external");
+    expect((await call("GET", "/api/everything")).body.signIn).toBe("external");
   });
 
   it("needs an https origin, or http on localhost", () => {
@@ -299,11 +299,11 @@ describe("passkey sign-in", () => {
     );
     const revoked = await call("POST", "/api/auth/revoke", { email: "roberta@example.com" }, admin.cookie);
     expect(revoked.body.people).toContainEqual(expect.objectContaining({ email: "roberta@example.com", grants: [] }));
-    expect((await call("GET", "/api/state", undefined, roberta.cookie)).status).toBe(401);
+    expect((await call("GET", "/api/everything", undefined, roberta.cookie)).status).toBe(401);
 
     // Two admins removing each other at once: the lead's request got past sign-in before the admin's removal landed,
     // which a session row left for the lead stands in for.
-    expect((await call("GET", "/api/state", undefined, lead.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, lead.cookie)).status).toBe(200);
     expect((await call("POST", "/api/auth/revoke", { email: SECOND_ADMIN }, admin.cookie)).status).toBe(200);
     const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", encode("stale")))]
       .map((b) => b.toString(16).padStart(2, "0"))
@@ -407,7 +407,7 @@ describe("passkey sign-in: hostile input", () => {
       admin: true,
     });
     expect(done.status).toBe(200);
-    expect((await call("GET", "/api/state", undefined, done.cookie)).body.me).toMatchObject({ email: ADMIN });
+    expect((await call("GET", "/api/everything", undefined, done.cookie)).body.me).toMatchObject({ email: ADMIN });
   });
 
   it("refuses an expired challenge", async () => {
@@ -419,9 +419,9 @@ describe("passkey sign-in: hostile input", () => {
 
   it("stops honouring a session after it expires", async () => {
     const admin = await setUp();
-    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, admin.cookie)).status).toBe(200);
     await db.batch([{ sql: "UPDATE sessions SET expires_at = ?", params: ["2000-01-01T00:00:00.000Z"] }]);
-    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(401);
+    expect((await call("GET", "/api/everything", undefined, admin.cookie)).status).toBe(401);
   });
 
   it("only signs out on a JSON request, so another site's form can't do it", async () => {
@@ -435,7 +435,7 @@ describe("passkey sign-in: hostile input", () => {
     );
     expect(form.status).toBe(415);
     expect(form.headers.get("set-cookie")).toBeNull();
-    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, admin.cookie)).status).toBe(200);
   });
 
   it("checks the email on links and revokes", async () => {
@@ -512,24 +512,24 @@ describe("operator recovery", () => {
     expect(Date.parse(String(link?.expires_at)) - Date.now()).toBeLessThanOrEqual(60 * 60_000);
 
     // Issuing alone changes none of the admin's access.
-    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, admin.cookie)).status).toBe(200);
     expect((await signIn(admin.key)).status).toBe(200);
 
     const { key, done } = await recover(recovery);
     expect(done.status).toBe(200);
-    const state = await call("GET", "/api/state", undefined, done.cookie);
+    const state = await call("GET", "/api/everything", undefined, done.cookie);
     expect(state.body.me).toMatchObject({ email: ADMIN, admin: true });
     expect((await signIn(key)).status).toBe(200);
 
     expect((await signIn(admin.key)).status).toBe(401);
-    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(401);
+    expect((await call("GET", "/api/everything", undefined, admin.cookie)).status).toBe(401);
     expect((await call("POST", "/api/auth/register/options", { token: admin.link })).status).toBe(400);
     expect((await startRecovery(recovery)).status).toBe(400);
     expect(await rows("recovery_links")).toEqual([]);
 
     expect({ lead: await accessOf(SECOND_ADMIN), roberta: await accessOf(OTHER) }).toEqual(others);
-    expect((await call("GET", "/api/state", undefined, lead.cookie)).status).toBe(200);
-    expect((await call("GET", "/api/state", undefined, roberta.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, lead.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, roberta.cookie)).status).toBe(200);
     expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: false });
   });
 
@@ -540,7 +540,7 @@ describe("operator recovery", () => {
     const { key, done } = await recover(await issue());
     expect(done.status).toBe(200);
     expect((await call("GET", "/api/auth/status")).body).toEqual({ setup: false });
-    expect((await call("GET", "/api/state", undefined, done.cookie)).body.me).toMatchObject({ email: ADMIN, admin: true });
+    expect((await call("GET", "/api/everything", undefined, done.cookie)).body.me).toMatchObject({ email: ADMIN, admin: true });
     expect((await call("POST", "/api/auth/register/options", { email: SECOND_ADMIN })).status).toBe(409);
     expect((await signIn(key)).status).toBe(200);
   });
@@ -557,7 +557,7 @@ describe("operator recovery", () => {
     expect((await recover(await issue(SECOND_ADMIN))).done.status).toBe(200);
     expect(await person()).toEqual(before);
     expect((await call("POST", "/api/auth/register/options", { token: byAdmin })).status).toBe(400);
-    expect((await call("GET", "/api/state", undefined, lead.cookie)).status).toBe(401);
+    expect((await call("GET", "/api/everything", undefined, lead.cookie)).status).toBe(401);
 
     const key = await Authenticator.create();
     const recovery = await issue(SECOND_ADMIN);
@@ -646,7 +646,7 @@ describe("operator recovery", () => {
     });
     expect(bad.status).toBe(400);
     expect(await accessOf(ADMIN)).toEqual(before);
-    expect((await call("GET", "/api/state", undefined, admin.cookie)).status).toBe(200);
+    expect((await call("GET", "/api/everything", undefined, admin.cookie)).status).toBe(200);
   });
 
   it("can't be finished by naming a passkey that already exists", async () => {

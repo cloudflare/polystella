@@ -329,7 +329,7 @@ describe("a preview, compared with what the app works out from everything", () =
       parts.atOnce = 1 + (seed % 5);
       const { db, random, pick, some, newProject, requests } = await world(seed, seed > SEEDS);
       const call = signedIn(db, random(3) === 0 ? ADMIN : EDITOR);
-      const { body: state } = await call("/api/state");
+      const { body: state } = await call("/api/everything");
       const stored = await everything(db);
       const published = state.workspace;
       const versions = (drafts: { ref: string; version: string }[]) => drafts.map(({ ref, version }) => ({ ref, version }));
@@ -479,7 +479,7 @@ async function opened(entities: Entity[], ...changes: Change[]) {
   ]);
   const snapshots = memorySnapshots();
   const call = signedIn(db, ADMIN, snapshots);
-  await call("/api/state");
+  await call("/api/everything");
   const drafts = async (...refs: string[]) =>
     (await loadDrafts(db)).filter((d) => refs.length === 0 || refs.includes(d.ref)).map(({ ref, version }) => ({ ref, version }));
   const preview = async (...refs: string[]) => (await call<DraftsPreview>("/api/preview", { drafts: await drafts(...refs) })).body;
@@ -516,7 +516,7 @@ describe("what a preview says", () => {
       ["Shop · App", { number: 1, locales: [], dropped: [] }],
     ]);
 
-    const { body: state } = await call("/api/state");
+    const { body: state } = await call("/api/everything");
     const today = summarizeSources(state.workspace, state.drafts, state.releases).rows;
     expect(today.map((r) => [r.name, r.release?.number])).toEqual([
       ["Shop · Site", 1],
@@ -539,7 +539,7 @@ describe("what a preview says", () => {
       ["Shop · Site", 1],
       ["Shop · App", undefined],
     ]);
-    const { body: state } = await call("/api/state");
+    const { body: state } = await call("/api/everything");
     expect(summarizeSources(state.workspace, state.drafts, state.releases).rows.map((r) => r.release?.number)).toEqual([1, 1]);
     expect((await call("/api/publish", { ...publish })).status).toBe(200);
     expect((await db.all("SELECT source FROM releases")).map((r) => r.source)).toEqual(["site"]);
@@ -632,7 +632,7 @@ describe("what a preview says", () => {
     const shared = word("shared", at("shared", "de-DE"), "cart", "Wagen");
     const { db, call, drafts, preview } = await opened([named("blog")], mine);
     await signedIn(db, EDITOR)("/api/requests", { drafts: await drafts() });
-    const [request] = (await call("/api/state")).body.requests;
+    const [request] = (await call("/api/everything")).body.requests;
     const ask = async () => (await call<RequestPreview>("/api/preview", { request: request?.id })).body;
     expect(await ask()).toMatchObject({ moved: false, confirm: request?.preview });
     // Now approving replaces the shared translation.
@@ -1014,7 +1014,7 @@ type Call = ReturnType<typeof signedIn>;
 
 /** What the preview says about `refs` (all drafts when none), after checking it against the app's own calculation of the same ticks. */
 async function likeTheApp(call: Call, ...refs: string[]): Promise<DraftsPreview> {
-  const { body: state } = await call("/api/state");
+  const { body: state } = await call("/api/everything");
   const ticked = state.drafts.filter((d) => refs.length === 0 || refs.includes(d.ref));
   const plan = publishPlan(state, new Set(ticked.map((d) => d.ref)));
   const { status, body } = await call<DraftsPreview>("/api/preview", { drafts: ticked.map(({ ref, version }) => ({ ref, version })) });
@@ -1252,7 +1252,7 @@ describe("what a preview says about the things around a removal", () => {
     ] as const) {
       const { call } = await opened(entries, change(before, after));
       const body = await likeTheApp(call);
-      const { body: state } = await call("/api/state");
+      const { body: state } = await call("/api/everything");
       expect(plain(rowsOf(body, state.workspace.projects)), what).toEqual(
         summaryOf(state, state.drafts, deletionImpact(state, state.drafts)),
       );
@@ -1290,7 +1290,7 @@ describe("what a preview says about the things around a removal", () => {
       change(both, shop(["ja-JP"], ["default"])),
       change(null, word("ja", at("shop", "ja-JP"), "cart", "x")),
     );
-    const { body: state } = await call("/api/state");
+    const { body: state } = await call("/api/everything");
     const next = asProject(shop(["de-DE"], ["default"]));
     const proposal = proposedRemoval(state, "shop", next);
     const answer = await call<{ removes: RemovalPreview | null }>("/api/preview", { project: { id: "shop", after: next } });
@@ -1340,7 +1340,7 @@ describe("what a preview says about the things around a removal", () => {
     const other = change(null, word("other", at("shop", "de-DE"), "cart", "Wagen"));
     const { db, call, drafts } = await opened([named("blog"), named("shop")], mine, other);
     await signedIn(db, EDITOR)("/api/requests", { drafts: await drafts("term:mine") });
-    const [request] = (await call("/api/state")).body.requests;
+    const [request] = (await call("/api/everything")).body.requests;
     const [one] = await drafts("term:other");
     const twice = await call<DraftsPreview>("/api/preview", { drafts: [one, one] });
     expect(twice.status).toBe(200);
@@ -1444,7 +1444,7 @@ describe("what a request's words say, next to the app's own", () => {
   async function wordsOf(entities: Entity[], drafts: Change[], changes: Change[]) {
     const { db, call } = await opened(entities, ...drafts);
     await db.batch([saveRequest({ ...ASKING, id: "r", changes })]);
-    const { workspace, drafts: kept } = (await call("/api/state")).body;
+    const { workspace, drafts: kept } = (await call("/api/everything")).body;
     const drafted = applyChanges(workspace, kept);
     const answer = (await call<OpenedRequest>("/api/requests/r")).body;
     expect(answer.words).toEqual(changes.map((c) => describeChange(c, drafted)).map(({ kind, title }) => ({ kind, title })));

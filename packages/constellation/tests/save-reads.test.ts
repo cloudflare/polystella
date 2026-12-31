@@ -30,7 +30,7 @@ function appOn(db: SqlDatabase) {
     log: () => {},
   });
   return async function call(path: string, body?: unknown): Promise<{ status: number; body: EverythingAnswer & { error?: string } }> {
-    body = await asSeenNow(body, async () => (await call("/api/state")).body);
+    body = await asSeenNow(body, async () => (await call("/api/everything")).body);
     const init = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
     return { status: response.status, body: (await response.json()) as EverythingAnswer & { error?: string } };
@@ -91,7 +91,7 @@ describe("a save that reads only what its checks need", () => {
       expect([saved.status, saved.body.error], content).toEqual([imported.status, imported.body.error]);
       answers.add(saved.body.error ?? "saved");
 
-      const { drafts } = (await narrow("/api/state")).body;
+      const { drafts } = (await narrow("/api/everything")).body;
       const refs = some(drafts.map((d) => d.ref));
       const next = random(8);
       for (const call of [narrow, full]) {
@@ -100,7 +100,7 @@ describe("a save that reads only what its checks need", () => {
         // Deletes a published entry, or lets go of a new one.
         if (next === 2 && refs[0]) await call("/api/drafts", { items: [{ ref: refs[0], after: null }] });
       }
-      expect(stored((await narrow("/api/state")).body)).toEqual(stored((await full("/api/state")).body));
+      expect(stored((await narrow("/api/everything")).body)).toEqual(stored((await full("/api/everything")).body));
     }
     // Edits that never fail a check would prove little, so each seed above has to trip both.
     const refused = [...answers].join("\n");

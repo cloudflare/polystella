@@ -42,7 +42,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       body?: unknown,
       headers: Record<string, string> = {},
     ): Promise<{ status: number; body: EverythingAnswer & { error?: string; id: string } }> {
-      body = await asSeenNow(body, async () => (await call("/api/state")).body);
+      body = await asSeenNow(body, async () => (await call("/api/everything")).body);
       const init =
         body === undefined
           ? {}
@@ -132,7 +132,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       }
     }
 
-    const pendingId = async () => (await call("/api/state")).body.requests.find((r) => r.status === "pending")?.id ?? "none";
+    const pendingId = async () => (await call("/api/everything")).body.requests.find((r) => r.status === "pending")?.id ?? "none";
 
     beforeAll(async () => {
       const { db: database, snapshots } = host.storage();
@@ -158,7 +158,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
     it("saves up to the last byte, and refuses one more", async () => {
       await fill(0);
       await refused("/api/drafts", save(rule("last", "x".repeat(LONGEST))), FULL);
-      const last = (await call("/api/state")).body.drafts.find((d) => d.ref === "rule:last")?.after as { value: Rule };
+      const last = (await call("/api/everything")).body.drafts.find((d) => d.ref === "rule:last")?.after as { value: Rule };
       await refused("/api/drafts", save(rule("last", `${last.value.instruction}x`)), FULL);
       // The same size as before fits.
       expect((await call("/api/drafts", save(rule("last", last.value.instruction)))).status).toBe(200);
@@ -191,7 +191,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
         return { id, ref: entityRef(after), scope: SCOPE, before: null, after, by: ADMIN, at: "2026-12-28T10:00:00.000Z" };
       });
       await db.batch(more.map(saveDraft));
-      expect((await call("/api/state")).status).toBe(200);
+      expect((await call("/api/everything")).status).toBe(200);
       await refused("/api/drafts", save(rule("new", "x")), FULL);
       expect((await call("/api/drafts", save(rule("over", "x".repeat(LONGEST - 1))))).status).toBe(200);
       for (const [path, ref] of [
@@ -234,11 +234,11 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       email = ADMIN;
       await refused(`/api/requests/${id}/return`, { comment: "Shorter, please" }, STAYS);
       expect(await pendingId()).toBe(id);
-      expect((await call("/api/state")).body.events.filter((e) => e.requestId === id)).toHaveLength(1);
+      expect((await call("/api/everything")).body.events.filter((e) => e.requestId === id)).toHaveLength(1);
 
       await call("/api/drafts/discard", { refs: ["rule:f000"] });
       expect((await call(`/api/requests/${id}/return`, { comment: "Shorter, please" })).status).toBe(200);
-      expect((await call("/api/state")).body.drafts.map((d) => d.ref)).toContain("rule:asked");
+      expect((await call("/api/everything")).body.drafts.map((d) => d.ref)).toContain("rule:asked");
     });
 
     it("approves with full drafts, also when a draft of the same entry grows by it", async () => {
@@ -272,7 +272,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
           ],
         });
       await exactly(prepare, mixed);
-      const refs = (await call("/api/state")).body.drafts.map((d) => d.ref).filter((ref) => !/^rule:(f\d|g\d|last)/.test(ref));
+      const refs = (await call("/api/everything")).body.drafts.map((d) => d.ref).filter((ref) => !/^rule:(f\d|g\d|last)/.test(ref));
       expect(refs.sort()).toEqual(["rule:fresh", "rule:shrinks", "rule:twice"]);
     });
 
@@ -290,7 +290,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
             return call(`/api/requests/${id}/${action}`, { comment: "Again" });
           };
           await exactly(prepare, act, async () => expect(await pendingId()).toBe(id));
-          const { drafts, requests } = (await call("/api/state")).body;
+          const { drafts, requests } = (await call("/api/everything")).body;
           expect(requests.find((r) => r.id === id)?.status).toBe(action === "withdraw" ? "withdrawn" : "changes");
           expect(drafts.map((d) => d.ref)).toEqual(expect.arrayContaining(["rule:a", "rule:b", "rule:published"]));
           // A newer draft stays on top of what comes back, keeping the first `before`.
@@ -318,20 +318,20 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
         email = EDITOR;
         return call(`/api/requests/${id}/withdraw`, {});
       });
-      expect((await call("/api/state")).body.drafts.filter((d) => d.ref.startsWith("rule:m"))).toHaveLength(count);
+      expect((await call("/api/everything")).body.drafts.filter((d) => d.ref.startsWith("rule:m"))).toHaveLength(count);
       // Asking for changes writes them all as well.
       await reset();
       await prepare();
       expect((await call(`/api/requests/${id}/return`, { comment: "Again" })).status).toBe(200);
-      expect((await call("/api/state")).body.drafts.filter((d) => d.ref.startsWith("rule:m"))).toHaveLength(count);
+      expect((await call("/api/everything")).body.drafts.filter((d) => d.ref.startsWith("rule:m"))).toHaveLength(count);
     });
 
     it("lists a request stored without a summary the same, worked out by the database", async () => {
       await ask(rule("a", wide(10)), rule("published", "y"));
-      const { requests } = (await call("/api/state")).body;
+      const { requests } = (await call("/api/everything")).body;
       expect(requests.find((r) => r.status === "pending")).toMatchObject({ changeCount: 2, scopes: [SCOPE] });
       await db.batch([{ sql: "UPDATE requests SET summary = NULL" }]);
-      expect((await call("/api/state")).body.requests).toEqual(requests);
+      expect((await call("/api/everything")).body.requests).toEqual(requests);
     });
 
     it("lets a withdrawal and a save at the same moment through only when both fit", async () => {
@@ -344,7 +344,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
       ]);
       expect([withdrawn.status, saved.status].sort()).toEqual([200, 413]);
       expect(await taken()).toBeLessThanOrEqual(MAX_DRAFT_BYTES);
-      const stillPending = (await call("/api/state")).body.requests.some((r) => r.id === id && r.status === "pending");
+      const stillPending = (await call("/api/everything")).body.requests.some((r) => r.id === id && r.status === "pending");
       expect(stillPending).toBe(withdrawn.status === 413);
     });
 

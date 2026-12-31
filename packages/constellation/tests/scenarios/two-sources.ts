@@ -153,7 +153,7 @@ export function defineTwoSourcesScenario(host: ScenarioHost, runtime: string): v
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
     return answer.body as unknown as EverythingAnswer;
   };
-  const state = async () => ok(await call(ADMIN, "GET", "/api/state"));
+  const state = async () => ok(await call(ADMIN, "GET", "/api/everything"));
   const draft = async (by: SignedInUser, ...entities: Entity[]) => {
     const items = entities.map((after) => ({ after }));
     ok(await call(by, "POST", "/api/drafts", await asSeenNow({ items }, state)));

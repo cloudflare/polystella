@@ -1806,8 +1806,6 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
 
     const me = await signedIn(request);
-    // Only a page from before an update reads this.
-    if (request.method === "GET" && pathname === "/api/state") throw new HttpError(400, OLD_PAGE);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
     const answer = await postRoute(me, pathname, await readJson(request));
     return answer instanceof Response ? answer : written(me, answer);

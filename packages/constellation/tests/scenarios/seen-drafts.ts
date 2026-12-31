@@ -43,7 +43,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
       return { status: response.status, body: (await response.json()) as EverythingAnswer & { error?: string } };
     }
-    const state = async () => (await call("/api/state")).body;
+    const state = async () => (await call("/api/everything")).body;
     const save = async (id: string, text: string) => {
       const after: Entity = { kind: "rule", value: rule(id, id, GLOBAL, text) };
       expect((await call(SAVE, await asSeenNow({ items: [{ after }] }, state))).status).toBe(200);

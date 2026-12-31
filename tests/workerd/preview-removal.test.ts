@@ -30,7 +30,7 @@ const seen = (drafts: EverythingAnswer["drafts"]) => drafts.map(({ ref, version 
 
 /** Published entries, put in the database the way a publish does. The app has to have opened first, to create the tables. */
 async function publishedAlready(entities: { kind: string; value: { id: string } }[]): Promise<void> {
-  await call("/api/state");
+  await call("/api/everything");
   await env.DB.batch(
     entities.map(({ kind, value }, i) =>
       env.DB.prepare("INSERT INTO entities (ref, position, entity) VALUES (?, ?, ?)").bind(
@@ -59,10 +59,10 @@ describe("previewing and publishing a removal on D1", () => {
     await env.DB.prepare("INSERT INTO source_delivery (project, source, pin) VALUES ('shop', 'app', 1)").run();
     expect(await count("entities", inApp)).toBe(9);
 
-    const { body: opened } = await call("/api/state");
+    const { body: opened } = await call("/api/everything");
     const base = { kind: "project", value: opened.workspace.projects.shop };
     expect((await call("/api/drafts", { items: [{ after: { kind: "project", value: smaller }, base }] })).status).toBe(200);
-    const { body: removing } = await call("/api/state");
+    const { body: removing } = await call("/api/everything");
     const shown = (await call<DraftsPreview>("/api/preview", { drafts: seen(removing.drafts) })).body;
     expect(shown.publish?.removes?.lines[0]).toMatchObject({ text: "Deletes 9 published entries", more: 1 });
     expect(shown.publish?.removes?.lines[0]?.items).toHaveLength(8);
@@ -96,7 +96,7 @@ describe("previewing and publishing a removal on D1", () => {
       const after = { kind: "term", value: term(`p${i}`, at("blog", "de-DE"), `cart ${i}`, `Korb ${i}`) };
       expect((await call("/api/drafts", { items: [{ after, base: null }] })).status).toBe(200);
     }
-    const [mine, theirs] = seen((await call("/api/state")).body.drafts);
+    const [mine, theirs] = seen((await call("/api/everything")).body.drafts);
     const preview = (await call<DraftsPreview>("/api/preview", { drafts: [mine] })).body;
     const other = (await call<DraftsPreview>("/api/preview", { drafts: [theirs] })).body;
     expect((await call("/api/publish", other.publish)).status).toBe(200);

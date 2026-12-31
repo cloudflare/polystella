@@ -1186,7 +1186,7 @@ describe("storing the files of many projects", () => {
     const fingerprint = (await fingerprintsOf(raw, drafts)).get("rule:s");
     const body = JSON.stringify({ drafts, fingerprint });
     const headers = { "content-type": "application/json" };
-    await app.fetch(new Request("https://constellation.test/api/state"));
+    await app.fetch(new Request("https://constellation.test/api/overview"));
     const before = await everything(raw);
     const { status } = await app.fetch(new Request("https://constellation.test/api/publish", { method: "POST", headers, body }));
     const started = uploads;

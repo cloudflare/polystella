@@ -133,7 +133,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       return answer;
     }
     async function publish(...items: { ref?: string; after: Entity | null }[]): Promise<void> {
-      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
+      const state = async () => (await (await app.fetch(new Request(`${ORIGIN}/api/everything`))).json()) as EverythingAnswer;
       const { drafts } = (await admin("/api/drafts", await asSeenNow({ items }, state))) as EverythingAnswer;
       await admin("/api/publish", { drafts, note: "" });
     }
@@ -466,7 +466,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       const now = build({ translationLimits: { inputTokens: 1 } });
       expect((await send(HELLO, undefined, { on: now })).answer.code).toBe("REQUEST_TOO_LARGE");
       expect((await send(HELLO, "k", { on: now })).answer.replayOf).toBe(first.answer.requestId);
-      const { modelSettings } = (await (await app.fetch(new Request(`${ORIGIN}/api/state`))).json()) as EverythingAnswer;
+      const { modelSettings } = (await (await app.fetch(new Request(`${ORIGIN}/api/everything`))).json()) as EverythingAnswer;
       await admin("/api/model-settings", { scope, settings: null, revision: modelSettings[0]?.revision });
     });
 
@@ -1050,7 +1050,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
       expect(kept.entities).not.toHaveLength(0);
 
       const upgraded = build();
-      await upgraded.fetch(new Request(`${ORIGIN}/api/state`));
+      await upgraded.fetch(new Request(`${ORIGIN}/api/overview`));
       expect(await dataRows()).toEqual(kept);
       expect(await store.all("SELECT MAX(version) AS version FROM schema_version")).toEqual([{ version: 18 }]);
       expect(await store.all("SELECT name FROM sqlite_master WHERE name GLOB 'translation_replays*' ORDER BY name")).toEqual([

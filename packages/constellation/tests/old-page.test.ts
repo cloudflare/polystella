@@ -62,14 +62,6 @@ const word = (id: string, translation: string): Entity => ({
 });
 
 describe("a tab from before the update", () => {
-  it("is told to reload when it reads the state, once it's known to be signed in", async () => {
-    const { call, signOut } = await office();
-    expect(await call("/api/state")).toMatchObject({ status: 400, body: RELOAD });
-    signOut();
-    expect((await call("/api/state")).status).toBe(401);
-    expect((await call("/api/publish", {})).status).toBe(401);
-  });
-
   it("changes nothing with any write that answers the overview, and the same request works when it asks for that", async () => {
     const { db, call, stored } = await office();
     const save = async (...entities: Entity[]) => {
@@ -166,7 +158,7 @@ describe("a tab from before the update", () => {
 
   it("says Not found for a path there is none of, which a newer page reads as an update under way", async () => {
     const { call } = await office();
-    for (const path of ["/api/nothing", "/api/state", "/api/publish/now", "/api/service-accounts/a/b"]) {
+    for (const path of ["/api/nothing", "/api/publish/now", "/api/service-accounts/a/b"]) {
       expect(await call(path, {}), path).toMatchObject({ status: 404, body: { error: "Not found" } });
     }
   });

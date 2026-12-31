@@ -48,7 +48,7 @@ describe("service account keys and machine identities", () => {
   const CLIENT_ID = "e367826f93b8d71185e03fe518aff3b4.access";
   const MACHINE: MachineIdentity = { machine: CLIENT_ID };
   const READ_AND_DRAFT = [{ project: "blog", source: "*", locale: "*", permissions: ["glossary:read", "glossary:draft"] }];
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+  const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
   const credentialOf = async (id: string) => (await stateOf()).credentials.find((c) => c.id === id);
   const addKey = async (account: string, body: object = { name: "Second" }) => {
     const answer = await call("POST", `/api/service-accounts/${account}/keys`, body);
@@ -233,7 +233,7 @@ describe("service account keys and machine identities", () => {
 
     // People's paths never accept a machine, and the machine paths never accept a person.
     for (const [method, path] of [
-      ["GET", "/api/state"],
+      ["GET", "/api/everything"],
       ["POST", "/api/drafts"],
       ["POST", "/api/publish"],
       ["POST", "/api/service-accounts"],
@@ -448,7 +448,7 @@ beforeEach(() => {
 });
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
-  body = await asSeenNow(body, async () => (await send("GET", "/api/state")).body as unknown as EverythingAnswer);
+  body = await asSeenNow(body, async () => (await send("GET", "/api/everything")).body as unknown as EverythingAnswer);
   return send(method, path, body, headers);
 }
 
@@ -470,7 +470,7 @@ async function send(method: string, path: string, body?: unknown, headers: Recor
 const draft = (after: Entity) => call("POST", "/api/drafts", { items: [{ after }] });
 const remove = (ref: string) => call("POST", "/api/drafts", { items: [{ ref, after: null }] });
 const publishAll = async (note = "") => {
-  const { body } = await call("GET", "/api/state");
+  const { body } = await call("GET", "/api/everything");
   return call("POST", "/api/publish", { drafts: body.drafts, note });
 };
 const fetchBundle = (path: string, token?: string) => call("GET", path, undefined, token ? { authorization: `Bearer ${token}` } : {});
@@ -499,7 +499,7 @@ async function seedBlog() {
 describe("server", () => {
   it("needs a signed-in user and JSON bodies", async () => {
     user = null;
-    expect((await call("GET", "/api/state")).status).toBe(401);
+    expect((await call("GET", "/api/everything")).status).toBe(401);
     user = ADMIN;
     const form = await app.fetch(new Request("https://constellation.test/api/drafts", { method: "POST", body: "after=x" }));
     expect(form.status).toBe(415);
@@ -528,7 +528,7 @@ describe("server", () => {
     expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(401);
     user = EDITOR;
     expect((await call("POST", "/api/projects/blog/pin", { source: "default", release: 1 })).status).toBe(403);
-    const state = (await call("GET", "/api/state")).body;
+    const state = (await call("GET", "/api/everything")).body;
     expect(state).not.toHaveProperty("delivery");
     expect(state.sourceDelivery).toEqual([]);
   });
@@ -571,7 +571,7 @@ describe("server", () => {
 
   it("publishes drafts into a numbered release and serves the bundle to token holders", async () => {
     const token = await seedBlog();
-    const { body: state } = await call("GET", "/api/state");
+    const { body: state } = await call("GET", "/api/everything");
     expect(state.drafts).toEqual([]);
     expect(state.releases).toMatchObject([{ project: "blog", number: 1, locales: ["de-DE"], note: "Initial import", by: ADMIN.email }]);
     expect(state.me).toMatchObject({ email: ADMIN.email, admin: true });
@@ -593,7 +593,7 @@ describe("server", () => {
         },
       },
     });
-    const { body: after } = await call("GET", "/api/state");
+    const { body: after } = await call("GET", "/api/everything");
     expect(after.sourceDelivery).toEqual([
       { project: "blog", source: "default", pin: null, fetchedAt: expect.any(String), fetchedRelease: 1 },
     ]);
@@ -623,7 +623,7 @@ describe("server", () => {
     await seedBlog();
     await remove("rule:g-voice");
     await publishAll();
-    const { body } = await call("GET", "/api/state");
+    const { body } = await call("GET", "/api/everything");
     expect((body.workspace as { rules: unknown[] }).rules).toEqual([]);
     await draft({ kind: "rule", value: rule("x", "x", GLOBAL, "X") });
     expect((await call("POST", "/api/drafts/discard", { refs: ["rule:x"] })).body.drafts).toEqual([]);
@@ -670,7 +670,7 @@ describe("server", () => {
     for (const entry of entries) expect((await draft(entry)).status).toBe(200);
     await publishAll("flags");
 
-    const { workspace } = (await call("GET", "/api/state")).body as {
+    const { workspace } = (await call("GET", "/api/everything")).body as {
       workspace: { dnt: Record<string, unknown>[]; terms: Record<string, unknown>[] };
     };
     const stored = [...workspace.dnt, ...workspace.terms].map((e) => [e.id, e.ignoreCase, e.inflections, e.warnOnly, e.otherTranslations]);
@@ -775,7 +775,7 @@ describe("server", () => {
     const response = await app.fetch(new Request("https://constellation.test/api/export?format=polystella-yaml&project=blog&locale=de-DE"));
     expect(response.headers.get("content-disposition")).toBe('attachment; filename="blog-de-DE.yaml"');
     expect(await response.text()).toContain('"data center": "Rechenzentrum"');
-    const { body } = await call("GET", "/api/state");
+    const { body } = await call("GET", "/api/everything");
     expect(body.formats).toEqual([
       { id: "polystella-yaml", label: "PolyStella glossary (YAML)", import: false, export: true },
       { id: "terms", label: "Terms", import: true, export: false },
@@ -808,7 +808,7 @@ describe("server", () => {
     });
     user = EDITOR;
     await draft({ kind: "term", value: term("t1", SHARED_DE, "data center", "Rechenzentrum") });
-    const { body } = await call("GET", "/api/state");
+    const { body } = await call("GET", "/api/everything");
     const refs = (body.drafts as { ref: string }[]).map((d) => d.ref);
     expect((await call("POST", "/api/publish", { refs, movePins: [{ project: "blog", source: "default" }] })).status).toBe(403);
     user = ADMIN;
@@ -828,7 +828,7 @@ describe("server", () => {
     await remove("project:blog");
     await publishAll();
     expect((await fetchBundle("/glossaries/blog/default.json", token)).status).toBe(410);
-    expect((await call("GET", "/api/state")).body.sourceDelivery).toEqual([]);
+    expect((await call("GET", "/api/everything")).body.sourceDelivery).toEqual([]);
   });
 
   it("rejects a publish over changed entries and a lost release race without writing anything", async () => {
@@ -854,7 +854,7 @@ describe("server", () => {
     const raced = await publishAll();
     expect(raced.status).toBe(409);
     expect(raced.body.error).toMatch(/changed while this was being published/);
-    const { body } = await call("GET", "/api/state");
+    const { body } = await call("GET", "/api/everything");
     expect((body.workspace as { rules: unknown[] }).rules).toHaveLength(1);
     expect(body.drafts).toMatchObject([{ ref: "rule:g-dates" }]);
   });
@@ -893,7 +893,7 @@ describe("server", () => {
     const readmes = scopes.map((scope) => ({ after: { kind: "readme", value: { scope, body: huge } } }));
     await call("POST", "/api/drafts", { items: [...projects, ...readmes] });
     user = EDITOR;
-    const { body } = await call("GET", "/api/state");
+    const { body } = await call("GET", "/api/everything");
     const refs = (body.drafts as { ref: string }[]).map((d) => d.ref);
     expect((await call("POST", "/api/requests", { refs })).status).toBe(413);
   });
@@ -928,7 +928,7 @@ describe("content sources", () => {
     value: project("blog", locales, { sources }),
   });
   const MOBILE_DE = at("blog", "de-DE", "mobile");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+  const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
 
   it("needs every project to have a default source, and keeps it", async () => {
     const noSources = await draft({ kind: "project", value: { ...project("blog", ["de-DE"]), sources: undefined } as unknown as Project });
@@ -1563,7 +1563,7 @@ describe("content sources", () => {
 });
 
 describe("entry states and review flags", () => {
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+  const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
   const editVoice = async (instruction: string) => {
     await draft({ kind: "rule", value: rule("g-voice", "voice", GLOBAL, instruction) });
     await publishAll();
@@ -1784,7 +1784,7 @@ describe("entry states and review flags", () => {
 describe("server edge cases", () => {
   const grant = (email: string, grants: { project: string; source: string; locale: string }[], name = "Roberta") =>
     call("POST", "/api/people", { email, name, grants });
-  const stateOf = async () => (await call("GET", "/api/state")).body;
+  const stateOf = async () => (await call("GET", "/api/everything")).body;
 
   it("lets anyone discard anyone's draft, and ignores ones already gone", async () => {
     await seedBlog();
@@ -1939,7 +1939,7 @@ describe("server edge cases", () => {
   it("refuses grants that aren't a list instead of clearing them", async () => {
     await grant(EDITOR.email, [{ project: "blog", source: "*", locale: "*" }]);
     expect((await call("POST", "/api/people", { email: EDITOR.email, name: "Roberta", grants: "everything" })).status).toBe(400);
-    const person = ((await call("GET", "/api/state")).body.people as { email: string; grants: unknown[] }[]).find(
+    const person = ((await call("GET", "/api/everything")).body.people as { email: string; grants: unknown[] }[]).find(
       (p) => p.email === EDITOR.email,
     );
     expect(person?.grants).toEqual([{ project: "blog", source: "*", locale: "*" }]);
@@ -1955,7 +1955,7 @@ describe("source grants", () => {
   const MOBILE_DE = at("blog", "de-DE", "mobile");
   const MOBILE_ALL = at("blog", "global", "mobile");
   const DOCS_DE = at("blog", "de-DE", "docs");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+  const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
   const setGrants = (grants: { project: string; source: string; locale: string }[], email = EDITOR.email) =>
     call("POST", "/api/people", { email, name: email === EDITOR.email ? "Roberta" : "Ada", grants });
   const APPROVER = { email: "ada@example.com", name: "Ada" };
@@ -2417,7 +2417,7 @@ describe("approval previews", () => {
     { id: "mobile", name: "Mobile app" },
   ];
   const MOBILE_DE = at("blog", "de-DE", "mobile");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+  const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
 
   /** Editor asks to override the project's "cart" for the mobile source. */
   async function requestOverride() {
@@ -2558,7 +2558,7 @@ describe("service accounts", () => {
   ];
   const MOBILE_DE = at("blog", "de-DE", "mobile");
   const WWW_DE = at("www", "de-DE");
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+  const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
   const grant = (project: string, source: string, locale: string, permissions: string[]) => ({ project, source, locale, permissions });
   const asBot = (key: string, method: string, path: string, body?: unknown) => call(method, path, body, { authorization: `Bearer ${key}` });
   const submit = (key: string, items: unknown[], note?: string) => asBot(key, "POST", "/api/v1/requests", { items, note });
@@ -2886,7 +2886,7 @@ describe("service accounts", () => {
     const id = String((await submit(all.key, [add({ kind: "rule", value: rule("r", "r", WWW_DE, "x") })], "Please")).body.id);
     const credentialsBefore = (await stateOf()).credentials;
     const peoplePaths = [
-      ["GET", "/api/state", undefined],
+      ["GET", "/api/everything", undefined],
       ["GET", `/api/requests/${id}`, undefined],
       ["POST", "/api/drafts", { items: [add({ kind: "rule", value: rule("s", "s", WWW_DE, "x") })] }],
       ["POST", "/api/publish", { refs: ["rule:r"] }],
@@ -3411,14 +3411,14 @@ describe("service accounts", () => {
 
   it("refuses a person whose identity looks like a service account", async () => {
     user = { email: "Service-Account:abc", name: "Impostor" };
-    expect((await call("GET", "/api/state")).status).toBe(401);
+    expect((await call("GET", "/api/everything")).status).toBe(401);
   });
 });
 
 describe("one bundle per content source", () => {
   const DEFAULT = { id: "default", name: "Help center" };
   const MOBILE = { id: "mobile", name: "Mobile app" };
-  const stateOf = async () => (await call("GET", "/api/state")).body as unknown as EverythingAnswer;
+  const stateOf = async () => (await call("GET", "/api/everything")).body as unknown as EverythingAnswer;
   const twoSources = (id: string): Entity => ({ kind: "project", value: project(id, ["de-DE"], { sources: [DEFAULT, MOBILE] }) });
   const addTerm = (projectId: string, source: string, id: string, from: string, to: string) =>
     draft({ kind: "term", value: term(id, at(projectId, "de-DE", source), from, to) });
@@ -3797,11 +3797,11 @@ describe("inflection rules", () => {
     });
     expect((await saveRules(pt)).status).toBe(200);
     expect((await publishAll()).status).toBe(200);
-    const { body } = await call("GET", "/api/state");
+    const { body } = await call("GET", "/api/everything");
     expect((body.workspace as { inflections: unknown[] }).inflections).toEqual([pt]);
     expect((await remove("inflection:pt")).status).toBe(200);
     expect((await publishAll()).status).toBe(200);
-    expect(((await call("GET", "/api/state")).body.workspace as { inflections: unknown[] }).inflections).toEqual([]);
+    expect(((await call("GET", "/api/everything")).body.workspace as { inflections: unknown[] }).inflections).toEqual([]);
   });
 
   it("checks rules with PolyStella's own validator", async () => {
@@ -3914,7 +3914,7 @@ describe("inflection rules", () => {
     await db.batch([
       { sql: "UPDATE entities SET entity = json_remove(entity, '$.value.sourceLocale') WHERE ref = ?", params: ["project:blog"] },
     ]);
-    const { body: state } = await call("GET", "/api/state");
+    const { body: state } = await call("GET", "/api/everything");
     const stored = (state as unknown as EverythingAnswer).workspace.projects.blog;
     expect(stored).not.toHaveProperty("sourceLocale");
 
@@ -3936,7 +3936,7 @@ describe("inflection rules", () => {
     expect(missing.body.error).toMatch(/source locale/);
     expect((await draft({ kind: "project", value: project("blog", ["de-DE"], { sourceLocale: "english" }) })).status).toBe(400);
     expect((await draft({ kind: "project", value: project("blog", ["de-DE"], { sourceLocale: "en-us" }) })).status).toBe(200);
-    const { body } = await call("GET", "/api/state");
+    const { body } = await call("GET", "/api/everything");
     expect((body.drafts as { after: { value: Project } }[])[0]?.after.value.sourceLocale).toBe("en-US");
   });
 });

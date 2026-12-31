@@ -70,7 +70,6 @@ const DOCUMENT = ok("components,info,openapi,paths");
 
 /** Workspace routes: what a signed-in admin gets. Signed out, a wrong key and a service account get 401 on every method. */
 const SIGNED_IN: Row[] = [
-  { path: "/api/state", GET: OLD_PAGE },
   { path: "/api/overview", GET: { ...ok(OVERVIEW), writes: ["+model_price_refreshes", "+model_prices", "~model_price_refreshes"] } },
   { path: "/api/glossary?layer=bookshop:all:pt-PT", GET: ok("drafts,entries,layers,publish") },
   { path: "/api/glossary/same?list=dnt&view=shared:all:global&text=Bookshop", GET: ok("drafts,entries,publish") },

@@ -79,7 +79,7 @@ async function post(on: Constellation, path: string, body: unknown): Promise<unk
   expect(response.status, JSON.stringify(answer)).toBe(200);
   return answer;
 }
-const stateOf = async (on: Constellation) => (await (await call(on, "/api/state")).json()) as EverythingAnswer;
+const stateOf = async (on: Constellation) => (await (await call(on, "/api/everything")).json()) as EverythingAnswer;
 async function translate(on: Constellation, key: string) {
   const response = await call(on, "/api/v1/translate", {
     method: "POST",

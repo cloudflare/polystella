@@ -647,7 +647,7 @@ describe("constellation in workerd", () => {
       translation: ["Rechenzentrum", "Datencenter"],
       inflections: true,
     });
-    const state = (await (await app.fetch(new Request("https://example.test/api/state"))).json()) as { events: { title: string }[] };
+    const state = (await (await app.fetch(new Request("https://example.test/api/everything"))).json()) as { events: { title: string }[] };
     expect(state.events.map((e) => e.title)).toEqual([
       "Blog read token (service account) fetched Blog release 1",
       "admin@example.com added the key “Build” to Blog read token (service account)",

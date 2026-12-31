@@ -50,7 +50,6 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
     (route): [string, string] => [`/api/auth/${route}`, `/api/auth/${route}`],
   ),
   ...[
-    "state",
     "overview",
     "glossary",
     "glossary/same",
@@ -294,7 +293,7 @@ export function defineRequestLogScenario(host: RequestLogHost, where: string): v
           expect(answer.status, `${method} ${path}`).toBeLessThan(500);
         }
       }
-      for (const path of ["/api", "/api/state/x", "/api/service-accounts/a/b", "/api/service-accounts/a/keys/x", "/glossaries/a/b"]) {
+      for (const path of ["/api", "/api/overview/x", "/api/service-accounts/a/b", "/api/service-accounts/a/keys/x", "/glossaries/a/b"]) {
         expect((await call(path)).record.route, path).toBe("other");
       }
     });

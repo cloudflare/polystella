@@ -98,7 +98,7 @@ export function defineOpenApiScenario(host: OpenApiHost, where: string): void {
       return (await response.json()) as EverythingAnswer & { key: { secret: string } };
     };
     const publish = async (...entities: Entity[]) => {
-      const read = async () => (await (await get("/api/state")).json()) as EverythingAnswer;
+      const read = async () => (await (await get("/api/everything")).json()) as EverythingAnswer;
       await post("/api/drafts", await asSeenNow({ items: entities.map((after) => ({ after })) }, read));
       await post("/api/publish", { drafts: (await read()).drafts, note: "" });
     };

@@ -48,7 +48,7 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       const response = await app.fetch(new Request(`https://constellation.test${path}`, init));
       return { status: response.status, body: (await response.json()) as T & { error?: string } };
     }
-    const state = async () => (await call("/api/state")).body;
+    const state = async () => (await call("/api/everything")).body;
     const overview = async () => (await call<ConstellationOverview>("/api/overview")).body;
     const glossary = async (path = GLOSSARY) => {
       const answer = await call<LayerGlossary>(path);

@@ -36,7 +36,6 @@ const ROUTES = [
   "/api/auth/sign-out",
   "/api/auth/links",
   "/api/auth/revoke",
-  "/api/state",
   "/api/import",
   "/api/drafts",
   "/api/drafts/discard",

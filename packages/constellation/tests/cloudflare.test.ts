@@ -37,7 +37,7 @@ async function jwt(claims: Record<string, unknown>, { kid = "k1", signer = keys.
 }
 
 const valid = () => ({ iss: `https://${TEAM}`, aud: [AUD], exp: Math.floor(Date.now() / 1000) + 60, email: "inger@example.com" });
-const request = (token: string) => new Request("https://app.test/api/state", { headers: { "cf-access-jwt-assertion": token } });
+const request = (token: string) => new Request("https://app.test/api/overview", { headers: { "cf-access-jwt-assertion": token } });
 
 describe("access", () => {
   it("accepts a valid token and caches the signing keys", async () => {
