@@ -1,6 +1,7 @@
 import type { TranslationOutcome } from "@cloudflare/polystella-core";
 import type { JobFiles } from "../server/ports.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "../server/sql.js";
+import { sha256 } from "../sha256.js";
 import type { SourceText } from "../translation/content.js";
 import { type KeyHashes, refuseReusedKey } from "../translation/replay.js";
 import { TranslationRequestError } from "../translation/request.js";
@@ -13,7 +14,6 @@ import {
   jobInputSchema,
   localePath,
   progressSchema,
-  putLocaleFile,
   readJobFile,
   resultFileSchema,
   segmentsFingerprint,
@@ -113,9 +113,8 @@ export async function acceptJob(
   return { id: faster, isNew: false };
 }
 
-/** Deletes an input whose job was never accepted. Its row changes first, so that a job which is only slow isn't accepted any more. */
+/** Deletes an input whose job isn't accepted, and can't be any more. */
 async function dropUpload({ db, files }: JobStorage, id: string): Promise<void> {
-  await db.batch([{ sql: "UPDATE job_uploads SET expires_at = '' WHERE job_id = ?", params: [id] }]);
   await files.deleteFolder(jobFolder(id));
   await db.batch([{ sql: "DELETE FROM job_uploads WHERE job_id = ?", params: [id] }]);
 }
@@ -293,6 +292,38 @@ const HELD = "job_id = ? AND locale = ? AND epoch = ? AND held_until > ? AND end
 const held = ({ jobId, locale, epoch }: LocaleClaim, now: number): SqlValue[] => [jobId, locale, epoch, iso(now)];
 
 /**
+ * Stores a file, and then the rows that name it. The first of `statements` is the write under the claim. A worker that is late, or
+ * whose same call `arrived` before, stores no file: the job's texts may be deleted by now. The time the file takes counts too.
+ */
+async function writeUnderClaim(
+  { db, files }: JobStorage,
+  claim: LocaleClaim,
+  now: number,
+  content: object,
+  arrived: (row: SqlRow, name: string) => boolean,
+  statements: (name: string, held: SqlValue[]) => SqlStatement[],
+): Promise<{ row: SqlRow; written: SqlRow[][] }> {
+  const startedAt = Date.now();
+  const { jobId, locale, epoch } = claim;
+  const body = JSON.stringify(content);
+  const name = await sha256(body);
+  const isDone = (row: SqlRow): boolean => row.epoch === epoch && arrived(row, name);
+
+  const [[before] = [], isHeld = []] = await db.batch([
+    claimRow(jobId, locale),
+    { sql: `SELECT 1 FROM job_locales WHERE ${HELD}`, params: held(claim, now) },
+  ]);
+  if (before && isDone(before)) return { row: before, written: [] };
+  if (isHeld.length === 0) throw new ClaimLostError(claim);
+
+  await files.put(localePath(jobId, locale, name), body);
+  const written = await db.batch([...statements(name, held(claim, now + Date.now() - startedAt)), claimRow(jobId, locale)]);
+  const [after] = written.at(-1) ?? [];
+  if (!after || (written[0]?.length === 0 && !isDone(after))) throw new ClaimLostError(claim);
+  return { row: after, written };
+}
+
+/**
  * Moves the end of a claim to `until`. With `now` it gives the locale back, and with a later time it also keeps others away until
  * then. Throws `ClaimLostError`, like every write under a claim.
  */
@@ -314,48 +345,49 @@ export async function renewClaim(
  * else the worker needs to go on, as JSON. Also renews the claim; the next call takes the claim that this one gives back.
  */
 export async function saveProgress(
-  { db, files }: JobStorage,
+  storage: JobStorage,
   claim: LocaleClaim,
   { outcomes, state }: { outcomes: ReadonlyMap<string, TranslationOutcome>; state?: unknown },
   { now, until }: { now: number; until: number },
 ): Promise<LocaleClaim> {
   const count = claim.saved.length;
-  const { fingerprint } = claim.job;
-  const name = await putLocaleFile(files, claim, { version: 1, fingerprint, outcomes: [...outcomes], state });
   const succeeded = [...outcomes.values()].filter(({ status }) => status === "translated").length;
-  const [written = [], [row] = []] = await db.batch([
-    {
-      sql: `UPDATE job_locales SET progress = json_insert(progress, '$[#]', ?), succeeded = succeeded + ?, failed = failed + ?, held_until = ?
-            WHERE ${HELD} AND json_array_length(progress) = ? RETURNING epoch`,
-      params: [name, succeeded, outcomes.size - succeeded, iso(until), ...held(claim, now), count],
-    },
-    claimRow(claim.jobId, claim.locale),
-  ]);
-  const next = row && claimOf(row);
-  // The same call may have arrived before, with only its answer lost.
-  const hadArrived = next?.epoch === claim.epoch && next.saved[count] === name;
-  if (!next || (written.length === 0 && !hadArrived)) throw new ClaimLostError(claim);
-  return next;
+  const { row } = await writeUnderClaim(
+    storage,
+    claim,
+    now,
+    { version: 1, outcomes: [...outcomes], state },
+    (current, name) => json<string[]>(current.progress)[count] === name,
+    (name, isHeld) => [
+      {
+        sql: `UPDATE job_locales SET progress = json_insert(progress, '$[#]', ?), succeeded = succeeded + ?, failed = failed + ?, held_until = ?
+              WHERE ${HELD} AND json_array_length(progress) = ? RETURNING epoch`,
+        params: [name, succeeded, outcomes.size - succeeded, iso(until), ...isHeld, count],
+      },
+    ],
+  );
+  return claimOf(row);
 }
 
 /**
- * All that is saved for a locale. `fingerprint` is that of the texts as this app splits them now. With `unreadable` some of it can't be
- * used, because another version of the app wrote it or split the texts another way: then don't translate on. Finish the locale
- * with the outcomes that are here, and `SAVED_WORK_UNREADABLE` for the other texts.
+ * All that is saved for a locale. Call it for every claim, also when nothing is saved: `fingerprint` is that of the texts as this app
+ * splits them now, and the job counts them as they were split when it was accepted. With `unreadable`, another version of the app
+ * split them differently or wrote some of it: then don't translate on. Finish the locale with the outcomes that are here, and
+ * `SAVED_WORK_UNREADABLE` for the other texts.
  */
 export async function readProgress(
   files: Pick<JobFiles, "get">,
-  { jobId, locale, saved }: LocaleClaim,
+  { jobId, locale, saved, job }: LocaleClaim,
   fingerprint: string,
 ): Promise<{ outcomes: Map<string, TranslationOutcome>; state: unknown; unreadable?: UnreadableJobFile | undefined }> {
   const outcomes = new Map<string, TranslationOutcome>();
+  if (fingerprint !== job.fingerprint)
+    return { outcomes, state: undefined, unreadable: new UnreadableJobFile("segments", jobFolder(jobId)) };
   let state: unknown;
   let unreadable: UnreadableJobFile | undefined;
   const read = async (name: string) => {
-    const path = localePath(jobId, locale, name);
     try {
-      const progress = await readJobFile(files, path, progressSchema);
-      return progress.fingerprint === fingerprint ? progress : new UnreadableJobFile("segments", path);
+      return await readJobFile(files, localePath(jobId, locale, name), progressSchema);
     } catch (error) {
       if (error instanceof UnreadableJobFile) return error;
       throw error;
@@ -404,29 +436,33 @@ const endJob = (jobId: string, now: number): SqlStatement => {
 /**
  * Ends a locale with its result, and with the last one the job. `succeeded` and `failed` count all its texts, saved ones included,
  * without those that have a `CANCELLED` error in the result: any of those makes the locale `cancelled`. A text that was saved as
- * translated stays one that succeeded, also when the finished content can't be used. Safe to repeat.
+ * translated stays one that succeeded, also when the finished content can't be used. Safe to repeat: `jobEnded` is only true for the
+ * call that ended the job.
  */
 export async function finishLocale(
-  { db, files }: JobStorage,
+  storage: JobStorage,
   claim: LocaleClaim,
   { result, succeeded, failed }: { result: JobResult; succeeded: number; failed: number },
   now: number,
 ): Promise<{ jobEnded: boolean }> {
-  const name = await putLocaleFile(files, claim, { version: 1, result });
   const status: JobLocaleStatus = result.errors.some(({ code }) => code === "CANCELLED") ? "cancelled" : result.status;
-  const [written = [], ended = [], [row] = []] = await db.batch([
-    {
-      sql: `UPDATE job_locales SET status = ?, ended_at = ?, result = ?, errors = ?, succeeded = MAX(succeeded, ?),
-              failed = MAX(failed, MIN(?, (SELECT segments FROM jobs WHERE id = job_id) - MAX(succeeded, ?)))
-            WHERE ${HELD} RETURNING epoch`,
-      params: [status, iso(now), name, JSON.stringify(tally(result.errors)), succeeded, failed, succeeded, ...held(claim, now)],
-    },
-    endJob(claim.jobId, now),
-    claimRow(claim.jobId, claim.locale),
-  ]);
-  const hadArrived = row?.epoch === claim.epoch && row.result === name;
-  if (written.length === 0 && !hadArrived) throw new ClaimLostError(claim);
-  return { jobEnded: ended.length > 0 };
+  const { written } = await writeUnderClaim(
+    storage,
+    claim,
+    now,
+    { version: 1, result },
+    (current, name) => current.result === name,
+    (name, isHeld) => [
+      {
+        sql: `UPDATE job_locales SET status = ?, ended_at = ?, result = ?, errors = ?, succeeded = MAX(succeeded, ?),
+                failed = MAX(failed, MIN(?, (SELECT segments FROM jobs WHERE id = job_id) - MAX(succeeded, ?)))
+              WHERE ${HELD} RETURNING epoch`,
+        params: [status, iso(now), name, JSON.stringify(tally(result.errors)), succeeded, failed, succeeded, ...isHeld],
+      },
+      endJob(claim.jobId, now),
+    ],
+  );
+  return { jobEnded: written[1]?.length === 1 };
 }
 
 /**
@@ -488,7 +524,7 @@ export async function deleteJobContent({ db, files }: JobStorage, id: string, no
 
 /**
  * Deletes what is due, up to `limit` of each: expired texts, inputs whose job was never accepted, and jobs whose own time is over.
- * Run it regularly. Two at once do no harm, and one job that can't be deleted doesn't stop the others.
+ * Run it regularly. Two at once do no harm. One that fails doesn't stop the others of its turn, and the next sweep tries it again.
  */
 export async function sweepJobs(storage: JobStorage, { now, limit }: { now: number; limit: number }): Promise<void> {
   const { db, files } = storage;
@@ -503,6 +539,13 @@ export async function sweepJobs(storage: JobStorage, { now, limit }: { now: numb
       params: [iso(now), limit],
     },
   ]);
+  const abandon = async (id: string): Promise<void> => {
+    // The row changes first: then its job can't be accepted any more. Without a row it was, since the list above.
+    const [taken = []] = await db.batch([
+      { sql: "UPDATE job_uploads SET expires_at = '' WHERE job_id = ? RETURNING job_id", params: [id] },
+    ]);
+    if (taken.length > 0) await dropUpload(storage, id);
+  };
   const forget = async (id: string): Promise<void> => {
     // Again: a worker that had lost its claim may have written a file after the texts were deleted.
     await files.deleteFolder(jobFolder(id));
@@ -513,7 +556,7 @@ export async function sweepJobs(storage: JobStorage, { now, limit }: { now: numb
   };
   const done = await Promise.allSettled([
     ...contents.map(({ id }) => deleteJobContent(storage, text(id), now)),
-    ...uploads.map(({ id }) => dropUpload(storage, text(id))),
+    ...uploads.map(({ id }) => abandon(text(id))),
     ...jobs.map(({ id }) => forget(text(id))),
   ]);
   const failed = done.find((result) => result.status === "rejected");

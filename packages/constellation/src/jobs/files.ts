@@ -62,8 +62,6 @@ const outcomeSchema = z.discriminatedUnion("status", [
 
 export const progressSchema = z.object({
   version: z.literal(1),
-  /** Which texts the ids belong to. */
-  fingerprint: z.string(),
   outcomes: z.array(z.tuple([z.string(), outcomeSchema])),
   /** What the worker needs beside the outcomes to go on, such as attempts and usage. The last file's is the current one. */
   state: z.unknown().optional(),
@@ -71,7 +69,7 @@ export const progressSchema = z.object({
 
 export const resultFileSchema = z.object({ version: z.literal(1), result: jobResultSchema });
 
-/** Why a job's file can't be used: `version` is one this app doesn't know, older or newer, and `segments` other texts than now. */
+/** Why a job's file can't be used: `version` is one this app doesn't know, older or newer. `segments` means other texts than now. */
 export class UnreadableJobFile extends Error {
   constructor(
     readonly reason: "missing" | "damaged" | "version" | "segments",
@@ -84,19 +82,8 @@ export class UnreadableJobFile extends Error {
 
 export const jobFolder = (id: string): string => `jobs/${id}`;
 export const inputPath = (id: string): string => `${jobFolder(id)}/input.json`;
+/** `name` is the hash of what is in the file, so a file that a row names never changes. */
 export const localePath = (id: string, locale: string, name: string): string => `${jobFolder(id)}/${locale}/${name}.json`;
-
-/** Stores a locale's file and gives its name. The name comes from the body, so a file that a row names never changes. */
-export async function putLocaleFile(
-  files: JobFiles,
-  { jobId, locale }: { jobId: string; locale: string },
-  content: object,
-): Promise<string> {
-  const body = JSON.stringify(content);
-  const name = await sha256(body);
-  await files.put(localePath(jobId, locale, name), body);
-  return name;
-}
 
 /** Names the texts that content was split into. It changes when an update of the app splits the same content another way. */
 export const segmentsFingerprint = (texts: readonly Pick<SourceText, "id" | "text">[]): Promise<string> =>

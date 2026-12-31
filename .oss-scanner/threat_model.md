@@ -455,13 +455,16 @@ guarantees, and what the routes and the worker have to add.
   number and size of all jobs together have no limit yet.
 - **Two workers:** a locale belongs to one worker for a limited time. After
   that, whether or not another has taken it over, none of its writes count: one
-  database statement decides. Files are named by their content, so a late one
-  can't change a file in use. A file left behind goes with its job at the latest.
+  database statement decides. A worker that is late is refused before it stores
+  a file. One whose time runs out while it stores one leaves a file that nobody
+  reads and that can't change a file in use, and it goes with its job at the
+  latest.
 - **After an update:** every file has the version of its shape. One of another
-  version, older or newer, is refused and never guessed at, and so is progress
-  for texts that were split another way.
+  version, older or newer, is refused and never guessed at. A job knows which
+  texts its content was split into, so a worker that splits it another way stops.
 
 Tests: [storage](../packages/constellation/tests/scenarios/job-storage.ts),
+[failures](../packages/constellation/tests/scenarios/job-failures.ts),
 [answers, limits and permissions](../packages/constellation/tests/job-contract.test.ts).
 
 ### Identity and tokens (Constellation)

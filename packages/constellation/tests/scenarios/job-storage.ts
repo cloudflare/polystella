@@ -1,6 +1,6 @@
 // Web APIs only: tests/job-storage.test.ts runs this with SQLite and files, and tests/workerd/job-storage.test.ts with D1 and R2.
 import type { TranslationOutcome } from "@cloudflare/polystella-core";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type JobResult, jobResultSchema, jobSchema } from "../../src/jobs/contract.js";
 import { type JobInput, jobFolder, localePath, segmentsFingerprint } from "../../src/jobs/files.js";
@@ -78,6 +78,9 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
   describe(`background jobs in storage ${where}`, () => {
     let storage: JobStorage;
 
+    // The time a file takes to store counts for a claim, so real time would make short claims fail on a slow disk.
+    beforeAll(() => void vi.useFakeTimers({ toFake: ["Date"] }));
+    afterAll(() => void vi.useRealTimers());
     beforeAll(async () => {
       storage = host();
       await migrate(storage.db);
@@ -394,6 +397,33 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
       });
     });
 
+    describe("a store that is slower than a claim", () => {
+      const slow = (ms: number): JobStorage => ({
+        ...storage,
+        files: {
+          ...storage.files,
+          put: async (key, body) => {
+            await storage.files.put(key, body);
+            vi.setSystemTime(Date.now() + ms);
+          },
+        },
+      });
+
+      it.each(["progress", "a result"])("can't write %s after the claim's time, though nobody took over", async (what) => {
+        const id = await accept(["fr-FR"]);
+        const mine = await claim(id, "fr-FR", NOW, NOW + 1000);
+        const before = [await rows("jobs"), await rows("job_locales")];
+        const write = (at: JobStorage) =>
+          what === "progress"
+            ? saveProgress(at, mine, { outcomes: new Map([["a", done("A")]]) }, { now: NOW, until: NOW + 2000 })
+            : finishLocale(at, mine, FINISHED.success, NOW);
+        await expect(write(slow(1000))).rejects.toThrow(ClaimLostError);
+        expect([await rows("jobs"), await rows("job_locales")]).toEqual(before);
+        await write(slow(999));
+        expect((await load(id)).counts.succeeded).toBeGreaterThan(0);
+      });
+    });
+
     describe("ending", () => {
       it("ends a job once when its last two locales finish at the same moment", async () => {
         const id = await accept();
@@ -571,6 +601,9 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         const split = await segmentsFingerprint([{ id: "a", text: "Text a Text b" }, ...TEXTS.slice(2)]);
         expect(split).not.toBe(mine.job.fingerprint);
         expect(await readProgress(storage.files, mine, split)).toMatchObject({ outcomes: new Map(), unreadable: { reason: "segments" } });
+        // Also when nothing is saved: the job counts the texts of the first split.
+        const fresh = await claim(id, "pt-PT");
+        expect(await readProgress(storage.files, fresh, split)).toMatchObject({ unreadable: { reason: "segments" } });
         const path = localePath(id, "fr-FR", mine.saved[0] ?? "");
         for (const [body, reason] of [
           ["{", "damaged"],

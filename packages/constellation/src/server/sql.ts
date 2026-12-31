@@ -172,7 +172,7 @@ const MIGRATIONS: string[][] = [
       ),
     ),
     `CREATE INDEX IF NOT EXISTS jobs_content ON jobs (content_expires_at) WHERE content_deleted = 0`,
-    `CREATE INDEX IF NOT EXISTS jobs_metadata ON jobs (metadata_expires_at) WHERE metadata_expires_at IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS jobs_metadata ON jobs (metadata_expires_at) WHERE content_deleted = 1`,
     // epoch counts how often the locale was claimed. Only the last claim may write, and only until held_until. progress lists
     // the names of its saved files, in order, and result is the name of the last one.
     `CREATE TABLE IF NOT EXISTS job_locales (job_id TEXT NOT NULL, locale TEXT NOT NULL, status TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 0, held_until TEXT NOT NULL, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, errors TEXT NOT NULL DEFAULT '[]', progress TEXT NOT NULL DEFAULT '[]', result TEXT, ended_at TEXT, PRIMARY KEY (job_id, locale)) WITHOUT ROWID`,
