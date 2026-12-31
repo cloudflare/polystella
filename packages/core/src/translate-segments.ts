@@ -368,7 +368,14 @@ async function translateSegmentsUntil(
     const codes = new Set([...unresolved.map(({ code }) => code), ...(failure === undefined ? [] : [failure.code])]);
     const reasons = [...unresolved.flatMap(({ correction }) => correction.problems), ...(failure === undefined ? [] : [failure.reason])];
     const modelId = ledger.lastModel.get(id);
-    outcomes.set(id, { status: "failed", codes: [...codes], reasons, ...(modelId === undefined ? {} : { modelId }), ...details });
+    outcomes.set(id, {
+      status: "failed",
+      codes: [...codes],
+      reasons,
+      ...(failure?.providerError === undefined ? {} : { providerError: failure.providerError }),
+      ...(modelId === undefined ? {} : { modelId }),
+      ...details,
+    });
   }
   return { translations: kept, batchCount, outcomes, usage: ledger.usage };
 }

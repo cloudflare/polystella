@@ -4,6 +4,7 @@ import {
   ModelUnavailableError,
   OutputExhaustedError,
   PermanentProviderError,
+  type ProviderErrorInfo,
   type ProviderResponseInfo,
   estimatePromptTokens,
 } from "@cloudflare/polystella-core";
@@ -114,7 +115,10 @@ const rule = (id: string, scope: ReturnType<typeof at>, instruction: string): En
   value: { id, ruleId: id, scope, category: id, instruction, send: "always", terms: [], pattern: "" },
 });
 
-const http = (status: number): Error => new Error(`[polystella] Fake request failed: ${status} Down\n${PROVIDER_WORDS}`);
+const http = (status: number): Error =>
+  Object.assign(new Error(`[polystella] Fake request failed: ${status} Down\n${PROVIDER_WORDS}`), {
+    providerError: { kind: status === 429 ? "busy" : "down", status } satisfies ProviderErrorInfo,
+  });
 const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 /** A reply with every segment translated by `say`, reporting 100 tokens in and 10 out. */
@@ -682,7 +686,10 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
     it("keeps the paragraphs that worked when the provider refuses another for good, without asking it twice", async () => {
       const long = "word ".repeat(2000).trim();
       provider = (call) => {
-        if (call.prompt.includes("BAD")) throw new PermanentProviderError(http(422).message);
+        if (call.prompt.includes("BAD")) {
+          const providerError: ProviderErrorInfo = { kind: "refused", status: 422 };
+          throw Object.assign(new PermanentProviderError(PROVIDER_WORDS), { providerError });
+        }
         return reply(call, (text) => `fr ${text.length}`);
       };
       const { status, answer, record } = await translate({ content: `${long}\n\nBAD ${long}`, targetLocales: ["fr-FR"] });

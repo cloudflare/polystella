@@ -1103,7 +1103,7 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
     });
 
     it("gives the key back when a rate limit used up the time, so that the same request can be tried later", async () => {
-      provider = () => Promise.reject(new Error("[polystella] Fake request failed: 429 Down"));
+      provider = () => Promise.reject(Object.assign(new Error("Slow down"), { providerError: { kind: "busy", status: 429 } }));
       // Many calls, because a small request has used all of its own before the time is up.
       const content = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`m${i}`, "word ".repeat(1500).trim()]));
       const body = { ...HELLO, format: "catalog", content, targetLocales: ["fr-FR", "pt-PT"] };
