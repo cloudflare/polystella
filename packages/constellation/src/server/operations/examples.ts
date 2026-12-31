@@ -5,7 +5,7 @@
  */
 import type { ApprovalRequest, Change, Entity } from "../../changes.js";
 import { markOf } from "../../marks.js";
-import type { Project } from "../../model.js";
+import { type Project, sourceLocaleOf, sourceLocales } from "../../model.js";
 import type { DraftList, FullDraft, OpenedRequest } from "../drafts.js";
 import type { ConstellationOverview } from "../handler.js";
 import type { ReviewFlag } from "../../reviews.js";
@@ -106,7 +106,17 @@ const { sources, ...BOOKSHOP_WITHOUT_SOURCES } = BOOKSHOP;
 const workspace: WorkspaceSummary = {
   ...MARKS,
   me: { email: ADA, name: "Ada", admin: true },
-  projects: [{ ...BOOKSHOP_WITHOUT_SOURCES, sources: sources.map(({ id, name }) => ({ id, name })) }],
+  projects: [
+    {
+      ...BOOKSHOP_WITHOUT_SOURCES,
+      sources: sources.map(({ id, name }) => ({
+        id,
+        name,
+        locales: sourceLocales(BOOKSHOP, id),
+        sourceLocale: sourceLocaleOf(BOOKSHOP, id),
+      })),
+    },
+  ],
   sourcesWithEntries: [],
 };
 

@@ -10,7 +10,7 @@
       "get": {
         "operationId": "getWorkspace",
         "summary": "Get what every screen starts with",
-        "description": "The projects, and a mark for each layer that tells whether a glossary loaded before is still current. Says nothing about other people, grants, service accounts, releases or activity.",
+        "description": "The projects, and a mark for each layer that tells whether a glossary loaded before is still current. Says nothing about other people, grants, service accounts, releases or activity. The languages of a content source are its settings and allow nothing: the server checks every request by itself.",
         "security": [
           {
             "personSignIn": []
@@ -60,11 +60,21 @@
                       "sources": [
                         {
                           "id": "default",
-                          "name": "Website"
+                          "name": "Website",
+                          "locales": [
+                            "pt-PT",
+                            "fr-FR"
+                          ],
+                          "sourceLocale": "en-GB"
                         },
                         {
                           "id": "help",
-                          "name": "Help centre"
+                          "name": "Help centre",
+                          "locales": [
+                            "pt-PT",
+                            "fr-FR"
+                          ],
+                          "sourceLocale": "en-GB"
                         }
                       ]
                     }
@@ -2049,11 +2059,24 @@
                       },
                       "name": {
                         "type": "string"
+                      },
+                      "locales": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "The languages this source is translated into: its own list, or its project's when it has none. These are the configured languages, not what the person may translate, edit or publish."
+                      },
+                      "sourceLocale": {
+                        "description": "The language this source's content is written in: its own setting, or its project's. Absent when neither is set. A translation that names no language uses the same rule, but with the published settings, so the two can differ while a change is only drafted. This is the configured language, not what the person may translate, edit or publish.",
+                        "type": "string",
+                        "minLength": 1
                       }
                     },
                     "required": [
                       "id",
-                      "name"
+                      "name",
+                      "locales"
                     ]
                   }
                 }

@@ -15,6 +15,8 @@ import {
   canPublish,
   scopeKey,
   scopeOfKey,
+  sourceLocaleOf,
+  sourceLocales,
 } from "../model.js";
 import type { ReviewFlag } from "../reviews.js";
 import { HttpError } from "./parse.js";
@@ -52,10 +54,20 @@ export interface LayerGlossary extends Marks {
 /** What `GET /api/glossary/same` answers, in the order of a `LayerGlossary`. It covers no whole layer, so it has no marks. */
 export type SameText = Pick<LayerGlossary, "publish" | "entries" | "drafts">;
 
+/** A content source with the languages it is configured with. They don't say what the person who asks may do. */
+export interface SourceSummary {
+  id: string;
+  name: string;
+  /** Its own, or its project's. */
+  locales: string[];
+  /** Its own, or its project's. Unset when neither has one. */
+  sourceLocale?: string | undefined;
+}
+
 /** What `GET /api/workspace` answers: what every screen of the workspace starts with, with the drafts of projects applied. */
 export interface WorkspaceSummary extends Marks {
   me: { email: string; name: string; admin: boolean };
-  projects: (Omit<Project, "sources"> & { sources: { id: string; name: string }[] })[];
+  projects: (Omit<Project, "sources"> & { sources: SourceSummary[] })[];
   /** The content sources with entries of their own, as project:source, with the drafts applied. */
   sourcesWithEntries: string[];
 }
@@ -187,13 +199,18 @@ export async function workspaceSummary(db: SqlDatabase, me: Person, isAdmin: boo
     publish,
     me: { email: me.email, name: me.name, admin: isAdmin },
     // Named one by one, so a new field of a project or person isn't sent before someone decides it should be.
-    projects: Object.values(projects).map(({ id, name, locales, sourceLocale, useShared, sources }) => ({
-      id,
-      name,
-      locales,
-      sourceLocale,
-      useShared: { rules: useShared.rules, dnt: useShared.dnt, terms: useShared.terms },
-      sources: sources.map((s) => ({ id: s.id, name: s.name })),
+    projects: Object.values(projects).map((project) => ({
+      id: project.id,
+      name: project.name,
+      locales: project.locales,
+      sourceLocale: project.sourceLocale,
+      useShared: { rules: project.useShared.rules, dnt: project.useShared.dnt, terms: project.useShared.terms },
+      sources: project.sources.map(({ id, name }) => ({
+        id,
+        name,
+        locales: sourceLocales(project, id),
+        sourceLocale: sourceLocaleOf(project, id),
+      })),
     })),
     layers: value.layers,
     sourcesWithEntries: value.sourcesWithEntries,

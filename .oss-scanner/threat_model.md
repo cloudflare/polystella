@@ -432,7 +432,9 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
 - **Who can read what:** everyone signed in can read every glossary, draft and
   approval request, also closed ones; grants only limit publishing. `GET
   /api/workspace` holds the caller's own name and email and nothing about other
-  people, grants, service accounts, credentials, releases or activity. `GET
+  people, grants, service accounts, credentials, releases or activity. The
+  languages it gives for each content source are configuration, not
+  permissions: every translation, save and publish makes its own checks. `GET
   /api/glossary` names only the people who made the drafts it sends. Its
   `access` is a hint for the screen, from the same check as a publish; every
   write checks again.

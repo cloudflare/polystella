@@ -145,7 +145,7 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         const drafted = await save(aTerm("mobile", "blog:mobile:de-DE", "Tap"), null, EDITOR);
         const { layers, ...rest } = await workspace(EDITOR);
         const useShared = { rules: true, dnt: true, terms: true };
-        const Default = [{ id: "default", name: "Default" }];
+        const defaultIn = (...locales: string[]) => [{ id: "default", name: "Default", locales, sourceLocale: "en" }];
         expect(rest).toEqual({
           publish: 1,
           me: { email: EDITOR, name: "Roberta Rossi", admin: false },
@@ -153,12 +153,12 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
             {
               ...{ id: "blog", name: "Blog", locales: ["de-DE", "ja-JP"], sourceLocale: "en", useShared },
               sources: [
-                { id: "default", name: "Website" },
-                { id: "mobile", name: "Mobile" },
+                { id: "default", name: "Website", locales: ["de-DE", "ja-JP"], sourceLocale: "en" },
+                { id: "mobile", name: "Mobile", locales: ["de-DE"], sourceLocale: "en" },
               ],
             },
-            { id: "docs", name: "Docs", locales: ["de-DE", "fr-FR"], sourceLocale: "en", useShared, sources: Default },
-            { id: "new", name: "New", locales: ["ja-JP"], sourceLocale: "en", useShared, sources: Default },
+            { id: "docs", name: "Docs", locales: ["de-DE", "fr-FR"], sourceLocale: "en", useShared, sources: defaultIn("de-DE", "fr-FR") },
+            { id: "new", name: "New", locales: ["ja-JP"], sourceLocale: "en", useShared, sources: defaultIn("ja-JP") },
           ],
           sourcesWithEntries: ["blog:mobile", "docs:default"],
         });
@@ -169,6 +169,51 @@ export function defineScreenReadsScenario(host: ScreenReadsHost, where: string):
         // The marks today's web app gets, which both compare with a glossary's.
         expect(layers).toEqual((await read<ConstellationOverview>("/api/overview")).layers);
         expect((await workspace()).me).toEqual({ email: ADMIN, name: "Inger", admin: true });
+      });
+
+      describe("the languages of a content source", () => {
+        const sourcesOf = async (id: string) => (await workspace(READER)).projects.find((p) => p.id === id)?.sources;
+        const website = { id: "default", name: "Website" };
+        const help = { id: "help", name: "Help pages" };
+        /** Settings of a content source that this answer leaves out. */
+        const more = { format: "json" as const, fields: ["title"] };
+        const store = (value: ReturnType<typeof project>) => db.batch(publishEntities([change(null, { kind: "project", value })], 1));
+
+        it("are its own, or its project's, exactly as stored", async () => {
+          const locales = ["zh-Hant-TW", "pt-PT", "pt"];
+          const sources = [website, { ...help, ...more, locales: ["pt", "zh-Hant-TW"], sourceLocale: "en-US" }];
+          await store(project("shop", locales, { sourceLocale: "en-GB", sources }));
+          expect(await sourcesOf("shop")).toEqual([
+            { ...website, locales, sourceLocale: "en-GB" },
+            { ...help, locales: ["pt", "zh-Hant-TW"], sourceLocale: "en-US" },
+          ]);
+        });
+
+        it("leave out the original one when neither has it", async () => {
+          await store(project("old", ["pt-PT"], { sourceLocale: undefined, sources: [website, { ...help, sourceLocale: "fr-FR" }] }));
+          const sources = await sourcesOf("old");
+          expect(sources).toEqual([
+            { ...website, locales: ["pt-PT"] },
+            { ...help, locales: ["pt-PT"], sourceLocale: "fr-FR" },
+          ]);
+          expect(sources?.map((s) => "sourceLocale" in s)).toEqual([false, true]);
+        });
+
+        it("are the drafted ones, and take no more reads", async () => {
+          let reads = 0;
+          afterRead = async () => reads++;
+          await store(project("shop", ["pt-PT", "de-DE"], { sources: [website, help] }));
+          await sourcesOf("shop");
+          const published = reads;
+          const sources = [website, { ...help, locales: ["fr-FR"], sourceLocale: "de-DE" }];
+          const drafted = project("shop", ["fr-FR", "pt-PT"], { sourceLocale: "en-GB", sources });
+          await db.batch([saveDraft(change(null, { kind: "project", value: drafted }))]);
+          expect(await sourcesOf("shop")).toEqual([
+            { ...website, locales: ["fr-FR", "pt-PT"], sourceLocale: "en-GB" },
+            { ...help, locales: ["fr-FR"], sourceLocale: "de-DE" },
+          ]);
+          expect([published, reads - published]).toEqual([5, 5]);
+        });
       });
 
       it("never says anything about other people, grants, service accounts, keys, releases or activity", async () => {

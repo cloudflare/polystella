@@ -21,6 +21,7 @@ import type {
 } from "../../src/server/index.js";
 import { TRANSLATION_STATUS } from "../../src/server/handler.js";
 import { MAX_BODY_BYTES } from "../../src/server/http.js";
+import type { WorkspaceSummary } from "../../src/server/overview.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../../src/translation/limits.js";
 import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
 
@@ -585,6 +586,38 @@ export function defineTranslateTextScenario(host: TranslateTextHost, where: stri
       provider = (call) => reply(call, () => "Infusion");
       await translate({ ...request, sourceLocale: "it-IT" });
       expect(calls.at(-1)?.system).toContain("- Tea -> Infusion");
+    });
+
+    it("translates from the language the workspace says, once that is published", async () => {
+      provider = (call) => reply(call, () => "Infusion");
+      const help = { id: "help", name: "Help pages", sourceLocale: "es-ES" };
+      const value = (sourceLocale: string) =>
+        project("tongues", ["fr-FR"], { sourceLocale, sources: [{ id: "default", name: "Default" }, help] });
+      await publish(value("en-GB"), term("tongue", at("tongues", "fr-FR"), "Tea", "Infusion"));
+      const said = async (source: string) => {
+        const { projects } = (await (await app.fetch(new Request(`${ORIGIN}/api/workspace`))).json()) as WorkspaceSummary;
+        return projects.find((p) => p.id === "tongues")?.sources.find((s) => s.id === source);
+      };
+      const ask = (source: string) => translate({ project: "tongues", source, content: "Tea", targetLocales: ["fr-FR"] });
+      const used = async (source: string) => {
+        const before = calls.length;
+        expect((await ask(source)).answer.status).toBe("success");
+        expect(calls).toHaveLength(before + 1);
+        return /^Translate from .* \(([\w-]+)\) to /m.exec(calls.at(-1)?.system ?? "")?.[1];
+      };
+      expect([(await said("help"))?.sourceLocale, await used("help")]).toEqual(["es-ES", "es-ES"]);
+      expect([(await said("default"))?.sourceLocale, await used("default")]).toEqual(["en-GB", "en-GB"]);
+
+      const { drafts } = await admin("/api/drafts", { items: [{ after: value("it-IT") }] });
+      expect([(await said("default"))?.sourceLocale, await used("default")]).toEqual(["it-IT", "en-GB"]);
+      await admin("/api/publish", { drafts, note: "" });
+      expect([(await said("default"))?.sourceLocale, await used("default")]).toEqual(["it-IT", "it-IT"]);
+
+      const { sourceLocale: _unset, ...older } = value("en-GB").value;
+      const entity = JSON.stringify({ kind: "project", value: older });
+      await db.batch([{ sql: "UPDATE entities SET entity = ? WHERE ref = 'project:tongues'", params: [entity] }]);
+      expect(await said("default")).toEqual({ id: "default", name: "Default", locales: ["fr-FR"] });
+      expect((await ask("default")).answer.code).toBe("SOURCE_LOCALE_REQUIRED");
     });
 
     it("sends each call only what its own paragraphs need", async () => {

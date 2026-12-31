@@ -267,6 +267,21 @@ describe("what D1 reads and the app sends", () => {
     expect(overview.many.bytes).toBeLessThan(5_000);
   });
 
+  it("reads no more rows of the workspace for content sources with languages of their own", async () => {
+    const before = await call("/api/workspace");
+    const [stored] = await db.all("SELECT entity FROM entities WHERE ref = 'project:p1'");
+    const sources = [{ id: "default", name: "Default", locales: ["de-DE"], sourceLocale: "en-US" }];
+    const set = (entity: unknown) =>
+      db.batch([{ sql: "UPDATE entities SET entity = ? WHERE ref = 'project:p1'", params: [String(entity)] }]);
+    const { value } = JSON.parse(String(stored?.entity)) as { value: object };
+    await set(JSON.stringify({ kind: "project", value: { ...value, sources } }));
+    const after = await call("/api/workspace").finally(() => set(stored?.entity));
+    // Fewer than one language of one project has entries.
+    expect(before.rows).toBeLessThan(TERMS);
+    expect(after.text).toContain('"locales":["de-DE"],"sourceLocale":"en-US"');
+    expect(after.rows).toBe(before.rows);
+  });
+
   it("reads about one row for each entry of one glossary", () => {
     const { entries, drafts } = JSON.parse(many.glossary.text) as LayerGlossary;
     expect([entries.length, drafts.length]).toEqual([TERMS, 1]);
