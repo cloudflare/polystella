@@ -1,5 +1,5 @@
 // Web APIs only: tests/job-storage.test.ts runs this with SQLite and files, and tests/workerd/job-storage.test.ts with D1 and R2.
-import type { TranslationOutcome } from "@cloudflare/polystella-core";
+import type { ProviderErrorInfo, TranslationFinding, TranslationOutcome } from "@cloudflare/polystella-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type JobResult, jobResultSchema, jobSchema } from "../../src/jobs/contract.js";
@@ -363,6 +363,28 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         expect(last).toMatchObject({ epoch: 2, succeeded: 3, failed: 1 });
         await finishLocale(storage, last, FINISHED.partial, NOW + MINUTE + 1);
         expect((await load(id)).counts).toEqual({ total: 8, completed: 4, succeeded: 3, failed: 1 });
+      });
+
+      it("keeps every field of an outcome", async () => {
+        // Each field is required here, so one that Core adds is a type error until the saved files keep it too.
+        type Every<Status> = Required<Extract<TranslationOutcome, { status: Status }>> & { findings: Required<TranslationFinding>[] };
+        const notes = { attempts: 2, warnings: ["w"], findings: [{ id: "a", severity: "advisory" as const, message: "m", rule: "r" }] };
+        const translated: Every<"translated"> = { status: "translated", translation: "A", modelId: "alpha", ...notes };
+        const providerError: Required<ProviderErrorInfo> = { kind: "busy", status: 429, code: "3040", retryAfterMs: 1000 };
+        const failed: Every<"failed"> = {
+          status: "failed",
+          codes: ["PROVIDER_ERROR"],
+          reasons: ["r"],
+          providerError,
+          modelId: "alpha",
+          ...notes,
+        };
+        const outcomes = new Map<string, TranslationOutcome>([
+          ["a", translated],
+          ["b", failed],
+        ]);
+        const saved = await saveProgress(storage, await claim(await accept(), "fr-FR"), { outcomes }, SOON);
+        expect((await readProgress(storage.files, saved, await FINGERPRINT)).outcomes).toEqual(outcomes);
       });
 
       it("counts progress once when only the answer was lost", async () => {

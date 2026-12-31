@@ -55,6 +55,14 @@ const outcomeSchema = z.discriminatedUnion("status", [
     status: z.literal("failed"),
     codes: z.array(z.enum(TRANSLATION_FAILURE_CODES)),
     reasons: z.array(z.string()),
+    providerError: z
+      .object({
+        kind: z.enum(["busy", "down", "refused"]),
+        status: z.number().optional(),
+        code: z.string().optional(),
+        retryAfterMs: z.number().optional(),
+      })
+      .optional(),
     modelId: z.string().optional(),
     ...notes,
   }),
