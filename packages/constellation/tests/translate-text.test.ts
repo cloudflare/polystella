@@ -88,13 +88,14 @@ describe("a provider call", () => {
     const outcomes: unknown[] = [];
     const enter = async () => (outcome?: unknown) => void outcomes.push(outcome);
     const scope = { enter, lastCallAt: Infinity, calls: [] as { error?: string | undefined; modelId: string }[], refused: new Map() };
-    for (const message of ["3021: Rate limited", "3040: Capacity temporarily exceeded", "5004: Invalid data", "Error 3021: x"]) {
+    const messages = ["3021: Rate limited", "3036: Allowance used up", "3040: Capacity temporarily exceeded", "5004: Invalid data"];
+    for (const message of [...messages, "Error 3021: x"]) {
       const run = () => Promise.reject(new Error(message));
       const translator = meteredTranslator(createWorkersAIBindingTranslator({ modelId: "m", maxTokens: 256, run }), "m", scope);
       await expect(translator.translate("", "")).rejects.toThrow();
     }
-    expect(outcomes).toEqual(["rate limited", "rate limited", undefined, undefined]);
-    expect(scope.calls.map(({ error }) => error)).toEqual(["http_429", "http_429", "other", "other"]);
+    expect(outcomes).toEqual(["rate limited", "rate limited", "rate limited", undefined, undefined]);
+    expect(scope.calls.map(({ error }) => error)).toEqual(["http_429", "http_429", "http_429", "other", "other"]);
   });
 });
 

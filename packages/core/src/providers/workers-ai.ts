@@ -1,8 +1,9 @@
 import type { ModelPrice, ModelPriceLookup } from "../cost.js";
 import { IncompleteReplyError } from "../incomplete-reply.js";
+import type { ProviderErrorKind } from "../provider-error.js";
 import { resolveModelChoice, type ModelChoiceSpec, type ProviderResponseInfo, type Translator } from "../translator.js";
 
-import { createProviderHttpError } from "./http-error.js";
+import { createProviderHttpError, markFailure, withReplyError, type ReportedError } from "./http-error.js";
 import { checkDeadlines, checkTemperature, streamDeadlines, type ModelSettingsOptions } from "./model-settings.js";
 import { outOfTokensError } from "./out-of-tokens.js";
 import { collectStream, type StreamDeadlines, type StreamFormat } from "./stream.js";
@@ -96,7 +97,11 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
         });
         requestSignal?.throwIfAborted();
         if (!response.ok) {
-          throw await createProviderHttpError("Workers AI", response, requestSignal, { modelId, isUnavailable: workersAIModelUnavailable });
+          throw await createProviderHttpError("Workers AI", response, requestSignal, {
+            modelId,
+            isUnavailable: workersAIModelUnavailable,
+            read: (body) => reportedError(property(body, "errors")),
+          });
         }
         if (deadlines !== undefined && response.headers.get("content-type")?.includes("text/event-stream") === true) return response.body;
         // A streamed request answered with JSON is read like any other reply.
@@ -104,13 +109,15 @@ export function createWorkersAIHttpTranslator(options: WorkersAIHttpTranslatorOp
         const body: unknown = await response.json();
         return body;
       };
-      const data =
+      const data = await markFailure(signal, () =>
         deadlines === undefined
-          ? await withRequestTimeout(options.timeoutMs, signal, request)
-          : await collectStream(request, deadlines, signal, modelId, CHAT_STREAM);
+          ? withRequestTimeout(options.timeoutMs, signal, request)
+          : collectStream(request, deadlines, signal, modelId, CHAT_STREAM),
+      );
       signal?.throwIfAborted();
       if (property(data, "success") === false) {
-        throw new Error(`[polystella] Workers AI returned errors: ${JSON.stringify(property(data, "errors") ?? [])}`);
+        const errors = property(data, "errors");
+        throw withReplyError(new Error(`[polystella] Workers AI returned errors: ${JSON.stringify(errors ?? [])}`), reportedError(errors));
       }
 
       onResponse?.(responseInfo(property(data, "result") ?? data));
@@ -129,10 +136,14 @@ export function createWorkersAIBindingTranslator(options: WorkersAIBindingTransl
     async translate(systemPrompt, userPrompt, signal, onResponse) {
       signal?.throwIfAborted();
       const input = createInput(modelId, systemPrompt, userPrompt, maxTokens, temperature, params, deadlines !== undefined);
-      const data =
-        deadlines === undefined
-          ? await withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input))
-          : await collectStream(async () => await run(modelId, input), deadlines, signal, modelId, CHAT_STREAM);
+      const data = await markFailure(
+        signal,
+        () =>
+          deadlines === undefined
+            ? withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input))
+            : collectStream(async () => await run(modelId, input), deadlines, signal, modelId, BINDING_STREAM),
+        bindingError,
+      );
       signal?.throwIfAborted();
       onResponse?.(responseInfo(data));
       return normalizeWorkersAIBindingResponse(data, modelId, maxTokens);
@@ -172,7 +183,11 @@ const CHAT_STREAM: StreamFormat = {
     const message = { role: "assistant", content, ...(reasoning === "" ? {} : { reasoning_content: reasoning }) };
     return { choices: [{ index: 0, message, finish_reason: finishReason }], ...(usage === undefined ? {} : { usage }) };
   },
+  readError: reportedError,
 };
+
+/** Only the binding puts a code in the message of an error that breaks a stream; over HTTP such an error is a lost connection. */
+const BINDING_STREAM: StreamFormat = { ...CHAT_STREAM, readThrown: bindingError };
 
 function createInput(
   modelId: string,
@@ -452,7 +467,40 @@ const MODEL_UNAVAILABLE_CODES = new Set([5007, 3042, 5018, 3041, 5016, 5035, 502
 
 function workersAIModelUnavailable(body: unknown): boolean {
   const errors = property(body, "errors");
-  return Array.isArray(errors) && errors.some((error) => MODEL_UNAVAILABLE_CODES.has(Number(property(error, "code"))));
+  return Array.isArray(errors) && errorCodes(errors).some((code) => MODEL_UNAVAILABLE_CODES.has(code));
+}
+
+/**
+ * Workers AI error codes (https://developers.cloudflare.com/workers-ai/platform/errors/). Two are missing there: 3021,
+ * the requests-per-minute limit, which comes with a 429, and 3046, its own timeout. 3036 is the free daily allowance.
+ */
+const ERROR_KINDS: ReadonlyMap<number, ProviderErrorKind> = new Map([
+  ...[3021, 3036, 3040].map((code) => [code, "busy"] as const),
+  ...[3007, 3008, 3046].map((code) => [code, "down"] as const),
+  ...[3003, 3006, 3023, 3039, 3041, 3042, 5004, 5005, 5007, 5016, 5018, 5019, 5028, 5035].map((code) => [code, "refused"] as const),
+]);
+
+function errorCodes(errors: unknown): number[] {
+  return (Array.isArray(errors) ? errors : [errors])
+    .map((error) => property(error, "code"))
+    .filter((code) => typeof code === "number" || typeof code === "string")
+    .filter((code) => /^\d{1,6}$/.test(String(code)))
+    .map(Number);
+}
+
+/** Reads one reported error or a list of them; a known code goes before others. */
+function reportedError(errors: unknown): ReportedError {
+  const codes = errorCodes(errors);
+  const code = codes.find((candidate) => ERROR_KINDS.has(candidate)) ?? codes[0];
+  if (code === undefined) return {};
+  const kind = ERROR_KINDS.get(code);
+  return { code: String(code), ...(kind === undefined ? {} : { kind }) };
+}
+
+/** The binding throws its code only as the start of the message, such as `3040: Capacity temporarily exceeded`. */
+function bindingError(error: unknown): ReportedError {
+  const message = property(error, "message");
+  return reportedError({ code: typeof message === "string" ? /^(\d{4}): /.exec(message)?.[1] : undefined });
 }
 
 function normalizeValue(value: unknown): string | undefined {

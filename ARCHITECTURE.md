@@ -651,11 +651,41 @@ picks the error class, so a permanent one stays permanent:
 - Anthropic `error.type`: `not_found_error` (the messages endpoint is
   fixed, so it means the model) and `overloaded_error` (529 or 503).
 - Workers AI binding errors carry their code only in the message, so
-  they are not classified; with a chain they move on after the model's
+  they never confirm it; with a chain they move on after the model's
   retry like any other failure.
 
 A host translator can throw `ModelUnavailableError(modelId)` itself, or
 pass it as the `cause` of a `PermanentProviderError`.
+
+<a id="provider-error-info"></a>
+
+**Provider error data.** `providerErrorInfo(error)` gives
+`ProviderErrorInfo` for a failed provider call: `kind`, `status`, `code`
+and `retryAfterMs` ([`provider-error.ts`](./packages/core/src/provider-error.ts)).
+It only informs hosts: retries, splits and the fallback chain never read
+it. The translators set it as a non-enumerable `providerError` on the
+error they throw, or on the one `fetch` or the binding threw, so class,
+message and identity stay and it survives `translateBatch`; a failed
+outcome has it as `providerError`.
+
+- `busy` is a rate limit or no capacity, `down` an outage, a timeout or a
+  lost connection, `refused` a request that will fail again. A known
+  provider code decides, then the status: 425, 429 and 529 are `busy`,
+  other 4xx except 408 and 409 `refused`, the rest `down`. A `refused`
+  status outside the permanent set, such as 413, is still retried.
+- Workers AI 3021 (requests per minute, not in its error table), 3036
+  (free daily allowance used up) and 3040 (no capacity) are `busy`. The
+  binding's code is read from the start of its message, `3040: …`, the
+  one place error text is read.
+- An error reported inside a reply has status 200. A binding rejection
+  has no status and no wait, because the binding drops both.
+- It never holds provider text: a Workers AI code must be a number, and an
+  Anthropic one a documented `error.type`.
+- Cancellation, `OutputExhaustedError` and an unusable reply have none,
+  and a permanent error without data is `refused`, also when an injected
+  `fetch` or binding throws it.
+- A custom translator's data is read field by field, and a field of the
+  wrong type or range is left out.
 
 **Fallback chain.** A [fallback chain](./UBIQUITOUS_LANGUAGE.md#fallback-chain)
 is opt-in: `translator` followed by the caller's `fallbackTranslators`,

@@ -126,6 +126,63 @@ try {
 }
 ```
 
+## Why a call failed and how long to wait
+
+`providerErrorInfo(error)` tells a program what happened, so it never has
+to read the message. It works on whatever `translateBatch`,
+`translateSegments` or a translator throws. With `partialResults`, a
+failed outcome has the same data as `providerError`.
+
+```ts
+import { providerErrorInfo, translateBatch } from "@cloudflare/polystella-core";
+
+try {
+  await translateBatch(batchOptions);
+} catch (error) {
+  const info = providerErrorInfo(error);
+  if (info === undefined || info.kind === "refused") throw error;
+  // `busy` or `down`: try again later. Cap the wait, which is passed on as the provider sent it.
+  await tryAgainIn(Math.min(info.retryAfterMs ?? 30_000, 600_000));
+}
+```
+
+| Field          | What it holds                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`         | `busy`, `down` or `refused`                                                                                                           |
+| `status`       | The HTTP status; 200 for an error reported inside a reply. Absent without an answer, and when the Workers AI binding rejects the call |
+| `code`         | The provider's own code: a Workers AI error number such as `"3036"`, or an Anthropic error type such as `"overloaded_error"`          |
+| `retryAfterMs` | The wait from `Retry-After`, sent as seconds or as a date, in milliseconds. The Workers AI binding never passes it on                 |
+
+| Kind      | Meaning                                   | Examples                                                                                                      |
+| --------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `busy`    | Too many requests, or no capacity         | 425, 429, 529; Workers AI 3021 (requests per minute), 3036 (free daily allowance used up), 3040 (no capacity) |
+| `down`    | An outage, a timeout or a lost connection | 408, 409, 5xx, `ProviderTimeoutError`, a failed `fetch`                                                       |
+| `refused` | The same request will fail again          | Every other 4xx, such as a wrong key or an unknown model                                                      |
+
+- A known provider code decides the kind before the status does.
+- `busy` can last: Workers AI 3036 ends when the daily allowance renews,
+  and an Anthropic 429 can also be a monthly spend cap.
+- The kind doesn't change what PolyStella retries. Only the permanent
+  statuses above stop the retries, so a 413 is `refused` but still
+  retried.
+- The data never holds the key, the request or the provider's text. The
+  error's `message` can still quote the provider's answer.
+- It is `undefined` for cancellation, output exhaustion and a reply that
+  can't be used.
+
+A custom translator gives the same data by setting `providerError` on
+what it throws. A field with an unusable value, such as a `status` that
+isn't a number from 100 to 599, is left out. Without the data, a
+`PermanentProviderError` is `refused` and a `ProviderTimeoutError` is
+`down`.
+
+```ts
+import type { ProviderErrorInfo } from "@cloudflare/polystella-core";
+
+const providerError: ProviderErrorInfo = { kind: "busy", status: 429, retryAfterMs: 20_000 };
+throw Object.assign(new Error("provider is busy"), { providerError });
+```
+
 ## Fallback models
 
 Core's translate calls (`translateBatch`, `translateSegments`,
@@ -166,7 +223,7 @@ chain still stops on it:
 | Workers AI | Error code 5007 (no such model), 3042 (invalid model id), 5018 or 3041 (not allowed for the account), 5016 (terms not accepted), 5035 (needs a paid plan), 5028 (deprecated), 3040 (out of capacity) |
 | Anthropic  | `not_found_error` (unknown model) or `overloaded_error`                                                                                                                                              |
 
-Workers AI binding errors aren't classified, because their code is only
+A Workers AI binding error never confirms it, because its code is only
 in the message text. A rate limit is retried with backoff while the
 batch has calls left, as before; with a chain, it moves on after that
 model's two calls. Any other

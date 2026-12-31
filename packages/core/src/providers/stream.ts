@@ -1,5 +1,6 @@
 import { ModelUnavailableError } from "../model-unavailable.js";
 
+import { withReplyError, type ReportedError } from "./http-error.js";
 import { ProviderTimeoutError } from "./timeout.js";
 
 export interface StreamDeadlines {
@@ -37,6 +38,10 @@ export interface StreamFormat {
   reply(collected: CollectedStream): unknown;
   /** Whether a reported error confirms the model is unavailable, as the provider's HTTP errors do. */
   isUnavailable?(error: unknown): boolean;
+  /** The provider's own code in a reported error. */
+  readError(error: unknown): ReportedError;
+  /** The provider's own code in what a broken stream throws, for a provider that reports errors that way. */
+  readThrown?(error: unknown): ReportedError;
 }
 
 // Usage frames and [DONE] usually follow the finish reason at once; a reply without usage is still complete.
@@ -134,7 +139,9 @@ export async function collectStream(
           throw controller.signal.reason;
         }
         if (finishReason !== undefined) break;
-        throw new Error(earlyEndMessage(modelId, provider), { cause: error });
+        const failure = new Error(earlyEndMessage(modelId, provider), { cause: error });
+        const reported = format.readThrown?.(error);
+        throw reported?.code === undefined ? failure : withReplyError(failure, reported);
       }
       if (next.done) {
         parser.end(decoder.decode());
@@ -231,7 +238,8 @@ function throwIfErrorFrame(failure: unknown, modelId: string, format: StreamForm
   const detail = JSON.stringify(failure);
   const preview = detail.length > 300 ? `${detail.slice(0, 300)}...` : detail;
   const options = format.isUnavailable?.(failure) === true ? { cause: new ModelUnavailableError(modelId) } : undefined;
-  throw new Error(`[polystella] ${format.provider} stream reported an error (model="${modelId}"): ${preview}`, options);
+  const error = new Error(`[polystella] ${format.provider} stream reported an error (model="${modelId}"): ${preview}`, options);
+  throw withReplyError(error, format.readError(failure));
 }
 
 function decodeChunk(value: unknown, decoder: TextDecoder, modelId: string, provider: string): string {

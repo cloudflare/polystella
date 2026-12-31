@@ -1,7 +1,8 @@
 import { IncompleteReplyError } from "../incomplete-reply.js";
+import type { ProviderErrorKind } from "../provider-error.js";
 import type { ProviderResponseInfo, Translator } from "../translator.js";
 
-import { createProviderHttpError } from "./http-error.js";
+import { createProviderHttpError, markFailure, type ReportedError } from "./http-error.js";
 import { checkDeadlines, checkTemperature, streamDeadlines, type ModelSettingsOptions } from "./model-settings.js";
 import { outOfTokensError } from "./out-of-tokens.js";
 import { collectStream, type StreamFormat } from "./stream.js";
@@ -51,16 +52,21 @@ export function createAnthropicTranslator(options: AnthropicTranslatorOptions): 
         });
         requestSignal?.throwIfAborted();
         if (!response.ok)
-          throw await createProviderHttpError("Anthropic", response, requestSignal, { modelId, isUnavailable: anthropicModelUnavailable });
+          throw await createProviderHttpError("Anthropic", response, requestSignal, {
+            modelId,
+            isUnavailable: anthropicModelUnavailable,
+            read: reportedError,
+          });
         if (streamed && response.headers.get("content-type")?.includes("text/event-stream") === true) return response.body;
         jsonReplyStarted?.();
         const body: unknown = await response.json();
         return body;
       };
-      const data =
+      const data = await markFailure(signal, () =>
         deadlines === undefined
-          ? await withRequestTimeout(options.timeoutMs, signal, request)
-          : await collectStream(request, deadlines, signal, modelId, MESSAGE_STREAM);
+          ? withRequestTimeout(options.timeoutMs, signal, request)
+          : collectStream(request, deadlines, signal, modelId, MESSAGE_STREAM),
+      );
       signal?.throwIfAborted();
       onResponse?.(responseInfo(data));
       if (property(data, "stop_reason") === "max_tokens") throw outOfTokensError(modelId, maxTokens);
@@ -102,6 +108,7 @@ const MESSAGE_STREAM: StreamFormat = {
   }),
   // An overload often arrives as an error event after a 200, so a fallback chain still moves on.
   isUnavailable: (error) => anthropicModelUnavailable({ error }),
+  readError: (error) => reportedError({ error }),
 };
 
 /** Anthropic counts cache reads and writes apart from `input_tokens`; they are folded in so `inputTokens` is the whole prompt. */
@@ -132,4 +139,26 @@ function property(value: unknown, key: string): unknown {
 function anthropicModelUnavailable(body: unknown): boolean {
   const type = property(property(body, "error"), "type");
   return type === "not_found_error" || type === "overloaded_error";
+}
+
+/** Anthropic's documented error types (https://platform.claude.com/docs/en/api/errors). */
+const ERROR_KINDS: ReadonlyMap<unknown, ProviderErrorKind> = new Map([
+  ["rate_limit_error", "busy"],
+  ["overloaded_error", "busy"],
+  ["api_error", "down"],
+  ["timeout_error", "down"],
+  ["conflict_error", "down"],
+  ["invalid_request_error", "refused"],
+  ["authentication_error", "refused"],
+  ["billing_error", "refused"],
+  ["permission_error", "refused"],
+  ["not_found_error", "refused"],
+  ["request_too_large", "refused"],
+]);
+
+/** Only a known type is passed on: the body is the provider's, or a proxy's, and could hold anything. */
+function reportedError(body: unknown): ReportedError {
+  const code = property(property(body, "error"), "type");
+  const kind = ERROR_KINDS.get(code);
+  return typeof code === "string" && kind !== undefined ? { code, kind } : {};
 }

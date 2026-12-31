@@ -8,6 +8,8 @@ export * from "./logger.js";
 export { isModelUnavailableError, ModelUnavailableError } from "./model-unavailable.js";
 export { TRANSLATION_FAILURE_CODES, type TranslationFailureCode, type TranslationOutcome } from "./outcomes.js";
 export { buildPrompt, parseResponse, type BuildPromptInput, type BuiltPrompt } from "./prompt.js";
+export { providerErrorInfo, type ProviderErrorInfo, type ProviderErrorKind } from "./provider-error.js";
+export { ProviderTimeoutError } from "./providers/timeout.js";
 export type { Segment } from "./segment.js";
 export {
   buildBatchPrompt,

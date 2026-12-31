@@ -1,6 +1,7 @@
 import { addTokenUsage, usageFor, type TokenUsage } from "./cost.js";
 import type { Deadline } from "./deadline.js";
 import { isIncompleteReplyError } from "./incomplete-reply.js";
+import { providerErrorInfo, type ProviderErrorInfo } from "./provider-error.js";
 import type { TranslateBatchAttemptEvent } from "./translate-batch.js";
 import { isOutputExhaustedError } from "./translator.js";
 import type { TranslationFinding } from "./validator.js";
@@ -58,6 +59,8 @@ export type TranslationOutcome =
       codes: TranslationFailureCode[];
       /** Every problem still unresolved, as readable text; a provider error gives only its message's first line. */
       reasons: string[];
+      /** Why the provider call that ended its work failed, when the provider's error says so. */
+      providerError?: ProviderErrorInfo | undefined;
       /** The model of its last call, absent when it was never sent. */
       modelId?: string | undefined;
       attempts: number;
@@ -98,6 +101,7 @@ export function createAttemptLedger(): AttemptLedger {
 export interface RequestFailure {
   code: TranslationFailureCode;
   reason: string;
+  providerError?: ProviderErrorInfo | undefined;
 }
 
 /** The error that ended a batch. Its reason is the message's first line, so provider response bodies and raw replies stay out. */
@@ -110,5 +114,6 @@ export function requestFailure(error: unknown, deadline: Deadline | undefined): 
       : deadline !== undefined && error === deadline.error
         ? "DEADLINE_EXCEEDED"
         : "PROVIDER_ERROR";
-  return { code, reason: message.split("\n", 1)[0] ?? message };
+  const providerError = providerErrorInfo(error);
+  return { code, reason: message.split("\n", 1)[0] ?? message, ...(providerError === undefined ? {} : { providerError }) };
 }

@@ -455,7 +455,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 - **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`, splits on `OutputExhaustedError` within one `maxRetries + 1` call budget), grouping, prompt-ceiling splits and corrective resends (on the same budget) in `translateSegments`. The opt-in fallback chain (`fallbackTranslators`) lives on that budget in [`output-exhaustion.ts`](./src/output-exhaustion.ts): `takeCall` picks each call's model and `switchModelAfter` moves past one confirmed unavailable ([`model-unavailable.ts`](./src/model-unavailable.ts)); test in [`fallback-models.test.ts`](./tests/fallback-models.test.ts). Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts), [`output-exhaustion.test.ts`](./tests/output-exhaustion.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
 - **Output checks:** glossary entries in [`glossary-check.ts`](./src/glossary-check.ts), replies that are still the source text in [`untranslated-check.ts`](./src/untranslated-check.ts); both paths call them. Test in [`glossary-check.test.ts`](./tests/glossary-check.test.ts) and [`untranslated-check.test.ts`](./tests/untranslated-check.test.ts). A false alarm blocks a page on every build, so list texts that can rightly stay the same in the test. See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
 - **Portable adapter:** follow the [`FileAdapter`](./src/adapters/adapter.ts) contract; [`json.ts`](./src/adapters/json.ts) is the simplest structured reference, tested in [`structured-adapters.test.ts`](./tests/adapters/structured-adapters.test.ts). Markdown and MDX live in [`adapters/markdown/`](./src/adapters/markdown/) with [`markdown.test.ts`](./tests/adapters/markdown.test.ts) and [`mdx.test.ts`](./tests/adapters/mdx.test.ts). `groupSegments` must flatten back to the same segment objects, and markers go inside `applyTranslations` ([root invariants](../../AGENTS.md#invariants) 2 and 3). A new extension also needs an Astro wrapper registered in [`registry.ts`](../astro/src/parsing/registry.ts), so run `pnpm verify astro` too. Recipe: [#add-adapter](../../skills/polystella-contributor/SKILL.md#add-adapter).
-- **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports and picks each model family's request format by model id (replies are read by shape; test in [`workers-ai-formats.test.ts`](./tests/providers/workers-ai-formats.test.ts)), and both providers collect streams under deadlines in [`stream.ts`](./src/providers/stream.ts) (test in [`workers-ai-stream.test.ts`](./tests/providers/workers-ai-stream.test.ts)); temperature, deadline defaults and the models that refuse a temperature live in [`model-settings.ts`](./src/providers/model-settings.ts) (test in [`model-settings.test.ts`](./tests/providers/model-settings.test.ts)); [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses; a reply stopped at the output token limit throws `OutputExhaustedError` from the provider's stop field, never from error text. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
+- **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports and picks each model family's request format by model id (replies are read by shape; test in [`workers-ai-formats.test.ts`](./tests/providers/workers-ai-formats.test.ts)), and both providers collect streams under deadlines in [`stream.ts`](./src/providers/stream.ts) (test in [`workers-ai-stream.test.ts`](./tests/providers/workers-ai-stream.test.ts)); temperature, deadline defaults and the models that refuse a temperature live in [`model-settings.ts`](./src/providers/model-settings.ts) (test in [`model-settings.test.ts`](./tests/providers/model-settings.test.ts)); [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses and gives each failure its [`providerErrorInfo`](./src/provider-error.ts) (test in [`provider-errors.test.ts`](./tests/providers/provider-errors.test.ts)); a reply stopped at the output token limit throws `OutputExhaustedError` from the provider's stop field, never from error text. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
 - **Catalog messages and ICU:** syntax and formatting in [`catalog/message.ts`](./src/catalog/message.ts), plural categories in [`catalog/locale-tags.ts`](./src/catalog/locale-tags.ts), AI fill and validation in [`catalog/translate.ts`](./src/catalog/translate.ts). Catalog fill keeps its own retry with corrections and calls `translateBatch` with `maxRetries: 0`; its corrective retries and output-exhaustion splits share one budget. Test in [`catalog-message.test.ts`](./tests/catalog-message.test.ts), [`catalog-icu-syntax.test.ts`](./tests/catalog-icu-syntax.test.ts) and [`catalog-translate.test.ts`](./tests/catalog-translate.test.ts). See [#ui-strings](../../ARCHITECTURE.md#ui-strings) and [#catalog-messages](../../ARCHITECTURE.md#catalog-messages).
 - **Shared catalog command:** model it on [`check-ui.ts`](./src/cli/check-ui.ts) and register it once in `CATALOG_COMMANDS` in [`run-command.ts`](./src/cli/run-command.ts); both host CLIs read names, help and dispatch from there. Test in [`run-command.test.ts`](./tests/cli/run-command.test.ts) and [`run-command-lazy.test.ts`](./tests/cli/run-command-lazy.test.ts), and add the verb to the packed-host parity list in [`check-cli-hosts.mjs`](../../scripts/check-cli-hosts.mjs). Recipe: [#add-cli-subcommand](../../skills/polystella-contributor/SKILL.md#add-cli-subcommand).
 - **Catalog config (`polystella.config.mjs`):** parse and validate in [`cli/config.ts`](./src/cli/config.ts); test in [`config.test.ts`](./tests/cli/config.test.ts). Astro reuses this loader, so also run `pnpm verify astro`.
@@ -806,6 +806,7 @@ The models share one limit on attempts. For example, with five attempts and a ch
 
 - <a id="translation-outcome"></a>**Translation outcome** — what happened to one segment or message. A _translated_ outcome gives the text and the model that produced it. A _failed_ outcome lists the remaining problems. Both include the attempt count and any warnings.
 - <a id="failure-code"></a>**Failure code** — a fixed name for a kind of problem in a failed outcome, such as `PLACEHOLDER_MISMATCH` or `GLOSSARY_MISMATCH`. A program acts on the code; a person reads the text beside it. One outcome can carry several. A code never quotes the source, the translation or the glossary, so it can go to someone who may translate but not read the glossary.
+- <a id="provider-error-kind"></a>**Provider error kind** — why a model provider didn't answer: _busy_ (a rate limit or no capacity), _down_ (an outage, a timeout or a lost connection) or _refused_ (the same request will fail again). A busy or down provider can be asked again later.
 - <a id="partial-result"></a>**Partial result** — a result that keeps successful translations and reports failures. For example, “Save” becomes “Guardar” even if every attempt at `Hello {{name}}` loses the placeholder.
 
 In Core, the effect of requesting partial results depends on the input:
@@ -1514,11 +1515,41 @@ picks the error class, so a permanent one stays permanent:
 - Anthropic `error.type`: `not_found_error` (the messages endpoint is
   fixed, so it means the model) and `overloaded_error` (529 or 503).
 - Workers AI binding errors carry their code only in the message, so
-  they are not classified; with a chain they move on after the model's
+  they never confirm it; with a chain they move on after the model's
   retry like any other failure.
 
 A host translator can throw `ModelUnavailableError(modelId)` itself, or
 pass it as the `cause` of a `PermanentProviderError`.
+
+<a id="provider-error-info"></a>
+
+**Provider error data.** `providerErrorInfo(error)` gives
+`ProviderErrorInfo` for a failed provider call: `kind`, `status`, `code`
+and `retryAfterMs` ([`provider-error.ts`](./packages/core/src/provider-error.ts)).
+It only informs hosts: retries, splits and the fallback chain never read
+it. The translators set it as a non-enumerable `providerError` on the
+error they throw, or on the one `fetch` or the binding threw, so class,
+message and identity stay and it survives `translateBatch`; a failed
+outcome has it as `providerError`.
+
+- `busy` is a rate limit or no capacity, `down` an outage, a timeout or a
+  lost connection, `refused` a request that will fail again. A known
+  provider code decides, then the status: 425, 429 and 529 are `busy`,
+  other 4xx except 408 and 409 `refused`, the rest `down`. A `refused`
+  status outside the permanent set, such as 413, is still retried.
+- Workers AI 3021 (requests per minute, not in its error table), 3036
+  (free daily allowance used up) and 3040 (no capacity) are `busy`. The
+  binding's code is read from the start of its message, `3040: …`, the
+  one place error text is read.
+- An error reported inside a reply has status 200. A binding rejection
+  has no status and no wait, because the binding drops both.
+- It never holds provider text: a Workers AI code must be a number, and an
+  Anthropic one a documented `error.type`.
+- Cancellation, `OutputExhaustedError` and an unusable reply have none,
+  and a permanent error without data is `refused`, also when an injected
+  `fetch` or binding throws it.
+- A custom translator's data is read field by field, and a field of the
+  wrong type or range is left out.
 
 **Fallback chain.** A [fallback chain](./UBIQUITOUS_LANGUAGE.md#fallback-chain)
 is opt-in: `translator` followed by the caller's `fallbackTranslators`,
@@ -3132,15 +3163,25 @@ for low-level imports that moved out of the Astro package.
      return {
        modelId: options.modelId,
        async translate(systemPrompt, userPrompt, signal) {
-         const res = await (options.fetchImpl ?? fetch)(endpoint, {
-           method: "POST",
-           headers: { ... },
-           body: JSON.stringify({ ... }),
-           ...(signal !== undefined ? { signal } : {}),
-         });
+         const data = await markFailure(signal, async () => {
+           const res = await (options.fetchImpl ?? fetch)(endpoint, {
+             method: "POST",
+             headers: { ... },
+             body: JSON.stringify({ ... }),
+             ...(signal !== undefined ? { signal } : {}),
+           });
 
-         if (!res.ok) throw await createProviderHttpError("New provider", res, signal);
-         return normalizeResponse(await res.json());
+           if (!res.ok) {
+             throw await createProviderHttpError("New provider", res, signal, {
+               modelId: options.modelId,
+               isUnavailable: newProviderModelUnavailable, // reads the error body, see step 4
+               read: newProviderReportedError,
+             });
+           }
+           const body: unknown = await res.json();
+           return body;
+         });
+         return normalizeResponse(data);
        },
      };
    }
@@ -3159,7 +3200,7 @@ for low-level imports that moved out of the Astro package.
    }
    ```
 
-4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch. When the provider's error body confirms the model itself is unavailable (unknown, removed, not allowed for the account, out of capacity), pass `createProviderHttpError` a check that reads that structured code, never the message, so the error's `cause` is a `ModelUnavailableError` and a fallback chain moves on ([#translator-contract](../../ARCHITECTURE.md#translator-contract)).
+4. **Permanent vs retriable** — reuse the providers package's HTTP classifier. The permanent set is `{400, 401, 403, 404, 422}`; 5xx, 408, 425, and 429 are retriable. **Ask first** before adding statuses. A reply that stopped at the output token limit throws `OutputExhaustedError`, read from the provider's stop field (never from error text) after `onResponse` reports usage; `translateBatch` then splits the batch. When the provider's error body confirms the model itself is unavailable (unknown, removed, not allowed for the account, out of capacity), give `createProviderHttpError` an `isUnavailable` that reads that structured code, never the message, so the error's `cause` is a `ModelUnavailableError` and a fallback chain moves on ([#translator-contract](../../ARCHITECTURE.md#translator-contract)). Its `read` maps the provider's known codes to `busy`, `down` or `refused`, and `markFailure` around the request marks every other failure; pass on only numbers or listed names, never provider text ([#provider-error-info](../../ARCHITECTURE.md#provider-error-info)).
 
 5. Add transport tests under `packages/core/tests/providers/` and retain Astro facade parity coverage in `packages/astro/tests/translation/provider.test.ts`:
    - Happy path (mock fetch returns expected shape).
@@ -3167,6 +3208,7 @@ for low-level imports that moved out of the Astro package.
    - 5xx → plain `Error` (retriable).
    - Reply stopped at the output token limit → `OutputExhaustedError`; an error that only mentions it → not.
    - Network error → plain `Error`.
+   - `providerErrorInfo` of each: kind, status, code and `Retry-After`.
    - Unexpected response shape → clear error message with raw response preview.
    - `signal` propagation to `fetch`.
 
