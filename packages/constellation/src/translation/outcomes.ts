@@ -1,20 +1,48 @@
 import { TRANSLATION_FAILURE_CODES, type TranslationFailureCode, type TranslationOutcome } from "@cloudflare/polystella-core";
 import * as z from "zod";
 import { type ProviderCall, usageSchema } from "./calls.js";
+import { openCodes } from "./codes.js";
 import type { ReadContent } from "./content.js";
 
 /** Why a text or a locale has an error or a warning. */
 export const PROBLEM_CODES = [...TRANSLATION_FAILURE_CODES, "STRUCTURE_CHANGED", "NO_GLOSSARY"] as const;
 export type TranslationProblemCode = (typeof PROBLEM_CODES)[number];
 
+const PROBLEM_MEANINGS: Record<TranslationProblemCode, string> = {
+  PLACEHOLDER_MISMATCH: "The translation lost, added or changed a placeholder.",
+  MARKUP_MISMATCH: "The translation changed a link, code, a component or another part that isn't wording.",
+  INVALID_MESSAGE: "The translation isn't a valid message, or its plural forms are wrong for the locale.",
+  INVALID_SOURCE_MESSAGE: "The message isn't valid ICU, so it wasn't sent.",
+  GLOSSARY_MISMATCH: "A preferred translation or a term to keep was missed: an error or a warning, by the entry's own setting.",
+  UNTRANSLATED: "The model returned the text untranslated. If it should stay the same, add its words to Do not translate and publish.",
+  BLOCKED_BY_VALIDATOR: "A check refused the translation.",
+  INCOMPLETE_REPLY: "The model's reply was incomplete or malformed.",
+  OUTPUT_TOO_LONG: "The translation is longer than the model may write in one reply.",
+  SEGMENT_TOO_LARGE: "The text and what is sent beside it are too long for one model call.",
+  DEADLINE_EXCEEDED: "Time ran out before this text was translated.",
+  PROVIDER_ERROR: "The model provider couldn't answer.",
+  STRUCTURE_CHANGED: "The translated document no longer has the structure it was sent with, so the locale has no content.",
+  NO_GLOSSARY: "A warning: the release has no glossary for this locale, so none was used.",
+};
+
 /** Why a request failed although it ran. */
 export const RESULT_CODES = ["TRANSLATION_FAILED", "DEADLINE_EXCEEDED", "OUTPUT_TOO_LONG", "INVALID_CONTENT"] as const;
 export type TranslationResultCode = (typeof RESULT_CODES)[number];
 
-// These schemas describe the answers in the API's OpenAPI document and give them their types. Nothing is parsed with them.
+const RESULT_CODE_MEANINGS: Record<TranslationResultCode, string> = {
+  TRANSLATION_FAILED: "No locale has usable text. Each locale's errors say why. Retrying pays for the calls again.",
+  DEADLINE_EXCEEDED:
+    "Time ran out before any locale had usable text. When error says that the model provider limits how much may be sent to it, or " +
+    "that nothing was sent to a model, try again later. Otherwise, or if it keeps happening, send fewer texts or locales at a time.",
+  OUTPUT_TOO_LONG: "Every translation is longer than the model may write in one reply. Send shorter texts.",
+  INVALID_CONTENT: "No message of the catalog is valid ICU.",
+};
+
+// These schemas describe the answers in the API's OpenAPI document, where an `id` is a schema's name, and give them their types.
+// Nothing is parsed with them.
 export const problemSchema = z
   .object({
-    code: z.enum(PROBLEM_CODES),
+    code: openCodes(PROBLEM_CODES, PROBLEM_MEANINGS),
     message: z.string().describe("What went wrong, in words. The wording can change."),
     segment: z
       .string()
@@ -28,7 +56,7 @@ export const problemSchema = z
       .optional()
       .describe("The glossary entries that were missed. Only for accounts that also have glossary:read on the content source."),
   })
-  .describe("A problem with one locale's translation.");
+  .meta({ id: "TranslationProblem", description: "A problem with one locale's translation." });
 
 export type TranslationProblem = z.infer<typeof problemSchema>;
 
@@ -56,13 +84,13 @@ export const localeSchema = z
       .object({ hits: z.number(), misses: z.number(), bypassed: z.number() })
       .describe("Texts by where they came from. Nothing is cached yet, so hits is always 0."),
   })
-  .describe("The translation into one locale.");
+  .meta({ id: "LocaleTranslation", description: "The translation into one locale." });
 
 export type LocaleTranslation = z.infer<typeof localeSchema>;
 
 const resultSchema = z.object({
   error: z.string().optional().describe("Why the request failed, in words. Set only when no locale has a usable translation."),
-  code: z.enum(RESULT_CODES).optional(),
+  code: openCodes(RESULT_CODES, RESULT_CODE_MEANINGS).optional(),
   status: statusSchema,
   results: z.record(z.string(), localeSchema).describe("By target locale."),
   usage: usageSchema,
@@ -81,7 +109,7 @@ export const answerSchema = z
       ),
     ...resultSchema.shape,
   })
-  .describe("The answer of a translation that ran.");
+  .meta({ id: "TranslationAnswer", description: "The answer of a translation that ran." });
 
 /** `replayOf` is the id of the request that made the result, when that was an earlier one with the same `Idempotency-Key`. */
 export type TranslationAnswer = Omit<z.infer<typeof answerSchema>, "requestId">;

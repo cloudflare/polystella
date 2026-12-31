@@ -28,10 +28,6 @@ const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIO
 
 // The routes without an operation definition.
 const ROUTES = [
-  "/api/v1/openapi.json",
-  "/api/v1/translate",
-  "/api/v1/requests",
-  "/api/v1/requests/{id}/withdraw",
   "/api/auth/status",
   "/api/auth/register/options",
   "/api/auth/register/verify",

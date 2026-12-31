@@ -429,7 +429,10 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   Client ID (32 hex characters, then `.access`) in `common_name`, as Access
   signs for a service token, is a machine identity; other names never are.
   Raw service-token headers without a verified JWT count for nothing.
-- `POST` bodies must be JSON.
+- `POST` bodies must be JSON. For a defined operation that asks for sign-in,
+  shared code parses the body after sign-in and before the handler, and a
+  definition can't leave the check out by accident. The Node host may have
+  received the body before that.
 - **Sign-in per operation:** a route defined in `src/server/operations/` names
   who may call it (a person, a service account or anyone), checked before its
   handler runs. No sign-in depends on a path pattern. One without that rule

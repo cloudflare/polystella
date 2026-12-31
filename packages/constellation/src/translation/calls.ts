@@ -41,7 +41,7 @@ export const usageSchema = z
       .optional()
       .describe("Tokens × list price, in US dollars. Absent when a model has no price or the token counts aren't complete."),
   })
-  .describe("What the calls to the model used.");
+  .meta({ id: "TranslationUsage", description: "What the calls to the model used." });
 
 export type TranslationUsage = z.infer<typeof usageSchema>;
 

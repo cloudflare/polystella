@@ -62,14 +62,19 @@ import { sameEntry } from "../merge.js";
 import { type Release, buildBundle, buildDefaultLocales, defaultLocalesKey, nextReleases, releaseLabel, sourceLabel } from "../releases.js";
 import { REQUEST_CLOSED, type RequestSummary, summarizeChanges } from "../requests.js";
 import { type TranslationLimits, callTimes, translationLimits } from "../translation/limits.js";
-import type { TranslationResult } from "../translation/outcomes.js";
-import { TranslationRequestError, type TranslationRequestErrorCode } from "../translation/request.js";
+import { TranslationRequestError } from "../translation/request.js";
 import { type Wait, setUp } from "../translation/setup.js";
-import { type TranslatorFactory, makeTranslator, translateContent, translatorLimits } from "../translation/translate.js";
+import {
+  type TranslationServices,
+  type TranslatorFactory,
+  makeTranslator,
+  translateContent,
+  translatorLimits,
+} from "../translation/translate.js";
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { HEADLINES_AT_ONCE } from "../labels.js";
 import { draftList, fullDraft, headlines, openedRequest } from "./drafts.js";
-import { json, jsonText, newToken, readJson, sha256 } from "./http.js";
+import { MAX_BODY_BYTES, json, jsonText, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
   accountGrant,
@@ -91,8 +96,9 @@ import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
 import { OPERATIONS } from "./operations/index.js";
-import type { MachineCaller, Services } from "./operations/operation.js";
+import type { MachineCaller, Operation, Services } from "./operations/operation.js";
 import { type Found, operationRouter } from "./operations/router.js";
+import { TRANSLATION_STATUS } from "./operations/translate.js";
 import { atOnePublish, layerGlossary, marksOf, overviewEntries, sourcesWithEntries, textGlossary } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
@@ -252,37 +258,7 @@ export interface Constellation {
   fetch(request: Request): Promise<Response>;
 }
 
-/** The HTTP status for each reason a translation request fails: 4xx when the caller has to change something. */
-export const TRANSLATION_STATUS: Record<TranslationRequestErrorCode | NonNullable<TranslationResult["code"]>, number> = {
-  INVALID_REQUEST: 400,
-  UNKNOWN_OPTION: 400,
-  SOURCE_LOCALE_REQUIRED: 400,
-  SAME_LOCALE: 400,
-  FORMAT_REQUIRED: 400,
-  OPTION_NOT_ALLOWED: 400,
-  INVALID_FIELDS: 400,
-  FIELDS_REQUIRED: 400,
-  INVALID_HINTS: 400,
-  INVALID_CONTENT: 400,
-  NOTHING_TO_TRANSLATE: 400,
-  SOURCE_NOT_AVAILABLE: 403,
-  TARGET_NOT_AVAILABLE: 403,
-  MODEL_NOT_AVAILABLE: 403,
-  REQUEST_TOO_LARGE: 413,
-  SEGMENT_TOO_LARGE: 413,
-  OUTPUT_TOO_LONG: 413,
-  REQUEST_IN_PROGRESS: 409,
-  IDEMPOTENCY_KEY_REUSED: 409,
-  ANSWER_NOT_KEPT: 409,
-  CANCELLED: 499,
-  MODEL_SETTINGS_INVALID: 500,
-  GLOSSARY_UNAVAILABLE: 500,
-  // Not 502: Cloudflare can replace an origin's 502 or 504 body with its own error page, and the caller needs this one.
-  // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502-504
-  TRANSLATION_FAILED: 500,
-  DEADLINE_EXCEEDED: 504,
-  TRANSLATION_OFF: 501,
-};
+export { TRANSLATION_STATUS };
 
 /** Built by the first request for it. It is the same for every installation. */
 let openapi: ReturnType<typeof openapiDocument> | undefined;
@@ -410,7 +386,6 @@ const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
 const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
 const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A-Za-z0-9-]+)\/revoke$/;
-const MACHINE_WITHDRAW_PATH = /^\/api\/v1\/requests\/([A-Za-z0-9-]+)\/withdraw$/;
 
 // One answer for every refused credential (missing, unknown, expired, revoked, unlinked or disabled), so none can tell which.
 const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
@@ -1708,56 +1683,80 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
 
-  /** Its time limit starts here, before the database is ready and the caller is known, so that neither can hold up the answer. */
-  async function translateRoute(request: Request, context: RequestContext): Promise<Response> {
-    const startedAt = Date.now();
+  /** What a translation needs of the deployment. */
+  function modelProvider(): Pick<TranslationServices, "catalog" | "translator"> {
+    const { translator } = options;
+    if (!catalog || !translator)
+      throw new TranslationRequestError("TRANSLATION_OFF", "Translation is off: this installation has no model provider");
+    return { catalog, translator };
+  }
+
+  const translateRoute: Services["translate"] = async ({ request, context, caller, body, startedAt }) => {
+    const services = modelProvider();
+    const { stopAt } = callTimes(startedAt, requestLimits);
+    if (prices) services.catalog = (await setUp({ db, snapshots }, stopAt, request.signal, () => prices.priced())).catalog;
+    const result = await translateContent(
+      { ...services, db, snapshots, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
+      {
+        account: caller.account,
+        body,
+        idempotencyKey: request.headers.get("idempotency-key"),
+        requestId: context.requestId,
+        startedAt,
+        signal: request.signal,
+        log: (record) => (context.translation = record),
+      },
+    );
+    return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
+  };
+
+  /** The `body` an operation's handler gets. Call it only once the caller has signed in as the operation asks. */
+  async function bodyOf(operation: Operation, request: Request, wait: Wait = (step) => step()): Promise<Record<string, unknown>> {
+    await wait(async () => operation.assertOffered?.(services));
+    if (operation.method === "GET" || operation.body === "none") return {};
+    const { body } = operation;
     try {
-      const { stopAt } = callTimes(startedAt, requestLimits);
-      const { account, body, ...services } = await setUp({ db, snapshots }, stopAt, request.signal, async ({ db, wait }) => {
-        await migratedWithin(wait);
-        const { account } = await machineCaller(request, context, { db, identity: (from) => wait(() => identity(from)) });
-        const { translator } = options;
-        if (!catalog || !translator)
-          throw new TranslationRequestError("TRANSLATION_OFF", "Translation is off: this installation has no model provider");
-        const body = await readJson(request, requestLimits.bytes, wait).catch((error: unknown) => {
-          if (error instanceof HttpError && error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
-          if (error instanceof HttpError && error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
-          throw error;
-        });
-        const priced = prices && (await wait(() => prices.priced()));
-        return { account, body, translator, catalog: priced?.catalog ?? catalog };
-      });
-      const result = await translateContent(
-        { ...services, db, snapshots, limits: options.models?.limits ?? {}, requestLimits, keepRunning },
-        {
-          account,
-          body,
-          idempotencyKey: request.headers.get("idempotency-key"),
-          requestId: context.requestId,
-          startedAt,
-          signal: request.signal,
-          log: (record) => (context.translation = record),
-        },
-      );
-      return json({ requestId: context.requestId, ...result }, result.code ? TRANSLATION_STATUS[result.code] : 200);
+      const own = body.maxBytes?.(services) ?? MAX_BODY_BYTES;
+      return await readJson(request, own < MAX_BODY_BYTES ? own : MAX_BODY_BYTES, wait);
     } catch (error) {
-      if (!(error instanceof TranslationRequestError)) throw error;
-      context.translation ??= { code: error.code };
-      if (error.cause !== undefined) context.error = errorDetail(error.cause);
-      const { message, code, retryAfterSeconds } = error;
-      const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
-      return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
+      if (!body.coded || !(error instanceof HttpError)) throw error;
+      if (error.status === 400) throw new TranslationRequestError("INVALID_REQUEST", error.message);
+      if (error.status === 413) throw new TranslationRequestError("REQUEST_TOO_LARGE", error.message);
+      throw error;
     }
   }
 
-  /** /api/v1/* but openapi.json and `translateRoute`: service accounts only, authenticated before anything else, since deployments let these paths past their sign-in. */
-  async function machineRoute(request: Request, context: RequestContext, pathname: string): Promise<Response> {
-    const caller = await machineCaller(request, context);
-    if (request.method !== "POST") return json({ error: "Not found" }, 404);
-    if (pathname === "/api/v1/requests") return machineRequestRoute(caller, await readJson(request));
-    const withdraw = MACHINE_WITHDRAW_PATH.exec(pathname);
-    if (withdraw?.[1]) return machineWithdrawRoute(caller, withdraw[1]);
-    return json({ error: "Not found" }, 404);
+  /**
+   * Answers an operation for service accounts. The time limit of a `timed` one starts here, before the database is ready and the
+   * caller is known, so that neither can hold up the answer.
+   */
+  async function accountRoute(
+    { operation, params }: { operation: Extract<Operation, { signIn: "serviceAccount" }>; params: Record<string, string> },
+    request: Request,
+    context: RequestContext,
+  ): Promise<Response> {
+    const startedAt = Date.now();
+    const admit = async (from?: { db: SqlDatabase; identity: Identity }, wait?: Wait) => ({
+      caller: await machineCaller(request, context, from),
+      body: await bodyOf(operation, request, wait),
+    });
+    const admitted = operation.timed
+      ? await setUp({ db, snapshots }, callTimes(startedAt, requestLimits).stopAt, request.signal, async ({ db, wait }) => {
+          await migratedWithin(wait);
+          return admit({ db, identity: (from) => wait(() => identity(from)) }, wait);
+        })
+      : await admit();
+    return operation.handle({ request, context, params, startedAt, ...admitted }, services);
+  }
+
+  /** The answer to a request that was refused with a code, for whichever operation. */
+  function refused(error: unknown, context: RequestContext): Response {
+    if (!(error instanceof TranslationRequestError)) throw error;
+    context.translation ??= { code: error.code };
+    if (error.cause !== undefined) context.error = errorDetail(error.cause);
+    const { message, code, retryAfterSeconds } = error;
+    const headers = retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) };
+    return json({ error: message, code }, TRANSLATION_STATUS[code], headers);
   }
 
   /** People who save something learn that there is no room left. A failed read, a service account or signed-out caller gets the 500 of any other error. */
@@ -1786,10 +1785,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   ): Promise<Response> {
     if (found) {
       const { operation, params } = found;
-      const asked = { request, context, params };
-      if (operation.signIn === "person") return operation.handle({ ...asked, me: await signedIn(request) }, services);
-      if (operation.signIn === "serviceAccount")
-        return operation.handle({ ...asked, caller: await machineCaller(request, context) }, services);
+      if (operation.signIn === "person") {
+        const me = await signedIn(request);
+        return operation.handle({ request, context, params, me, body: await bodyOf(operation, request) }, services);
+      }
+      if (operation.signIn === "serviceAccount") return accountRoute({ operation, params }, request, context);
     }
     const url = new URL(request.url);
     const { pathname } = url;
@@ -1800,7 +1800,11 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       return answer instanceof Response ? answer : json({ ...(await overview(me)), ...answer });
     };
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
-    if (pathname.startsWith("/api/v1/")) return machineRoute(request, context, pathname);
+    if (pathname.startsWith("/api/v1/")) {
+      // Deployments let these paths past their own sign-in, so only a service account learns that this one doesn't exist.
+      await machineCaller(request, context);
+      return json({ error: "Not found" }, 404);
+    }
     if (passkeys && pathname.startsWith("/api/auth/")) {
       return authRoute(request, pathname, {
         db,
@@ -1876,23 +1880,31 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     migrated,
     makeTranslators,
     bundle: bundleRoute,
+    publicDocument: () => (openapi ??= openapiDocument(OPERATIONS.filter(({ audience }) => audience === "public"))),
+    requestLimits,
+    assertTranslates: () => void modelProvider(),
+    translate: translateRoute,
+    requestChanges: machineRequestRoute,
+    withdrawRequest: machineWithdrawRoute,
   };
 
   return {
     async fetch(request) {
-      const response = await answerLogged(request, options.log, routeName, async (context) => {
+      const answer = async (context: RequestContext): Promise<Response> => {
         const { pathname } = new URL(request.url);
         const found = findOperation(request.method, pathname);
         // Before migrating, so /health answers while storage is down.
-        if (found?.operation.signIn === "none") return found.operation.handle({ request, context, params: found.params }, services);
-        // Public, so ahead of the service account check, and needs no database.
-        if (pathname === "/api/v1/openapi.json" && (request.method === "GET" || request.method === "HEAD"))
-          return json((openapi ??= openapiDocument(TRANSLATION_STATUS)));
-        if (pathname === "/api/v1/translate" && request.method === "POST")
-          return translateRoute(request, context).finally(() => size.warn());
-        await migrated();
+        if (found?.operation.signIn === "none") {
+          const { operation, params } = found;
+          return operation.handle({ request, context, params, body: await bodyOf(operation, request) }, services);
+        }
+        // A timed operation waits for the database within its time limit.
+        if (found?.operation.signIn !== "serviceAccount" || !found.operation.timed) await migrated();
         return routeWithRoom(request, context, found);
-      });
+      };
+      const response = await answerLogged(request, options.log, routeName, (context) =>
+        answer(context).catch((error: unknown) => refused(error, context)),
+      );
       // Only once the answer is ready, so reading prices can't slow it down, and only for callers who proved who they are.
       if (response.status === 200 && SHOWS_PRICES.has(new URL(request.url).pathname)) prices?.refreshWhenDue();
       return response;
