@@ -191,7 +191,7 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         { what: "tokens", limits: { tokensPerMinute: 800 }, tokens: 200 },
       ])("gets a call at least every two minutes when users want all $what", async ({ limits, tokens }) => {
         await begin({ pools: { [MODEL]: limits } });
-        let calls = 0;
+        const calls = [0];
         for (let time = 0; time < 12 * MINUTE; time += 5 * SECOND) {
           for (let index = 0; index < 3; index += 1) {
             const answer = await user({ tokens: 100 });
@@ -199,12 +199,13 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
           }
           const answer = await background("job", { tokens });
           if (answer.granted) {
-            calls += 1;
+            calls.push(time);
             await world.capacity.release(answer.permit);
           }
           await world.advance(5 * SECOND);
         }
-        expect(calls).toBeGreaterThanOrEqual(6);
+        const gaps = [...calls, 12 * MINUTE].slice(1).map((time, index) => time - (calls[index] ?? 0));
+        expect(Math.max(...gaps)).toBeLessThanOrEqual(2 * MINUTE);
       });
 
       it("lets users have every slot while none waits", async () => {
@@ -367,6 +368,15 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         for (let call = 2; call <= 5; call += 1) await granted(world.capacity.renew(permit, 1));
         expect(await world.capacity.renew(permit, 1)).toEqual({ granted: false, reason: "ended" });
         expect(await world.capacity.release(permit)).toBe(true);
+      });
+
+      it("last as long after a wake-up as without one", async () => {
+        await begin({ slots: 3, permitMs: 5 * SECOND });
+        const running = await granted(background("running"));
+        await background("next");
+        await world.capacity.release(running);
+        const { expiresAt } = await granted(background("next"));
+        expect(expiresAt).toBe((await granted(user())).expiresAt);
       });
 
       it("aren't lost by asking again, and one user call is one permit", async () => {
@@ -691,6 +701,16 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         await world.whileSavingFails("after", () => expect(world.capacity.release(running)).rejects.toMatchObject(UNAVAILABLE));
         await world.advance(30 * SECOND);
         expect(world.woken).toContain("next pt-PT");
+      });
+
+      it.each(["pause", "leave"] as const)("doesn't happen when a %s takes the slot back at the same moment", async (what) => {
+        await begin({ slots: 3 });
+        await granted(background("running"));
+        await background("next");
+        // The permit has ended, but no timer has run yet.
+        vi.setSystemTime(Date.now() + PERMIT_MS);
+        await (what === "pause" ? world.capacity.pause() : world.capacity.leave({ jobId: "next", locale: "pt-PT" }));
+        expect(world.woken).toEqual([]);
       });
 
       it("skips a locale that left", async () => {

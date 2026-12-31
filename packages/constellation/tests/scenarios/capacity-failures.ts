@@ -370,16 +370,17 @@ export function defineCapacityFailureScenario(start: StartCapacity, where: strin
         expect(await inUse()).toEqual({ immediate: 7, background: 0 });
       });
 
-      it("never frees another permit, also with the wrong pool or an unknown id", async () => {
+      it("never frees another permit or closes another pool, also with the wrong pool or an unknown id", async () => {
         await begin();
         const held = await permits(8, (index) => user({ pool: index % 2 ? MODEL : OTHER_MODEL }));
         const first = held[0] as Permit;
         expect(await release({ ...first, id: `${first.id}x` })).toBe(false);
         expect(await inUse()).toEqual({ immediate: 8, background: 0 });
-        await release({ ...first, pool: MODEL });
-        await release({ ...first, pool: MODEL });
-        await release(first);
+        expect(await release({ ...first, pool: MODEL }, { retryAfterMs: MINUTE })).toBe(true);
+        expect(await release(first)).toBe(false);
         expect((await inUse()).immediate).toBe(7);
+        expect(await user({ pool: OTHER_MODEL })).toMatchObject({ granted: false, reason: "provider" });
+        await granted(user({ pool: MODEL }));
         for (const permit of held.slice(1)) expect(await release(permit)).toBe(true);
       });
 

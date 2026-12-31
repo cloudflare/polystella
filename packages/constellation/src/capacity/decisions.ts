@@ -301,7 +301,9 @@ export class CapacityDecisions {
   /** Who to tell, once this step is saved. */
   takeNews(): { answers: (() => void)[]; woken: WaitingLocale[] } {
     const answers = this.#answers;
-    const woken = this.#offered.flatMap(({ offeredTo }) => (offeredTo ? { jobId: offeredTo.jobId, locale: offeredTo.locale } : []));
+    // Without those that were taken back in the same step.
+    const offers = this.#offered.filter(({ id }) => this.#permits.has(id));
+    const woken = offers.flatMap(({ offeredTo }) => (offeredTo ? { jobId: offeredTo.jobId, locale: offeredTo.locale } : []));
     this.#answers = [];
     this.#offered = [];
     return { answers, woken };
@@ -380,6 +382,7 @@ export class CapacityDecisions {
     const permit = [...this.#permits.values()].find(({ offeredTo }) => offeredTo && localeKey(offeredTo) === key);
     if (permit === undefined) return undefined;
     permit.offeredTo = undefined;
+    permit.expiresAt = now;
     return this.#startCall(permit, tokens, now);
   }
 
@@ -415,14 +418,16 @@ export class CapacityDecisions {
   }
 
   /** The permit, unless it is over, with what is known now about its last call. A provider's wait counts whoever reports it. */
-  #reported({ id, pool }: Pick<Permit, "id" | "pool">, { tokens = 0, retryAfterMs = 0 }: CallReport, now: number): HeldPermit | undefined {
+  #reported(which: Pick<Permit, "id" | "pool">, { tokens = 0, retryAfterMs = 0 }: CallReport, now: number): HeldPermit | undefined {
+    const permit = this.#permits.get(which.id);
     if (retryAfterMs > 0) {
+      // What the caller says counts only when the permit is over.
+      const pool = permit?.pool ?? which.pool;
       const until = now + Math.min(retryAfterMs, LONGEST_PROVIDER_WAIT_MS);
       this.#providerWaits.set(pool, Math.max(this.#providerWaits.get(pool) ?? 0, until));
       this.#withdrawOffers((permit) => permit.pool === pool);
       this.#isChanged = true;
     }
-    const permit = this.#permits.get(id);
     if (permit === undefined || permit.offeredTo) return undefined;
     const used = Math.min(tokens, Number.MAX_SAFE_INTEGER);
     if (used > permit.tokens) {

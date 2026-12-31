@@ -66,13 +66,14 @@ export async function startInWorkerd(limits: Partial<CapacityLimits>): Promise<W
     },
     async advance(ms) {
       const end = Date.now() + ms;
+      const alarm = async () => (await runInDurableObject(object(), (_, { storage }) => storage.getAlarm())) ?? Infinity;
       for (;;) {
-        const alarm = await runInDurableObject(object(), (_, { storage }) => storage.getAlarm());
-        const next = Math.min(alarm ?? Infinity, end);
+        const next = Math.min(await alarm(), end);
         // The object's own timers must run in its context.
         await runInDurableObject(object(), () => vi.advanceTimersByTimeAsync(Math.max(0, next - Date.now())));
-        if (alarm === null || alarm > end) return;
-        await runDurableObjectAlarm(object());
+        // Those timers may have set another alarm.
+        if ((await alarm()) <= Date.now()) await runDurableObjectAlarm(object());
+        else if (Date.now() >= end) return;
       }
     },
     restart,
