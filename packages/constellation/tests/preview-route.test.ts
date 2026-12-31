@@ -376,7 +376,7 @@ describe("a preview, compared with what the app works out from everything", () =
 
       const drafted = applyChanges(state.workspace, state.drafts);
       for (const request of requests) {
-        const { words } = (await call<OpenedRequest>(`/api/requests/${request.id}`)).body;
+        const words = (await call<OpenedRequest>(`/api/requests/${request.id}`)).body.changes.map(({ kind, title }) => ({ kind, title }));
         const expected = request.changes.map((c) => describeChange(c, drafted));
         expect(words, `seed ${seed}, ${request.id}`).toEqual(expected.map(({ kind, title }) => ({ kind, title })));
         for (const { kind, title } of words) {
@@ -669,7 +669,7 @@ describe("what a preview refuses", () => {
     const before = await everything(db);
     const answer = await call("/api/preview", body);
     expect([answer.status, answer.body.error]).toEqual([status, expect.stringMatching(error)]);
-    expect(answer.body.code).toBeUndefined();
+    expect(answer.body.code).toBe(status === 404 ? "REQUEST_NOT_FOUND" : undefined);
     expect(await everything(db)).toEqual(before);
   });
 
@@ -679,7 +679,7 @@ describe("what a preview refuses", () => {
     await call(`/api/requests/${request?.id}/withdraw`, {});
     expect(await call("/api/preview", { request: request?.id })).toMatchObject({
       status: 409,
-      body: { error: "This request is already closed" },
+      body: { error: "This request is already closed", code: "REQUEST_CLOSED" },
     });
     for (const identity of [null, { service: "ci" }, { email: "service-account:ci" }] as unknown[]) {
       const app = readingEverything(createConstellation)({
@@ -1447,8 +1447,9 @@ describe("what a request's words say, next to the app's own", () => {
     const { workspace, drafts: kept } = (await call("/api/everything")).body;
     const drafted = applyChanges(workspace, kept);
     const answer = (await call<OpenedRequest>("/api/requests/r")).body;
-    expect(answer.words).toEqual(changes.map((c) => describeChange(c, drafted)).map(({ kind, title }) => ({ kind, title })));
-    return answer.words;
+    const words = answer.changes.map(({ kind, title }) => ({ kind, title }));
+    expect(words).toEqual(changes.map((c) => describeChange(c, drafted)).map(({ kind, title }) => ({ kind, title })));
+    return words;
   }
 
   it("say New override exactly when a layer below has the entry, however it got there and whatever the Ignore capitalisation", async () => {

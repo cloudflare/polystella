@@ -32,7 +32,6 @@ import {
   rulePattern,
   sameScope,
   scopeKey,
-  scopeOfKey,
 } from "../model.js";
 import { MODEL_LIMIT_KEYS, type ModelCatalog, type ModelSettings, limitRange, withinLimit } from "../models.js";
 
@@ -42,6 +41,8 @@ export class HttpError extends Error {
     message: string,
     /** For a caller that has to tell this error from others with the same status. */
     readonly code?: string,
+    /** For the Retry-After header. */
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
   }
@@ -174,13 +175,13 @@ export function layerKeys(values: string[]): string[] {
   return keys;
 }
 
-/** What `GET /api/glossary/same` looks for: `list`, `text`, and `view`, a layer of a project or of the shared lists. */
-export function textQuery(params: URLSearchParams): { list: ListKind; text: string; view: Scope } {
-  const list = (["rules", "dnt", "terms"] as const).find((kind) => kind === params.get("list")) ?? fail("list must be rules, dnt or terms");
-  const [key = ""] = layerKeys([params.get("view") ?? ""]);
-  const view = scopeOfKey(key);
-  if (view.source !== ALL_SOURCES) fail(`view.source must be "${ALL_SOURCES}": one content source gets what its own layers say`);
-  return { list, text: nonEmpty(params.get("text"), "text", 500), view };
+/** What `GET /api/glossary/same` asks: an entry's ref, and the project or shared layer whose content sources get it. */
+export function sameTextQuery(params: URLSearchParams): { entry: string; view: Scope } {
+  // Refused rather than left unread, as someone who names a content source would take the answer for that one's.
+  if (params.has("source")) fail("This always looks in every content source, so leave source out");
+  const entry = string(params.get("entry"), "entry", 300);
+  if (!/^(rule|dnt|term|marker):./.test(entry)) fail("entry must be the ref of a rule, dnt, term or marker, such as dnt:8f1c");
+  return { entry, view: scope({ project: params.get("project"), source: ALL_SOURCES, locale: params.get("locale") }, "query") };
 }
 
 export const TOO_MANY_FIELDS = `Use at most ${MAX_FIELDS} fields. One with a wildcard, such as products.*.name, covers many texts`;

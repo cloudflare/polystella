@@ -429,6 +429,14 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   Client ID (32 hex characters, then `.access`) in `common_name`, as Access
   signs for a service token, is a machine identity; other names never are.
   Raw service-token headers without a verified JWT count for nothing.
+- **Who can read what:** everyone signed in can read every glossary, draft and
+  approval request, also closed ones; grants only limit publishing. `GET
+  /api/workspace` holds the caller's own name and email and nothing about other
+  people, grants, service accounts, credentials, releases or activity. `GET
+  /api/glossary` names only the people who made the drafts it sends. Its
+  `access` is a hint for the screen, from the same check as a publish; every
+  write checks again.
+  ([tests](../packages/constellation/tests/scenarios/screen-reads.ts))
 - `POST` bodies must be JSON. For a defined operation that asks for sign-in,
   shared code parses the body after sign-in and before the handler, and a
   definition can't leave the check out by accident. The Node host may have

@@ -233,6 +233,8 @@ defined as operations in
 holds its path, who may call it, the body it takes, its answers as `zod` schemas
 and its handler, and Hono's router finds it. `handler.ts` runs the steps they
 share (database, sign-in, body) and answers every other route itself.
+[`server/refusals.ts`](./packages/constellation/src/server/refusals.ts) has the
+codes the web app's reads refuse with, each with its status and meaning.
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document from the operations whose `audience` is `public`, and a second,
 internal one from those for the web app (`workspace`). A test keeps them equal to

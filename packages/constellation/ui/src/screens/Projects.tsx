@@ -750,7 +750,7 @@ function useOwnTerms(project: Project, source: string, wanted: boolean): number 
   const { server, ask } = useStore();
   const some = server.sourcesWithEntries.includes(`${project.id}:${source}`);
   const [count, setCount] = useState<number | null>(null);
-  const layers = project.locales.map((locale) => scopeKey({ project: project.id, source, locale }));
+  const layers = sourceLocales(project, source).map((locale) => scopeKey({ project: project.id, source, locale }));
   const query = new URLSearchParams(layers.map((layer) => ["layer", layer])).toString();
   // Changes with every edit in these layers and every publish, so nobody's edit elsewhere looks this up again.
   const marks = JSON.stringify([server.publish, layers.map((layer) => server.layers[layer])]);

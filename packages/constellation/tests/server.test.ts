@@ -1860,21 +1860,21 @@ describe("server edge cases", () => {
     const ok = await exportOf("format=polystella-yaml&project=blog&locale=de-de");
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-disposition")).toContain("blog-de-DE.yaml");
-    for (const query of [
-      "format=polystella-yaml&project=ghost&locale=de-DE",
-      "format=polystella-yaml&project=blog&locale=ja-JP",
-      "format=polystella-yaml&project=shared&locale=de-DE",
-      "format=polystella-yaml&project=blog",
-      "format=polystella-yaml&locale=de-DE",
-      "format=polystella-yaml&project=blog&locale=not%20a%20locale",
-      "format=polystella-yaml&project=a%2Fb&locale=de-DE",
-      "format=nope&project=blog&locale=de-DE",
-      "format=&project=blog&locale=de-DE",
-      "project=blog&locale=de-DE",
-    ]) {
+    for (const [query, status, code] of [
+      ["format=polystella-yaml&project=ghost&locale=de-DE", 404, "PROJECT_NOT_FOUND"],
+      ["format=polystella-yaml&project=blog&locale=ja-JP", 404, "LOCALE_NOT_USED"],
+      ["format=polystella-yaml&project=shared&locale=de-DE", 400, "NOTHING_TO_EXPORT"],
+      ["format=polystella-yaml&project=blog", 400, "INVALID_REQUEST"],
+      ["format=polystella-yaml&locale=de-DE", 400, "INVALID_REQUEST"],
+      ["format=polystella-yaml&project=blog&locale=not%20a%20locale", 400, "INVALID_REQUEST"],
+      ["format=polystella-yaml&project=a%2Fb&locale=de-DE", 400, "INVALID_REQUEST"],
+      ["format=nope&project=blog&locale=de-DE", 400, "INVALID_REQUEST"],
+      ["format=&project=blog&locale=de-DE", 400, "INVALID_REQUEST"],
+      ["project=blog&locale=de-DE", 400, "INVALID_REQUEST"],
+    ] as const) {
       const response = await exportOf(query);
-      expect(response.status, query).toBe(400);
-      expect(((await response.json()) as { error: string }).error, query).toEqual(expect.any(String));
+      expect(response.status, query).toBe(status);
+      expect(await response.json(), query).toMatchObject({ error: expect.any(String) as string, code });
     }
   });
 

@@ -508,12 +508,14 @@ export const noPublishSince = (number: number): SqlStatement => ({
   params: [number],
 });
 
+export const toReview = (r: SqlRow): ReviewFlag => ({
+  ref: text(r.ref),
+  reason: text(r.reason) === "unmatched" ? "unmatched" : "changed",
+  at: text(r.at),
+});
+
 export const loadReviews = async (db: SqlDatabase): Promise<ReviewFlag[]> =>
-  (await db.all("SELECT * FROM reviews ORDER BY at, ref")).map((r) => ({
-    ref: text(r.ref),
-    reason: text(r.reason) === "unmatched" ? "unmatched" : "changed",
-    at: text(r.at),
-  }));
+  (await db.all("SELECT * FROM reviews ORDER BY at, ref")).map(toReview);
 
 export const raiseReview = (r: ReviewFlag): SqlStatement => ({
   sql: "INSERT INTO reviews (ref, reason, at) VALUES (?, ?, ?) ON CONFLICT(ref) DO UPDATE SET reason = excluded.reason, at = excluded.at",

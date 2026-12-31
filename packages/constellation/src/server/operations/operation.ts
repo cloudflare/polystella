@@ -1,9 +1,10 @@
 import * as z from "zod";
-import type { ApprovalRequest } from "../../changes.js";
 import type { Credential, Person, ServiceAccount } from "../../model.js";
+import { openCodes } from "../../translation/codes.js";
 import type { TranslationLimits } from "../../translation/limits.js";
 import type { ConstellationOverview } from "../handler.js";
 import type { SnapshotStore } from "../ports.js";
+import { REFUSALS, type RefusalCode } from "../refusals.js";
 import type { RequestContext } from "../request-log.js";
 import type { SqlDatabase } from "../sql.js";
 
@@ -35,8 +36,7 @@ export interface Services {
   overview(me: Person): Promise<ConstellationOverview>;
   /** The download `GET /api/export` answers, for what `query` asks. */
   exportGlossary(query: URLSearchParams): Promise<Response>;
-  /** Throws a 404 for a request that isn't there, and a 409 for a closed one. */
-  pendingRequest(id: string): Promise<ApprovalRequest>;
+  isAdmin(email: string): boolean;
 }
 
 /** The names between braces in a path. */
@@ -66,7 +66,7 @@ interface AskedByAccount<Path extends string = string> extends Asked<Path> {
 export const ANSWER_HEADERS = {
   "X-Request-Id": { required: true, description: "The app's ID for the request.", schema: { type: "string" } },
   "Retry-After": {
-    description: "Seconds to wait before sending the same request again. Only with REQUEST_IN_PROGRESS.",
+    description: "Seconds to wait before sending the same request again. Absent when waiting doesn't help.",
     schema: { type: "integer" },
   },
   "Content-Disposition": { required: true, description: "Says to save the file, and under which name.", schema: { type: "string" } },
@@ -141,6 +141,24 @@ export const defineOperation = <const Path extends string>(operation: Operation<
 export const requestId = z.string().describe("The same as the X-Request-Id header.");
 
 // Here and in the other definitions, a schema with an `id` is listed in the API document under that name.
-export const errorSchema = z.object({ error: z.string().describe("What went wrong, in words."), requestId }).meta({ id: "Error" });
+export const errorSchema = z.object({ error: z.string().describe("What went wrong, in words."), requestId }).meta({ id: "ErrorAnswer" });
 
 export const errorAnswer = (description: string): Answer => ({ description, schema: errorSchema });
+
+/** The answers of an operation that refuses with `codes`, by status. */
+export function refusals(...codes: RefusalCode[]): Record<number, Answer> {
+  const byStatus = Map.groupBy(codes, (code) => REFUSALS[code][0]);
+  return Object.fromEntries(
+    [...byStatus].map(([status, codes]): [number, Answer] => {
+      const meanings = Object.fromEntries(codes.map((code) => [code, REFUSALS[code][1]]));
+      return [
+        status,
+        {
+          description: Object.values(meanings).join(" Or: "),
+          schema: z.object({ error: errorSchema.shape.error, code: openCodes(codes, meanings as Record<RefusalCode, string>), requestId }),
+          ...(status === REFUSALS.PUBLISHING_NOW[0] ? { headers: ["Retry-After"] } : {}),
+        },
+      ];
+    }),
+  );
+}

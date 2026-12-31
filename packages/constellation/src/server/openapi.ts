@@ -6,7 +6,7 @@ import { ANSWER_HEADERS, type Answer, type Operation } from "./operations/operat
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.2.1";
+const API_VERSION = "1.2.2";
 
 type Schema = Record<string, unknown>;
 
@@ -65,7 +65,7 @@ export const WORKSPACE: About = {
   version: "0.1.0",
   description: `What the workspace, Constellation's own web app, reads. It is internal to the workspace and can change with any release, so don't build anything else on it. The public API has its own document.
 
-Every operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`.`,
+Every operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`. A refusal also has a \`code\` that stays the same when its words change; an unexpected error, \`500\`, has none.`,
   securitySchemes: {
     personSignIn: {
       type: "apiKey",

@@ -1,9 +1,9 @@
 import { Badge, Banner, Button, Input, Loader, Tabs } from "@cloudflare/kumo";
 import { CaretDownIcon, CaretRightIcon, InfoIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { type ActivityType, type Change, type RequestStatus, SERVICE_ACCOUNT_PREFIX, canPublish } from "../../../src/index.js";
+import { type ActivityType, type RequestStatus, SERVICE_ACCOUNT_PREFIX, canPublish } from "../../../src/index.js";
 import { REQUEST_CLOSED } from "../../../src/requests.js";
-import type { ChangeWords, OpenedRequest } from "../../../src/server/drafts.js";
+import type { OpenedRequest } from "../../../src/server/drafts.js";
 import type { ConstellationOverview } from "../../../src/server/index.js";
 import type { RequestPreview } from "../../../src/server/preview.js";
 import { requestLabel } from "../../../src/server/removal-text.js";
@@ -14,7 +14,7 @@ import { Expander, PreviewArea, SourceSummary } from "../SourceSummary";
 import { credentialNote } from "../sources";
 import { personName, useStore } from "../state";
 import { summaryOf } from "../summary";
-import { messageOf } from "../sync";
+import { HttpError, messageOf } from "../sync";
 import { Avatar, Card, Diff, ScopeBadge, SectionHeader, WaitButton, plural } from "../ui";
 import { usePreview } from "../usePreview";
 
@@ -140,14 +140,16 @@ export function Activity() {
   );
 }
 
+const isClosed = (error: unknown): boolean => error instanceof HttpError && error.code === "REQUEST_CLOSED";
+
 const MOVED = "This now publishes something else";
 
 /** Starts closed: its changes load the first time it's opened. `onClosed` runs when someone else had settled it by then. */
 function RequestCard({ request, onClosed }: { request: ConstellationOverview["requests"][number]; onClosed: () => void }) {
-  const { server, act, read, setError, label } = useStore();
+  const { server, act, read, reload, setError, label } = useStore();
   const [open, setOpen] = useState(false);
   // A pending request's changes never change, so once loaded they stay right.
-  const [loaded, setLoaded] = useState<(Change & ChangeWords)[] | null>(null);
+  const [loaded, setLoaded] = useState<OpenedRequest["changes"] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const detailId = useId();
@@ -163,8 +165,8 @@ function RequestCard({ request, onClosed }: { request: ConstellationOverview["re
   const canApprove = !mine && request.scopes.every((s) => canPublish(me.grants, s, retired));
   // Worked out against what's published now: inherited entries may have moved since the request was made.
   const preview = usePreview<RequestPreview>(changes && !busy ? JSON.stringify({ request: request.id }) : null, {
-    onError: (message) => {
-      if (message === REQUEST_CLOSED) onClosed();
+    onError: (error) => {
+      if (isClosed(error)) onClosed();
     },
   });
   const shown = preview.last;
@@ -203,14 +205,18 @@ function RequestCard({ request, onClosed }: { request: ConstellationOverview["re
   const moved = shown?.moved ?? false;
   const settle = async (action: string, body: object = {}) => {
     setBusy(true);
-    await act(`/api/requests/${request.id}/${action}`, body, (message) => (message === REQUEST_CLOSED ? onClosed() : setError(message)));
+    await act(`/api/requests/${request.id}/${action}`, body, (message, error) => (isClosed(error) ? onClosed() : setError(message)));
     setBusy(false);
   };
   const load = () => {
     setLoadError(null);
     read<OpenedRequest>(`/api/requests/${request.id}`).then(
-      ({ changes, words }) => setLoaded(changes.map((c, i) => ({ ...c, ...(words[i] ?? { kind: "Change", title: c.ref }) }))),
-      (e: unknown) => (messageOf(e) === REQUEST_CLOSED ? onClosed() : setLoadError(messageOf(e))),
+      ({ status, changes }) => {
+        if (status === "pending") return setLoaded(changes);
+        onClosed();
+        void reload();
+      },
+      (e: unknown) => setLoadError(messageOf(e)),
     );
   };
   const sendBack = () => {

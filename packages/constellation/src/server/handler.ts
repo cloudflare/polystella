@@ -73,7 +73,7 @@ import {
 } from "../translation/translate.js";
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { HEADLINES_AT_ONCE } from "../labels.js";
-import { headlines } from "./drafts.js";
+import { findRequest, headlines } from "./drafts.js";
 import { MAX_BODY_BYTES, json, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
@@ -97,9 +97,10 @@ import { OPERATIONS } from "./operations/index.js";
 import type { MachineCaller, Operation, Services } from "./operations/operation.js";
 import { type Found, operationRouter } from "./operations/router.js";
 import { TRANSLATION_STATUS } from "./operations/translate.js";
-import { atOnePublish, marksOf, overviewEntries, sourcesWithEntries } from "./overview.js";
+import { assertLayersExist, atOnePublish, marksOf, overviewEntries, sourcesWithEntries } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
+import { refusal } from "./refusals.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
 import { type RequestContext, type RequestLog, answerLogged, errorDetail, routeNames } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
@@ -231,7 +232,7 @@ export interface ConstellationOverview extends Marks {
   retiredSources: RetiredSource[];
   /** Published entries whose parent changed since they were published. */
   reviews: ReviewFlag[];
-  /** Every pending request and the 200 newest, without their changes: `GET /api/requests/{id}` has a pending one's. */
+  /** Every pending request and the 200 newest, without their changes: `GET /api/requests/{id}` has those. */
   requests: RequestSummary[];
   events: ActivityEvent[];
   formats: { id: string; label: string; import: boolean; export: boolean }[];
@@ -388,7 +389,7 @@ const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A
 const NO_SERVICE_ACCOUNT = "Send a service account key as a Bearer token";
 const KEY = /^cst_[A-Za-z0-9_-]{43}$/;
 /** The requests whose answers use model prices, which also keep them fresh. */
-const SHOWS_PRICES = new Set(["/api/overview", "/api/v1/translate"]);
+const SHOWS_PRICES = new Set(["/api/overview", "/api/workspace", "/api/v1/translate"]);
 const LAST_USED_EVERY_MS = 60_000;
 
 /** "cst_" makes a leaked key easy to spot; the rest is 32 random bytes. */
@@ -516,7 +517,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const user = await identity(request);
     // A machine acts only as its service account, on the machine paths. A person named like a service account could
     // withdraw its requests and sign its activity.
-    if (!user || !("email" in user) || isServiceAccount(user.email.toLowerCase())) throw new HttpError(401, "Sign in to use Constellation");
+    if (!user || !("email" in user) || isServiceAccount(user.email.toLowerCase()))
+      throw refusal("SIGN_IN_REQUIRED", "Sign in to use Constellation");
     const email = user.email.toLowerCase();
     let person = await loadPerson(db, email);
     if (!person) {
@@ -612,7 +614,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       await db.batch(statements);
     } catch (error) {
       const message = String(error);
-      if (message.includes(SETTLED)) throw new HttpError(409, REQUEST_CLOSED);
+      if (message.includes(SETTLED)) throw refusal("REQUEST_CLOSED", REQUEST_CLOSED);
       if (message.includes(REVOKED)) throw new HttpError(409, "This is already revoked");
       if (message.includes(TOO_MANY_REQUESTS)) {
         throw new HttpError(429, "This service account has 20 requests that are pending or less than an hour old. Try again later.");
@@ -1043,15 +1045,16 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       loadEntriesOf(db, SHARED),
       project === SHARED ? [] : loadEntriesOf(db, project),
       loadReleases(db),
+      assertLayersExist(db, [scopeKey({ project, source: ALL_SOURCES, locale: loc })]),
     ]);
     const workspace = workspaceOf(records, shared, own);
     let file;
     try {
       file = format.export?.({ workspace, releases, project, locale: loc });
     } catch (error) {
-      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      throw refusal("NOTHING_TO_EXPORT", error instanceof Error ? error.message : String(error));
     }
-    if (!file) throw new HttpError(400, "Nothing to export");
+    if (!file) throw refusal("NOTHING_TO_EXPORT", "Nothing to export");
     return new Response(file.content, {
       headers: {
         "content-type": `${file.contentType}; charset=utf-8`,
@@ -1201,7 +1204,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const request = await loadRequest(db, requestId);
     // Someone else's request and a missing one look the same.
     if (request?.by !== actor.email) throw new HttpError(404, "This service account has no such request");
-    if (request.status !== "pending") throw new HttpError(409, REQUEST_CLOSED);
+    if (request.status !== "pending") throw refusal("REQUEST_CLOSED", REQUEST_CLOSED);
     await commit([
       saveRequest({ ...request, status: "withdrawn", settledBy: actor.email, settledAt: now(), comment: "" }),
       event(actor, "request", `${actor.name} withdrew a request`, "", request.id),
@@ -1225,9 +1228,8 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function pendingRequest(requestId: string): Promise<ApprovalRequest> {
-    const request = await loadRequest(db, requestId);
-    if (!request) throw new HttpError(404, "No such request");
-    if (request.status !== "pending") throw new HttpError(409, REQUEST_CLOSED);
+    const request = await findRequest(db, requestId);
+    if (request.status !== "pending") throw refusal("REQUEST_CLOSED", REQUEST_CLOSED);
     return request;
   }
 
@@ -1772,7 +1774,14 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const { operation, params } = found;
       if (operation.signIn === "person") {
         const me = await signedIn(request);
-        return operation.handle({ request, context, params, me, body: await bodyOf(operation, request) }, services);
+        const body = await bodyOf(operation, request);
+        try {
+          return await operation.handle({ request, context, params, me, body }, services);
+        } catch (error) {
+          // The checks in parse.ts also serve the routes below, whose refusals have no codes.
+          const isPlain = error instanceof HttpError && error.status === 400 && error.code === undefined;
+          throw isPlain ? refusal("INVALID_REQUEST", error.message) : error;
+        }
       }
       if (operation.signIn === "serviceAccount") return accountRoute({ operation, params }, request, context);
     }
@@ -1861,7 +1870,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     withdrawRequest: machineWithdrawRoute,
     overview,
     exportGlossary: exportRoute,
-    pendingRequest,
+    isAdmin,
   };
 
   return {

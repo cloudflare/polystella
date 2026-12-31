@@ -34,6 +34,7 @@ const PATHS: Record<string, string> = {
   getGlossaryBundleRelease: "/glossaries/bookshop/default@1.json",
   getHealth: "/health",
   getReadiness: "/ready",
+  getWorkspace: "/api/workspace",
   getOverview: "/api/overview",
   getGlossary: "/api/glossary",
   getSameText: "/api/glossary/same",
@@ -141,7 +142,7 @@ describe("operation definitions", () => {
 
   it("give the same access whatever their audience", async () => {
     const usual = await answersWith((operation) => operation);
-    expect(usual.filter((line) => line.includes(": 200 "))).toHaveLength(15);
+    expect(usual.filter((line) => line.includes(": 200 "))).toHaveLength(16);
     for (const audience of ["public", "workspace", "undocumented"])
       expect(await answersWith((operation) => ({ ...operation, audience })), audience).toEqual(usual);
   });
@@ -446,6 +447,7 @@ describe("what operations say they answer", () => {
       OPERATIONS.filter((operation) => operation.audience === audience).map(({ id, method, path }) => `${id}: ${method} ${path}`);
     expect(inDocument).toEqual(defined("public"));
     expect(defined("workspace")).toEqual([
+      "getWorkspace: GET /api/workspace",
       "getOverview: GET /api/overview",
       "getGlossary: GET /api/glossary",
       "getSameText: GET /api/glossary/same",
@@ -466,7 +468,7 @@ describe("what operations say they answer", () => {
   it("is documented for the operations asked for and no others, with only the schemas they use", () => {
     const { paths, components } = openapiDocument(OPERATIONS.filter(({ id }) => id === "getHealth" || id === "getReadiness"));
     expect(Object.keys(paths)).toEqual(["/health", "/ready"]);
-    expect(Object.keys(components.schemas)).toEqual(["Error"]);
+    expect(Object.keys(components.schemas)).toEqual(["ErrorAnswer"]);
   });
 
   it("stays a valid document with every operation, and with two methods on one path", async () => {

@@ -4,6 +4,7 @@ import {
   type Change,
   type Entity,
   type Scope,
+  allLocales,
   applyChanges,
   effectiveDnt,
   effectiveRules,
@@ -19,7 +20,7 @@ import { createConstellation, memorySnapshots, migrate } from "../src/server/ind
 import { type SameText, sameTextWhere } from "../src/server/overview.js";
 import { publishEntities, saveDraft } from "../src/server/store.js";
 import { type EntryRow, dntRows, endsUp, ruleRows, termRows } from "../ui/src/glossary-view.js";
-import { sameTextOf } from "../ui/src/layers.js";
+import { isAboutText, sameTextOf } from "../ui/src/layers.js";
 import { at, change, dnt, marker, project, randomFrom, rule, term, readingEverything, type EverythingAnswer } from "./fixtures.js";
 
 const SEEDS = Number(process.env.SEEDS ?? 60);
@@ -54,12 +55,13 @@ function client(db: ReturnType<typeof sqlite>) {
   });
   return async <T>(path: string) => {
     const response = await app.fetch(new Request(`https://constellation.test${path}`));
-    return { status: response.status, body: (await response.json()) as T & { error?: string } };
+    return { status: response.status, body: (await response.json()) as T & { error?: string; code?: string } };
   };
 }
 
-const pathOf = (list: string, text: string, view: Scope): string =>
-  `/api/glossary/same?${new URLSearchParams({ list, text, view: scopeKey(view) }).toString()}`;
+const pathOf = (entry: string, { project, locale }: Scope): string =>
+  `/api/glossary/same?${new URLSearchParams({ entry, project, locale }).toString()}`;
+const REF_KIND = { rules: "rule", terms: "term", dnt: "dnt" };
 
 /** Published entries and drafts in every layer, with drafts that add, change, move and remove entries and projects. */
 async function world(seed: number) {
@@ -125,7 +127,11 @@ describe("everything with the same text", LONG, () => {
       const { workspace, drafts } = (await get<ConstellationOverview>("/api/overview")).body;
       const whole = applyChanges(state.workspace, state.drafts);
       const all = { includeOff: true };
-      const views = [...Object.keys(whole.projects), "shared"].flatMap((id) => ["global", ...LOCALES].map((locale) => at(id, locale)));
+      // Only the locales a project uses, as the app offers no other.
+      const views = [
+        ...Object.values(whole.projects).flatMap((p) => ["global", ...p.locales].map((locale) => at(p.id, locale))),
+        ...["global", ...allLocales(whole)].map((locale) => at("shared", locale)),
+      ];
       for (const view of views) {
         const open: EntryRow[] = [
           ...ruleRows(effectiveRules(whole.rules, view, whole.projects, whole.markers, all)),
@@ -133,9 +139,11 @@ describe("everything with the same text", LONG, () => {
           ...dntRows(effectiveDnt(whole.dnt, whole.terms, view, whole.projects, whole.markers, all)),
         ];
         // Some of each, because a list has hundreds and they ask the same way.
-        for (const row of open.filter((_, i) => i % 5 === seed % 5)) {
-          const { status, body } = await get<SameText>(pathOf(row.list, entryKey(row.entry), view));
+        for (const row of open.filter((_, i) => i % 4 === seed % 4)) {
+          const ref = `${REF_KIND[row.list]}:${row.entry.id}`;
+          const { status, body } = await get<SameText>(pathOf(ref, view));
           expect(status, body.error).toBe(200);
+          expect(isAboutText(body, ref, entryKey(row.entry)), `seed ${seed}, ${ref}`).toBe(true);
           // As the page does: the projects and inflection rules of the overview, with its drafts on top, and what the server found.
           const seen = sameTextOf(body, applyChanges(workspace, drafts));
           const expected = endsUp(row, view, whole);
@@ -167,7 +175,9 @@ describe("everything with the same text", LONG, () => {
 
   it("sends only entries with that text, however they are written", async () => {
     const get = await world(3);
-    const { entries, drafts } = (await get<SameText>(pathOf("dnt", "ÜBER uns", at("shared", "global")))).body;
+    const { workspace } = (await get<EverythingAnswer>("/api/everything")).body;
+    const about = workspace.dnt.find((d) => d.term.toLowerCase() === "über uns");
+    const { entries, drafts } = (await get<SameText>(pathOf(`dnt:${about?.id}`, at("shared", "global")))).body;
     expect(entries.length + drafts.length).toBeGreaterThan(0);
     const texts = new Map<string, string[]>();
     const note = (e: Entity | null, ref: string) => {
@@ -178,12 +188,13 @@ describe("everything with the same text", LONG, () => {
     for (const [ref, found] of texts) expect(found, ref).toContain("über uns");
   });
 
-  /** A published Do not translate entry for each text, and a client for them. */
+  /** A published Do not translate entry for each text, and what asking about a drafted one in another project finds of them. */
   async function withTexts(texts: string[]) {
     const db = sqlite();
     await migrate(db);
     const entries: Entity[] = [
       { kind: "project", value: project("blog", ["de-DE"]) },
+      { kind: "project", value: project("docs", ["de-DE"]) },
       ...texts.map((text, i): Entity => ({ kind: "dnt", value: dnt(`d${i}`, at("blog", "global"), text) })),
     ];
     await db.batch(
@@ -193,7 +204,10 @@ describe("everything with the same text", LONG, () => {
       ),
     );
     const get = client(db);
-    return async (text: string) => (await get<SameText>(pathOf("dnt", text, at("blog", "global")))).body.entries.length;
+    return async (text: string) => {
+      await db.batch([saveDraft(change(null, { kind: "dnt", value: dnt("probe", at("docs", "global"), text) }))]);
+      return (await get<SameText>(pathOf("dnt:probe", at("blog", "global")))).body.entries.length;
+    };
   }
 
   it("finds texts of 500 characters and texts that look like patterns, and nothing that only starts the same", async () => {
@@ -204,23 +218,29 @@ describe("everything with the same text", LONG, () => {
   });
 
   it.each([
-    ["list must be rules, dnt or terms", "list=words&text=Cart&view=blog:all:de-DE"],
-    ["text can't be empty", "list=dnt&text=&view=blog:all:de-DE"],
-    ["text must be a string", "list=dnt&view=blog:all:de-DE"],
-    ["text must be a string of at most 500", `list=dnt&text=${"a".repeat(501)}&view=blog:all:de-DE`],
-    ["A layer is project:source:locale", "list=dnt&text=Cart"],
-    ['view.source must be "all"', "list=dnt&text=Cart&view=blog:default:de-DE"],
+    ["entry must be a string", "project=blog&locale=de-DE"],
+    ["entry must be the ref of a rule, dnt, term or marker", "entry=&project=blog&locale=de-DE"],
+    ["entry must be the ref of a rule, dnt, term or marker", "entry=project:blog&project=blog&locale=de-DE"],
+    ["entry must be the ref of a rule, dnt, term or marker", "entry=Cart&project=blog&locale=de-DE"],
+    ["query.project must be a string", "entry=dnt:e1&locale=de-DE"],
+    ["query.locale must be a string", "entry=dnt:e1&project=blog"],
+    ["query.locale must be a locale tag", "entry=dnt:e1&project=blog&locale=nowhere"],
+    ["leave source out", "entry=dnt:e1&project=blog&locale=de-DE&source=mobile"],
   ])("says %j", async (error, query) => {
     const answer = await (await world(1))(`/api/glossary/same?${query}`);
-    expect([answer.status, answer.body.error]).toEqual([400, expect.stringContaining(error)]);
+    expect([answer.status, answer.body.error, answer.body.code]).toEqual([400, expect.stringContaining(error), "INVALID_REQUEST"]);
   });
 
-  it("answers 404 for an unknown project, and 401 to someone who isn't signed in", async () => {
+  it("answers 404 for an unknown entry, project or locale, and 401 to someone who isn't signed in", async () => {
     const get = await world(1);
-    expect(await get(pathOf("dnt", "Cart", at("nope", "de-DE")))).toMatchObject({
-      status: 404,
-      body: { error: "There's no project nope" },
-    });
+    const { workspace } = (await get<EverythingAnswer>("/api/everything")).body;
+    const known = `dnt:${workspace.dnt[0]?.id}`;
+    for (const [path, code] of [
+      [pathOf("dnt:nope", at("shared", "global")), "ENTRY_NOT_FOUND"],
+      [pathOf(known, at("nope", "de-DE")), "PROJECT_NOT_FOUND"],
+      [pathOf(known, at("shared", "sw-KE")), "LOCALE_NOT_USED"],
+    ] as const)
+      expect(await get(path), path).toMatchObject({ status: 404, body: { code } });
     const db = sqlite();
     const app = readingEverything(createConstellation)({
       db,
@@ -229,7 +249,7 @@ describe("everything with the same text", LONG, () => {
       identity: async () => null,
       log: () => {},
     });
-    const response = await app.fetch(new Request(`https://constellation.test${pathOf("dnt", "Cart", at("shared", "global"))}`));
+    const response = await app.fetch(new Request(`https://constellation.test${pathOf("dnt:any", at("shared", "global"))}`));
     expect(response.status).toBe(401);
   });
 });

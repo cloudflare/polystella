@@ -2,8 +2,8 @@ import * as z from "zod";
 import { type OpenedRequest, openedRequest } from "../drafts.js";
 import { json } from "../http.js";
 import { EXAMPLES } from "./examples.js";
-import { defineOperation, errorAnswer } from "./operation.js";
-import { change, describes, requestFields } from "./schemas.js";
+import { defineOperation, errorAnswer, refusals } from "./operation.js";
+import { changeFields, describes, requestFields } from "./schemas.js";
 
 const entry = z.looseObject({ kind: z.string(), value: z.looseObject({}) });
 
@@ -16,13 +16,18 @@ const opened = describes<OpenedRequest>()(
   z
     .object({
       ...requestFields,
-      changes: z.array(change),
-      words: z.array(z.object({ kind: z.string(), title: z.string() })).describe("What to call each change, in the same order."),
+      changes: z.array(
+        z.object({
+          ...changeFields,
+          kind: z.string().describe("What it does, in words, such as New term."),
+          title: z.string().describe("What it changes, in words: a term, or a rule's name."),
+        }),
+      ),
     })
     .meta({ id: "OpenedRequest" }),
 );
 
-/** How people read a request that waits for them, and how a service account asks people to publish changes. */
+/** How people read a request, and how a service account asks people to publish changes. */
 export const requestOperations = [
   defineOperation({
     id: "getRequest",
@@ -30,17 +35,16 @@ export const requestOperations = [
     path: "/api/requests/{id}",
     params: { id: /^[A-Za-z0-9-]+$/ },
     paramDocs: { id: { description: "The request's id." } },
-    summary: "Get a pending request with its changes",
+    summary: "Get an approval request with its changes",
+    description: "Pending or closed: status says which. Only a pending one can be approved, returned or withdrawn.",
     audience: "workspace",
     signIn: "person",
     answers: {
       200: { description: "The request.", schema: opened, example: EXAMPLES.request },
-      401: errorAnswer("Nobody is signed in."),
-      404: errorAnswer("No such request."),
-      409: errorAnswer("The request is already closed."),
+      ...refusals("SIGN_IN_REQUIRED", "REQUEST_NOT_FOUND"),
       500: errorAnswer("Something went wrong."),
     },
-    handle: async ({ params }, { db, pendingRequest }) => json(await openedRequest(db, await pendingRequest(params.id))),
+    handle: async ({ params }, { db }) => json(await openedRequest(db, params.id)),
   }),
   defineOperation({
     id: "createServiceAccountRequest",
@@ -87,7 +91,7 @@ export const requestOperations = [
       200: { description: "The request is withdrawn.", schema: answered("withdrawn") },
       401: NO_ACCOUNT,
       404: errorAnswer("The service account has no such request."),
-      409: errorAnswer("The request is already closed."),
+      ...refusals("REQUEST_CLOSED"),
       500: BROKE,
     },
     handle: ({ caller, params }, { withdrawRequest }) => withdrawRequest(caller, params.id),

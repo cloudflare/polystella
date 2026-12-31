@@ -136,7 +136,7 @@ describe("the workspace document", () => {
   it("shares no path with the public one, and no schema but the error's", () => {
     const shared = (a: object, b: object) => Object.keys(a).filter((key) => key in b);
     expect(shared(workspace.paths, openapi.paths)).toEqual([]);
-    expect(shared(workspace.components.schemas, openapi.components.schemas)).toEqual(["Error"]);
+    expect(shared(workspace.components.schemas, openapi.components.schemas)).toEqual(["ErrorAnswer"]);
     expect(shared(workspace.components.securitySchemes, openapi.components.securitySchemes)).toEqual([]);
   });
 

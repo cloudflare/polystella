@@ -1,7 +1,7 @@
 import { Badge, Button, Collapsible, Loader, Switch, Text } from "@cloudflare/kumo";
 import { ArrowsClockwiseIcon, CaretRightIcon, ShuffleIcon, TextAaIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ALL_SOURCES, type ListKind, type Scope, entityRef, entryKey, scopeKey } from "../../src/index.js";
+import { ALL_SOURCES, type ListKind, type Scope, entryKey, scopeKey } from "../../src/index.js";
 import type { SameText } from "../../src/server/overview.js";
 import { type DifferingFlag, differingFlags, refHere, scopeLabel } from "./describe";
 import {
@@ -20,7 +20,7 @@ import {
   stackSummary,
   stateText,
 } from "./glossary-view";
-import { sameTextOf } from "./layers";
+import { isAboutText, sameTextOf } from "./layers";
 import { browserStorage, readShowDetails, writeShowDetails } from "./preferences";
 import { useGlossary, useStore } from "./state";
 import { Card, ReviewNote } from "./ui";
@@ -282,11 +282,13 @@ const LOOK_UP_AFTER_MS = 300;
 
 /** What every content source has for the open entry's text, looked up again whenever anything is saved or published. */
 function useSameText(row: EntryRow, view: Scope): { found: SameText | null; failed: boolean; retry: () => void } {
-  const { server, ask } = useStore();
-  const [reply, setReply] = useState<{ to: { path: string }; found: SameText | null } | null>(null);
+  const { server, ask, reload } = useStore();
+  const [reply, setReply] = useState<{ to: { path: string; text: string }; found: SameText | null } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const query = new URLSearchParams({ list: row.list, text: entryKey(row.entry), view: scopeKey(view) }).toString();
-  const question = useMemo(() => ({ path: `/api/glossary/same?${query}` }), [query, server, attempt]);
+  const ref = `${REF_KIND[row.list]}:${row.entry.id}`;
+  const text = entryKey(row.entry);
+  const query = new URLSearchParams({ entry: ref, project: view.project, locale: view.locale }).toString();
+  const question = useMemo(() => ({ path: `/api/glossary/same?${query}`, text }), [query, text, server, attempt]);
   useEffect(() => {
     const stop = new AbortController();
     const timer = setTimeout(() => {
@@ -302,14 +304,17 @@ function useSameText(row: EntryRow, view: Scope): { found: SameText | null; fail
     };
   }, [question, ask]);
   const answered = reply?.to === question;
-  // The last answer stays while it's looked up again, unless it's about another text or from before this version of the entry.
+  // The last answer stays while it's looked up again, unless it's about another text than the one on screen.
   const last = reply?.to.path === question.path ? reply.found : null;
-  const ref = `${REF_KIND[row.list]}:${row.entry.id}`;
-  const knows = answered || last?.entries.some((e) => entityRef(e.entity) === ref) || last?.drafts.some((d) => d.ref === ref);
+  const found = last && isAboutText(last, ref, text) ? last : null;
   return {
-    found: knows ? last : null,
-    failed: answered && reply.found === null,
-    retry: () => setAttempt((n) => n + 1),
+    found,
+    failed: answered && found === null,
+    retry: () => {
+      // Someone else may have changed the entry, and only a new overview tells this page.
+      void reload();
+      setAttempt((n) => n + 1);
+    },
   };
 }
 

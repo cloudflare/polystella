@@ -5,7 +5,7 @@ import { openCodes } from "../../translation/codes.js";
 import type { ConstellationOverview } from "../handler.js";
 import { json } from "../http.js";
 import { EXAMPLES } from "./examples.js";
-import { defineOperation, errorAnswer } from "./operation.js";
+import { defineOperation, errorAnswer, refusals } from "./operation.js";
 import {
   describes,
   dnt,
@@ -16,8 +16,10 @@ import {
   project,
   readme,
   requestFields,
+  reviews,
   rule,
   scope,
+  sourcesWithEntries,
   term,
 } from "./schemas.js";
 
@@ -162,16 +164,7 @@ const overview = describes<ConstellationOverview>()(
       credentials: z.array(credential),
       sourceDelivery: z.array(sourceDelivery),
       retiredSources: z.array(z.object({ project: z.string(), source: z.string() })),
-      reviews: z.array(
-        z.object({
-          ref: z.string(),
-          reason: openCodes(["changed", "unmatched"], {
-            changed: "What it overrides changed.",
-            unmatched: "Nothing below links to it any more.",
-          }),
-          at: z.string(),
-        }),
-      ),
+      reviews,
       requests: z.array(requestSummary).describe("Every pending request and the 200 newest."),
       events: z.array(activity),
       formats: z.array(z.object({ id: z.string(), label: z.string(), import: z.boolean(), export: z.boolean() })),
@@ -185,7 +178,7 @@ const overview = describes<ConstellationOverview>()(
         .object({ usedBytes: z.number(), maxBytes: z.number().nullable(), almostFull: z.boolean() })
         .nullable()
         .describe("For admins only."),
-      sourcesWithEntries: z.array(z.string()).describe("As project:source, with the drafts applied."),
+      sourcesWithEntries,
     })
     .meta({ id: "Overview" }),
 );
@@ -201,7 +194,7 @@ export const overviewOperations = [
     signIn: "person",
     answers: {
       200: { description: "The overview.", schema: overview, example: EXAMPLES.overview },
-      401: errorAnswer("Nobody is signed in."),
+      ...refusals("SIGN_IN_REQUIRED"),
       500: errorAnswer("Something went wrong."),
     },
     handle: async ({ me }, services) => json(await services.overview(me)),

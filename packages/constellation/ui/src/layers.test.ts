@@ -5,7 +5,18 @@ import type { ConstellationOverview, EntriesAnswer } from "../../src/server/hand
 import type { LayerGlossary } from "../../src/server/overview.js";
 import type { PlacedDraft } from "../../src/server/store.js";
 import { at, change, inflection, project, randomFrom, term } from "../../tests/fixtures.js";
-import { type Kept, type SeenItem, draftCount, glossaryOf, overviewWith, toLoad, withGlossary, withOverview, withSaved } from "./layers";
+import {
+  type Kept,
+  type SeenItem,
+  draftCount,
+  glossaryOf,
+  isAboutText,
+  overviewWith,
+  toLoad,
+  withGlossary,
+  withOverview,
+  withSaved,
+} from "./layers";
 
 const HERE = "blog:all:ja-JP";
 const THERE = "docs:all:ja-JP";
@@ -45,6 +56,9 @@ function answer(keys: string[], entries: Entity[], drafts: PlacedDraft[], publis
     ),
     entries: placed.filter((e) => inKeys(e.entity) || sentDrafts.some((d) => JSON.stringify(d.before) === JSON.stringify(e.entity))),
     drafts: sentDrafts,
+    reviews: [],
+    access: {},
+    people: {},
   };
 }
 
@@ -63,6 +77,43 @@ const translations = (kept: Kept, keys: string[], edits: SeenItem[] = []) => {
   return applyChanges(workspace, drafts).terms.map((t) => `${t.scope.project} ${t.translation}`);
 };
 const start = withOverview(null, overview());
+
+describe("which layers the server is asked for", () => {
+  it("leaves out those of a project, content source or locale that neither the published nor a drafted project has", () => {
+    const missing = ["gone:all:global", "blog:nope:global", "blog:all:de-DE", "shared:all:de-DE"];
+    expect(toLoad(start, [HERE, BLOG, "shared:all:ja-JP", ...missing])).toEqual([HERE, BLOG, "shared:all:ja-JP"]);
+  });
+
+  it("counts what only a draft adds, and what a draft removes but is still published", () => {
+    const added: Entity = { kind: "project", value: project("new", ["fr-FR"]) };
+    const relocated: Entity = { kind: "project", value: project("blog", ["de-DE"]) };
+    const kept = withOverview(null, overview([draft(null, added, "a1"), draft(blog("Blog"), relocated, "a2")]));
+    const keys = ["new:all:fr-FR", "shared:all:fr-FR", "blog:all:de-DE", HERE];
+    expect(toLoad(kept, keys)).toEqual(keys);
+  });
+});
+
+describe("whether a same-text answer is about the text on screen", () => {
+  const published = word("one", "いち");
+  const renamed: Entity = { kind: "term", value: term("one", at("blog", "ja-JP"), "Renamed", "いち") };
+  const found = (after?: Entity | null) => ({
+    publish: 1,
+    entries: [{ position: 0, entity: published }],
+    drafts: after === undefined ? [] : [draft(published, after, "a1")],
+  });
+
+  it("is when the entry it found has that text, as drafted if there is a draft that keeps it", () => {
+    expect(isAboutText(found(), "term:one", "Word one")).toBe(true);
+    expect(isAboutText(found(renamed), "term:one", "Renamed")).toBe(true);
+    expect(isAboutText(found(null), "term:one", "Word one")).toBe(true);
+  });
+
+  it("isn't when the text changed before or after it was asked, or the entry isn't in it", () => {
+    expect(isAboutText(found(), "term:one", "Renamed")).toBe(false);
+    expect(isAboutText(found(renamed), "term:one", "Word one")).toBe(false);
+    expect(isAboutText(found(), "term:two", "Word one")).toBe(false);
+  });
+});
 
 describe("an entry whose draft is in another layer", () => {
   const published = word("one", "いち");

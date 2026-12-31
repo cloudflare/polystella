@@ -376,25 +376,14 @@ describe("a draft saved between what an import's format sees and what's written"
 describe("the other routes that read less", () => {
   const HOSTILE = ["constructor", "toString", "hasOwnProperty", "__proto__"];
 
-  it.each(HOSTILE)("says a project called %s that doesn't exist is unknown to a pin, and an export gives what it gave", async (name) => {
+  it.each(HOSTILE)("says a project called %s that doesn't exist is unknown to a pin and an export", async (name) => {
     const db = await shop();
     const call = appOn(db, polystellaYaml);
     const pin = await call(`/api/projects/${name}/pin?answer=overview`, { source: "default", release: 1 });
     expect([pin.status, pin.error]).toEqual([404, `No project called ${name}`]);
 
-    // What the file makes of every project and every entry, as the export gave it before it read less.
-    const { workspace } = await everything(db);
     const exported = await call(`/api/export?format=polystella-yaml&project=${name}&locale=de-DE`);
-    expect([exported.status, exported.error]).toEqual(
-      (() => {
-        try {
-          polystellaYaml.export?.({ workspace, releases: [], project: name, locale: "de-DE" });
-          return [200, undefined];
-        } catch (error) {
-          return [400, (error as Error).message];
-        }
-      })(),
-    );
+    expect([exported.status, exported.error]).toEqual([404, `There's no project ${name}`]);
   });
 
   it.each(HOSTILE)("says a project called %s that doesn't exist is unknown to an import and to model settings", async (name) => {

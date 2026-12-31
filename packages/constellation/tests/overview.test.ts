@@ -12,12 +12,14 @@ import {
   entityScope,
   layersFor,
   scopeKey,
+  scopeOfKey,
   toEntities,
   toWorkspace,
 } from "../src/index.js";
 import { sqlite } from "../src/node/index.js";
 import type { ConstellationOverview } from "../src/server/handler.js";
 import type { LayerMark } from "../src/marks.js";
+import { missingPart } from "../src/missing-part.js";
 import type { LayerGlossary } from "../src/server/overview.js";
 import { type SqlDatabase, createConstellation, memorySnapshots, migrate } from "../src/server/index.js";
 import { insertServiceAccount, publishEntities, savePerson, saveDraft } from "../src/server/store.js";
@@ -120,8 +122,17 @@ const viewsOf = (ws: Workspace): Scope[] =>
     ),
   );
 
-/** A project without an entry, a draft or a project of its own has no glossary to ask for. */
-const loadable = (layers: string[], known: Set<string>): string[] => layers.filter((l) => known.has(l.slice(0, l.indexOf(":"))));
+/** What the server has a glossary for: layers of projects, content sources and locales that are there, and those with something left in them. */
+function loadable(layers: string[], state: EverythingAnswer): string[] {
+  const drafted = state.drafts.flatMap(({ after }) => (after?.kind === "project" ? [after.value] : []));
+  const projects = [...Object.values(state.workspace.projects), ...drafted];
+  const filled = [...toEntities(state.workspace).map(entityScope), ...state.drafts.map((d) => d.scope)];
+  return layers.filter((key) => {
+    const { project, source, locale } = scopeOfKey(key);
+    const isLeft = (l: Scope) => l.project === project && [l.source, "all"].includes(source) && [l.locale, "global"].includes(locale);
+    return missingPart(scopeOfKey(key), projects) === null || filled.some(isLeft);
+  });
+}
 
 async function load(seed: number) {
   const { db, random } = await world(seed);
@@ -130,13 +141,12 @@ async function load(seed: number) {
   const overview = (await get<ConstellationOverview>("/api/overview")).body;
   const draft = applyChanges(state.workspace, state.drafts);
   const scopes = [...toEntities(state.workspace).map(entityScope), ...state.drafts.map((d) => d.scope)];
-  const known = new Set(["shared", ...scopes.map((s) => s.project)]);
   const glossary = async (layers: string[]) => {
     const answer = await get<LayerGlossary>(glossaryPath(layers));
     expect(answer.status, answer.text).toBe(200);
     return answer.body;
   };
-  return { get, random, state, overview, draft, scopes, known, glossary };
+  return { get, random, state, overview, draft, scopes, glossary };
 }
 
 const withoutStored = (drafts: ConstellationOverview["drafts"]) => drafts.map(({ stored: _stored, ...d }) => d);
@@ -194,11 +204,11 @@ describe("the overview and one glossary at a time", LONG, () => {
     let views = 0;
     let moved = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
-      const { random, state, overview, draft, known, glossary } = await load(seed);
+      const { random, state, overview, draft, glossary } = await load(seed);
       const publishedIn = new Map(toEntities(state.workspace).map((e) => [entityRef(e), scopeKey(entityScope(e))]));
       moved += state.drafts.filter((d) => publishedIn.has(d.ref) && publishedIn.get(d.ref) !== scopeKey(d.scope)).length;
       for (const view of viewsOf(draft)) {
-        const layers = loadable(layersFor(view).map(scopeKey), known);
+        const layers = loadable(layersFor(view).map(scopeKey), state);
         if (layers.length === 0) continue;
         // In one answer or several, as an app that keeps what it loaded would get them.
         const cut = random(layers.length);
@@ -215,9 +225,9 @@ describe("the overview and one glossary at a time", LONG, () => {
   it("is a comparison that notices a missing layer and a changed order", async () => {
     const missed = { layer: 0, entries: 0, drafts: 0 };
     for (let seed = 1; seed <= SEEDS; seed++) {
-      const { overview, draft, known, glossary } = await load(seed);
+      const { state, overview, draft, glossary } = await load(seed);
       for (const view of viewsOf(draft)) {
-        const layers = loadable(layersFor(view).map(scopeKey), known);
+        const layers = loadable(layersFor(view).map(scopeKey), state);
         const answers = await Promise.all(layers.map((l) => glossary([l])));
         const expected = seenIn(draft, view);
         const holds = toEntities(draft).filter((e) => e.kind !== "project" && e.kind !== "inflection");
@@ -278,7 +288,8 @@ describe("what a glossary sends", () => {
     const answer = await get<LayerGlossary>(glossaryPath(["gone:all:de-DE"]));
     expect(answer.status).toBe(200);
     expect(answer.text).toBe(
-      `{"publish":0,"layers":{"gone:all:de-DE":{"drafts":0,"mark":"0:0"}},"entries":[{"position":5,"entity":${left}}],"drafts":[]}`,
+      `{"publish":0,"layers":{"gone:all:de-DE":{"drafts":0,"mark":"0:0"}},"reviews":[],` +
+        `"access":{"gone:all:de-DE":{"publish":true}},"people":{},"entries":[{"position":5,"entity":${left}}],"drafts":[]}`,
     );
     const overview = await get<ConstellationOverview>("/api/overview");
     expect(Object.keys(overview.body.workspace.projects)).toEqual(["blog"]);
@@ -320,9 +331,12 @@ describe("what a glossary sends", () => {
   });
 
   it("takes 100 layers, and answers 404 for an unknown project or rule", async () => {
-    const { get } = await setUp();
+    const { db, get } = await setUp();
+    // Entries of a hundred content sources that were deleted: made-up ones without any would answer 404.
     const hundred = Array.from({ length: 100 }, (_, i) => `blog:s${i}:global`);
-    expect((await get(glossaryPath(hundred))).status).toBe(200);
+    const entries = hundred.map((layer, i) => change(null, { kind: "dnt", value: dnt(`d${i}`, scopeOfKey(layer), `Word ${i}`) }));
+    await db.batch(publishEntities(entries, 2));
+    expect((await get<LayerGlossary>(glossaryPath(hundred))).body.entries).toHaveLength(100);
     const unknown = await get(glossaryPath(["blog:all:de-DE", "blo:all:de-DE"]));
     expect([unknown.status, unknown.body.error]).toEqual([404, "There's no project blo"]);
     const rules = await get("/api/rules/tone/overrides");
@@ -401,9 +415,8 @@ describe("entries made through the routes", LONG, () => {
       const state = (await get<EverythingAnswer>("/api/everything")).body;
       const overview = (await get<ConstellationOverview>("/api/overview")).body;
       const draft = applyChanges(state.workspace, state.drafts);
-      const known = new Set(["shared", ...Object.keys(state.workspace.projects), ...state.drafts.map((d) => d.scope.project)]);
       for (const view of viewsOf(draft)) {
-        const layers = loadable(layersFor(view).map(scopeKey), known);
+        const layers = loadable(layersFor(view).map(scopeKey), state);
         if (layers.length === 0) continue;
         const answer = await get<LayerGlossary>(glossaryPath(layers));
         expect(answer.status, answer.text).toBe(200);

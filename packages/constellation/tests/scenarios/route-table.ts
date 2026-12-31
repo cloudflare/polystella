@@ -56,8 +56,8 @@ const OVERVIEW =
   "credentials,database,drafts,events,formats,layers,me,modelPrices,modelSettings,models,people,publish,releases,requests,retiredSources,reviews,serviceAccounts,signIn,sourceDelivery,sourcesWithEntries,workspace";
 const DOWNLOAD =
   '200 (file) <cache-control: no-store; content-disposition: attachment; filename="bookshop-pt-PT.yaml"; content-type: application/yaml; charset=utf-8; x-content-type-options: nosniff>';
-const DRAFT_GONE = fail(404, "This draft is no longer there.");
-const NO_REQUEST = fail(404, "No such request");
+const DRAFT_GONE = fail(404, "This draft is no longer there.", "DRAFT_NOT_FOUND");
+const NO_REQUEST = fail(404, "No such request", "REQUEST_NOT_FOUND");
 const NO_ACCOUNT = fail(404, "No such service account");
 const ADMINS_ONLY = fail(403, "Only admins can manage service accounts");
 const NO_PRICES = fail(403, "You can't change model prices: that needs publish rights on Shared · all locales");
@@ -71,8 +71,15 @@ const DOCUMENT = ok("components,info,openapi,paths");
 /** Workspace routes: what a signed-in admin gets. Signed out, a wrong key and a service account get 401 on every method. */
 const SIGNED_IN: Row[] = [
   { path: "/api/overview", GET: { ...ok(OVERVIEW), writes: ["+model_price_refreshes", "+model_prices", "~model_price_refreshes"] } },
-  { path: "/api/glossary?layer=bookshop:all:pt-PT", GET: ok("drafts,entries,layers,publish") },
-  { path: "/api/glossary/same?list=dnt&view=shared:all:global&text=Bookshop", GET: ok("drafts,entries,publish") },
+  {
+    path: "/api/workspace",
+    GET: {
+      ...ok("layers,me,projects,publish,sourcesWithEntries"),
+      writes: ["+model_price_refreshes", "+model_prices", "~model_price_refreshes"],
+    },
+  },
+  { path: "/api/glossary?layer=bookshop:all:pt-PT", GET: ok("access,drafts,entries,layers,people,publish,reviews") },
+  { path: "/api/glossary/same?entry=dnt:d1&project=shared&locale=global", GET: ok("drafts,entries,publish") },
   { path: "/api/rules/tone/overrides", route: "/api/rules/{rule}/overrides", GET: ok("layers") },
   { path: "/api/export?format=polystella-yaml&project=bookshop&locale=pt-PT", GET: { says: DOWNLOAD } },
   { path: "/api/import", POST: fail(400, "No format undefined that can import") },
@@ -345,7 +352,13 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
       const SPECIAL: [method: Method, path: string, block: Block, cell: Cell, route: string][] = [
         ["GET", "/api/drafts/dnt%3Ad2", "signedIn", ok("draft,overrides"), "/api/drafts/{ref}"],
         ["GET", "/api/drafts/a%2Fb", "signedIn", DRAFT_GONE, "/api/drafts/{ref}"],
-        ["GET", "/api/drafts/%ZZ", "signedIn", fail(400, "The draft's name in the address is broken"), "/api/drafts/{ref}"],
+        [
+          "GET",
+          "/api/drafts/%ZZ",
+          "signedIn",
+          fail(400, "The draft's name in the address is broken", "INVALID_REQUEST"),
+          "/api/drafts/{ref}",
+        ],
         ["GET", "/api/requests/%61bc", "signedIn", NOT_FOUND, "/api/requests/{id}"],
         ["GET", "/api/requests/a.b", "signedIn", NOT_FOUND, "/api/requests/{id}"],
         ["GET", "/api/rules/ton%65/overrides", "signedIn", NOT_FOUND, "/api/rules/{rule}/overrides"],
@@ -566,7 +579,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         entries: published,
         drafts: [draft],
       });
-      expect(await read("/api/glossary/same?list=dnt&view=shared:all:global&text=Bookshop")).toEqual({
+      expect(await read("/api/glossary/same?entry=dnt:d1&project=shared&locale=global")).toEqual({
         publish: 1,
         entries: [published[1]],
         drafts: [],

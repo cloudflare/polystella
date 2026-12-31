@@ -16,7 +16,7 @@ export class HttpError extends Error {
     readonly status: number,
     /** What the entries of a refused save say now, when someone else changed them. */
     readonly now?: EntriesAnswer | undefined,
-    /** Tells apart refusals the app answers differently, such as `PUBLISHED_SINCE`. */
+    /** Tells apart refusals the app answers differently, such as `PUBLISHED_SINCE`. The words are for people and can change. */
     readonly code?: string | undefined,
   ) {
     super(message);
@@ -102,9 +102,9 @@ const REQUEST_TIMEOUT_MS = 60_000;
 const BUSY = "People are publishing right now, so this kept changing while it loaded.";
 const TRIES = 3;
 
-/** Only a server older than this page doesn't know a route. */
+/** Only a server older than this page doesn't know a route: every other 404 of what this page reads says why in a code. */
 const orNewerPage = (e: unknown): never => {
-  throw e instanceof HttpError && e.message === "Not found" ? new HttpError(NEWER_PAGE, e.status) : e;
+  throw e instanceof HttpError && e.status === 404 && e.code === undefined ? new HttpError(NEWER_PAGE, e.status) : e;
 };
 
 /** Runs requests one at a time, in the order they were made, so an older answer never replaces a newer one. */
@@ -180,7 +180,7 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
         next = withGlossary(next, missing, answer);
         if (answer.publish !== next.overview.publish) next = withOverview(next, await getOverview());
       } catch (e) {
-        // Someone else may have deleted the project. The overview then says so, and the screen leaves it.
+        // Someone else may have deleted the project, content source or locale. The overview then says so, and the screen leaves it.
         if (!(e instanceof HttpError && e.status === 404)) throw e;
         next = withOverview(next, await getOverview());
         // With nothing gone, asking again would fail the same way. Otherwise the shared lists among `missing` can still load.
@@ -396,7 +396,7 @@ export function createSync({ fetch, show, fail, decide }: SyncOptions): Sync {
   const read = <T>(path: string): Promise<T> =>
     call<T>(path).catch((e: unknown) => {
       void load(true);
-      throw e;
+      return orNewerPage(e);
     });
 
   const ask = async <T>(path: string, body?: object, signal?: AbortSignal): Promise<T> => {

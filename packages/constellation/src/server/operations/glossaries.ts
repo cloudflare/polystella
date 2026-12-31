@@ -3,6 +3,7 @@ import * as z from "zod";
 import type { BundleStyleRule, GlossaryBundle, LocaleGlossary } from "../../releases.js";
 import { ID } from "../parse.js";
 import { defineOperation, errorAnswer } from "./operation.js";
+import { pair } from "./schemas.js";
 
 type Fields<Name extends PropertyKey> = Record<Name, z.ZodType>;
 
@@ -33,10 +34,7 @@ const localeGlossary = {
 } satisfies Fields<keyof LocaleGlossary | "version">;
 
 const inflectionRules = {
-  suffixes: z
-    .array(z.tuple([z.string(), z.string()]))
-    .optional()
-    .describe("Pairs of a word ending and its replacement."),
+  suffixes: z.array(pair).optional().describe("Pairs of a word ending and its replacement."),
   words: z.array(z.array(z.string())).optional().describe("Groups of forms of one word."),
 } satisfies Fields<keyof GlossaryInflectionRules[string]>;
 

@@ -1,9 +1,9 @@
 import * as z from "zod";
 import { type DraftList, type FullDraft, draftList, fullDraft } from "../drafts.js";
 import { json } from "../http.js";
-import { HttpError } from "../parse.js";
+import { refusal } from "../refusals.js";
 import { EXAMPLES } from "./examples.js";
-import { defineOperation, errorAnswer } from "./operation.js";
+import { defineOperation, errorAnswer, refusals } from "./operation.js";
 import { changeFields, describes, scope, version } from "./schemas.js";
 
 const list = describes<DraftList>()(
@@ -41,7 +41,7 @@ export const draftOperations = [
     signIn: "person",
     answers: {
       200: { description: "The drafts by layer.", schema: list, example: EXAMPLES.draftList },
-      401: errorAnswer("Nobody is signed in."),
+      ...refusals("SIGN_IN_REQUIRED"),
       500: errorAnswer("Something went wrong."),
     },
     handle: async (_asked, { db }) => json(await draftList(db)),
@@ -57,9 +57,7 @@ export const draftOperations = [
     signIn: "person",
     answers: {
       200: { description: "The draft.", schema: full, example: EXAMPLES.draft },
-      400: errorAnswer("The ref in the address can't be decoded."),
-      401: errorAnswer("Nobody is signed in."),
-      404: errorAnswer("The draft is no longer there."),
+      ...refusals("INVALID_REQUEST", "SIGN_IN_REQUIRED", "DRAFT_NOT_FOUND"),
       500: errorAnswer("Something went wrong."),
     },
     handle: async ({ params }, { db }) => {
@@ -67,10 +65,10 @@ export const draftOperations = [
       try {
         ref = decodeURIComponent(params.ref);
       } catch {
-        throw new HttpError(400, "The draft's name in the address is broken");
+        throw refusal("INVALID_REQUEST", "The draft's name in the address is broken");
       }
       const found = await fullDraft(db, ref);
-      if (!found) throw new HttpError(404, "This draft is no longer there.");
+      if (!found) throw refusal("DRAFT_NOT_FOUND", "This draft is no longer there.");
       return json(found);
     },
   }),

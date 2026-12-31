@@ -1,7 +1,7 @@
 import { type ApprovalRequest, type Change, changeScopes } from "./changes.js";
 import { type Scope, scopeKey } from "./model.js";
 
-/** The error for a request someone already settled. The web app compares it to tell this apart from other refusals. */
+/** What people read about a request someone already settled. Its code is REQUEST_CLOSED too. */
 export const REQUEST_CLOSED = "This request is already closed";
 
 /** A request without its changes, which can take 2 MB: enough for lists, for who may approve it and for what a removal does to it. */

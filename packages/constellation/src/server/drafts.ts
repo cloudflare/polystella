@@ -1,8 +1,9 @@
 import { type ApprovalRequest, type Change, type EntityKind, applyChanges, entityScope } from "../changes.js";
 import { changeWords, markedRule, overriddenLayer, ruleMarkerOf } from "../labels.js";
 import { SHARED, type Scope, type Workspace, layersFor, scopeKey } from "../model.js";
+import { refusal } from "./refusals.js";
 import type { SqlDatabase } from "./sql.js";
-import { type Draft, loadDraftList, loadDrafts, loadDraftsOf, loadEntries, workspaceOf } from "./store.js";
+import { type Draft, loadDraftList, loadDrafts, loadDraftsOf, loadEntries, loadRequest, workspaceOf } from "./store.js";
 
 /** `GET /api/drafts`: every draft by layer, oldest first, without what it says. */
 export interface DraftList {
@@ -120,10 +121,17 @@ async function fullWordsOf(db: SqlDatabase, changes: Change[]): Promise<ChangeWo
 export const wordsOf = async (db: SqlDatabase, changes: Change[]): Promise<ChangeWords[]> =>
   (await fullWordsOf(db, changes)).map(({ kind, title }) => ({ kind, title: shortened(title) }));
 
-/** `GET /api/requests/{id}`: a pending request, with `words` for each of its `changes`, in the same order. */
-export type OpenedRequest = ApprovalRequest & { words: ChangeWords[] };
+export async function findRequest(db: SqlDatabase, id: string): Promise<ApprovalRequest> {
+  const request = await loadRequest(db, id);
+  if (!request) throw refusal("REQUEST_NOT_FOUND", "No such request");
+  return request;
+}
 
-export async function openedRequest(db: SqlDatabase, request: ApprovalRequest): Promise<OpenedRequest> {
+/** `GET /api/requests/{id}`: a request, pending or closed, with what to call each of its changes. */
+export type OpenedRequest = Omit<ApprovalRequest, "changes"> & { changes: (Change & ChangeWords)[] };
+
+export async function openedRequest(db: SqlDatabase, id: string): Promise<OpenedRequest> {
+  const request = await findRequest(db, id);
   const words = await fullWordsOf(db, request.changes);
   const overriding = new Set<Change>();
   for (const kind of ["rule", "term"] as const) {
@@ -141,9 +149,9 @@ export async function openedRequest(db: SqlDatabase, request: ApprovalRequest): 
   }
   return {
     ...request,
-    words: request.changes.map((change, i) => {
+    changes: request.changes.map((change, i) => {
       const { kind, title } = words[i] ?? changeWords(change);
-      return { kind: overriding.has(change) ? "New override" : kind, title };
+      return { ...change, kind: overriding.has(change) ? "New override" : kind, title };
     }),
   };
 }

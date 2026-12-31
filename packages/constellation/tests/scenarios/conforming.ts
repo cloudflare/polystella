@@ -13,7 +13,7 @@ interface Response_ {
 }
 interface Operation {
   requestBody?: { content: { "application/json": { schema: object } } };
-  parameters?: { name: string; in: string; schema: object }[];
+  parameters?: { name: string; in: string; schema: { pattern?: string } }[];
   responses: Record<string, Response_ | undefined>;
 }
 interface Document {
@@ -42,8 +42,8 @@ const PATHS = DOCUMENTS.flatMap((document) =>
     pattern: new RegExp(
       `^${template
         .replaceAll(".", "\\.")
-        .replace(/\{\w+\}(?=[\\@])/g, "[^/@.]+")
-        .replace(/\{\w+\}/g, "[^/]+")}$`,
+        .replace(/\{(\w+)\}(?=[\\@])/g, "(?<$1>[^/@.]+)")
+        .replace(/\{(\w+)\}/g, "(?<$1>[^/]+)")}$`,
     ),
     operations,
     document,
@@ -66,7 +66,15 @@ function mismatch(schema: object, value: unknown, schemas: unknown, kind: string
 function documented(request: Request, paths = PATHS) {
   const { pathname } = new URL(request.url);
   const method = request.method.toLowerCase();
-  const path = paths.find(({ pattern, operations }) => pattern.test(pathname) && operations[method]);
+  // With a name that the document says can't be one, it's no such path.
+  const isNamed = (operation: Operation, names: Record<string, string> = {}): boolean =>
+    (operation.parameters ?? []).every(
+      ({ name, in: place, schema }) => place !== "path" || new RegExp(`^(?:${schema.pattern ?? ".+"})$`).test(names[name] ?? ""),
+    );
+  const path = paths.find(({ pattern, operations }) => {
+    const found = pattern.exec(pathname);
+    return found && operations[method] && isNamed(operations[method], found.groups);
+  });
   const operation = path?.operations[method];
   return path && operation ? { ...path, operation } : undefined;
 }

@@ -50,6 +50,7 @@ export const ROUTE_PATHS: [shape: string, path: string][] = [
     (route): [string, string] => [`/api/auth/${route}`, `/api/auth/${route}`],
   ),
   ...[
+    "workspace",
     "overview",
     "glossary",
     "glossary/same",

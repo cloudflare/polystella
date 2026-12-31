@@ -1,19 +1,21 @@
 /**
  * The example answers of the workspace's operations, which its screens can use as fixtures. They tell one made-up story: Ada
- * (an admin) has published the Bookshop once, Noor (who publishes its pt-PT) has two drafts there, and waits for someone to
- * approve a French term.
+ * (an admin) has published the Bookshop, and then a new shared rule for the tone, so the Bookshop's own pt-PT one needs a review.
+ * Noor (who publishes its pt-PT) has two drafts there, and waits for someone to approve a French term.
  */
 import type { ApprovalRequest, Change, Entity } from "../../changes.js";
 import { markOf } from "../../marks.js";
 import type { Project } from "../../model.js";
 import type { DraftList, FullDraft, OpenedRequest } from "../drafts.js";
 import type { ConstellationOverview } from "../handler.js";
-import type { LayerGlossary, SameText } from "../overview.js";
+import type { ReviewFlag } from "../../reviews.js";
+import type { LayerGlossary, SameText, WorkspaceSummary } from "../overview.js";
 import type { PlacedDraft } from "../store.js";
 
 const ADA = "ada@example.com";
 const NOOR = "noor@example.com";
 const PUBLISHED_AT = "2026-12-01T09:00:00.000Z";
+const TONE_CHANGED_AT = "2026-12-01T15:00:00.000Z";
 const DRAFTED_AT = "2026-12-02T10:00:00.000Z";
 const ASKED_AT = "2026-12-02T11:00:00.000Z";
 
@@ -68,7 +70,13 @@ const ADDED: PlacedDraft = {
   stored: 2,
 };
 const DRAFTS = [EDITED, ADDED];
-const PT_MARK = { drafts: DRAFTS.length, mark: markOf(DRAFTS.map((draft) => draft.version)) };
+const REVIEWS: ReviewFlag[] = [{ ref: "rule:tone-pt", reason: "changed", at: TONE_CHANGED_AT }];
+const MARKS = {
+  publish: 2,
+  layers: {
+    "bookshop:all:pt-PT": { drafts: DRAFTS.length, mark: markOf(DRAFTS.map((draft) => draft.version)), flags: REVIEWS.length },
+  },
+};
 
 const ASKED: Change = {
   id: "change-3",
@@ -93,25 +101,45 @@ const REQUEST: ApprovalRequest = {
 };
 const { changes, ...SUMMARY } = REQUEST;
 
+const { sources, ...BOOKSHOP_WITHOUT_SOURCES } = BOOKSHOP;
+
+const workspace: WorkspaceSummary = {
+  ...MARKS,
+  me: { email: ADA, name: "Ada", admin: true },
+  projects: [{ ...BOOKSHOP_WITHOUT_SOURCES, sources: sources.map(({ id, name }) => ({ id, name })) }],
+  sourcesWithEntries: [],
+};
+
 const { version: _version, stored: _stored, ...ADDED_CHANGE } = ADDED;
 
 const overview: ConstellationOverview = {
-  publish: 1,
-  layers: { "bookshop:all:pt-PT": PT_MARK },
+  ...MARKS,
   me: { email: ADA, name: "Ada", grants: [{ project: "*", source: "*", locale: "*" }], admin: true },
   signIn: "passkeys",
   workspace: { projects: { bookshop: BOOKSHOP }, rules: [], dnt: [], terms: [], readmes: [], markers: [], inflections: [] },
   drafts: [],
-  releases: ["default", "help"].map((source) => ({
-    project: "bookshop",
-    source,
-    number: 1,
-    locales: ["pt-PT", "fr-FR"],
-    dropped: [],
-    note: "First release",
-    by: ADA,
-    at: PUBLISHED_AT,
-  })),
+  releases: ["default", "help"].flatMap((source) => [
+    {
+      project: "bookshop",
+      source,
+      number: 1,
+      locales: ["pt-PT", "fr-FR"],
+      dropped: [],
+      note: "First release",
+      by: ADA,
+      at: PUBLISHED_AT,
+    },
+    {
+      project: "bookshop",
+      source,
+      number: 2,
+      locales: ["fr-FR"],
+      dropped: [],
+      note: "Warmer tone",
+      by: ADA,
+      at: TONE_CHANGED_AT,
+    },
+  ]),
   people: [
     { email: ADA, name: "Ada", grants: [], admin: true },
     { email: NOOR, name: "Noor", grants: [{ project: "bookshop", source: "*", locale: "pt-PT" }], admin: false },
@@ -138,19 +166,29 @@ const overview: ConstellationOverview = {
       revokedAt: null,
     },
   ],
-  sourceDelivery: [{ project: "bookshop", source: "default", pin: null, fetchedAt: DRAFTED_AT, fetchedRelease: 1 }],
+  sourceDelivery: [{ project: "bookshop", source: "default", pin: null, fetchedAt: DRAFTED_AT, fetchedRelease: 2 }],
   retiredSources: [],
-  reviews: [],
+  reviews: REVIEWS,
   requests: [{ ...SUMMARY, changeCount: changes.length, scopes: [FR] }],
   events: [
     {
-      id: "event-2",
+      id: "event-3",
       at: ASKED_AT,
       by: NOOR,
       type: "request",
       title: "Noor asked to publish 1 change",
       detail: REQUEST.note,
       requestId: REQUEST.id,
+      credential: null,
+    },
+    {
+      id: "event-2",
+      at: TONE_CHANGED_AT,
+      by: ADA,
+      type: "publish",
+      title: "Ada published Bookshop · Website 2, Bookshop · Help centre 2",
+      detail: "Warmer tone",
+      requestId: null,
       credential: null,
     },
     {
@@ -176,13 +214,15 @@ const overview: ConstellationOverview = {
 };
 
 const glossary: LayerGlossary = {
-  publish: 1,
-  layers: { "bookshop:all:pt-PT": PT_MARK },
+  ...MARKS,
   entries: [INFORMAL, BASKET],
   drafts: DRAFTS,
+  reviews: REVIEWS,
+  access: { "bookshop:all:pt-PT": { publish: true } },
+  people: { [NOOR]: "Noor" },
 };
 
-const sameText: SameText = { publish: 1, entries: [BASKET], drafts: [EDITED] };
+const sameText: SameText = { publish: MARKS.publish, entries: [BASKET], drafts: [EDITED] };
 
 const draftList: DraftList = {
   layers: [{ scope: PT, by: [NOOR], drafts: DRAFTS.map(({ ref, version }): [string, string] => [ref, version]), conflicts: [] }],
@@ -190,15 +230,16 @@ const draftList: DraftList = {
 
 const draft: FullDraft = { draft: { ...ADDED_CHANGE, version: ADDED.version }, overrides: null };
 
-const request: OpenedRequest = { ...REQUEST, words: [{ kind: "New term", title: "basket" }] };
+const request: OpenedRequest = { ...REQUEST, changes: [{ ...ASKED, kind: "New term", title: "basket" }] };
 
 export const EXAMPLES = {
+  workspace,
   overview,
   glossary,
   sameText,
   ruleOverrides: { layers: ["shared:all:global", "bookshop:all:pt-PT"] },
   export: [
-    "# bookshop release 1, pt-PT",
+    "# bookshop release 2, pt-PT",
     '"version": "1"',
     '"doNotTranslate":',
     '  - "Bookshop"',

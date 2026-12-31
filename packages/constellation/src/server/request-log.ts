@@ -111,7 +111,12 @@ export async function answerLogged(
     response = await answer(context);
   } catch (error) {
     if (error instanceof HttpError) {
-      response = json({ error: error.message, code: error.code }, error.status);
+      const { message, status, code, retryAfterSeconds } = error;
+      response = json(
+        { error: message, code },
+        status,
+        retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) },
+      );
     } else {
       context.error = errorDetail(error);
       response = json({ error: "Something went wrong" }, 500);

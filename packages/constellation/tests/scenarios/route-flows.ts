@@ -219,15 +219,12 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         return ids.map((id) => requests.find((r) => r.id === id)?.status);
       };
 
+      const OPENED = ok("at,by,changes,comment,id,note,preview,settledAt,settledBy,status");
       const first = await ask(dnt("r1", "Sprocket"));
-      await step(
-        ok("at,by,changes,comment,id,note,preview,settledAt,settledBy,status,words"),
-        "/api/requests/{id}",
-        `/api/requests/${first}`,
-      );
+      await step(OPENED, "/api/requests/{id}", `/api/requests/${first}`);
       await step(overview("+drafts", "+events", "+requests"), "/api/requests/{id}/withdraw", settle(first, "withdraw"), {});
-      const closed = fail(409, "This request is already closed");
-      await step(closed, "/api/requests/{id}", `/api/requests/${first}`);
+      const closed = fail(409, "This request is already closed", "REQUEST_CLOSED");
+      await step(OPENED, "/api/requests/{id}", `/api/requests/${first}`);
       await step(closed, "/api/requests/{id}/approve", settle(first, "approve"), {});
 
       const second = await ask(dnt("r2", "Cog"));
@@ -254,7 +251,11 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         "/api/import?answer=overview",
         content,
       );
-      await step(fail(400, "No format nope that can export"), "/api/export", "/api/export?format=nope&project=bookshop&locale=pt-PT");
+      await step(
+        fail(400, "No format nope that can export", "INVALID_REQUEST"),
+        "/api/export",
+        "/api/export?format=nope&project=bookshop&locale=pt-PT",
+      );
 
       const pin = "/api/projects/bookshop/pin?answer=overview";
       await publishNow(dnt("p1", "Pulley"));
@@ -416,7 +417,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
         },
       );
       await step({ ...ok("id,status"), writes: ["+events", "+requests"] }, "/api/v1/requests/{id}/withdraw", withdraw, {}, own);
-      await step(fail(409, "This request is already closed"), "/api/v1/requests/{id}/withdraw", withdraw, {}, own);
+      await step(fail(409, "This request is already closed", "REQUEST_CLOSED"), "/api/v1/requests/{id}/withdraw", withdraw, {}, own);
       await step(
         fail(400, "Nothing to request: every item matches what's published"),
         "/api/v1/requests",

@@ -38,7 +38,7 @@ export const fail = (status: number, error: string, code?: string): Cell => ({
 export const ok = (fields: string): Cell => ({ says: `200 {${fields}}` });
 
 export const NOT_FOUND = fail(404, "Not found");
-export const SIGN_IN = fail(401, "Sign in to use Constellation");
+export const SIGN_IN = fail(401, "Sign in to use Constellation", "SIGN_IN_REQUIRED");
 export const NO_KEY = fail(401, "Send a service account key as a Bearer token");
 export const BROKE: Cell = { ...fail(500, "Something went wrong"), log: "error" };
 export const OLD_PAGE = fail(400, "This page is from before an update. Reload it, then try again.");

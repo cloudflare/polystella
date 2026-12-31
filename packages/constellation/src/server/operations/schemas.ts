@@ -113,11 +113,14 @@ export const project = z
   })
   .meta({ id: "Project" });
 
+/** Two texts. Described as a list of exactly two, which client generators read better than a tuple. */
+export const pair = z.array(z.string()).length(2) as unknown as z.ZodType<[string, string], [string, string]>;
+
 export const inflectionRules = z
   .object({
     language: z.string(),
     scope,
-    suffixes: z.array(z.tuple([z.string(), z.string()])).optional(),
+    suffixes: z.array(pair).optional(),
     words: z.array(z.array(z.string())).optional(),
   })
   .meta({ id: "InflectionRules" });
@@ -177,10 +180,29 @@ const layerMark = z
     drafts: z.int(),
     mark: z.string().describe("Changes with any change to the layer's drafts."),
     moved: z.string().optional().describe("The mark of drafts in other layers whose published entry is in this one."),
+    flags: z
+      .int()
+      .optional()
+      .describe("How many review flags its entries have, if any. Under one publish number, another count means someone cleared one."),
   })
   .meta({ id: "LayerMark" });
 
 export const marks = {
   publish: z.int().describe("The last publish's number."),
-  layers: z.record(z.string(), layerMark).describe("By project:source:locale. A layer that isn't listed has no drafts."),
+  layers: z.record(z.string(), layerMark).describe("By project:source:locale. A layer that isn't listed has no drafts and no flags."),
 };
+
+export const sourcesWithEntries = z
+  .array(z.string())
+  .describe("The content sources with entries of their own, as project:source, with the drafts applied.");
+
+export const reviews = z.array(
+  z.object({
+    ref: z.string(),
+    reason: openCodes(["changed", "unmatched"], {
+      changed: "What it overrides changed.",
+      unmatched: "Nothing below links to it any more.",
+    }),
+    at: z.string(),
+  }),
+);

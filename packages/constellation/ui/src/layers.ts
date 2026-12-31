@@ -1,16 +1,18 @@
 import {
   type Entity,
-  SHARED,
   type Workspace,
   applyChanges,
   entityRef,
   entityScope,
+  entryKey,
   recordChange,
   scopeKey,
+  scopeOfKey,
   toEntities,
   toWorkspace,
 } from "../../src/index.js";
 import { type LayerMark, NO_DRAFTS, markOf } from "../../src/marks.js";
+import { missingPart } from "../../src/missing-part.js";
 import type { ConstellationOverview, EntriesAnswer } from "../../src/server/handler.js";
 import type { LayerGlossary, SameText } from "../../src/server/overview.js";
 import type { PlacedDraft } from "../../src/server/store.js";
@@ -133,12 +135,10 @@ export function withSaved(kept: Kept, answer: EntriesAnswer): Kept {
   };
 }
 
-/** The server has no glossary for a project that nobody ever saved. */
+/** The server has no glossary for a project, content source or locale that nobody ever saved. */
 function isKnown({ overview }: Kept, key: string): boolean {
-  const project = key.slice(0, key.indexOf(":"));
-  return (
-    project === SHARED || Object.hasOwn(overview.workspace.projects, project) || overview.drafts.some((d) => d.ref === `project:${project}`)
-  );
+  const drafted = overview.drafts.flatMap(({ after }) => (after?.kind === "project" ? [after.value] : []));
+  return missingPart(scopeOfKey(key), [...Object.values(overview.workspace.projects), ...drafted]) === null;
 }
 
 /** Which of `keys` to load, because they aren't there or are out of date. */
@@ -217,6 +217,12 @@ export function sameTextOf(
   { projects, inflections }: Pick<Workspace, "projects" | "inflections">,
 ): Workspace {
   return applyChanges({ ...toWorkspace(entries.map((e) => e.entity)), projects, inflections }, drafts);
+}
+
+/** Whether an answer about the entry `ref` found what has `text`. Someone can change the entry's text before or after it is asked about. */
+export function isAboutText({ entries, drafts }: SameText, ref: string, text: string): boolean {
+  const entity = drafts.find((d) => d.ref === ref)?.after ?? entries.find((e) => entityRef(e.entity) === ref)?.entity;
+  return (entity?.kind === "rule" || entity?.kind === "dnt" || entity?.kind === "term") && entryKey(entity.value) === text;
 }
 
 /** How many drafts there are anywhere, with `edits` on top. */

@@ -174,7 +174,7 @@ describe("a pending request's changes", () => {
     await db.batch([saveRequest(pendingRequest("r-2", 1, changes))]);
     projectsRead = [];
     const { body } = await call("GET", "/api/requests/r-2");
-    expect((body.words as { kind: string; title: string }[]).map((w) => `${w.kind}, ${w.title}`)).toEqual(
+    expect((body.changes as { kind: string; title: string }[]).map((w) => `${w.kind}, ${w.title}`)).toEqual(
       projects.flatMap((id) => [
         "New override, Cart",
         "New term, Cart",
@@ -189,10 +189,14 @@ describe("a pending request's changes", () => {
   });
 
   it("open for everyone signed in, with or without grants", async () => {
-    const words = request.changes.map((c) => ({ kind: "New rule", title: c.after?.kind === "rule" ? c.after.value.category : "" }));
+    const changes = request.changes.map((c) => ({
+      ...c,
+      kind: "New rule",
+      title: c.after?.kind === "rule" ? c.after.value.category : "",
+    }));
     for (const person of [ADMIN, EDITOR, NO_GRANTS]) {
       user = person;
-      expect(await call("GET", path), person.name).toEqual({ status: 200, body: JSON.parse(JSON.stringify({ ...request, words })) });
+      expect(await call("GET", path), person.name).toEqual({ status: 200, body: JSON.parse(JSON.stringify({ ...request, changes })) });
     }
   });
 
@@ -203,7 +207,7 @@ describe("a pending request's changes", () => {
     const machine: MachineIdentity = { machine: "e367826f93b8d71185e03fe518aff3b4.access" };
     const linked = await call("POST", `/api/service-accounts/${String(body.id)}/identities`, { name: "Deploy", subject: machine.machine });
     expect(linked.status).toBe(200);
-    const refused = { status: 401, body: { error: "Sign in to use Constellation" } };
+    const refused = { status: 401, body: { error: "Sign in to use Constellation", code: "SIGN_IN_REQUIRED" } };
     for (const [who, as, headers] of [
       ["signed out", null, {}],
       ["key", null, key],
@@ -223,14 +227,20 @@ describe("a pending request's changes", () => {
     expect((await call("GET", path)).status).toBe(401);
   });
 
-  it("answer 404 for an unknown request and 409 for a settled one, whatever settled it", async () => {
-    expect(await call("GET", "/api/requests/unknown")).toEqual({ status: 404, body: { error: "No such request" } });
+  it("answer 404 for an unknown request, and still open once settled, whatever settled it", async () => {
+    expect(await call("GET", "/api/requests/unknown")).toEqual({
+      status: 404,
+      body: { error: "No such request", code: "REQUEST_NOT_FOUND" },
+    });
+    const { body: pending } = await call("GET", path);
     for (const status of ["approved", "changes", "withdrawn", "closed"] as const) {
       await db.batch([saveRequest({ ...request, id: status, status })]);
-      expect(await call("GET", `/api/requests/${status}`), status).toEqual({
-        status: 409,
-        body: { error: "This request is already closed" },
-      });
+      expect(await call("GET", `/api/requests/${status}`), status).toEqual({ status: 200, body: { ...pending, id: status, status } });
+      for (const action of ["approve", "return", "withdraw"])
+        expect(await call("POST", `/api/requests/${status}/${action}`, {}), `${status}, ${action}`).toEqual({
+          status: 409,
+          body: { error: "This request is already closed", code: "REQUEST_CLOSED" },
+        });
     }
     // Opening is a GET only.
     expect((await call("POST", path, {})).status).toBe(404);
@@ -437,7 +447,7 @@ describe("a request's summary", () => {
     ]);
     expect((await db.all("SELECT summary FROM requests"))[0]?.summary).toBeNull();
     expect((await stateOf()).requests).toMatchObject([{ id: "old-1", changeCount: 2, scopes: [at("shop", "de-DE"), GLOBAL] }]);
-    expect(((await call("GET", "/api/requests/old-1")).body as unknown as ApprovalRequest).changes).toEqual(old.changes);
+    expect(((await call("GET", "/api/requests/old-1")).body as unknown as ApprovalRequest).changes).toMatchObject(old.changes);
     const confirm = await previewDigest((await stateOf()).workspace, old.changes, null);
     expect((await call("POST", "/api/requests/old-1/approve", { confirm })).status).toBe(200);
     // Settled, it is no longer worked out, so it has none to show.
@@ -476,7 +486,7 @@ describe("with all the drafts taking the limit", () => {
         const items = [{ after: { kind: "rule", value: rule("new", "new", GLOBAL, "x") } }];
         expect(await call("POST", path, { items, comment: "No" }, headers), `${who} ${path}`).toEqual({
           status: 401,
-          body: { error: "Sign in to use Constellation" },
+          body: { error: "Sign in to use Constellation", code: "SIGN_IN_REQUIRED" },
         });
       }
     }
@@ -491,7 +501,7 @@ describe("with all the drafts taking the limit", () => {
       realDb.batch([{ sql: "UPDATE requests SET status = 'approved', settled_by = 'x', settled_at = 't' WHERE id = 'r-1'" }]);
     expect(await call("POST", `/api/requests/r-1/${action}`, { comment: "No" })).toEqual({
       status: 409,
-      body: { error: "This request is already closed" },
+      body: { error: "This request is already closed", code: "REQUEST_CLOSED" },
     });
     expect(await draftBytes(db)).toBe(bytes);
     expect((await loadRequests(db)).map((r) => r.status)).toEqual(["approved"]);

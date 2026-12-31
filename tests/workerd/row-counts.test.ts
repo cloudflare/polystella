@@ -208,8 +208,8 @@ describe("what D1 reads and the app sends", () => {
       await db.batch([saveRequest({ ...waiting, id, by: "inger@example.com", at: "2026-12-01", note: "", changes })]);
       const answer = await call(`/api/requests/${id}`);
       await db.batch([{ sql: "DELETE FROM requests WHERE id = ?", params: [id] }]);
-      const { words } = JSON.parse(answer.text) as OpenedRequest;
-      expect(words.filter((w) => w.kind === "New override")).toHaveLength(Math.min(count, TERMS));
+      const opened = JSON.parse(answer.text) as OpenedRequest;
+      expect(opened.changes.filter((c) => c.kind === "New override")).toHaveLength(Math.min(count, TERMS));
       return answer;
     };
     const one = await opened("one", 1);
@@ -270,7 +270,22 @@ describe("what D1 reads and the app sends", () => {
   it("reads about one row for each entry of one glossary", () => {
     const { entries, drafts } = JSON.parse(many.glossary.text) as LayerGlossary;
     expect([entries.length, drafts.length]).toEqual([TERMS, 1]);
-    expect(many.glossary.rows).toBeLessThan(TERMS + 20);
+    // The rest is for whether the layers exist, their flags, what the reader may publish, and who made the drafts.
+    expect(many.glossary.rows).toBeLessThan(TERMS + 35);
+  });
+
+  it("reads no other shared entry to tell that a project uses a shared layer's locale", async () => {
+    const many = Array.from({ length: 300 }, (_, i) => {
+      const value = term(`many-${i}`, at("shared", "de-DE"), `Word ${i}`, "Wort");
+      return {
+        sql: "INSERT INTO entities (ref, position, entity) VALUES (?, ?, ?)",
+        params: [`term:${value.id}`, 9_000_000 + i, JSON.stringify({ kind: "term", value })],
+      };
+    });
+    await db.batch(many);
+    const french = await call("/api/glossary?layer=shared:all:fr-FR");
+    await db.batch([{ sql: "DELETE FROM entities WHERE ref GLOB 'term:many-*'" }]);
+    expect(french.rows).toBeLessThan(60);
   });
 
   it("reads up to two rows more for each draft anywhere in the overview, for its marks, and a glossary none for other layers'", async () => {
@@ -297,7 +312,7 @@ describe("what D1 reads and the app sends", () => {
   });
 
   it("reads one language of every project to say where one of its entries ends up", async () => {
-    const query = new URLSearchParams({ list: "terms", text: "product TERM 7", view: "shared:all:de-DE" }).toString();
+    const query = new URLSearchParams({ entry: "term:p0-de-DE-7", project: "shared", locale: "de-DE" }).toString();
     const everywhere = await call(`/api/glossary/same?${query}`);
     const { entries } = JSON.parse(everywhere.text) as LayerGlossary;
     expect(entries.map(({ entity }) => entity.kind === "term" && entity.value.scope.locale)).toEqual(Array(10).fill("de-DE"));

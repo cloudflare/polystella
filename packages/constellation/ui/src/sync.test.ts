@@ -65,6 +65,9 @@ const glossary = (w: World): LayerGlossary => ({
   layers: { [LAYER]: markIn(w) },
   entries: toEntities(w.workspace).map((entity, position) => ({ position, entity })),
   drafts: w.drafts,
+  reviews: [],
+  access: {},
+  people: {},
 });
 
 const saveRule = (id: string): DraftItem[] => [{ after: { kind: "rule", value: rule(id, id, GLOBAL, id) } }];
@@ -80,7 +83,7 @@ const entries = (drafts: PlacedDraft[], gone: EntriesAnswer["gone"] = []): Entri
 const saved = (id: string) => new Response(JSON.stringify(entries([draftOf(id)])));
 const noConflict = () => Promise.reject(new Error("Nothing conflicts here"));
 const ok = (body: object) => new Response(JSON.stringify(body));
-const failure = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
+const failure = (status: number, error: string, code?: string) => new Response(JSON.stringify({ error, code }), { status });
 const failNow = (): never => {
   throw new Error("Nothing was shown");
 };
@@ -286,9 +289,10 @@ describe("sync", () => {
     await flush();
     expect(server.calls).toHaveLength(2);
 
-    const closed = sync.read("/api/requests/r1").catch((e: unknown) => e);
-    await server.answer(failure(409, "This request is already closed"));
-    expect(await closed).toMatchObject({ message: "This request is already closed", status: 409 });
+    const missing = sync.read("/api/requests/r2").catch((e: unknown) => e);
+    const refusal = { error: "There's no request r2", code: "REQUEST_NOT_FOUND" };
+    await server.answer(new Response(JSON.stringify(refusal), { status: 404 }));
+    expect(await missing).toMatchObject({ message: refusal.error, status: 404, code: refusal.code });
     await flush();
     expect(server.calls.at(-1)).toBe("GET /api/overview");
     expect(errors).toEqual([]);
@@ -636,8 +640,15 @@ describe("saving over the text someone saw", () => {
     it("tells the server's own 404 from one that means the page is old", async () => {
       const { server, sync } = await setup();
       const asking = sync.ask("/api/preview", {}).catch((e: unknown) => e);
-      await server.answer(failure(404, "No such request"));
+      await server.answer(failure(404, "No such request", "REQUEST_NOT_FOUND"));
       expect(await asking).toMatchObject({ message: "No such request", status: 404 });
+    });
+
+    it("says the page is old when the server doesn't know what it opens", async () => {
+      const { server, sync } = await setup();
+      const opening = sync.read("/api/requests/r1").catch((e: unknown) => e);
+      await server.answer(failure(404, "Not found"));
+      expect(await opening).toMatchObject({ message: expect.stringContaining("Reload") as string, status: 404 });
     });
 
     it("never sends a question whose caller gave up while it waited for its turn", async () => {
@@ -801,15 +812,21 @@ describe("one glossary at a time", () => {
   const DE = "shared:all:de-DE";
   const FR = "shared:all:fr-FR";
   const mark = (...texts: string[]) => ({ drafts: texts.length, mark: markOf(texts.map(versionOf)) });
-  const overview = (publish = 1, layers: ConstellationOverview["layers"] = {}) => ok({ ...overviewOf(state()), publish, layers });
+  /** Uses the languages of the shared lists below: the server has none for a language that no project uses. */
+  const DOCS: Entity = { kind: "project", value: project("docs", ["ja-JP", "de-DE", "fr-FR"]) };
+  const overview = (publish = 1, layers: ConstellationOverview["layers"] = {}) =>
+    ok({ ...overviewOf(state()), workspace: toWorkspace([DOCS]), publish, layers });
   /** A glossary whose layers hold no entries, and in the first one a draft for each text. */
   const answerFor = (layers: string[], publish = 1, ...texts: string[]) =>
     ok({
       publish,
       layers: Object.fromEntries(layers.map((layer, i) => [layer, i === 0 ? mark(...texts) : mark()])),
       entries: [],
-      drafts: texts.map((t) => ({ ...draftOf(t), scope: { project: "shared", source: "all", locale: layers[0]?.split(":")[2] } })),
-    } as LayerGlossary);
+      drafts: texts.map((t) => ({ ...draftOf(t), scope: { project: "shared", source: "all", locale: layers[0]?.split(":")[2] ?? "" } })),
+      reviews: [],
+      access: {},
+      people: {},
+    } satisfies LayerGlossary);
 
   /** A page that shows the paths it asks for, with the layers it wants. */
   function page(...parts: string[][]) {
@@ -934,7 +951,7 @@ describe("one glossary at a time", () => {
     const loading = it.sync.load();
     const moved = { ...mark(), moved: "1:7" };
     await it.server.answer(overview(1, { [LAYER]: moved }));
-    await it.server.answer(ok({ publish: 1, layers: { [LAYER]: moved }, entries: [], drafts: [] } as LayerGlossary));
+    await it.server.answer(ok({ publish: 1, layers: { [LAYER]: moved }, entries: [], drafts: [] }));
     await loading;
     const save = it.sync.save(saveRule("a"));
     await it.server.answer(ok({ ...entries([draftOf("a")]), layers: { [LAYER]: mark("a") } }));
@@ -1063,15 +1080,15 @@ describe("one glossary at a time", () => {
       ok({
         ...overviewOf(state()),
         publish,
-        workspace: toWorkspace([{ kind: "project", value: project("blog", ["ja-JP"]) }]),
+        workspace: toWorkspace([DOCS, { kind: "project", value: project("blog", ["ja-JP"]) }]),
       });
 
     it("asks no more once the overview says it's gone, and says nothing is wrong", async () => {
       const { server, sync, paths, isReady, problem } = page([BLOG]);
       const loading = sync.load();
       await server.answer(withBlog());
-      await server.answer(failure(404, "There's no project blog"));
-      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(failure(404, "There's no project blog", "PROJECT_NOT_FOUND"));
+      await server.answer(failure(404, "There's no project blog", "PROJECT_NOT_FOUND"));
       await server.answer(overview());
       expect(await loading).toBe(true);
       await flush();
@@ -1084,14 +1101,14 @@ describe("one glossary at a time", () => {
       await server.answer(withBlog());
       await server.answer(answerFor([LAYER], 1));
       await loading;
-      expect(projects()).toEqual(["blog"]);
+      expect(projects()).toEqual(["docs", "blog"]);
       sync.open([[BLOG, JA, LAYER]]);
       await flush();
-      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(failure(404, "There's no project blog", "PROJECT_NOT_FOUND"));
       await server.answer(overview());
       await server.answer(answerFor([JA], 1));
       await flush();
-      expect([projects(), problem([BLOG, JA, LAYER]), isReady([JA, LAYER])]).toEqual([[], undefined, true]);
+      expect([projects(), problem([BLOG, JA, LAYER]), isReady([JA, LAYER])]).toEqual([["docs"], undefined, true]);
       expect(paths.slice(-3)).toEqual([`${BLOG}&${JA}`, "/api/overview", JA]);
     });
 
@@ -1099,8 +1116,8 @@ describe("one glossary at a time", () => {
       const { server, sync, paths, problem } = page([BLOG]);
       const loading = sync.load();
       await server.answer(withBlog());
-      await server.answer(failure(404, "There's no project blog"));
-      await server.answer(failure(404, "There's no project blog"));
+      await server.answer(failure(404, "There's no project blog", "PROJECT_NOT_FOUND"));
+      await server.answer(failure(404, "There's no project blog", "PROJECT_NOT_FOUND"));
       await server.answer(withBlog());
       await loading;
       await flush();

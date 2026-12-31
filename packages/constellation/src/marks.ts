@@ -11,6 +11,12 @@ export interface LayerMark {
    * draft behind. A save's answer leaves it out.
    */
   moved?: string | undefined;
+  /**
+   * How many of the layer's published entries have a review flag, when any do. Flags are only raised in a publish, so under one publish
+   * number fewer flags is the only thing that can happen, and the count notices it. Apart from `mark`, which counts drafts alone.
+   * A save's answer leaves it out.
+   */
+  flags?: number | undefined;
 }
 
 /** The state someone has parts of: the last publish, and a mark per layer. A layer that isn't listed has no drafts. */

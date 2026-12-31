@@ -332,7 +332,7 @@ function WholeDraft({
       (e: unknown) => {
         if (stop.signal.aborted) return;
         setError(messageOf(e));
-        if (e instanceof HttpError && e.status === 404) onBehind();
+        if (e instanceof HttpError && e.code === "DRAFT_NOT_FOUND") onBehind();
       },
     );
     return () => stop.abort();

@@ -349,7 +349,7 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
       expect(answer).toMatchObject({ status: 503, body: { error: expect.stringMatching(/kept changing.*Try again/) as string } });
       expect(number).toBeGreaterThan(5);
       interfere = { ...busy };
-      const same = await call(`/api/glossary/same?list=terms&text=Word%20one&view=${BLOG_JA}`);
+      const same = await call("/api/glossary/same?entry=term:one&project=blog&locale=ja-JP");
       expect(same).toMatchObject({ status: 503, body: { error: expect.stringMatching(/kept changing.*Try again/) as string } });
       interfere = { ...busy };
       const current = (await call<ConstellationOverview>("/api/overview")).body;

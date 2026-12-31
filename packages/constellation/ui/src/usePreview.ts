@@ -19,11 +19,11 @@ export interface Preview<T> {
 
 /**
  * The server's preview of `body`, as JSON (null asks nothing), looked up again whenever `body`, the state or `list` changes.
- * `onError` hears of an error at once, also when a reload follows. `list` is what the body was made from, when that isn't the state.
+ * `onError` gets an error at once, also when a reload follows. `list` is what the body was made from, when that isn't the state.
  */
 export function usePreview<T>(
   body: string | null,
-  { onError, list }: { onError?: (message: string) => void; list?: { now: object; load: () => Promise<object | null> } } = {},
+  { onError, list }: { onError?: (error: unknown) => void; list?: { now: object; load: () => Promise<object | null> } } = {},
 ): Preview<T> {
   const { server, ask, reload } = useStore();
   const state = list?.now ?? server;
@@ -47,7 +47,7 @@ export function usePreview<T>(
     asked.current = true;
     const askServer = (q: object, signal: AbortSignal) =>
       ask<T>("/api/preview", q, signal).catch((e: unknown) => {
-        if (!signal.aborted) heard.current?.(messageOf(e));
+        if (!signal.aborted) heard.current?.(e);
         throw e;
       });
     return put<T>(question, { delay, ask: askServer, state, reload: load, reloaded: reloaded.current }, (r) => {

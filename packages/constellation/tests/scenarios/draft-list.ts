@@ -405,7 +405,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
           ["/api/drafts/rule%3Atone"],
         ] as const) {
           const answer = await call(path, body, key);
-          expect([answer.status, Object.keys(answer.body).toSorted()], path).toEqual([401, ["error", "requestId"]]);
+          expect([answer.status, Object.keys(answer.body).toSorted()], path).toEqual([401, ["code", "error", "requestId"]]);
         }
     });
 
