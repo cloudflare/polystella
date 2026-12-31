@@ -262,10 +262,15 @@ export async function withCheckpoints<T>(
         if (saved.some(({ id }) => !ids.has(id))) throw stopWith(new CheckpointError(OTHER_REQUESTS));
       }
       // The same answer can be judged differently the next time, which would undo what was accepted, so it is judged once.
-      const found = saved ?? (await validator(checked)).map(savedFinding);
-      if (saved === undefined) findings.push(found);
-      takenFindings += 1;
-      return found;
+      try {
+        const found = saved ?? (await validator(checked)).map(savedFinding);
+        if (saved === undefined) findings.push(found);
+        takenFindings += 1;
+        return found;
+      } catch (error) {
+        // It ends the translation anyway, and must not be mistaken for a checkpoint that doesn't fit.
+        throw stopWith(error);
+      }
     });
   const hooks: Hooks = {
     signal: signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]),

@@ -466,6 +466,27 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
     expect(world.sent).toHaveLength(1);
   });
 
+  it("throws a validator's own error, also with a lost call or saved answers left", async () => {
+    const broken = new Error("validation unavailable");
+    const validator: TranslationValidator = () => {
+      throw broken;
+    };
+    const failing =
+      (retries: number): Run =>
+      (model, extra) =>
+        path({ maxRetries: retries, validator } as { maxRetries?: number })(model, extra);
+    const oneWrong = ({ n, segments: asked }: Asked) =>
+      markerReply(asked.map(({ id, text }, index) => [id, n === 1 && index === 0 ? text.replace("{{name}}", "") : `PT:${text}`]));
+    const world = providers(oneWrong);
+    const whole = await turn(path(), world.model);
+    const calls = world.sent.length;
+    expect(calls).toBe(2);
+    for (const checkpoint of whole.seen.slice(1))
+      for (const countLostAnswer of [true, false])
+        await expect(failing(2)(world.model, { continueFrom: checkpoint, countLostAnswer })).rejects.toBe(broken);
+    expect(world.sent).toHaveLength(calls);
+  });
+
   it("keeps a translator's own choice not to retry", async () => {
     for (const inner of [new PermanentProviderError("401"), new StopRetrying(new PermanentProviderError("401")), new Error("no use")]) {
       const answer = ({ n, ...asked }: Asked) => {
