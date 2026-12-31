@@ -229,8 +229,8 @@ built-in passkey sign-in in
 Health, readiness, glossary downloads and rule overrides are defined as
 operations in
 [`server/operations/`](./packages/constellation/src/server/operations/): each
-holds its path, who may call it, its answers as `zod` schemas and its handler,
-and Hono's router finds it. `handler.ts` answers every other route itself.
+holds its path, who may call it, its answers as `zod` schemas and its handler.
+`handler.ts` answers every other route itself.
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document of the machine API: the translation request and answer schemas
 come from those `zod` schemas, and the bundle, error, health and readiness ones
