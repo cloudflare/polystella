@@ -3124,15 +3124,25 @@ for low-level imports that moved out of the Astro package.
      return {
        modelId: options.modelId,
        async translate(systemPrompt, userPrompt, signal) {
-         const res = await (options.fetchImpl ?? fetch)(endpoint, {
-           method: "POST",
-           headers: { ... },
-           body: JSON.stringify({ ... }),
-           ...(signal !== undefined ? { signal } : {}),
-         });
+         const data = await markFailure(signal, async () => {
+           const res = await (options.fetchImpl ?? fetch)(endpoint, {
+             method: "POST",
+             headers: { ... },
+             body: JSON.stringify({ ... }),
+             ...(signal !== undefined ? { signal } : {}),
+           });
 
-         if (!res.ok) throw await createProviderHttpError("New provider", res, signal);
-         return normalizeResponse(await res.json());
+           if (!res.ok) {
+             throw await createProviderHttpError("New provider", res, signal, {
+               modelId: options.modelId,
+               isUnavailable: newProviderModelUnavailable, // reads the error body, see step 4
+               read: newProviderReportedError,
+             });
+           }
+           const body: unknown = await res.json();
+           return body;
+         });
+         return normalizeResponse(data);
        },
      };
    }

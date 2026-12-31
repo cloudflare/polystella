@@ -141,7 +141,7 @@ export function createWorkersAIBindingTranslator(options: WorkersAIBindingTransl
         () =>
           deadlines === undefined
             ? withRequestTimeout(options.timeoutMs, signal, async () => await run(modelId, input))
-            : collectStream(async () => await run(modelId, input), deadlines, signal, modelId, CHAT_STREAM),
+            : collectStream(async () => await run(modelId, input), deadlines, signal, modelId, BINDING_STREAM),
         bindingError,
       );
       signal?.throwIfAborted();
@@ -184,8 +184,10 @@ const CHAT_STREAM: StreamFormat = {
     return { choices: [{ index: 0, message, finish_reason: finishReason }], ...(usage === undefined ? {} : { usage }) };
   },
   readError: reportedError,
-  readThrown: bindingError,
 };
+
+/** Only the binding puts a code in the message of an error that breaks a stream; over HTTP such an error is a lost connection. */
+const BINDING_STREAM: StreamFormat = { ...CHAT_STREAM, readThrown: bindingError };
 
 function createInput(
   modelId: string,

@@ -297,6 +297,11 @@ describe("timeouts, lost connections and cut-off streams are down", () => {
     expect((await infoOf(make()))?.kind).toBe("down");
   });
 
+  it("reads no code from a lost connection's text over HTTP", async () => {
+    const broken = new Error("3040: looks like a binding code");
+    expect(await infoOf(http(() => streamed(stream(chunk, broken)), STREAMING))).toStrictEqual({ kind: "down" });
+  });
+
   it("keeps the status and the wait when the error body can't be read", async () => {
     for (const make of [http, anthropic]) {
       const respond = () => new Response(stream("", lost), { status: 429, headers: { "Retry-After": "3" } });

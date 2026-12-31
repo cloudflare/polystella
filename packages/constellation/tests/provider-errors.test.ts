@@ -93,3 +93,21 @@ describe("errors are named as before", () => {
     expect(left).toEqual([before === "http_429" ? "rate limited" : undefined]);
   });
 });
+
+it.each(["503 with the provider's words", null, 99, 600, 429.5, 200])(
+  "never names an error after an unusable status: %s",
+  async (status) => {
+    const failing: Translator = {
+      modelId: "m",
+      translate: () => Promise.reject(Object.assign(new Error("x"), { providerError: { kind: "down", status } })),
+    };
+    const scope = {
+      enter: async () => () => undefined,
+      lastCallAt: Infinity,
+      calls: [] as { modelId: string; error?: string | undefined }[],
+      refused: new Map(),
+    };
+    await expect(meteredTranslator(failing, "m", scope).translate("", "")).rejects.toThrow();
+    expect(scope.calls.map(({ error }) => error)).toEqual(["other"]);
+  },
+);
