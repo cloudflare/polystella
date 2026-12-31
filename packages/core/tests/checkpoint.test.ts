@@ -561,18 +561,15 @@ describe("a checkpoint that doesn't fit", () => {
     await refused(documents({ maxRetries: 3, glossary, ...options }, chain), await made(), /another input or other options/);
   });
 
-  it("fits a glossary with the same terms in another order", async () => {
+  it("is refused with the glossary's terms in another order, which the prompt follows", async () => {
     const terms = Object.entries({ page: { translation: "página" }, door: { translation: "porta" } });
     const withTerms = (list: typeof terms) =>
       documents({ glossary: { ...EMPTY_GLOSSARY, preferredTranslations: Object.fromEntries(list) } });
-    const world = providers(good);
-    const { last } = await process({ run: withTerms(terms) }, world.model, undefined, 2);
-    const calls = world.sent.length;
-    if (last === undefined) throw new Error("no checkpoint");
-    await withTerms(terms.toReversed())(world.model, { continueFrom: last, deadline: Date.now() - 1000 });
-    expect(world.sent).toHaveLength(calls);
-    const other = [...terms.slice(1), ["page", { translation: "folha" }] as (typeof terms)[number]];
-    await refused(withTerms(other), last, /another input or other options/);
+    const { sent, model } = providers(good);
+    const { last } = await process({ run: withTerms(terms) }, model, undefined, 2);
+    await withTerms(terms.toReversed())(model, {});
+    expect(sent[1]?.systemPrompt).not.toBe(sent[0]?.systemPrompt);
+    await refused(withTerms(terms.toReversed()), last, /another input or other options/);
   });
 
   it("is refused by the other kind of translation", async () => {
@@ -625,22 +622,49 @@ it("holds no key, prompt or provider text", async () => {
 const savedByV1 = {
   document: documents({ maxRetries: 6, inputTokenBudget: 25, validator: () => [] }, ["a", "b"]),
   catalog: catalog({ ...TWO_PER_BATCH, maxRetries: 4, validator: () => [] }, ["a", "b"]),
+  "every kind of ending": documents({ maxRetries: 12, inputTokenBudget: 25, validator: () => [] }, ["a", "b", "c"]),
 };
+const savedCheckpoints = () =>
+  JSON.parse(readFileSync(new URL("./fixtures/checkpoint-v1.json", import.meta.url), "utf8")) as Record<
+    keyof typeof savedByV1,
+    TranslationCheckpoint
+  >;
 
 // If this fails, translations stopped before an upgrade can't go on after it. Raise the version in `checkpoint.ts` and save the file again.
-it.each(["document", "catalog"] as const)("continues from a checkpoint an earlier release saved: %s", async (kind) => {
-  const file = new URL("./fixtures/checkpoint-v1.json", import.meta.url);
-  const checkpoints = JSON.parse(readFileSync(file, "utf8")) as Record<typeof kind, TranslationCheckpoint>;
-  const { sent, model } = providers(good);
-  const result = await savedByV1[kind](model, { continueFrom: checkpoints[kind] });
-  // The document's first batch still has a wrong answer, whose resend goes to the second model.
-  const expected = {
-    document: [
-      ["a", ["s2", "s3"]],
-      ["b", ["s1"]],
-    ],
-    catalog: [["a", ["catalog:2", "catalog:3"]]],
-  };
-  expect(sent.map(({ modelId, userPrompt }) => [modelId, promptSegments(userPrompt).map(({ id }) => id)])).toEqual(expected[kind]);
-  expect(result.translations.size).toBe(4);
+it.each(["document", "catalog", "every kind of ending"] as const)(
+  "continues from a checkpoint an earlier release saved: %s",
+  async (kind) => {
+    const { sent, model } = providers(good);
+    const result = await savedByV1[kind](model, { continueFrom: savedCheckpoints()[kind] });
+    // The document's first batch still has a wrong answer, whose resend goes to the second model.
+    const expected = {
+      document: [
+        ["a", ["s2", "s3"]],
+        ["b", ["s1"]],
+      ],
+      catalog: [["a", ["catalog:2", "catalog:3"]]],
+      "every kind of ending": [["c", ["s0"]]],
+    };
+    expect(sent.map(({ modelId, userPrompt }) => [modelId, promptSegments(userPrompt).map(({ id }) => id)])).toEqual(expected[kind]);
+    const sources = kind === "catalog" ? entries.map(({ key, source }) => [key, source]) : segments.map(({ id, text }) => [id, text]);
+    // A broken header failed the last batch for good.
+    const translated = kind === "every kind of ending" ? sources.slice(0, 2) : sources;
+    expect(Object.fromEntries(result.translations)).toEqual(Object.fromEntries(translated.map(([id, text = ""]) => [id, PT(text)])));
+    if (kind !== "every kind of ending") return;
+    expect(sent[0]?.systemPrompt).toContain("too long");
+    for (const id of ["s2", "s3"]) expect(result.outcomes?.get(id)).toMatchObject({ status: "failed", codes: ["PROVIDER_ERROR"] });
+  },
+);
+
+it("has every part of the format in the saved checkpoints", () => {
+  const { calls, findings } = savedCheckpoints()["every kind of ending"];
+  const failures = calls.flatMap(({ failure }) => failure ?? []);
+  expect(new Set(failures.map(({ type }) => type))).toEqual(new Set(["permanent", "output-exhausted", "incomplete-reply", "other"]));
+  for (const part of ["noRetry", "modelUnavailable", "maxTokens", "segmentId", "providerError"] as const)
+    expect(
+      failures.some((failure) => failure[part] !== undefined),
+      part,
+    ).toBe(true);
+  expect(new Set(calls.flatMap(({ lost }) => lost ?? []))).toEqual(new Set(["counted", "not-counted"]));
+  expect(findings.flat()).toEqual([{ id: "s0", severity: "blocking", message: "too long", rule: "length" }]);
 });

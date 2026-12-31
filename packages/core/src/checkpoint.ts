@@ -30,7 +30,8 @@ export interface CheckpointOptions {
   onCheckpoint?: ((checkpoint: TranslationCheckpoint) => void | Promise<void>) | undefined;
   /**
    * The last saved checkpoint, to go on from there. Pass the same input and options with it; only `deadline`, `signal`,
-   * retry delays and callbacks may differ. One that doesn't fit throws `CheckpointError` before any provider call.
+   * `logger`, retry delays, callbacks and `countLostAnswer` may differ. One that doesn't fit throws `CheckpointError`
+   * before any provider call.
    */
   continueFrom?: TranslationCheckpoint | undefined;
   /**
@@ -189,6 +190,7 @@ export async function withCheckpoints<T>(
   let current: CheckpointCall = { modelId: "", segmentIds: [] };
 
   const save = async (unanswered?: CheckpointCall): Promise<void> => {
+    if (onCheckpoint === undefined) return;
     try {
       const checkpoint: TranslationCheckpoint = {
         version: VERSION,
@@ -197,7 +199,7 @@ export async function withCheckpoints<T>(
         findings,
         ...(unanswered === undefined ? {} : { unanswered }),
       };
-      await onCheckpoint?.(structuredClone(checkpoint));
+      await onCheckpoint(structuredClone(checkpoint));
       unsavedFindings = false;
     } catch (error) {
       throw stopWith(error);
@@ -226,7 +228,9 @@ export async function withCheckpoints<T>(
         replayed = true;
         const { usage, translations, failure = LOST } = saved;
         // Out of time, the caller wants what was accepted, which a permanent error that ended the translation would hide.
-        if (failure.type === "permanent" && running?.passed() === true) return { usage, answer: running.error };
+        // A lost answer is no provider error: without time to ask again, it is only late.
+        const isOpen = failure.type === "permanent" || saved.lost !== undefined;
+        if (isOpen && running?.passed() === true) return { usage, answer: running.error };
         const answer =
           translations === undefined
             ? restoreFailure(failure, modelId)
@@ -308,7 +312,8 @@ export async function withCheckpoints<T>(
     result = await withDeadline(deadline, hooks.signal, runUntil, checkpoints.replaying);
   } catch (error) {
     if (stopped !== undefined) throw stopped.error;
-    if (signal?.aborted !== true) await finish();
+    // An error from before the first call, such as an invalid deadline, says nothing about the checkpoint.
+    if (signal?.aborted !== true && takenCalls > 0) await finish();
     throw error;
   }
   if (stopped !== undefined) throw stopped.error;
@@ -336,12 +341,11 @@ async function fingerprintOf(options: FingerprintedOptions, input: unknown): Pro
     options.messageSyntax,
     options.maxSegmentsPerBatch,
   ];
-  const text = JSON.stringify(data, (_key, value: unknown) => {
-    // JSON has no `Infinity`, and would write it like a limit that isn't set.
-    if (typeof value === "number" && !Number.isFinite(value)) return String(value);
-    // An equal glossary can be built with its terms in another order.
-    return isRecord(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
-  });
+  // Key order counts too: a prompt lists the glossary's terms in their order.
+  // JSON has no `Infinity`, and would write it like a limit that isn't set.
+  const text = JSON.stringify(data, (_key, value: unknown) =>
+    typeof value === "number" && !Number.isFinite(value) ? String(value) : value,
+  );
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

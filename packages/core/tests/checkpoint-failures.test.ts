@@ -325,8 +325,6 @@ describe("random answers", () => {
         for (const [key, outcome] of result.outcomes ?? []) {
           if (accepted.has(key)) continue;
           if (outcome.status !== "failed") throw new Error(`${label}: ${key} translated`);
-          // A checkpoint taken before a call reads as that call lost, which can spend a batch's last one.
-          if (checkpoint.unanswered !== undefined && outcome.codes.includes("PROVIDER_ERROR")) continue;
           if (!outcome.codes.includes("DEADLINE_EXCEEDED"))
             expect(outcome.codes, label).toEqual((expected.result.outcomes?.get(key) as { codes?: string[] }).codes);
         }
@@ -469,6 +467,26 @@ const PATHS: Array<[string, (options?: { maxRetries?: number }) => Run]> = [
 ];
 
 describe.each(PATHS)("edge cases: %s", (_path, path) => {
+  it("fails a lost call as out of time when the deadline has passed, also when it was the last one allowed", async () => {
+    const world = providers(good);
+    const run = path({ maxRetries: 0 });
+    const { last } = await turn(run, world.model, undefined, { at: 1, save: true });
+    expect(last?.unanswered).toBeDefined();
+    for (const countLostAnswer of [true, false]) {
+      const { outcomes } = await run(world.model, { continueFrom: last, countLostAnswer, deadline: Date.now() - 1000 });
+      expect(outcomes?.size).toBeGreaterThan(0);
+      for (const outcome of outcomes?.values() ?? []) expect(outcome).toMatchObject({ status: "failed", codes: ["DEADLINE_EXCEEDED"] });
+    }
+    expect(world.sent).toEqual([]);
+  });
+
+  it("throws an error from before the first call as it is", async () => {
+    const world = providers(good);
+    const { last } = await turn(path(), world.model, undefined, { at: 2 });
+    await expect(path()(world.model, { continueFrom: last, deadline: Number.NaN })).rejects.toThrow("deadline must be a time");
+    expect(world.sent).toHaveLength(1);
+  });
+
   it("throws what a save threw after the last answer, also an error Core knows", async () => {
     for (const thrown of [new DeadlineExceededError(), new PermanentProviderError("mine"), new StopRetrying("mine"), undefined]) {
       const world = providers(good);
