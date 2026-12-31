@@ -207,6 +207,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@cloudflare/forge':
+        specifier: 0.5.1
+        version: 0.5.1
       '@cloudflare/kumo':
         specifier: 2.21.0
         version: 2.21.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react@19.3.4)(date-fns@4.4.0)(echarts@6.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
@@ -684,6 +687,7 @@ packages:
 
   '@atcute/mst@1.1.1':
     resolution: {integrity: sha512-QWoW69Pg5RWrc0B98Cp5K4UjeXI+2vzBrWmoBUW4nSR51LsamOnG9HsWovcOoCRhnj1ZYAMlnAc5Eh8+gJFoSA==}
+    deprecated: use atcute/repo instead
     peerDependencies:
       '@atcute/cbor': ^2.0.0
       '@atcute/cid': ^2.5.0
@@ -906,6 +910,46 @@ packages:
   '@cloudflare/ai-search-snippet@0.0.42':
     resolution: {integrity: sha512-LSNCvszcgEb+hgH1jpKCGaBrXScbahpjFVoXuDGiUyC9Td7hDR57+YdMMcBbhDa7S4GYaoCO1aziJYjvC0fwnw==, tarball: https://registry.npmjs.org/@cloudflare/ai-search-snippet/-/ai-search-snippet-0.0.42.tgz}
     engines: {node: '>=16.0.0'}
+
+  '@cloudflare/forge-darwin-arm64@0.5.1':
+    resolution: {integrity: sha512-Wh4isFCmbZSZJNIYx48mF2icP799wJZ7Z9mDFcYVculTRYjHe1JwtQQT8yGCi375rz4SsBDC3fIltVMOxNHiwA==, tarball: https://registry.npmjs.org/@cloudflare/forge-darwin-arm64/-/forge-darwin-arm64-0.5.1.tgz}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@cloudflare/forge-darwin-x64@0.5.1':
+    resolution: {integrity: sha512-LvOQfUi2aXpmBLeiUkQH3hcu6rnBE+PFnbrgGuFwOS/mNw/Ql0I4UEVUD5/8vFhRqBe0sxRsEVsXXzCqInU3dg==, tarball: https://registry.npmjs.org/@cloudflare/forge-darwin-x64/-/forge-darwin-x64-0.5.1.tgz}
+    cpu: [x64]
+    os: [darwin]
+
+  '@cloudflare/forge-linux-arm64@0.5.1':
+    resolution: {integrity: sha512-6yAXYov9VlX5H3oMG0h/UKmyxrf9yc9n/jFIz5dNuE4AdMlmOpR+NpPABcycXZcbTI0lMvMxoaLsbQ78J4GrRw==, tarball: https://registry.npmjs.org/@cloudflare/forge-linux-arm64/-/forge-linux-arm64-0.5.1.tgz}
+    cpu: [arm64]
+    os: [linux]
+
+  '@cloudflare/forge-linux-x64@0.5.1':
+    resolution: {integrity: sha512-DjiTLerIx0mcTG32ECRdsTXNFYrPWguoKxkZyZsfcGkiI5pt3vb053Gm+gMtGmw1JnWSd90C2qZRrMDDoF73cw==, tarball: https://registry.npmjs.org/@cloudflare/forge-linux-x64/-/forge-linux-x64-0.5.1.tgz}
+    cpu: [x64]
+    os: [linux]
+
+  '@cloudflare/forge-win32-arm64@0.5.1':
+    resolution: {integrity: sha512-iLHz5QL5yc4pLLT9TGdilNrMKFEFZaoA2Gb52LJEEdg12yqy5LeXrCNP3d/XYNSbwR1Wc6iegwmbBS4baKTcwA==, tarball: https://registry.npmjs.org/@cloudflare/forge-win32-arm64/-/forge-win32-arm64-0.5.1.tgz}
+    cpu: [arm64]
+    os: [win32]
+
+  '@cloudflare/forge-win32-x64@0.5.1':
+    resolution: {integrity: sha512-tgCxr01F5ADQHnoceNj5J2cRJL3sUmnPl2Ra+oqTiA3jhkATj0QEAmGbyNwo+ZtYEfyZWoihEbLmDzS0EA8DBQ==, tarball: https://registry.npmjs.org/@cloudflare/forge-win32-x64/-/forge-win32-x64-0.5.1.tgz}
+    cpu: [x64]
+    os: [win32]
+
+  '@cloudflare/forge@0.5.1':
+    resolution: {integrity: sha512-/p0N4Y9ujgWlztvuo47e1ClK+N1nkJwJSQv8SobtDla/RrtHXH2fBGXsabAHNGw9ZHx7EThoZaP2aRv/BrJ81Q==, tarball: https://registry.npmjs.org/@cloudflare/forge/-/forge-0.5.1.tgz}
+    engines: {node: '>=18'}
+    hasBin: true
+    peerDependencies:
+      '@bytecodealliance/jco': ^1.37.0
+    peerDependenciesMeta:
+      '@bytecodealliance/jco':
+        optional: true
 
   '@cloudflare/kumo@2.19.0':
     resolution: {integrity: sha512-r6fQduVNZzRAIEATQLnIbCkYjbfBiELp51donxYkly2a1JE1GW3y+8HRmzp66s0s7xhwAbk9Wp6xFnZmbf6eoA==, tarball: https://registry.npmjs.org/@cloudflare/kumo/-/kumo-2.19.0.tgz}
@@ -7043,6 +7087,33 @@ snapshots:
       sisteransi: 2.0.1
 
   '@cloudflare/ai-search-snippet@0.0.42': {}
+
+  '@cloudflare/forge-darwin-arm64@0.5.1':
+    optional: true
+
+  '@cloudflare/forge-darwin-x64@0.5.1':
+    optional: true
+
+  '@cloudflare/forge-linux-arm64@0.5.1':
+    optional: true
+
+  '@cloudflare/forge-linux-x64@0.5.1':
+    optional: true
+
+  '@cloudflare/forge-win32-arm64@0.5.1':
+    optional: true
+
+  '@cloudflare/forge-win32-x64@0.5.1':
+    optional: true
+
+  '@cloudflare/forge@0.5.1':
+    optionalDependencies:
+      '@cloudflare/forge-darwin-arm64': 0.5.1
+      '@cloudflare/forge-darwin-x64': 0.5.1
+      '@cloudflare/forge-linux-arm64': 0.5.1
+      '@cloudflare/forge-linux-x64': 0.5.1
+      '@cloudflare/forge-win32-arm64': 0.5.1
+      '@cloudflare/forge-win32-x64': 0.5.1
 
   '@cloudflare/kumo@2.19.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react@19.3.4)(date-fns@4.4.0)(echarts@6.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':
     dependencies:

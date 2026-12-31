@@ -79,6 +79,19 @@ defineOperation({
 
 [`router.ts`](./src/server/operations/router.ts) finds the operation with Hono's router alone. Hono's app would decode paths, answer HEAD for every GET and wrap thrown errors, so don't use it, its middleware or its `validator()`.
 
+## Generate a client
+
+```sh
+pnpm --filter @cloudflare/polystella-constellation generate:client openapi.json /tmp/constellation-client
+```
+
+[`scripts/generate-client.mjs`](./scripts/generate-client.mjs) takes a JSON API document and a folder that is empty or doesn't exist yet; relative paths start at this package. Nothing exports, documents for users or commits a client: tests generate one into a temporary folder.
+
+- Forge (`@cloudflare/forge`) is pinned to an exact version. After it runs, the script changes `_/transport.ts`: `token` is optional (given, it is sent as a Bearer token; left out, there's no `Authorization` header and the host's `fetch` or cookies sign in; empty is refused), and `HeadersInit`, which Node's types don't declare, is written as `RequestInit["headers"]`. It fails, naming the text, when the file isn't what `TRANSPORT_CHANGES` expects: after a Forge upgrade, read the new file and update or remove each change.
+- It fails on `format: date-time` or `date` in a document, because Forge types them as `Temporal`, which Node 24 doesn't have. Keep dates plain strings.
+- Using the client: `baseUrl` must be absolute (`location.origin` in a browser). Forge leaves out header parameters, so send `Idempotency-Key` as a per-call header. A refusal is an `ApiError`: `Retry-After` is in `error.response.headers`, and `error.details` is the parsed body only for a status the document lists, otherwise text.
+- Tests: [`client.test.ts`](./tests/client.test.ts) and [`tests/workerd/client.test.ts`](../../tests/workerd/client.test.ts) run [`tests/scenarios/client.ts`](./tests/scenarios/client.ts) against a real app, and [`client-generation.test.ts`](./tests/client-generation.test.ts) covers the script and type-checks the client for Node, workerd and browsers. The workerd tests run with Node compatibility on, so [`check-workerd-portability.mjs`](../../scripts/check-workerd-portability.mjs) also calls the app through the client in a Worker without it.
+
 ## Local rules
 
 - Every answer goes through `answerLogged` ([`request-log.ts`](./src/server/request-log.ts)), which adds the request ID, turns a thrown error into `{ error, requestId }` and prints the one log record; routes add to it through `RequestContext`, never with content. It names routes after the operations and its own `ROUTES` list, which holds those without one; any other path logs as `other`. A path outside `/api/*` and `/glossaries/*` also needs both hosts and the Workers template to send it to the app. `/ready`'s checks are in [`operations/health.ts`](./src/server/operations/health.ts); a setting an installation can't work without gets one there, and a `translator` factory reports its own by throwing (`makeTranslator` drops the message, so the factory prints the setting's name). Both runtimes run [`tests/scenarios/request-log.ts`](./tests/scenarios/request-log.ts).

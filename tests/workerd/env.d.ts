@@ -4,3 +4,9 @@ declare module "cloudflare:test" {
     SNAPSHOTS: R2Bucket;
   }
 }
+
+// The client vitest.workerd.config.ts generates.
+declare module "generated-constellation-client" {
+  export const createClient: import("../../packages/constellation/tests/scenarios/client-types.js").CreateClient;
+  export const ApiError: import("../../packages/constellation/tests/scenarios/client.js").GeneratedClient["ApiError"];
+}

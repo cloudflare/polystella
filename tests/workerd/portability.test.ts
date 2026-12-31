@@ -515,6 +515,7 @@ it("executes the no-compat Worker fixture", async () => {
     translation: "Ola",
     constellation: 401,
     openapi: "3.1.0",
+    client: { health: "ok", refused: 401 },
   });
 });
 

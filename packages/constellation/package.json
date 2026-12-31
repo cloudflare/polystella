@@ -57,6 +57,7 @@
     "test": "vitest run",
     "bench": "node bench/translate.mjs",
     "openapi": "vitest run tests/openapi-document.test.ts -u",
+    "generate:client": "node scripts/generate-client.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p ui/tsconfig.json",
     "build": "pnpm build:lib && pnpm build:ui && pnpm build:reference",
     "build:lib": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/node/cli.js', 0o755)\"",
@@ -64,6 +65,7 @@
     "build:reference": "pnpm --filter polystella-docs build:installation-reference"
   },
   "devDependencies": {
+    "@cloudflare/forge": "0.5.1",
     "@cloudflare/kumo": "2.21.0",
     "@phosphor-icons/react": "^2.1.10",
     "@seriousme/openapi-schema-validator": "2.12.0",

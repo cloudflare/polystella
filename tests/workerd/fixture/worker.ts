@@ -5,6 +5,7 @@ import { extractTokens } from "@cloudflare/polystella-core/catalog/translate";
 import { createWorkersAIBindingTranslator } from "@cloudflare/polystella-core/providers";
 import { access, d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
 import { createConstellation } from "@cloudflare/polystella-constellation/server";
+import { createClient } from "generated-constellation-client";
 
 interface Env {
   DB: Parameters<typeof d1>[0];
@@ -38,6 +39,15 @@ export default {
     // Built on request, by real workerd, which forbids building code from text.
     const openapi = await constellation.fetch(new Request("https://example.test/api/v1/openapi.json"));
 
+    const client = createClient({
+      baseUrl: "https://example.test",
+      fetch: (input, init) => constellation.fetch(new Request(input, init)),
+    });
+    const refused = await client.translate({ content: "Hello", targetLocales: ["pt-BR"] }).then(
+      () => 200,
+      (error: { status: number }) => error.status,
+    );
+
     return Response.json({
       prompt: prompt.userPrompt.includes("@@title@@"),
       catalog: buildTranslateFn({ greeting: "Ola, {{name}}" })("greeting", { name: "Diogo" }),
@@ -46,6 +56,7 @@ export default {
       translation: await translator.translate("system", "user"),
       constellation: signedOut.status,
       openapi: ((await openapi.json()) as { openapi: string }).openapi,
+      client: { health: (await client.getHealth()).status, refused },
     });
   },
 };

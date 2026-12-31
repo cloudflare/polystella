@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { generateClient } from "../packages/constellation/scripts/generate-client.mjs";
+
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const wrangler = join(root, "docs", "node_modules", "wrangler", "bin", "wrangler.js");
 const config = join(root, "tests", "workerd", "fixture", "wrangler.jsonc");
@@ -26,8 +28,12 @@ await main().catch((error) => fail(error, 1));
 async function main() {
   temporaryDirectory = await mkdtemp(join(tmpdir(), "polystella-workerd-"));
   try {
+    // The fixture Worker calls the app through a generated client.
+    const client = join(temporaryDirectory, "client");
+    generateClient(join(root, "packages", "constellation", "openapi.json"), client);
+    const alias = ["--alias", `generated-constellation-client:${join(client, "index.ts")}`];
     const bundleDirectory = join(temporaryDirectory, "bundle");
-    const dryRun = await runWrangler(["deploy", "--dry-run", "--config", config, "--outdir", bundleDirectory], 30_000);
+    const dryRun = await runWrangler(["deploy", "--dry-run", "--config", config, "--outdir", bundleDirectory, ...alias], 30_000);
     process.stdout.write(dryRun);
 
     const bundleFiles = (await listFiles(bundleDirectory)).filter((file) => /\.[cm]?js$/.test(file));
@@ -37,8 +43,11 @@ async function main() {
     console.log(`Bundle inspection passed (${bundleFiles.length} JavaScript file${bundleFiles.length === 1 ? "" : "s"}).`);
 
     const port = await getFreePort();
+    // Runs the bundle inspected above: `wrangler dev` doesn't apply `--alias` when it bundles itself.
     const server = spawnWrangler([
       "dev",
+      join(bundleDirectory, "worker.js"),
+      "--no-bundle",
       "--config",
       config,
       "--ip",
@@ -58,6 +67,7 @@ async function main() {
         translation: "Ola",
         constellation: 401,
         openapi: "3.1.0",
+        client: { health: "ok", refused: 401 },
       });
       console.log("Wrangler no-compat runtime passed.");
     } finally {
