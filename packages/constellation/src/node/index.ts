@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { JobFiles } from "../server/ports.js";
 import type { SqlDatabase, SqlRow } from "../server/sql.js";
 
+export { nodeCapacity } from "../capacity/node-store.js";
 export { type NodeHandlerOptions, nodeHandler, send, toRequest } from "./http.js";
 
 // The file keeps the pages of deleted rows and uses them again, so those don't count.

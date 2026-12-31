@@ -1,7 +1,8 @@
-import pRetry from "p-retry";
+import pRetry, { AbortError as StopRetrying } from "p-retry";
 
 import { applicableBySegment, type ApplicableGlossary } from "./applicable-glossary.js";
 import { estimateInputTokens } from "./batch.js";
+import type { Checkpoints } from "./checkpoint.js";
 import { isDeadlineExceededError } from "./deadline.js";
 import {
   doNotTranslateTerm,
@@ -191,6 +192,7 @@ export interface BatchRequestControls {
   budget?: AttemptBudget | undefined;
   /** Each reply that parsed, so a smaller request that succeeded is kept when a later one fails. */
   onReply?: ((translations: ReadonlyMap<string, string>) => void) | undefined;
+  checkpoints?: Checkpoints | undefined;
 }
 
 /** `translateBatch` with `controls`. Not part of the public API. */
@@ -198,7 +200,7 @@ export async function translateBatchPerRequest(
   options: TranslateBatchOptions,
   controls: BatchRequestControls,
 ): Promise<Map<string, string>> {
-  const { instructionFor, applicable, onReply } = controls;
+  const { instructionFor, applicable, onReply, checkpoints } = controls;
   const budget = controls.budget ?? createAttemptBudget(options.maxRetries, options.translator, options.fallbackTranslators);
   return splitOnOutputExhaustion(
     options.segments,
@@ -208,6 +210,7 @@ export async function translateBatchPerRequest(
         { ...options, segments, ...(instructionFor === undefined ? {} : { promptInstruction: instructionFor(segments) }) },
         budget,
         applicable,
+        checkpoints,
       );
       onReply?.(reply);
       return reply;
@@ -224,6 +227,7 @@ async function sendBatch(
   options: TranslateBatchOptions,
   budget: AttemptBudget,
   applicable: ReadonlyMap<string, ApplicableGlossary> | undefined,
+  checkpoints: Checkpoints | undefined,
 ): Promise<Map<string, string>> {
   const {
     segments,
@@ -273,6 +277,7 @@ async function sendBatch(
     switchedModel = false;
     const { translator } = call;
     const attempt = budget.used;
+    const saved = checkpoints === undefined ? undefined : await checkpoints.next(translator.modelId, segments, signal);
     const startedAt = performance.now();
     let response: string | undefined;
     let providerResponse: ProviderResponseInfo | undefined;
@@ -289,23 +294,43 @@ async function sendBatch(
       ...(providerResponse === undefined ? {} : { providerResponse }),
       durationMs: performance.now() - startedAt,
     });
+    let translations: Map<string, string>;
     try {
-      response = await translator.translate(systemPrompt, userPrompt, signal, (info) => {
-        providerResponse = info;
-      });
-      const translations = parseReply(response, segments);
-      if (onBatchAttempt !== undefined) notifyBatchAttempt(onBatchAttempt, { ...event(), response, translations: new Map(translations) });
-      answer = translations;
-      return translations;
-    } catch (error) {
-      if (onBatchAttempt !== undefined) {
-        notifyBatchAttempt(onBatchAttempt, { ...event(), ...(response === undefined ? {} : { response }), error });
+      if (saved === undefined) {
+        response = await translator.translate(systemPrompt, userPrompt, signal, (info) => {
+          providerResponse = info;
+        });
+        translations = parseReply(response, segments);
+      } else {
+        providerResponse = saved.usage;
+        if (saved.answer instanceof Error) throw saved.answer;
+        translations = saved.answer;
       }
+      if (onBatchAttempt !== undefined) {
+        notifyBatchAttempt(onBatchAttempt, {
+          ...event(),
+          ...(response === undefined ? {} : { response }),
+          translations: new Map(translations),
+        });
+      }
+    } catch (thrown) {
+      if (onBatchAttempt !== undefined) {
+        notifyBatchAttempt(onBatchAttempt, { ...event(), ...(response === undefined ? {} : { response }), error: thrown });
+      }
+      // A call cut off by cancellation or the deadline has no answer to save, so its checkpoint keeps it as unanswered.
+      const isLive = checkpoints !== undefined && saved === undefined && signal?.aborted !== true;
+      const error = isLive ? await checkpoints.failed(thrown, providerResponse) : thrown;
       const cancelled = signal?.aborted === true && !isDeadlineExceededError(signal.reason);
       switchedModel = !cancelled && switchModelAfter(budget, call, error, segments.length);
-      lastError = attachProviderResponse(error, providerResponse);
-      throw lastError;
+      // A checkpoint wraps an error that must not be retried, only for p-retry to stop. Callers get the error itself.
+      const failure = checkpoints !== undefined && error instanceof StopRetrying ? error.originalError : error;
+      attachProviderResponse(failure, providerResponse);
+      lastError = failure;
+      throw error;
     }
+    answer = translations;
+    if (checkpoints !== undefined && saved === undefined) await checkpoints.answered(translations, providerResponse);
+    return translations;
   };
 
   return pRetry(runAttempt, {
@@ -315,7 +340,7 @@ async function sendBatch(
     randomize: retryRandomize,
     ...(signal !== undefined ? { signal } : {}),
     // The next model gets its call without the backoff meant for this one; the budget still counts it.
-    shouldConsumeRetry: () => !switchedModel,
+    shouldConsumeRetry: () => !switchedModel && checkpoints?.replayed() !== true,
     shouldRetry: ({ error }) => willRetry(error),
     onFailedAttempt: ({ error, retriesLeft }) => {
       if (retriesLeft > 0 && willRetry(error) && budget.deadline?.passed() !== true) {
@@ -331,11 +356,10 @@ async function sendBatch(
 }
 
 /** Server logs read `providerResponse` off the error, to show why a reply failed without the debug trace. */
-function attachProviderResponse(error: unknown, info: ProviderResponseInfo | undefined): unknown {
+function attachProviderResponse(error: unknown, info: ProviderResponseInfo | undefined): void {
   if (info !== undefined && error instanceof Error && !Object.hasOwn(error, "providerResponse")) {
     Object.defineProperty(error, "providerResponse", { value: info, enumerable: false });
   }
-  return error;
 }
 
 function notifyBatchAttempt(callback: (event: TranslateBatchAttemptEvent) => void, event: TranslateBatchAttemptEvent): void {
