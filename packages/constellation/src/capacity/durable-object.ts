@@ -77,11 +77,11 @@ export abstract class CapacityObject<Env = unknown> extends DurableObject<Env> i
     return this.#coordinator.leave(locale);
   }
 
-  renew(permit: Pick<Permit, "id" | "pool">, tokens: number, last?: CallReport) {
+  renew(permit: Pick<Permit, "id" | "model">, tokens: number, last?: CallReport) {
     return this.#coordinator.renew(permit, tokens, last);
   }
 
-  release(permit: Pick<Permit, "id" | "pool">, last?: CallReport) {
+  release(permit: Pick<Permit, "id" | "model">, last?: CallReport) {
     return this.#coordinator.release(permit, last);
   }
 

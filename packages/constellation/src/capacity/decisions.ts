@@ -6,6 +6,7 @@ import {
   type CapacityAnswer,
   type CapacityLimits,
   type CapacityStatus,
+  type CheckedLimits,
   type ImmediateCall,
   type Permit,
   type WaitingLocale,
@@ -56,7 +57,7 @@ interface StartedCalls {
   tokens: number;
 }
 
-const VERSION = 1;
+const VERSION = 2;
 
 /**
  * What survives a restart, apart from who is in line. `pausedAt`, `reservedUntil` and `providerWaits` keep their place and meaning in
@@ -68,12 +69,14 @@ export interface SavedCapacity {
   /** No permit lasts longer than this. */
   reservedUntil: number;
   /** The end of each provider's own "wait this long". */
-  providerWaits: [pool: string, until: number][];
+  providerWaits: [model: string, until: number][];
   closedUntil: number;
   lastTurn: number;
   permits: HeldPermit[];
-  /** The calls of the last minute. */
-  started: [pool: string, calls: StartedCalls[]][];
+  /** The calls of the last minute. By model, so they count in whatever pool it is in now. */
+  started: [model: string, calls: StartedCalls[]][];
+  /** Where the models above and those of the permits count, for one that is in no pool later on. */
+  pools: [model: string, pool: string][];
   turns: [who: string, turn: number][];
   lastGrantAt: Partial<Record<CallKind, number>>;
   blocked: Record<CallKind, number>;
@@ -106,6 +109,8 @@ const isWait = (entry: unknown): entry is [string, number] => Array.isArray(entr
 /** Every decision about capacity, as plain state and explicit times. It saves nothing itself: `CapacityCoordinator` does, before it answers. */
 export class CapacityDecisions {
   readonly #limits: CapacityLimits;
+  readonly #poolOf: (model: string) => string;
+  readonly #problemWith: CheckedLimits["problemWith"];
   #pausedAt: number | undefined;
   /** Nothing is granted before this. */
   #closedUntil = 0;
@@ -125,8 +130,11 @@ export class CapacityDecisions {
   #offered: HeldPermit[] = [];
   #answers: (() => void)[] = [];
 
-  constructor(limits: CapacityLimits, { state, waiting }: LoadedCapacity, now: number) {
+  constructor({ limits, poolOf, problemWith }: CheckedLimits, { state, waiting }: LoadedCapacity, now: number) {
     this.#limits = limits;
+    const lastPools = new Map(isCurrent(state) ? state.pools : []);
+    this.#poolOf = (model) => poolOf(model) ?? lastPools.get(model) ?? model;
+    this.#problemWith = problemWith;
     if (state === undefined) return;
     if (isCurrent(state)) {
       this.#pausedAt = state.pausedAt;
@@ -140,9 +148,11 @@ export class CapacityDecisions {
       this.#blocked = state.blocked;
       this.#background = new Map(waiting);
       this.#expire(now);
-      // The limits may be lower than when this was saved.
+      // The limits may be others than when this was saved.
+      const offered = [...this.#permits.values()].flatMap(({ offeredTo }) => offeredTo ?? []);
+      for (const waiter of [...offered, ...this.#background.values()])
+        if (this.#problemWith(waiter.model) !== undefined || this.#isTooLarge(waiter, "background")) this.leave(waiter);
       this.#recheckOffers(now);
-      for (const waiter of this.#background.values()) if (this.#isTooLarge(waiter, "background")) this.leave(waiter);
       return;
     }
     // Another version's permits can't be read, so everything counts as taken until they are over. Its calls of the last minute can't
@@ -170,35 +180,38 @@ export class CapacityDecisions {
   }
 
   acquireImmediate(call: ImmediateCall, answer: (answer: CapacityAnswer) => void, now: number): void {
-    if (this.#isTooLarge(call, "immediate")) {
-      this.#answers.push(() => answer({ granted: false, reason: "too-large" }));
+    const never = this.#neverFits(call, "immediate");
+    if (never) {
+      this.#answers.push(() => answer(never));
       return;
     }
-    const { pool, project, tokens, waitMs } = call;
-    const waiter = { pool, project, tokens, turn: this.#nextTurn(now), since: now, until: now + waitMs, answer };
+    const { model, project, tokens, waitMs } = call;
+    const waiter = { model, project, tokens, turn: this.#nextTurn(now), since: now, until: now + waitMs, answer };
     this.#immediate.add(waiter);
     this.#joinTurns("immediate", waiter);
   }
 
   acquireBackground(call: BackgroundCall, now: number): CapacityAnswer {
-    if (this.#isTooLarge(call, "background")) {
+    const never = this.#neverFits(call, "background");
+    if (never) {
       this.leave(call);
-      return { granted: false, reason: "too-large" };
+      return never;
     }
     const key = localeKey(call);
-    this.#withdrawOffers(({ pool, tokens }, to) => localeKey(to) === key && (pool !== call.pool || tokens < call.tokens));
+    this.#withdrawOffers(({ model, tokens }, to) => localeKey(to) === key && (model !== call.model || tokens < call.tokens));
     const kept = this.#collectOffer(key, call.tokens, now);
     if (kept) return kept;
     const known = this.#background.get(key);
-    if (known?.pool !== call.pool && this.#isLineFull(call.pool)) {
+    const pool = this.#poolOf(call.model);
+    if ((known && this.#poolOf(known.model)) !== pool && this.#isLineFull(pool)) {
       this.leave(call);
       return { granted: false, reason: "full" };
     }
     // Asking again with nothing new saves nothing.
-    if (known?.pool !== call.pool || known.tokens !== call.tokens || known.missedOffers > 0) {
-      const { pool, project, tokens, jobId, locale } = call;
+    if (known?.model !== call.model || known.tokens !== call.tokens || known.missedOffers > 0) {
+      const { model, project, tokens, jobId, locale } = call;
       const { turn, since } = known ?? { turn: this.#nextTurn(now), since: now };
-      this.#line({ pool, project, tokens, jobId, locale, turn, since, missedOffers: 0 });
+      this.#line({ model, project, tokens, jobId, locale, turn, since, missedOffers: 0 });
     }
     this.#handOut(now);
     const offered = this.#collectOffer(key, call.tokens, now);
@@ -214,19 +227,27 @@ export class CapacityDecisions {
     this.#isChanged = true;
   }
 
-  renew(which: Pick<Permit, "id" | "pool">, tokens: number, last: CallReport, now: number): CapacityAnswer {
+  renew(which: Pick<Permit, "id" | "model">, tokens: number, last: CallReport, now: number): CapacityAnswer {
     const permit = this.#reported(which, last, now);
     if (permit === undefined || permit.calls >= (permit.kind === "immediate" ? 1 : this.#limits.callsPerTurn))
       return { granted: false, reason: "ended" };
-    const call = { pool: permit.pool, tokens };
-    if (this.#isTooLarge(call, permit.kind)) return { granted: false, reason: "too-large" };
-    if (this.#opensAt(call, permit.kind, now, this.#rivalOf(call.pool, permit.kind)) !== now) return this.#refusal(call, permit.kind, now);
+    const { kind, model } = permit;
+    const call = { model, tokens };
+    const never = this.#neverFits(call, kind);
+    if (never) return never;
+    const pool = this.#poolOf(model);
+    const others = this.#holding((other) => other !== permit);
+    const othersInPool = this.#holding((other) => other !== permit && this.#poolOf(other.model) === pool);
+    // Its slot can be one too many since the limits changed.
+    if (!this.#fits(this.#limits.slots, others, kind, 1) || !this.#fits(this.#limits.pools[pool]?.callsAtOnce, othersInPool, kind, 1))
+      return { granted: false, reason: "busy" };
+    if (this.#opensAt(call, kind, now, this.#rivalOf(model, kind)) !== now) return this.#refusal(call, kind, now);
     permit.calls += 1;
-    this.#turns.set(kindName(permit.kind, permit.pool), this.#nextTurn(now));
+    this.#turns.set(kindName(kind, pool), this.#nextTurn(now));
     return this.#startCall(permit, tokens, now);
   }
 
-  release(which: Pick<Permit, "id" | "pool">, last: CallReport, now: number): boolean {
+  release(which: Pick<Permit, "id" | "model">, last: CallReport, now: number): boolean {
     const permit = this.#reported(which, last, now);
     if (permit === undefined) return false;
     this.#permits.delete(permit.id);
@@ -245,7 +266,7 @@ export class CapacityDecisions {
     this.#isChanged = true;
   }
 
-  status(now: number): CapacityStatus {
+  status(now: number): Omit<CapacityStatus, "limits"> {
     const isClosed = this.#closedUntil > now;
     const inUse = this.#holding((permit) => permit.offeredTo === undefined);
     const offered = [...this.#permits.values()].flatMap(({ offeredTo }) => offeredTo ?? []);
@@ -266,7 +287,7 @@ export class CapacityDecisions {
   /** The next moment at which time alone can change something for those of `kind` who wait. */
   nextChangeAt(kind: CallKind, now: number): number | undefined {
     const first = [...this.#firstInLine()[kind].values()];
-    const times = first.flatMap((waiter) => this.#opensAt(waiter, kind, now, this.#rivalOf(waiter.pool, kind)) ?? []);
+    const times = first.flatMap((waiter) => this.#opensAt(waiter, kind, now, this.#rivalOf(waiter.model, kind)) ?? []);
     for (const { expiresAt, offeredTo } of this.#permits.values())
       if (first.length > 0 || (kind === "background" && offeredTo)) times.push(expiresAt);
     if (kind === "immediate") for (const { until } of this.#immediate) times.push(until);
@@ -280,11 +301,12 @@ export class CapacityDecisions {
   takeChanges(now: number): CapacityChanges | undefined {
     if (!this.#isChanged) return undefined;
     const waiting = new Map([...this.#changedWaiting].map((key) => [key, this.#background.get(key)]));
-    const names = new Set([...this.#background.values()].flatMap((waiter) => allTurnNames("background", waiter)));
+    const names = new Set([...this.#background.values()].flatMap((waiter) => this.#allTurnNames("background", waiter)));
     this.#turns = new Map([...this.#turns].filter(([name, turn]) => turn > now - TURNS_KEPT_MS || names.has(name)));
     this.#isChanged = false;
     this.#changedWaiting = new Set();
     const permits = [...this.#permits.values()];
+    const counted = new Set([...this.#started.keys(), ...this.#providerWaits.keys(), ...permits.map(({ model }) => model)]);
     return {
       waiting,
       state: {
@@ -296,6 +318,7 @@ export class CapacityDecisions {
         lastTurn: this.#lastTurn,
         permits,
         started: [...this.#started],
+        pools: [...counted].map((model) => [model, this.#poolOf(model)]),
         turns: [...this.#turns],
         lastGrantAt: this.#lastGrantAt,
         blocked: this.#blocked,
@@ -324,11 +347,11 @@ export class CapacityDecisions {
       else if (offeredTo.missedOffers + 1 < MAX_MISSED_OFFERS)
         this.#line({ ...offeredTo, turn: this.#nextTurn(now), missedOffers: offeredTo.missedOffers + 1 });
     }
-    for (const [pool, until] of this.#providerWaits) if (until <= now) this.#providerWaits.delete(pool);
-    for (const [pool, started] of this.#started) {
+    for (const [model, until] of this.#providerWaits) if (until <= now) this.#providerWaits.delete(model);
+    for (const [model, started] of this.#started) {
       const lastMinute = started.filter(({ at }) => at + MINUTE_MS > now);
-      if (lastMinute.length > 0) this.#started.set(pool, lastMinute);
-      else this.#started.delete(pool);
+      if (lastMinute.length > 0) this.#started.set(model, lastMinute);
+      else this.#started.delete(model);
     }
   }
 
@@ -376,8 +399,8 @@ export class CapacityDecisions {
     this.#takeTurn("background", waiter, now);
   }
 
-  #newPermit(kind: CallKind, { pool, tokens }: Call): HeldPermit {
-    const permit: HeldPermit = { id: crypto.randomUUID(), kind, pool, tokens, calls: 1, expiresAt: 0 };
+  #newPermit(kind: CallKind, { model, tokens }: Call): HeldPermit {
+    const permit: HeldPermit = { id: crypto.randomUUID(), kind, model, tokens, calls: 1, expiresAt: 0 };
     this.#permits.set(permit.id, permit);
     this.#isChanged = true;
     return permit;
@@ -406,12 +429,12 @@ export class CapacityDecisions {
     permit.expiresAt = Math.max(permit.expiresAt, now + this.#limits.permitMs);
     this.#count(permit, 1, tokens, now);
     this.#lastGrantAt[permit.kind] = now;
-    return { granted: true, permit: { id: permit.id, pool: permit.pool, expiresAt: permit.expiresAt } };
+    return { granted: true, permit: { id: permit.id, model: permit.model, expiresAt: permit.expiresAt } };
   }
 
-  #count({ pool, kind }: HeldPermit, requests: number, tokens: number, now: number): void {
-    const started = this.#started.get(pool) ?? [];
-    this.#started.set(pool, started);
+  #count({ model, kind }: HeldPermit, requests: number, tokens: number, now: number): void {
+    const started = this.#started.get(model) ?? [];
+    this.#started.set(model, started);
     // Rounded up: a call may count for longer than a minute, never shorter.
     const at = started.length < EXACT_ENTRIES ? now : Math.ceil(now / 1_000) * 1_000;
     const same = started.find((calls) => calls.at === at && calls.kind === kind);
@@ -423,14 +446,14 @@ export class CapacityDecisions {
   }
 
   /** The permit, unless it is over, with what is known now about its last call. A provider's wait counts whoever reports it. */
-  #reported(which: Pick<Permit, "id" | "pool">, { tokens = 0, retryAfterMs = 0 }: CallReport, now: number): HeldPermit | undefined {
+  #reported(which: Pick<Permit, "id" | "model">, { tokens = 0, retryAfterMs = 0 }: CallReport, now: number): HeldPermit | undefined {
     const permit = this.#permits.get(which.id);
     if (retryAfterMs > 0) {
       // What the caller says counts only when the permit is over.
-      const pool = permit?.pool ?? which.pool;
+      const model = permit?.model ?? which.model;
       const until = now + Math.min(retryAfterMs, LONGEST_PROVIDER_WAIT_MS);
-      this.#providerWaits.set(pool, Math.max(this.#providerWaits.get(pool) ?? 0, until));
-      this.#withdrawOffers((permit) => permit.pool === pool);
+      this.#providerWaits.set(model, Math.max(this.#providerWaits.get(model) ?? 0, until));
+      this.#withdrawOffers((offer) => this.#poolOf(offer.model) === this.#poolOf(model));
       this.#isChanged = true;
     }
     if (permit === undefined || permit.offeredTo) return undefined;
@@ -453,10 +476,10 @@ export class CapacityDecisions {
     return refused.length > 0;
   }
 
-  #refusal(call: Pick<Call, "pool" | "tokens">, kind: CallKind, now: number): CapacityAnswer {
-    const opensAt = this.#opensAt(call, kind, now, this.#rivalOf(call.pool, kind));
+  #refusal(call: Pick<Call, "model" | "tokens">, kind: CallKind, now: number): CapacityAnswer {
+    const opensAt = this.#opensAt(call, kind, now, this.#rivalOf(call.model, kind));
     if (opensAt === now) return { granted: false, reason: "busy" };
-    const isBlocked = (this.#providerWaits.get(call.pool) ?? 0) > now;
+    const isBlocked = this.#providerWaitOf(this.#poolOf(call.model)) > now;
     return {
       granted: false,
       reason: isBlocked ? "provider" : this.#closedUntil > now ? "busy" : "rate",
@@ -464,13 +487,19 @@ export class CapacityDecisions {
     };
   }
 
-  #isTooLarge({ pool, tokens }: Pick<Call, "pool" | "tokens">, kind: CallKind): boolean {
-    const limit = this.#limits.pools[pool]?.tokensPerMinute;
+  /** The answer to a call for which waiting changes nothing. */
+  #neverFits(call: Pick<Call, "model" | "tokens">, kind: CallKind): CapacityAnswer | undefined {
+    if (this.#problemWith(call.model) !== undefined) return { granted: false, reason: "misconfigured" };
+    return this.#isTooLarge(call, kind) ? { granted: false, reason: "too-large" } : undefined;
+  }
+
+  #isTooLarge({ model, tokens }: Pick<Call, "model" | "tokens">, kind: CallKind): boolean {
+    const limit = this.#limits.pools[this.#poolOf(model)]?.tokensPerMinute;
     return limit !== undefined && tokens > (kind === "immediate" ? limit : limit - sharesOf(limit, this.#limits).immediate);
   }
 
   #isLineFull(pool: string): boolean {
-    return [...this.#background.values()].filter((waiter) => waiter.pool === pool).length >= this.#limits.placesInLine;
+    return [...this.#background.values()].filter(({ model }) => this.#poolOf(model) === pool).length >= this.#limits.placesInLine;
   }
 
   /** Whose turn it is among those whose pool has room. */
@@ -480,7 +509,7 @@ export class CapacityDecisions {
     rivals: ReadonlyMap<string, Waiter>,
     now: number,
   ): W | undefined {
-    const ready = [...first.values()].filter((waiter) => this.#poolHasRoom(waiter, kind, now, rivals.get(waiter.pool)));
+    const ready = [...first.values()].filter((waiter) => this.#poolHasRoom(waiter, kind, now, rivals.get(this.#poolOf(waiter.model))));
     return ready.reduce<W | undefined>(
       (next, waiter) => (next && this.#isBefore(kind, next, waiter, "between pools") ? next : waiter),
       undefined,
@@ -488,43 +517,49 @@ export class CapacityDecisions {
   }
 
   #poolHasRoom(waiter: Waiter, kind: CallKind, now: number, rival?: Waiter): boolean {
-    const { callsAtOnce } = this.#limits.pools[waiter.pool] ?? {};
-    const held = this.#holding(({ pool }) => pool === waiter.pool);
+    const pool = this.#poolOf(waiter.model);
+    const held = this.#holding(({ model }) => this.#poolOf(model) === pool);
+    const { callsAtOnce } = this.#limits.pools[pool] ?? {};
     return this.#fits(callsAtOnce, held, kind, 1, rival && 1) && this.#opensAt(waiter, kind, now, rival) === now;
   }
 
+  /** Until when a provider asked any of the pool's models to wait. */
+  #providerWaitOf(pool: string): number {
+    return Math.max(0, ...[...this.#providerWaits].flatMap(([model, until]) => (this.#poolOf(model) === pool ? until : [])));
+  }
+
   /** When the pool takes the call, as far as that depends on time: `now`, or the end of a wait or of a minute. Undefined: on others. */
-  #opensAt({ pool: name, tokens }: Pick<Call, "pool" | "tokens">, kind: CallKind, now: number, rival?: Waiter): number | undefined {
-    const { requestsPerMinute, tokensPerMinute } = this.#limits.pools[name] ?? {};
-    const started = this.#started.get(name) ?? [];
-    const offers = [...this.#permits.values()].filter((permit) => permit.offeredTo && permit.pool === name);
-    const start = Math.max(now, this.#closedUntil, this.#providerWaits.get(name) ?? 0);
-    const lastTurnOf = (kind: CallKind): number => this.#turns.get(kindName(kind, name)) ?? 0;
+  #opensAt({ model, tokens }: Pick<Call, "model" | "tokens">, kind: CallKind, now: number, rival?: Waiter): number | undefined {
+    const pool = this.#poolOf(model);
+    const { requestsPerMinute, tokensPerMinute } = this.#limits.pools[pool] ?? {};
+    const start = Math.max(now, this.#closedUntil, this.#providerWaitOf(pool));
+    const lastTurnOf = (kind: CallKind): number => this.#turns.get(kindName(kind, pool)) ?? 0;
     const isUsersTurn = lastTurnOf("immediate") <= lastTurnOf("background");
-    const ends = [...started.map((calls) => calls.at + MINUTE_MS), ...offers.map(({ expiresAt }) => expiresAt)];
-    return [start, ...ends.filter((time) => time > start).toSorted((a, b) => a - b)].find((time) => {
-      const requests = { immediate: 0, background: 0 };
-      const used = { immediate: 0, background: 0 };
-      for (const calls of started) {
-        if (calls.at + MINUTE_MS <= time) continue;
-        requests[calls.kind] += calls.requests;
-        used[calls.kind] += calls.tokens;
-      }
-      for (const offer of offers) {
-        if (offer.expiresAt <= time) continue;
-        requests.background += 1;
-        used.background += offer.tokens;
-      }
-      return (
-        this.#fits(requestsPerMinute, requests, kind, 1, rival && 1) &&
-        this.#fits(tokensPerMinute, used, kind, tokens, rival?.tokens, isUsersTurn === (kind === "immediate"))
-      );
-    });
+    const started = [...this.#started].flatMap(([model, calls]) => (this.#poolOf(model) === pool ? calls : []));
+    const offers = [...this.#permits.values()].filter((permit) => permit.offeredTo && this.#poolOf(permit.model) === pool);
+    const counted = [
+      ...started.map((calls) => ({ ...calls, endsAt: calls.at + MINUTE_MS })),
+      ...offers.map(({ kind, tokens, expiresAt }) => ({ kind, requests: 1, tokens, endsAt: expiresAt })),
+    ].toSorted((a, b) => b.endsAt - a.endsAt);
+    const requests = { immediate: 0, background: 0 };
+    const used = { immediate: 0, background: 0 };
+    const isOpen = (): boolean =>
+      this.#fits(requestsPerMinute, requests, kind, 1, rival && 1) &&
+      this.#fits(tokensPerMinute, used, kind, tokens, rival?.tokens, isUsersTurn === (kind === "immediate"));
+    // Back from when nothing counts any more, so each of them is added only once.
+    let opensAt: number | undefined;
+    for (const calls of counted) {
+      if (calls.endsAt <= start) break;
+      if (isOpen()) opensAt = calls.endsAt;
+      requests[calls.kind] += calls.requests;
+      used[calls.kind] += calls.tokens;
+    }
+    return isOpen() ? start : opensAt;
   }
 
   /** The first in line of the other kind for the same pool. */
-  #rivalOf(pool: string, kind: CallKind): Waiter | undefined {
-    return this.#firstInLine()[kind === "immediate" ? "background" : "immediate"].get(pool);
+  #rivalOf(model: string, kind: CallKind): Waiter | undefined {
+    return this.#firstInLine()[kind === "immediate" ? "background" : "immediate"].get(this.#poolOf(model));
   }
 
   /**
@@ -570,8 +605,9 @@ export class CapacityDecisions {
     const firstOf = <W extends Waiter>(kind: CallKind, waiting: Iterable<W>): Map<string, W> => {
       const first = new Map<string, W>();
       for (const waiter of waiting) {
-        const known = first.get(waiter.pool);
-        if (known === undefined || this.#isBefore(kind, waiter, known, "in a pool")) first.set(waiter.pool, waiter);
+        const pool = this.#poolOf(waiter.model);
+        const known = first.get(pool);
+        if (known === undefined || this.#isBefore(kind, waiter, known, "in a pool")) first.set(pool, waiter);
       }
       return first;
     };
@@ -583,8 +619,8 @@ export class CapacityDecisions {
 
   /** Projects take turns, then the jobs of a project, then the locales of a job. */
   #isBefore(kind: CallKind, a: Waiter, b: Waiter, where: TurnScope): boolean {
-    const others = turnNames(kind, b, where);
-    for (const [index, name] of turnNames(kind, a, where).entries()) {
+    const others = this.#turnNames(kind, b, where);
+    for (const [index, name] of this.#turnNames(kind, a, where).entries()) {
       const difference = (this.#turns.get(name) ?? 0) - (this.#turns.get(others[index] ?? "") ?? 0);
       if (difference !== 0) return difference < 0;
     }
@@ -598,12 +634,27 @@ export class CapacityDecisions {
 
   #takeTurn(kind: CallKind, waiter: Waiter, now: number): void {
     const turn = this.#nextTurn(now);
-    for (const name of [kindName(kind, waiter.pool), ...allTurnNames(kind, waiter)]) this.#turns.set(name, turn);
+    for (const name of [kindName(kind, this.#poolOf(waiter.model)), ...this.#allTurnNames(kind, waiter)]) this.#turns.set(name, turn);
   }
 
   /** Newcomers join at the end. */
   #joinTurns(kind: CallKind, waiter: Waiter): void {
-    for (const name of allTurnNames(kind, waiter)) if (!this.#turns.has(name)) this.#turns.set(name, waiter.turn);
+    for (const name of this.#allTurnNames(kind, waiter)) if (!this.#turns.has(name)) this.#turns.set(name, waiter.turn);
+  }
+
+  /**
+   * Whose turns count for a waiter, the most important first. Users' calls and background work have turns of their own. Turns in another
+   * pool count only for the project as a whole: a job that is busy there would otherwise lose its turn here each time.
+   */
+  #turnNames(kind: CallKind, { project, model, jobId }: Waiter & { jobId?: string }, where: TurnScope): string[] {
+    const pool = this.#poolOf(model);
+    const inPool = [kind, project, pool];
+    const names = where === "between pools" ? [[kind, project], inPool] : [inPool, ...(jobId === undefined ? [] : [["job", jobId, pool]])];
+    return names.map((name) => JSON.stringify(name));
+  }
+
+  #allTurnNames(kind: CallKind, waiter: Waiter): string[] {
+    return [...this.#turnNames(kind, waiter, "between pools"), ...this.#turnNames(kind, waiter, "in a pool")];
   }
 }
 
@@ -612,18 +663,3 @@ type TurnScope = "in a pool" | "between pools";
 
 /** For the turns that users and background work take in a pool. */
 const kindName = (kind: CallKind, pool: string): string => JSON.stringify(["pool", kind, pool]);
-
-/**
- * Whose turns count for a waiter, the most important first. Users' calls and background work have turns of their own. Turns in another
- * pool count only for the project as a whole: a job that is busy there would otherwise lose its turn here each time.
- */
-function turnNames(kind: CallKind, { project, pool, jobId }: Waiter & { jobId?: string }, where: TurnScope): string[] {
-  const inPool = [kind, project, pool];
-  const names = where === "between pools" ? [[kind, project], inPool] : [inPool, ...(jobId === undefined ? [] : [["job", jobId, pool]])];
-  return names.map((name) => JSON.stringify(name));
-}
-
-const allTurnNames = (kind: CallKind, waiter: Waiter): string[] => [
-  ...turnNames(kind, waiter, "between pools"),
-  ...turnNames(kind, waiter, "in a pool"),
-];

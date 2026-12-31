@@ -20,7 +20,7 @@ defineCapacityScenario(startInWorkerd, "in workerd", 10);
 describe("the capacity object", () => {
   it("sets its alarm again when it went off early", async () => {
     const object = (await startInWorkerd({ slots: 3 })).object();
-    const call = { pool: "model", project: "bookshop", tokens: 1, jobId: "job" };
+    const call = { model: "model", project: "bookshop", tokens: 1, jobId: "job" };
     const running = await object.acquireBackground({ ...call, locale: "pt-PT" });
     await object.acquireBackground({ ...call, locale: "fr-FR" });
     const alarm = () => runInDurableObject(object, (_, { storage }) => storage.getAlarm());
@@ -37,7 +37,7 @@ describe("the capacity object", () => {
     ["its alarm", "setAlarm", "", ["next pt-PT"]],
   ])("never exceeds a limit when only %s isn't saved", async (_, method, key, woken) => {
     const world = await startInWorkerd({ slots: 3 });
-    const call = { pool: "model", project: "bookshop", tokens: 1 };
+    const call = { model: "model", project: "bookshop", tokens: 1 };
     const next = { ...call, jobId: "next", locale: "pt-PT" };
     const running = await world.capacity.acquireBackground({ ...call, jobId: "running", locale: "pt-PT" });
     if (!running.granted) throw new Error("no permit");
@@ -62,7 +62,7 @@ describe("a long line", () => {
     await world.capacity.pause();
     for (let index = 0; index < 300; index += 1) {
       const jobId = `${index} ${"x".repeat(1_000)}`;
-      await world.capacity.acquireBackground({ pool: "model", project: "bookshop", tokens: 1, jobId, locale: "pt-PT" });
+      await world.capacity.acquireBackground({ model: "model", project: "bookshop", tokens: 1, jobId, locale: "pt-PT" });
     }
     const saved = await runInDurableObject(world.object(), (_, { storage }) => storage.get("state"));
     expect(JSON.stringify(saved).length).toBeGreaterThan(256 * 1_024);
@@ -80,7 +80,7 @@ describe("the way to the capacity object", () => {
   });
 
   it("ends in a clear, retriable error when nobody answers", async () => {
-    const call = { pool: "model", project: "bookshop", tokens: 1 };
+    const call = { model: "model", project: "bookshop", tokens: 1 };
     const unavailable = { name: "CapacityUnavailableError", retriable: true };
     const broken = durableCapacity({
       getByName() {
@@ -88,7 +88,7 @@ describe("the way to the capacity object", () => {
       },
     });
     await expect(broken.acquireBackground({ ...call, jobId: "job", locale: "pt-PT" })).rejects.toMatchObject(unavailable);
-    await expect(broken.release({ id: "permit", pool: "model" })).rejects.toMatchObject(unavailable);
+    await expect(broken.release({ id: "permit", model: "model" })).rejects.toMatchObject(unavailable);
 
     const silent = durableCapacity({ getByName: () => ({ ...broken, acquireImmediate: () => new Promise(() => undefined) }) });
     const waiting = expect(silent.acquireImmediate({ ...call, waitMs: 5_000 })).rejects.toMatchObject(unavailable);

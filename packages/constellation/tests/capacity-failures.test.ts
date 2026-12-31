@@ -16,8 +16,8 @@ afterEach(() => void vi.useRealTimers());
 // tests/workerd/capacity-failures.test.ts runs the same scenario on the built package with its Durable Object.
 defineCapacityFailureScenario(startOnNode, "on Node", Number(process.env.SEEDS ?? 100));
 
-const CALL = { pool: "model", project: "bookshop", tokens: 1, waitMs: 0 };
-const TURN = { pool: "model", project: "bookshop", tokens: 1, jobId: "job", locale: "pt-PT" };
+const CALL = { model: "model", project: "bookshop", tokens: 1, waitMs: 0 };
+const TURN = { model: "model", project: "bookshop", tokens: 1, jobId: "job", locale: "pt-PT" };
 const UNAVAILABLE = { name: "CapacityUnavailableError", retriable: true };
 const quiet = { wake: () => undefined };
 const permitsOf = (answers: PromiseSettledResult<CapacityAnswer>[]): Permit[] =>
@@ -138,7 +138,7 @@ describe("a database that fails", () => {
       },
       quiet,
     );
-    const permit = { id: "permit", pool: "model" };
+    const permit = { id: "permit", model: "model" };
     for (const question of [
       () => capacity.acquireImmediate({ ...CALL, waitMs: 60_000 }),
       () => capacity.acquireBackground(TURN),

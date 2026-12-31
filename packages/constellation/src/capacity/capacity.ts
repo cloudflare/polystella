@@ -1,11 +1,13 @@
 /** Who an AI call is for: somebody who waits for the answer, or a background job. */
 export type CallKind = "immediate" | "background";
 
-/** What a provider allows for one model and credential. A limit that is left out isn't checked. */
+/** What a provider allows for the models of one pool together. A limit that is left out isn't checked. */
 export interface PoolLimits {
-  callsAtOnce?: number | undefined;
-  requestsPerMinute?: number | undefined;
-  tokensPerMinute?: number | undefined;
+  /** Who shares the limits. Left out, the pool's name is its only model. */
+  models?: readonly string[];
+  callsAtOnce?: number;
+  requestsPerMinute?: number;
+  tokensPerMinute?: number;
 }
 
 export interface CapacityLimits {
@@ -24,7 +26,10 @@ export interface CapacityLimits {
   placesInLine: number;
   /** How long a permit lasts from its last call on: one call and saving its answer. */
   permitMs: number;
-  /** By pool: one provider, model and credential. A pool that isn't here is held only by the slots. */
+  /**
+   * By pool. Without any, only the slots count. As soon as there is one, each model that is called has to be in exactly one: with
+   * `{}` only the slots hold it.
+   */
   pools: Readonly<Record<string, PoolLimits>>;
 }
 
@@ -46,37 +51,86 @@ export function sharesOf(limit: number, { slots, userSlots, backgroundSlots }: C
   };
 }
 
-/** The deployment's limits, with the defaults for those it leaves out. Throws on limits that can't all hold. */
-export function capacityLimits(own: Partial<CapacityLimits> = {}): CapacityLimits {
-  const limits = { ...DEFAULT_CAPACITY_LIMITS, ...own };
-  const { pools, ...numbers } = limits;
-  const check = (name: string, value: number): void => {
-    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`[constellation] capacity: ${name} must be a whole number from 1 up`);
-  };
-  for (const [name, value] of Object.entries(numbers)) check(name, value);
-  const all = Object.entries(pools).flatMap(([pool, own]) => Object.entries(own).map(([name, value]) => [`${pool}: ${name}`, value]));
-  for (const [name, value] of [["slots", limits.slots], ...all] as [string, number | undefined][]) {
-    if (value === undefined) continue;
-    check(name, value);
-    const shares = sharesOf(value, limits);
-    if (shares.immediate + shares.background > value)
-      throw new Error(
-        `[constellation] capacity: ${name} is ${value}, too little for the shares of users (${shares.immediate}) and background work (${shares.background})`,
-      );
+/** A deployment's limits, ready to use. */
+export interface CheckedLimits {
+  /** With the defaults for those that were left out. */
+  limits: CapacityLimits;
+  /** The pool a model's calls count in. One of its own when there are no pools. Undefined: it isn't in any. */
+  poolOf(model: string): string | undefined;
+  /**
+   * Why no call to the model may start, for whoever runs the app. Undefined: nothing is wrong. A mistake never means "no limit", and
+   * stops only the models it is about.
+   */
+  problemWith(model: string): string | undefined;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+const POOL_LIMITS = ["callsAtOnce", "requestsPerMinute", "tokensPerMinute"];
+
+/** An undefined limit is a mistake too: it can come from a variable that isn't set. */
+function wrongNumber(values: Record<string, unknown>, known: string[]): string | undefined {
+  for (const [name, value] of Object.entries(values)) {
+    if (!known.includes(name)) return `${name} is not a limit`;
+    if (!Number.isSafeInteger(value) || Number(value) < 1) return `${name} must be a whole number from 1 up`;
   }
-  return limits;
+  return undefined;
+}
+
+function tooSmallToShare(values: Record<string, unknown>, limits: CapacityLimits): string | undefined {
+  for (const [name, value] of Object.entries(values)) {
+    const { immediate, background } = sharesOf(Number(value), limits);
+    if (immediate + background > Number(value))
+      return `${name} is ${String(value)}, too little for the shares of users (${immediate}) and background work (${background})`;
+  }
+  return undefined;
+}
+
+/** Never throws, so a mistake in the limits stops AI calls and not the app. */
+export function checkLimits(own: Partial<CapacityLimits> = {}): CheckedLimits {
+  const given: Partial<CapacityLimits> = isRecord(own) ? own : {};
+  const { pools: ownPools, ...ownNumbers } = given;
+  const { pools: noPools, ...defaults } = DEFAULT_CAPACITY_LIMITS;
+  const numbers = { ...defaults, ...ownNumbers };
+  const problem =
+    (isRecord(own) ? undefined : "limits must be an object") ??
+    ("pools" in given && !isRecord(ownPools) ? "pools must be an object" : undefined) ??
+    wrongNumber(ownNumbers, Object.keys(defaults)) ??
+    tooSmallToShare({ slots: numbers.slots }, { ...numbers, pools: noPools });
+  // With a mistake here no call starts, but what still runs has to be counted somehow.
+  const limits = { ...(problem === undefined ? numbers : defaults), pools: isRecord(ownPools) ? ownPools : noPools };
+
+  const pools = Object.entries<unknown>(limits.pools).map(([name, pool]) => {
+    if (!isRecord(pool)) return { name, models: [name], problem: "must be an object" };
+    const { models = [name], ...values } = pool;
+    if (!Array.isArray(models)) return { name, models: [name], problem: "models must be a list" };
+    return { name, models: models as unknown[], problem: wrongNumber(values, POOL_LIMITS) ?? tooSmallToShare(values, limits) };
+  });
+  const poolNames = new Map(pools.flatMap(({ name, models }) => models.map((model) => [model, name])));
+  return {
+    limits,
+    poolOf: (model) => (pools.length === 0 ? model : poolNames.get(model)),
+    problemWith(model) {
+      if (problem !== undefined || pools.length === 0) return problem;
+      const [pool, other] = pools.filter(({ models }) => models.includes(model));
+      if (pool === undefined) return `${model} is in no pool`;
+      if (other !== undefined) return `${model} is in two pools: ${pool.name} and ${other.name}`;
+      return pool.problem && `pool ${pool.name}: ${pool.problem}`;
+    },
+  };
 }
 
 /** The right to make one AI call now. */
 export interface Permit {
   id: string;
-  pool: string;
+  model: string;
   /** In epoch milliseconds. End the call before then: from that moment its slot is someone else's. */
   expiresAt: number;
 }
 
 export interface Call {
-  pool: string;
+  /** The model's id. */
+  model: string;
   project: string;
   /** What the call will use, input and output, as well as that can be estimated. */
   tokens: number;
@@ -100,16 +154,17 @@ export interface BackgroundCall extends Call, WaitingLocale {}
 export interface CallReport {
   /** What it really used. Only more than the estimate changes anything. */
   tokens?: number | undefined;
-  /** The provider asked to wait this long. Nobody gets a permit for the pool until then. */
+  /** The provider asked to wait this long. Nobody gets a permit for the model's pool until then. */
   retryAfterMs?: number | undefined;
 }
 
 /**
  * Why there is no permit now. `busy`: every slot is taken or kept for others. `rate`: a limit per minute is used up. `provider`:
  * the provider asked to wait. `too-large`: the call needs more tokens than its kind may ever use in a minute. `full`: too many
- * locales are in line for the pool already. `ended`: the permit is over, or its turn has made all its calls.
+ * locales are in line for the pool already. `misconfigured`: in the limits the coordinator runs with, the model has no pool or there
+ * is a mistake. During a deploy those can still be the old ones. `ended`: the permit is over, or its turn has made all its calls.
  */
-export type NoPermitReason = "busy" | "rate" | "provider" | "paused" | "too-large" | "full" | "ended";
+export type NoPermitReason = "busy" | "rate" | "provider" | "paused" | "too-large" | "full" | "misconfigured" | "ended";
 
 export type CapacityAnswer =
   | { granted: true; permit: Permit }
@@ -117,6 +172,8 @@ export type CapacityAnswer =
   | { granted: false; reason: NoPermitReason; retryAfterMs?: number | undefined };
 
 export interface CapacityStatus {
+  /** What the coordinator really runs with, as it was given, for `checkLimits`. During a deploy that can be older than what the app has. */
+  limits: Partial<CapacityLimits>;
   slots: number;
   /** Slots with a permit that is out. */
   inUse: Record<CallKind, number>;
@@ -143,16 +200,16 @@ export interface Capacity {
   acquireImmediate(call: ImmediateCall): Promise<CapacityAnswer>;
   /**
    * A permit for a turn, and its first call. Without one the locale is in line and is woken to ask again. A wake-up can get lost, so
-   * ask again after a while without one: that keeps the place in line. After `too-large` or `full` the locale isn't in line. When the
-   * line was full, it can ask again later.
+   * ask again after a while without one: that keeps the place in line. After `too-large`, `full` or `misconfigured` the locale isn't
+   * in line, so nobody wakes it. After the last two it can ask again later.
    */
   acquireBackground(call: BackgroundCall): Promise<CapacityAnswer>;
   /** Takes a locale that has nothing left to do out of line. */
   leave(locale: WaitingLocale): Promise<void>;
   /** Asks for the turn's next call, before each one after the first. After a no, give the permit back. */
-  renew(permit: Pick<Permit, "id" | "pool">, tokens: number, last?: CallReport): Promise<CapacityAnswer>;
+  renew(permit: Pick<Permit, "id" | "model">, tokens: number, last?: CallReport): Promise<CapacityAnswer>;
   /** Gives the slot back. False for a permit that was over already. */
-  release(permit: Pick<Permit, "id" | "pool">, last?: CallReport): Promise<boolean>;
+  release(permit: Pick<Permit, "id" | "model">, last?: CallReport): Promise<boolean>;
   /** Starts no background turn until `resume`. Turns that have a permit finish, and calls users wait for go on. */
   pause(): Promise<void>;
   resume(): Promise<void>;
