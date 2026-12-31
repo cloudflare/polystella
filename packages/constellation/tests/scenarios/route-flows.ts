@@ -597,20 +597,20 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
 
     it("tells a person there is no room left, and a service account only that something went wrong", async () => {
       const full = () => Promise.reject(new Error("database or disk is full"));
-      const packed = h.app({
-        ...options,
-        db: {
-          all: h.db.all.bind(h.db),
-          batch: (statements) => (statements.some((s) => /^\s*CREATE/.test(s.sql)) ? h.db.batch(statements) : full()),
-        },
+      const noRoom = h.recording({
+        all: h.db.all.bind(h.db),
+        batch: (statements) => (statements.some((s) => /^\s*CREATE/.test(s.sql)) ? h.db.batch(statements) : full()),
       });
+      const packed = h.app({ ...options, db: noRoom });
       const no = fail(
         507,
         "Constellation has no room left, so this wasn't saved. Discard drafts nobody needs, or ask an admin to make room.",
       );
-      await step({ ...no, log: "error" }, "/api/drafts", "/api/drafts", saving(dnt("full", "Full")), { on: packed });
+      const unsaved = { ...no, writes: ["+drafts", "+people", "+publishes"], log: "error" };
+      await step(unsaved, "/api/drafts", "/api/drafts", saving(dnt("full", "Full")), { on: packed });
       await h.forget();
-      await step(BROKE, "/api/v1/requests", "/api/v1/requests", saving(rule("full", at("bookshop", "pt-PT"))), {
+      const unasked = { ...BROKE, writes: ["+events", "+publishes", "+requests", "~credentials"] };
+      await step(unasked, "/api/v1/requests", "/api/v1/requests", saving(rule("full", at("bookshop", "pt-PT"))), {
         on: packed,
         as: machine(),
         account: true,
@@ -618,7 +618,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       // Not being able to record a use or a download doesn't stop it.
       await h.forget();
       await step(
-        { ...BUNDLE, writes: [], log: "error" },
+        { ...BUNDLE, writes: ["+events", "+source_delivery", "~credentials"], log: "error" },
         "/glossaries/{project}/{source}.json",
         "/glossaries/bookshop/default.json",
         undefined,
@@ -631,9 +631,9 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
       // A read never says there is no room.
       const unreadable = h.app({
         ...options,
-        db: { all: (sql, p) => (/\bdrafts\b/.test(sql) ? full() : h.db.all(sql, p)), batch: (s) => h.db.batch(s) },
+        db: h.recording({ all: (sql, p) => (/\bdrafts\b/.test(sql) ? full() : h.db.all(sql, p)), batch: (s) => h.db.batch(s) }),
       });
-      await step(BROKE, "/api/drafts", "/api/drafts", undefined, { on: unreadable });
+      await step({ ...BROKE, writes: ["+people"] }, "/api/drafts", "/api/drafts", undefined, { on: unreadable });
       // Sign-in links are writes of a person too.
       await h.db.batch([
         {
@@ -641,16 +641,9 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
           params: [await sha256("full"), ADMIN, "2999-01-01T00:00:00.000Z"],
         },
       ]);
-      const signedInWhenFull = h.app({
-        ...options,
-        identity: host.passkeys({ origin: ORIGIN }),
-        db: {
-          all: h.db.all.bind(h.db),
-          batch: (statements) => (statements.some((s) => /^\s*CREATE/.test(s.sql)) ? h.db.batch(statements) : full()),
-        },
-      });
+      const signedInWhenFull = h.app({ ...options, identity: host.passkeys({ origin: ORIGIN }), db: noRoom });
       await step(
-        { ...no, log: "error" },
+        { ...no, writes: ["+events", "+people", "+sign_in_links", "-sign_in_links"], log: "error" },
         "/api/auth/links",
         "/api/auth/links",
         { email: NOBODY },

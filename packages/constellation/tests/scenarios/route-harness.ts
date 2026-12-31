@@ -104,10 +104,12 @@ export function harness(host: RouteHost) {
     const [, verb = "", table] = WRITE.exec(sql) ?? [];
     if (table) written.add(`${SIGNS[verb.toUpperCase()]}${table}`);
   };
-  const db: SqlDatabase = {
-    all: (sql, params) => (note(sql), storage.db.all(sql, params)),
-    batch: (statements) => (statements.forEach(({ sql }) => note(sql)), storage.db.batch(statements)),
-  };
+  /** Writes down what is asked of `inner`, done or not. A test's own database goes through it too. */
+  const recording = (inner: SqlDatabase): SqlDatabase => ({
+    all: (sql, params) => (note(sql), inner.all(sql, params)),
+    batch: (statements) => (statements.forEach(({ sql }) => note(sql)), inner.batch(statements)),
+  });
+  const db = recording(storage.db);
   const snapshots: SnapshotStore = {
     get: (key) => storage.snapshots.get(key),
     put: (key, body) => (written.add("+snapshot"), storage.snapshots.put(key, body)),
@@ -254,7 +256,7 @@ export function harness(host: RouteHost) {
     return { accountId, key: (account.key as { secret: string }).secret };
   }
 
-  return { db: storage.db, snapshots: storage.snapshots, app, ask, forget, must, seed, records };
+  return { db: storage.db, snapshots: storage.snapshots, recording, app, ask, forget, must, seed, records };
 }
 
 export type Harness = ReturnType<typeof harness>;

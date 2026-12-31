@@ -753,7 +753,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
 
     describe("storage down", () => {
       const down = (): Promise<never> => Promise.reject(new Error("storage is down"));
-      const DOWN = { db: { all: down, batch: down }, snapshots: { put: down, get: down } };
+      const snapshots = { put: down, get: down };
       const SOME = ["signedOut", "wrongKey", "account", "admin"] as const;
       const isPublic = (row: Row, method: Method) =>
         (row.path === "/health" || row.path === "/api/v1/openapi.json") && (method === "GET" || method === "HEAD");
@@ -768,7 +768,10 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
             return line(isReady(row, method) ? NOT_READY : BROKE, routeOf(row));
           },
           // A new app each time, so none has migrated.
-          { on: { fetch: (request) => h.app({ ...OPTIONS, ...DOWN }).fetch(request) }, before: async () => {} },
+          {
+            on: { fetch: (request) => h.app({ ...OPTIONS, db: h.recording({ all: down, batch: down }), snapshots }).fetch(request) },
+            before: async () => {},
+          },
         );
       });
 
@@ -776,8 +779,8 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         let gone = false;
         const started = h.app({
           ...OPTIONS,
-          db: { all: (sql, p) => (gone ? down() : h.db.all(sql, p)), batch: (s) => (gone ? down() : h.db.batch(s)) },
-          snapshots: DOWN.snapshots,
+          db: h.recording({ all: (sql, p) => (gone ? down() : h.db.all(sql, p)), batch: (s) => (gone ? down() : h.db.batch(s)) }),
+          snapshots,
         });
         // Any route that needs the database migrates it, once.
         await h.ask(started, { path: "/nope" });
@@ -807,7 +810,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
               return line(BROKE, routeOf(row), { writes: ["~credentials"], account: true });
             return answerTo(block, row, method, actor);
           },
-          { on: h.app({ ...OPTIONS, snapshots: DOWN.snapshots }) },
+          { on: h.app({ ...OPTIONS, snapshots }) },
         );
       });
     });
@@ -821,7 +824,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         if (name === "status" && method === "GET") return BROKE;
         if (method !== "POST") return NOT_FOUND;
         if (name === "sign-in/options") return BROKE;
-        if (name === "sign-out") return actor === "admin" ? BROKE : signedOutCookie;
+        if (name === "sign-out") return actor === "admin" ? { ...BROKE, writes: ["-sessions"] } : signedOutCookie;
         if (name === "links" || name === "revoke") return actor === "admin" ? BROKE : SIGN_IN;
         return PASSKEY.find((row) => row.path === `/api/auth/${name}`)?.POST ?? NOT_FOUND;
       }
@@ -833,7 +836,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
         const on = h.app({
           ...OPTIONS,
           identity: host.passkeys({ origin: ORIGIN }),
-          db: { all: (sql, p) => (gone ? down() : h.db.all(sql, p)), batch: (s) => (gone ? down() : h.db.batch(s)) },
+          db: h.recording({ all: (sql, p) => (gone ? down() : h.db.all(sql, p)), batch: (s) => (gone ? down() : h.db.batch(s)) }),
         });
         const options = { on, as: cookies, before: async () => {} };
         await compare({ path }, ["signedOut", "admin"], () => line(BROKE, route), options);
