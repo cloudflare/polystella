@@ -637,6 +637,28 @@ describe("a validator that comes, goes or is cut short", () => {
     expect(result?.translations?.size).toBe(result?.outcomes?.size);
   });
 
+  it.each(PATHS)("ends as cancelled when the caller cancels during the last save: %s", async (_path, path) => {
+    const controller = new AbortController();
+    const cancelled = new Error("cancelled");
+    let saves = 0;
+    let last: TranslationCheckpoint | undefined;
+    const run = path()(providers(good).model, {
+      validator: () => [],
+      signal: controller.signal,
+      onCheckpoint: (checkpoint) => {
+        last = copy(checkpoint);
+        saves += 1;
+        if (saves === 3) controller.abort(cancelled);
+      },
+    });
+    await expect(run).rejects.toBe(cancelled);
+    expect(saves).toBe(3);
+    const world = providers(good);
+    const { result } = await turn(path(), world.model, last);
+    expect(world.sent).toEqual([]);
+    expect(result?.translations?.size).toBe(result?.outcomes?.size);
+  });
+
   it("judges the rest later when the deadline cut a document between two batches", async () => {
     const judged: string[] = [];
     const recording: TranslationValidator = ({ translations }) => {

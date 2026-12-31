@@ -295,7 +295,9 @@ export async function withCheckpoints<T>(
   };
   const finish = async (): Promise<void> => {
     checkAllTaken();
-    if (unsavedFindings && !validatorFailed) await save();
+    if (!unsavedFindings || validatorFailed) return;
+    await save();
+    signal?.throwIfAborted();
   };
   const runUntil = (until: Deadline | undefined): Promise<T> => {
     running = until;
