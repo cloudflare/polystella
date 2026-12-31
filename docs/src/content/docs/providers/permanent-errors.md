@@ -171,8 +171,10 @@ try {
   can't be used.
 
 A custom translator gives the same data by setting `providerError` on
-what it throws. Without it, a `PermanentProviderError` is `refused` and
-a `ProviderTimeoutError` is `down`.
+what it throws. A field with an unusable value, such as a `status` that
+isn't a number from 100 to 599, is left out. Without the data, a
+`PermanentProviderError` is `refused` and a `ProviderTimeoutError` is
+`down`.
 
 ```ts
 import type { ProviderErrorInfo } from "@cloudflare/polystella-core";

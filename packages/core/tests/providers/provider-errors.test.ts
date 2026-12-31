@@ -547,3 +547,30 @@ describe("no key, prompt or reply text gets into the data", () => {
     for (const log of logs) expect(log).not.toHaveBeenCalled();
   });
 });
+
+it.each<[string, Record<string, unknown>, unknown]>([
+  ["text for numbers", { kind: "busy", status: "429", retryAfterMs: "soon" }, { kind: "busy" }],
+  ["numbers out of range", { kind: "down", status: 42, retryAfterMs: -1 }, { kind: "down" }],
+  ["values that aren't finite", { kind: "down", status: Number.NaN, retryAfterMs: Infinity }, { kind: "down" }],
+  ["a code that isn't text", { kind: "busy", status: 429, code: 3021, retryAfterMs: 5 }, { kind: "busy", status: 429, retryAfterMs: 5 }],
+  ["an unknown field", { kind: "down", body: "SECRET" }, { kind: "down" }],
+  ["an unknown kind", { kind: "tired", status: 429 }, undefined],
+])("leaves out what a custom translator gets wrong: %s", (_name, providerError, expected) => {
+  expect(providerErrorInfo(Object.assign(new Error("x"), { providerError }))).toStrictEqual(expected);
+});
+
+describe("an error whose class already says what happened isn't marked down", () => {
+  it.each([
+    ["HTTP", http],
+    ["binding", binding],
+    ["Anthropic", anthropic],
+  ])("%s", async (_path, make) => {
+    const thrown = async (error: Error) => {
+      const caughtError = await fail(make(rejecting(error) as () => Promise<never>));
+      expect(caughtError).toBe(error);
+      return providerErrorInfo(caughtError);
+    };
+    expect(await thrown(new PermanentProviderError("3040: no"))).toStrictEqual({ kind: "refused" });
+    expect(await thrown(new OutputExhaustedError({ modelId: "m" }))).toBeUndefined();
+  });
+});

@@ -75,8 +75,8 @@ function errorKind(error: unknown): string {
   const { kind, status } = providerErrorInfo(error) ?? {};
   // The Workers AI binding gives its own code instead of an HTTP status, so its rate and capacity limits have none.
   if (status === undefined) return kind === "busy" ? "http_429" : "other";
-  // 200 is an error inside a reply, not an answer to the request. A custom translator can set anything, and names are fixed.
-  return status !== 200 && Number.isInteger(status) && status >= 100 && status <= 599 ? `http_${status}` : "other";
+  // 200 is an error inside a reply, not an answer to the request.
+  return status === 200 ? "other" : `http_${status}`;
 }
 
 /** What the calls for one target locale share. */

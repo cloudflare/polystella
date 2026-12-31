@@ -1510,7 +1510,11 @@ outcome has it as `providerError`.
   has no status and no wait, because the binding drops both.
 - It never holds provider text: a Workers AI code must be a number, and an
   Anthropic one a documented `error.type`.
-- Cancellation, `OutputExhaustedError` and an unusable reply have none.
+- Cancellation, `OutputExhaustedError` and an unusable reply have none,
+  and a permanent error without data is `refused`, also when an injected
+  `fetch` or binding throws it.
+- A custom translator's data is read field by field, and a field of the
+  wrong type or range is left out.
 
 **Fallback chain.** A [fallback chain](./UBIQUITOUS_LANGUAGE.md#fallback-chain)
 is opt-in: `translator` followed by the caller's `fallbackTranslators`,

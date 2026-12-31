@@ -1,6 +1,6 @@
 import { ModelUnavailableError } from "../model-unavailable.js";
 import { withProviderError, type ProviderErrorInfo, type ProviderErrorKind } from "../provider-error.js";
-import { PermanentProviderError } from "../translator.js";
+import { isOutputExhaustedError, isPermanentProviderError, PermanentProviderError } from "../translator.js";
 
 const PERMANENT_HTTP_STATUSES = new Set([400, 401, 403, 404, 422]);
 
@@ -42,7 +42,8 @@ export async function createProviderHttpError(
 
 /**
  * Runs one request and marks whatever it throws without provider data as `down`: a timeout, a lost connection or a
- * reply that can't be read. `read` finds a code in errors thrown by someone else. Cancellation is not marked.
+ * reply that can't be read. `read` finds a code in errors thrown by someone else. Cancellation is not marked, nor an
+ * error whose class already says what happened, which an injected `fetch` or binding can throw.
  */
 export async function markFailure<T>(
   signal: AbortSignal | undefined,
@@ -52,7 +53,8 @@ export async function markFailure<T>(
   try {
     return await request();
   } catch (error) {
-    throw signal?.aborted === true ? error : withProviderError(error, { kind: "down", ...read?.(error) });
+    if (signal?.aborted === true || isPermanentProviderError(error) || isOutputExhaustedError(error)) throw error;
+    throw withProviderError(error, { kind: "down", ...read?.(error) });
   }
 }
 

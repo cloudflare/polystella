@@ -20,18 +20,29 @@ export interface ProviderErrorInfo {
 
 /**
  * Why the provider call behind `error` failed, or `undefined` when `error` is about something else, such as cancellation
- * or an unusable reply. A custom translator gives it by setting `providerError` on the error it throws.
+ * or an unusable reply. A custom translator gives it by setting `providerError` on the error it throws; a field there
+ * that isn't what `ProviderErrorInfo` says is left out.
  */
 export function providerErrorInfo(error: unknown): ProviderErrorInfo | undefined {
-  if (typeof error === "object" && error !== null && "providerError" in error && isProviderErrorInfo(error.providerError)) {
-    return error.providerError;
-  }
+  const given = typeof error === "object" && error !== null && "providerError" in error ? readInfo(error.providerError) : undefined;
+  if (given !== undefined) return given;
   if (isPermanentProviderError(error)) return { kind: "refused" };
   return error instanceof Error && error.name === "ProviderTimeoutError" ? { kind: "down" } : undefined;
 }
 
-function isProviderErrorInfo(value: unknown): value is ProviderErrorInfo {
-  return typeof value === "object" && value !== null && "kind" in value && ["busy", "down", "refused"].some((kind) => kind === value.kind);
+const KINDS: readonly ProviderErrorKind[] = ["busy", "down", "refused"];
+
+function readInfo(value: unknown): ProviderErrorInfo | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { kind: given, status, code, retryAfterMs }: Partial<Record<keyof ProviderErrorInfo, unknown>> = value;
+  const kind = KINDS.find((known) => known === given);
+  if (kind === undefined) return undefined;
+  return {
+    kind,
+    ...(typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+    ...(typeof code === "string" ? { code } : {}),
+    ...(typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {}),
+  };
 }
 
 /** Adds `info` to `error` itself, so its class, message and identity stay. An error that already has some keeps it. Not public. */
