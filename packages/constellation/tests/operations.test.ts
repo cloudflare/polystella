@@ -103,10 +103,22 @@ describe("operation definitions", () => {
       expect(find("GET", `/glossaries/bookshop/${path}`), path).toBeUndefined();
     }
     expect(routeNames(OPERATIONS.map(({ path }) => path))("/glossaries/bookshop/helpXjson")).toBe("other");
-    const loose = OPERATIONS.map((operation) => ({ ...operation, params: { rule: /[^/]+/g } })).filter(
-      ({ id }) => id === "getRuleOverrides",
-    );
-    expect(operationRouter(loose)("GET", "/api/rules/a%2Fb%20c/overrides")?.params).toEqual({ rule: "a%2Fb%20c" });
+  });
+
+  it("read each name by its own pattern, as a whole and within its part of the path", () => {
+    const shared = { method: "GET", audience: "workspace", signIn: "person", answers: {}, handle: async () => new Response() } as const;
+    const find = operationRouter([
+      defineOperation({ ...shared, id: "draft", path: "/drafts/{ref}", params: { ref: /.*/g } }),
+      defineOperation({ ...shared, id: "preview", path: "/drafts/{ref}/preview", params: { ref: /^.+$/ } }),
+      defineOperation({ ...shared, id: "price", path: "/prices/{price}", params: { price: /\d+\$/ } }),
+    ]);
+    const found = (path: string) => [find("GET", path)?.operation.id, find("GET", path)?.params];
+    expect(found("/drafts/a%2Fb%20c")).toEqual(["draft", { ref: "a%2Fb%20c" }]);
+    expect(found("/drafts/a/preview")).toEqual(["preview", { ref: "a" }]);
+    expect(found("/drafts/a/b/preview")).toEqual([undefined, undefined]);
+    expect(found("/drafts/")).toEqual([undefined, undefined]);
+    expect(found("/prices/5$")).toEqual(["price", { price: "5$" }]);
+    expect(found("/prices/5$5")).toEqual([undefined, undefined]);
   });
 
   it("refuse a very long path quickly, in the log too", () => {

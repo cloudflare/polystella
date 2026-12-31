@@ -11,7 +11,7 @@ export interface Found {
 function pathPattern({ path, params }: Operation): RegExp {
   const pattern = path
     .replaceAll(".", "\\.")
-    .replace(/\{(\w+)\}/g, (_braces, name: string) => `(?<${name}>${params[name]?.source.replace(/^\^|\$$/g, "")})`);
+    .replace(/\{(\w+)\}/g, (_braces, name: string) => `(?<${name}>${params[name]?.source.replace(/^\^|(?<!\\)\$$/g, "")})`);
   return new RegExp(`^${pattern}$`);
 }
 
