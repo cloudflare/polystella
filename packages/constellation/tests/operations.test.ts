@@ -14,7 +14,7 @@ import { type Operation, defineOperation } from "../src/server/operations/operat
 import { operationRouter } from "../src/server/operations/router.js";
 import { routeNames } from "../src/server/request-log.js";
 import { DEFAULT_TRANSLATION_LIMITS, callTimes } from "../src/translation/limits.js";
-import { type Sent, harness } from "./scenarios/route-harness.js";
+import { type Sent, harness, headerIdentity } from "./scenarios/route-harness.js";
 
 // How the defined routes answer on both hosts, HEAD and storage that is down included, is in tests/scenarios/route-table.ts.
 
@@ -34,7 +34,14 @@ const PATHS: Record<string, string> = {
   getGlossaryBundleRelease: "/glossaries/bookshop/default@1.json",
   getHealth: "/health",
   getReadiness: "/ready",
+  getOverview: "/api/overview",
+  getGlossary: "/api/glossary",
+  getSameText: "/api/glossary/same",
+  exportGlossary: "/api/export",
   getRuleOverrides: "/api/rules/tone/overrides",
+  getDraftList: "/api/drafts",
+  getDraft: "/api/drafts/dnt:d2",
+  getRequest: "/api/requests/abc",
   createServiceAccountRequest: "/api/v1/requests",
   withdrawServiceAccountRequest: "/api/v1/requests/abc/withdraw",
   getOpenApiDocument: "/api/v1/openapi.json",
@@ -57,7 +64,15 @@ async function changedApp(change: (operation: Operation) => unknown) {
     models: { available: [{ id: "alpha" }] },
     translator: (modelId) => ({ modelId, translate: () => Promise.reject(new Error("no model is called here")) }),
   });
-  return { h, app, account: { authorization: `Bearer ${(await h.seed(app)).key}` } };
+  // Seeded by the app as it really is: a changed definition can take the path of a request that seeding sends.
+  const unchanged = createConstellation({
+    db: h.db,
+    snapshots: h.snapshots,
+    admins: [ADMIN["x-test-person"]],
+    identity: headerIdentity,
+    log: () => {},
+  });
+  return { h, app, account: { authorization: `Bearer ${(await h.seed(unchanged)).key}` } };
 }
 
 /** What each operation answers a signed-out caller, a service account and an admin once `change` has changed every definition. */
@@ -126,7 +141,7 @@ describe("operation definitions", () => {
 
   it("give the same access whatever their audience", async () => {
     const usual = await answersWith((operation) => operation);
-    expect(usual.filter((line) => line.includes(": 200 "))).toHaveLength(12);
+    expect(usual.filter((line) => line.includes(": 200 "))).toHaveLength(15);
     for (const audience of ["public", "workspace", "undocumented"])
       expect(await answersWith((operation) => ({ ...operation, audience })), audience).toEqual(usual);
   });
@@ -430,7 +445,16 @@ describe("what operations say they answer", () => {
     const defined = (audience: Operation["audience"]) =>
       OPERATIONS.filter((operation) => operation.audience === audience).map(({ id, method, path }) => `${id}: ${method} ${path}`);
     expect(inDocument).toEqual(defined("public"));
-    expect(defined("workspace")).toEqual(["getRuleOverrides: GET /api/rules/{rule}/overrides"]);
+    expect(defined("workspace")).toEqual([
+      "getOverview: GET /api/overview",
+      "getGlossary: GET /api/glossary",
+      "getSameText: GET /api/glossary/same",
+      "exportGlossary: GET /api/export",
+      "getRuleOverrides: GET /api/rules/{rule}/overrides",
+      "getDraftList: GET /api/drafts",
+      "getDraft: GET /api/drafts/{ref}",
+      "getRequest: GET /api/requests/{id}",
+    ]);
     // Whether the two requests join the public document is still to be decided. One that does leaves this list.
     expect(defined("undocumented")).toEqual([
       "createServiceAccountRequest: POST /api/v1/requests",

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelPrice } from "@cloudflare/polystella-core";
 import type { Constellation, ConstellationOptions, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
+import { conforming } from "./conforming.js";
 
 export interface ModelPricesHost {
   createConstellation: typeof createConstellation;
@@ -44,6 +45,7 @@ const file = (providers: Record<string, Record<string, unknown>>) =>
   );
 
 export function defineModelPricesScenario(host: ModelPricesHost, where: string): void {
+  const create = readingEverything(previewing(conforming(host.createConstellation)));
   describe(`model prices ${where}`, () => {
     let db: SqlDatabase;
     let snapshots: SnapshotStore;
@@ -95,7 +97,7 @@ export function defineModelPricesScenario(host: ModelPricesHost, where: string):
         pricesDown && statements.some(touchesPrices) ? Promise.reject(new Error("no such table: model_prices")) : db.batch(statements),
     };
     const build = (options: Partial<ConstellationOptions>): Constellation =>
-      readingEverything(previewing(host.createConstellation))({
+      create({
         db,
         snapshots,
         admins: [ADMIN],

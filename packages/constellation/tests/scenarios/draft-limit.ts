@@ -6,6 +6,7 @@ import { type Change, type Entity, type Rule, entityRef } from "../../src/index.
 import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { MAX_DRAFT_BYTES, saveDraft } from "../../src/server/store.js";
 import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
+import { conforming } from "./conforming.js";
 
 export interface DraftLimitHost {
   createConstellation: typeof createConstellation;
@@ -29,6 +30,7 @@ const rule = (id: string, instruction: string): Entity & { value: Rule } => ({
 const save = (...entities: Entity[]) => ({ items: entities.map((after) => ({ after })) });
 
 export function defineDraftLimitScenario(host: DraftLimitHost, where: string): void {
+  const create = readingEverything(previewing(conforming(host.createConstellation)));
   // Filling 10 MB several times takes a slow machine more than the usual 5 seconds.
   describe(`the limit for all drafts together ${where}`, { timeout: 60_000 }, () => {
     let db: SqlDatabase;
@@ -135,7 +137,7 @@ export function defineDraftLimitScenario(host: DraftLimitHost, where: string): v
     beforeAll(async () => {
       const { db: database, snapshots } = host.storage();
       db = database;
-      app = readingEverything(previewing(host.createConstellation))({
+      app = create({
         db,
         snapshots,
         admins: [ADMIN],

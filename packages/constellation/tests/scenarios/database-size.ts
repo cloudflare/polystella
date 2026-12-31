@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Constellation, ConstellationOptions, SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { asSeenNow, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
+import { conforming } from "./conforming.js";
 
 export interface DatabaseSizeHost {
   createConstellation: typeof createConstellation;
@@ -50,6 +51,7 @@ const RULE = { id: "r1", ruleId: "r1", category: "r1", instruction: "Be warm.", 
 const ruleItem = (project: string) => ({ after: { kind: "rule", value: { ...RULE, scope: { project, source: "all", locale: "pt-PT" } } } });
 
 export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string): void {
+  const create = readingEverything(previewing(conforming(host.createConstellation)));
   describe(`the size of the database ${where}`, () => {
     let db: SqlDatabase;
     let snapshots: SnapshotStore;
@@ -58,7 +60,7 @@ export function defineDatabaseSizeScenario(host: DatabaseSizeHost, where: string
     let records: { status: number; error?: string | undefined }[];
 
     const build = (options: Partial<ConstellationOptions> = {}): Constellation =>
-      readingEverything(previewing(host.createConstellation))({
+      create({
         db,
         snapshots,
         admins: [ADMIN],

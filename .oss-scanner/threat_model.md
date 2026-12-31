@@ -447,7 +447,8 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   both.
 - **Open API description:** `GET /api/v1/openapi.json` needs no credential
   and reads no storage. It is built from code alone: no project, locale, model,
-  host or configured limit.
+  host or configured limit. The web app's own document,
+  `workspace-openapi.json`, is never served.
   ([tests](../packages/constellation/tests/scenarios/openapi.ts))
 - **Request IDs and logs:** the server makes every request ID and ignores a
   caller's. Each request logs one record with the route's shape, never its

@@ -1,0 +1,3121 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PolyStella Constellation workspace API",
+    "version": "0.1.0",
+    "description": "What the workspace, Constellation's own web app, reads. It is internal to the workspace and can change with any release, so don't build anything else on it. The public API has its own document.\n\nEvery operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an `X-Request-Id` header, and every JSON error has the same value as `requestId`."
+  },
+  "paths": {
+    "/api/overview": {
+      "get": {
+        "operationId": "getOverview",
+        "summary": "Get what every screen needs",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The overview.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                },
+                "example": {
+                  "publish": 1,
+                  "layers": {
+                    "bookshop:all:pt-PT": {
+                      "drafts": 2,
+                      "mark": "2:33333333"
+                    }
+                  },
+                  "me": {
+                    "email": "ada@example.com",
+                    "name": "Ada",
+                    "grants": [
+                      {
+                        "project": "*",
+                        "source": "*",
+                        "locale": "*"
+                      }
+                    ],
+                    "admin": true
+                  },
+                  "signIn": "passkeys",
+                  "workspace": {
+                    "projects": {
+                      "bookshop": {
+                        "id": "bookshop",
+                        "name": "Bookshop",
+                        "locales": [
+                          "pt-PT",
+                          "fr-FR"
+                        ],
+                        "sourceLocale": "en-GB",
+                        "useShared": {
+                          "rules": true,
+                          "dnt": true,
+                          "terms": true
+                        },
+                        "sources": [
+                          {
+                            "id": "default",
+                            "name": "Website"
+                          },
+                          {
+                            "id": "help",
+                            "name": "Help centre"
+                          }
+                        ]
+                      }
+                    },
+                    "rules": [],
+                    "dnt": [],
+                    "terms": [],
+                    "readmes": [],
+                    "markers": [],
+                    "inflections": []
+                  },
+                  "drafts": [],
+                  "releases": [
+                    {
+                      "project": "bookshop",
+                      "source": "default",
+                      "number": 1,
+                      "locales": [
+                        "pt-PT",
+                        "fr-FR"
+                      ],
+                      "dropped": [],
+                      "note": "First release",
+                      "by": "ada@example.com",
+                      "at": "2026-12-01T09:00:00.000Z"
+                    },
+                    {
+                      "project": "bookshop",
+                      "source": "help",
+                      "number": 1,
+                      "locales": [
+                        "pt-PT",
+                        "fr-FR"
+                      ],
+                      "dropped": [],
+                      "note": "First release",
+                      "by": "ada@example.com",
+                      "at": "2026-12-01T09:00:00.000Z"
+                    }
+                  ],
+                  "people": [
+                    {
+                      "email": "ada@example.com",
+                      "name": "Ada",
+                      "grants": [],
+                      "admin": true
+                    },
+                    {
+                      "email": "noor@example.com",
+                      "name": "Noor",
+                      "grants": [
+                        {
+                          "project": "bookshop",
+                          "source": "*",
+                          "locale": "pt-PT"
+                        }
+                      ],
+                      "admin": false
+                    }
+                  ],
+                  "serviceAccounts": [
+                    {
+                      "id": "website-build",
+                      "name": "Website build",
+                      "grants": [
+                        {
+                          "project": "bookshop",
+                          "source": "*",
+                          "locale": "*",
+                          "permissions": [
+                            "glossary:read"
+                          ]
+                        }
+                      ],
+                      "disabled": false
+                    }
+                  ],
+                  "credentials": [
+                    {
+                      "id": "key-1",
+                      "account": "website-build",
+                      "kind": "key",
+                      "name": "CI",
+                      "subject": null,
+                      "createdAt": "2026-12-01T09:00:00.000Z",
+                      "createdBy": "ada@example.com",
+                      "lastUsedAt": "2026-12-02T10:00:00.000Z",
+                      "expiresAt": null,
+                      "revokedAt": null
+                    }
+                  ],
+                  "sourceDelivery": [
+                    {
+                      "project": "bookshop",
+                      "source": "default",
+                      "pin": null,
+                      "fetchedAt": "2026-12-02T10:00:00.000Z",
+                      "fetchedRelease": 1
+                    }
+                  ],
+                  "retiredSources": [],
+                  "reviews": [],
+                  "requests": [
+                    {
+                      "id": "request-1",
+                      "by": "noor@example.com",
+                      "at": "2026-12-02T11:00:00.000Z",
+                      "note": "The French site says panier.",
+                      "status": "pending",
+                      "settledBy": null,
+                      "settledAt": null,
+                      "comment": "",
+                      "preview": "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b",
+                      "changeCount": 1,
+                      "scopes": [
+                        {
+                          "project": "bookshop",
+                          "source": "all",
+                          "locale": "fr-FR"
+                        }
+                      ]
+                    }
+                  ],
+                  "events": [
+                    {
+                      "id": "event-2",
+                      "at": "2026-12-02T11:00:00.000Z",
+                      "by": "noor@example.com",
+                      "type": "request",
+                      "title": "Noor asked to publish 1 change",
+                      "detail": "The French site says panier.",
+                      "requestId": "request-1",
+                      "credential": null
+                    },
+                    {
+                      "id": "event-1",
+                      "at": "2026-12-01T09:00:00.000Z",
+                      "by": "ada@example.com",
+                      "type": "publish",
+                      "title": "Ada published Bookshop · Website 1, Bookshop · Help centre 1",
+                      "detail": "First release",
+                      "requestId": null,
+                      "credential": null
+                    }
+                  ],
+                  "formats": [
+                    {
+                      "id": "polystella-yaml",
+                      "label": "PolyStella glossary (YAML)",
+                      "import": false,
+                      "export": true
+                    }
+                  ],
+                  "models": {
+                    "available": [
+                      {
+                        "id": "example-model",
+                        "label": "Example model",
+                        "price": {
+                          "inputPerMillion": 1,
+                          "outputPerMillion": 2
+                        }
+                      }
+                    ],
+                    "limits": {
+                      "maxTokens": 131072,
+                      "temperature": 2,
+                      "timeoutMs": 600000,
+                      "firstTokenTimeoutMs": 600000,
+                      "idleTimeoutMs": 600000
+                    }
+                  },
+                  "modelPrices": {
+                    "from": [
+                      {
+                        "model": "example-model",
+                        "source": "code",
+                        "updatedAt": null
+                      }
+                    ],
+                    "refetchable": false
+                  },
+                  "modelSettings": [
+                    {
+                      "scope": {
+                        "project": "shared",
+                        "source": "all",
+                        "locale": "global"
+                      },
+                      "settings": {
+                        "chain": [
+                          "example-model"
+                        ]
+                      },
+                      "revision": 1
+                    }
+                  ],
+                  "database": {
+                    "usedBytes": 200000,
+                    "maxBytes": 500000000,
+                    "almostFull": false
+                  },
+                  "sourcesWithEntries": []
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/glossary": {
+      "get": {
+        "operationId": "getGlossary",
+        "summary": "Get the entries and drafts of some layers",
+        "description": "An entry whose draft is in another layer comes with both.",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "layer",
+            "in": "query",
+            "required": true,
+            "description": "A layer as project:source:locale, such as bookshop:all:pt-PT. Repeat it for each, up to 100, each once. A locale in any capitalisation is the same layer, and the answer writes it the usual way. It doesn't check that the content source exists.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The entries and drafts, with a mark for each layer.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LayerGlossary"
+                },
+                "example": {
+                  "publish": 1,
+                  "layers": {
+                    "bookshop:all:pt-PT": {
+                      "drafts": 2,
+                      "mark": "2:33333333"
+                    }
+                  },
+                  "entries": [
+                    {
+                      "position": 1000003,
+                      "entity": {
+                        "kind": "rule",
+                        "value": {
+                          "id": "tone-pt",
+                          "ruleId": "tone",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "category": "Tone",
+                          "instruction": "Address the reader as tu.",
+                          "send": "always",
+                          "terms": [],
+                          "pattern": ""
+                        }
+                      }
+                    },
+                    {
+                      "position": 1000004,
+                      "entity": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t1",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "source": "basket",
+                          "translation": "cesto"
+                        }
+                      }
+                    }
+                  ],
+                  "drafts": [
+                    {
+                      "id": "change-1",
+                      "ref": "term:t1",
+                      "scope": {
+                        "project": "bookshop",
+                        "source": "all",
+                        "locale": "pt-PT"
+                      },
+                      "before": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t1",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "source": "basket",
+                          "translation": "cesto"
+                        }
+                      },
+                      "after": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t1",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "source": "basket",
+                          "translation": "carrinho"
+                        }
+                      },
+                      "by": "noor@example.com",
+                      "at": "2026-12-02T10:00:00.000Z",
+                      "version": "1111111111111111",
+                      "stored": 1
+                    },
+                    {
+                      "id": "change-2",
+                      "ref": "term:t2",
+                      "scope": {
+                        "project": "bookshop",
+                        "source": "all",
+                        "locale": "pt-PT"
+                      },
+                      "before": null,
+                      "after": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t2",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "source": "gift card",
+                          "translation": "cartão-presente"
+                        }
+                      },
+                      "by": "noor@example.com",
+                      "at": "2026-12-02T10:00:00.000Z",
+                      "version": "2222222222222222",
+                      "stored": 2
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A layer is missing, sent twice or not one.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such project.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "People kept publishing while it was read. Try again.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/glossary/same": {
+      "get": {
+        "operationId": "getSameText",
+        "summary": "Find every entry with a text",
+        "description": "Every published or drafted entry and marker with this text that decides what the content sources of view get for it.",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "list",
+            "in": "query",
+            "required": true,
+            "description": "The list to look in.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "rules",
+                "dnt",
+                "terms"
+              ]
+            }
+          },
+          {
+            "name": "text",
+            "in": "query",
+            "required": true,
+            "description": "The text, or a rule's ruleId, in any capitalisation. At most 500 characters.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": true,
+            "description": "Whose content sources must get it: project:all:locale or shared:all:locale, such as bookshop:all:pt-PT.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The entries and drafts with the text.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameText"
+                },
+                "example": {
+                  "publish": 1,
+                  "entries": [
+                    {
+                      "position": 1000004,
+                      "entity": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t1",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "source": "basket",
+                          "translation": "cesto"
+                        }
+                      }
+                    }
+                  ],
+                  "drafts": [
+                    {
+                      "id": "change-1",
+                      "ref": "term:t1",
+                      "scope": {
+                        "project": "bookshop",
+                        "source": "all",
+                        "locale": "pt-PT"
+                      },
+                      "before": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t1",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "source": "basket",
+                          "translation": "cesto"
+                        }
+                      },
+                      "after": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t1",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "pt-PT"
+                          },
+                          "source": "basket",
+                          "translation": "carrinho"
+                        }
+                      },
+                      "by": "noor@example.com",
+                      "at": "2026-12-02T10:00:00.000Z",
+                      "version": "1111111111111111",
+                      "stored": 1
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "list, text or view is missing or wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such project.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "People kept publishing while it was read. Try again.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/export": {
+      "get": {
+        "operationId": "exportGlossary",
+        "summary": "Download a glossary in an export format",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "required": true,
+            "description": "The id of a format that can export, from the overview's formats.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "description": "A project's id, or shared. The built-in PolyStella YAML takes a project only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": true,
+            "description": "A locale tag. The built-in PolyStella YAML takes one the project's published default content source uses.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file. The format decides its content type.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Content-Disposition": {
+                "$ref": "#/components/headers/Content-Disposition"
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "# bookshop release 1, pt-PT\n\"version\": \"1\"\n\"doNotTranslate\":\n  - \"Bookshop\"\n\"preferredTranslations\":\n  \"basket\": \"cesto\"\n\"styleRules\":\n  - \"category\": \"Tone\"\n    \"instruction\": \"Address the reader as tu.\"\n"
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is wrong, or the format has nothing to export.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rules/{rule}/overrides": {
+      "get": {
+        "operationId": "getRuleOverrides",
+        "summary": "List the layers with their own version of a rule",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The layers with their own version of the rule, as project:source:locale, with the drafts applied.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "layers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "layers"
+                  ]
+                },
+                "example": {
+                  "layers": [
+                    "shared:all:global",
+                    "bookshop:all:pt-PT"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such rule.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/drafts": {
+      "get": {
+        "operationId": "getDraftList",
+        "summary": "List every draft by layer, without what it says",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The drafts by layer.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftList"
+                },
+                "example": {
+                  "layers": [
+                    {
+                      "scope": {
+                        "project": "bookshop",
+                        "source": "all",
+                        "locale": "pt-PT"
+                      },
+                      "by": [
+                        "noor@example.com"
+                      ],
+                      "drafts": [
+                        [
+                          "term:t1",
+                          "1111111111111111"
+                        ],
+                        [
+                          "term:t2",
+                          "2222222222222222"
+                        ]
+                      ],
+                      "conflicts": []
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/drafts/{ref}": {
+      "get": {
+        "operationId": "getDraft",
+        "summary": "Get one draft",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "description": "The draft's ref, such as term:t2, percent-encoded.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[^/]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The draft.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FullDraft"
+                },
+                "example": {
+                  "draft": {
+                    "id": "change-2",
+                    "ref": "term:t2",
+                    "scope": {
+                      "project": "bookshop",
+                      "source": "all",
+                      "locale": "pt-PT"
+                    },
+                    "before": null,
+                    "after": {
+                      "kind": "term",
+                      "value": {
+                        "id": "t2",
+                        "scope": {
+                          "project": "bookshop",
+                          "source": "all",
+                          "locale": "pt-PT"
+                        },
+                        "source": "gift card",
+                        "translation": "cartão-presente"
+                      }
+                    },
+                    "by": "noor@example.com",
+                    "at": "2026-12-02T10:00:00.000Z",
+                    "version": "2222222222222222"
+                  },
+                  "overrides": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The ref in the address can't be decoded.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The draft is no longer there.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/requests/{id}": {
+      "get": {
+        "operationId": "getRequest",
+        "summary": "Get a pending request with its changes",
+        "security": [
+          {
+            "personSignIn": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The request's id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedRequest"
+                },
+                "example": {
+                  "id": "request-1",
+                  "by": "noor@example.com",
+                  "at": "2026-12-02T11:00:00.000Z",
+                  "note": "The French site says panier.",
+                  "changes": [
+                    {
+                      "id": "change-3",
+                      "ref": "term:t3",
+                      "scope": {
+                        "project": "bookshop",
+                        "source": "all",
+                        "locale": "fr-FR"
+                      },
+                      "before": null,
+                      "after": {
+                        "kind": "term",
+                        "value": {
+                          "id": "t3",
+                          "scope": {
+                            "project": "bookshop",
+                            "source": "all",
+                            "locale": "fr-FR"
+                          },
+                          "source": "basket",
+                          "translation": "panier"
+                        }
+                      },
+                      "by": "noor@example.com",
+                      "at": "2026-12-02T11:00:00.000Z"
+                    }
+                  ],
+                  "status": "pending",
+                  "settledBy": null,
+                  "settledAt": null,
+                  "comment": "",
+                  "preview": "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b",
+                  "words": [
+                    {
+                      "kind": "New term",
+                      "title": "basket"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request is already closed.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "personSignIn": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-constellation-session",
+        "description": "A signed-in person, never a service account key. With Constellation's own passkey sign-in, this is the session cookie it sets (named constellation-session on http://localhost). With the installation's own sign-in in front of the app, such as Cloudflare Access, the app doesn't read this cookie: it takes the person from what that sign-in adds to each request, which differs by installation."
+      }
+    },
+    "headers": {
+      "X-Request-Id": {
+        "required": true,
+        "description": "The app's ID for the request.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Content-Disposition": {
+        "required": true,
+        "description": "Says to save the file, and under which name.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "schemas": {
+      "Overview": {
+        "type": "object",
+        "properties": {
+          "publish": {
+            "type": "integer",
+            "description": "The last publish's number."
+          },
+          "layers": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LayerMark"
+            },
+            "description": "By project:source:locale. A layer that isn't listed has no drafts."
+          },
+          "me": {
+            "type": "object",
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PublishGrant"
+                },
+                "description": "Where they publish directly."
+              },
+              "admin": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "email",
+              "name",
+              "grants",
+              "admin"
+            ]
+          },
+          "signIn": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `passkeys`: Constellation signs people in itself.\n- `external`: The installation's own sign-in does.",
+            "x-extensible-enum": [
+              "passkeys",
+              "external"
+            ]
+          },
+          "workspace": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              },
+              "rules": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Rule"
+                }
+              },
+              "dnt": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DoNotTranslate"
+                }
+              },
+              "terms": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Term"
+                }
+              },
+              "readmes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Readme"
+                }
+              },
+              "markers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Marker"
+                }
+              },
+              "inflections": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/InflectionRules"
+                }
+              }
+            },
+            "required": [
+              "projects",
+              "rules",
+              "dnt",
+              "terms",
+              "readmes",
+              "markers",
+              "inflections"
+            ],
+            "description": "Only projects and inflection rules, as published. The rest comes from /api/glossary."
+          },
+          "drafts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlacedDraft"
+            },
+            "description": "Only drafts of projects and inflection rules."
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Release"
+            }
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "grants": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PublishGrant"
+                  },
+                  "description": "Where they publish directly."
+                },
+                "admin": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "email",
+                "name",
+                "grants",
+                "admin"
+              ]
+            }
+          },
+          "serviceAccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceAccount"
+            }
+          },
+          "credentials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credential"
+            }
+          },
+          "sourceDelivery": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceDelivery"
+            }
+          },
+          "retiredSources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "project": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "source"
+              ]
+            }
+          },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "New codes may be added, so accept others. Known codes:\n\n- `changed`: What it overrides changed.\n- `unmatched`: Nothing below links to it any more.",
+                  "x-extensible-enum": [
+                    "changed",
+                    "unmatched"
+                  ]
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "reason",
+                "at"
+              ]
+            }
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequestSummary"
+            },
+            "description": "Every pending request and the 200 newest."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityEvent"
+            }
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "import": {
+                  "type": "boolean"
+                },
+                "export": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "import",
+                "export"
+              ]
+            }
+          },
+          "models": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCatalog"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modelPrices": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "model",
+                    "source",
+                    "updatedAt"
+                  ]
+                }
+              },
+              "refetchable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "from",
+              "refetchable"
+            ]
+          },
+          "modelSettings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "scope": {
+                  "$ref": "#/components/schemas/Scope"
+                },
+                "settings": {
+                  "$ref": "#/components/schemas/ModelSettings"
+                },
+                "revision": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "scope",
+                "settings",
+                "revision"
+              ]
+            }
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "usedBytes": {
+                    "type": "number"
+                  },
+                  "maxBytes": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "almostFull": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "usedBytes",
+                  "maxBytes",
+                  "almostFull"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For admins only."
+          },
+          "sourcesWithEntries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As project:source, with the drafts applied."
+          }
+        },
+        "required": [
+          "publish",
+          "layers",
+          "me",
+          "signIn",
+          "workspace",
+          "drafts",
+          "releases",
+          "people",
+          "serviceAccounts",
+          "credentials",
+          "sourceDelivery",
+          "retiredSources",
+          "reviews",
+          "requests",
+          "events",
+          "formats",
+          "models",
+          "modelPrices",
+          "modelSettings",
+          "database",
+          "sourcesWithEntries"
+        ]
+      },
+      "LayerMark": {
+        "type": "object",
+        "properties": {
+          "drafts": {
+            "type": "integer"
+          },
+          "mark": {
+            "type": "string",
+            "description": "Changes with any change to the layer's drafts."
+          },
+          "moved": {
+            "description": "The mark of drafts in other layers whose published entry is in this one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "drafts",
+          "mark"
+        ]
+      },
+      "PublishGrant": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "source",
+          "locale"
+        ],
+        "description": "* matches any."
+      },
+      "Project": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "locales": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sourceLocale": {
+            "type": "string"
+          },
+          "useShared": {
+            "type": "object",
+            "properties": {
+              "rules": {
+                "type": "boolean"
+              },
+              "dnt": {
+                "type": "boolean"
+              },
+              "terms": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "rules",
+              "dnt",
+              "terms"
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentSource"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "locales",
+          "useShared",
+          "sources"
+        ]
+      },
+      "ContentSource": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "locales": {
+            "description": "Unset uses all the project's locales.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sourceLocale": {
+            "description": "Unset uses the project's.",
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `text`: Plain text.\n- `catalog`: Message catalog.\n- `json`: JSON.\n- `yaml`: YAML.\n- `toml`: TOML.\n- `markdown`: Markdown.\n- `mdx`: MDX.",
+            "x-extensible-enum": [
+              "text",
+              "catalog",
+              "json",
+              "yaml",
+              "toml",
+              "markdown",
+              "mdx"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "messageSyntax": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `polystella`: PolyStella's placeholders.\n- `icu`: ICU messages.",
+            "x-extensible-enum": [
+              "polystella",
+              "icu"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "Rule": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ruleId": {
+            "type": "string",
+            "description": "Shared by every override of the same rule."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "category": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "send": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `always`: Sent with every text.\n- `contains`: Sent with texts that contain one of terms.\n- `matches`: Sent with texts that match pattern.",
+            "x-extensible-enum": [
+              "always",
+              "contains",
+              "matches"
+            ]
+          },
+          "terms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "ruleId",
+          "scope",
+          "category",
+          "instruction",
+          "send",
+          "terms",
+          "pattern"
+        ]
+      },
+      "Scope": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "A project's id, or shared."
+          },
+          "source": {
+            "type": "string",
+            "description": "A content source's id, or all."
+          },
+          "locale": {
+            "type": "string",
+            "description": "A locale tag, or global for every locale."
+          }
+        },
+        "required": [
+          "project",
+          "source",
+          "locale"
+        ],
+        "description": "A layer."
+      },
+      "DoNotTranslate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "term": {
+            "type": "string"
+          },
+          "ignoreCase": {
+            "type": "boolean"
+          },
+          "inflections": {
+            "type": "boolean"
+          },
+          "warnOnly": {
+            "description": "Unset follows inflections.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "term"
+        ]
+      },
+      "Term": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "source": {
+            "type": "string"
+          },
+          "translation": {
+            "type": "string",
+            "description": "The first approved translation."
+          },
+          "otherTranslations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warning": {
+            "type": "string"
+          },
+          "ignoreCase": {
+            "type": "boolean"
+          },
+          "inflections": {
+            "type": "boolean"
+          },
+          "warnOnly": {
+            "description": "Unset follows inflections.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "source",
+          "translation"
+        ]
+      },
+      "Readme": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "body"
+        ]
+      },
+      "Marker": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "list": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `rules`: Style rules.\n- `dnt`: Do not translate.\n- `terms`: Preferred translations.",
+            "x-extensible-enum": [
+              "rules",
+              "dnt",
+              "terms"
+            ]
+          },
+          "key": {
+            "type": "string",
+            "description": "A ruleId, or the source text of the entry."
+          },
+          "ignoreCase": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `on`: Turns the inherited entry back on.\n- `off`: Turns the inherited entry off.",
+            "x-extensible-enum": [
+              "on",
+              "off"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "list",
+          "key",
+          "state"
+        ]
+      },
+      "InflectionRules": {
+        "type": "object",
+        "properties": {
+          "language": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "suffixes": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "language",
+          "scope"
+        ]
+      },
+      "PlacedDraft": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string",
+            "description": "kind:id, one pending change per entry."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Entity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a new entry."
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Entity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a removed entry."
+          },
+          "by": {
+            "type": "string",
+            "description": "A person's email, or service-account:id."
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 8601."
+          },
+          "version": {
+            "type": "string",
+            "description": "Renewed every time the draft is stored."
+          },
+          "stored": {
+            "type": "integer",
+            "description": "Orders drafts with the same at."
+          }
+        },
+        "required": [
+          "id",
+          "ref",
+          "scope",
+          "before",
+          "after",
+          "by",
+          "at",
+          "version",
+          "stored"
+        ]
+      },
+      "Entity": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "rule"
+              },
+              "value": {
+                "$ref": "#/components/schemas/Rule"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "dnt"
+              },
+              "value": {
+                "$ref": "#/components/schemas/DoNotTranslate"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "term"
+              },
+              "value": {
+                "$ref": "#/components/schemas/Term"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "readme"
+              },
+              "value": {
+                "$ref": "#/components/schemas/Readme"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "marker"
+              },
+              "value": {
+                "$ref": "#/components/schemas/Marker"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "project"
+              },
+              "value": {
+                "$ref": "#/components/schemas/Project"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "inflection"
+              },
+              "value": {
+                "$ref": "#/components/schemas/InflectionRules"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ]
+          }
+        ]
+      },
+      "Release": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "locales": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Locales whose glossary changed."
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Locales the content source stopped serving."
+          },
+          "note": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "source",
+          "number",
+          "locales",
+          "dropped",
+          "note",
+          "by",
+          "at"
+        ]
+      },
+      "ServiceAccount": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "project": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "locale": {
+                  "type": "string"
+                },
+                "permissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "New codes may be added, so accept others. Known codes:\n\n- `translate`: Translate content.\n- `glossary:read`: Fetch glossaries.\n- `glossary:draft`: Ask to publish glossary changes.\n- `usage:read`: Read usage.",
+                    "x-extensible-enum": [
+                      "translate",
+                      "glossary:read",
+                      "glossary:draft",
+                      "usage:read"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "project",
+                "source",
+                "locale",
+                "permissions"
+              ]
+            }
+          },
+          "disabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "grants",
+          "disabled"
+        ]
+      },
+      "Credential": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `key`: An API key.\n- `identity`: A linked machine identity.",
+            "x-extensible-enum": [
+              "key",
+              "identity"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "subject": {
+            "description": "The machine identity an identity links.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "account",
+          "kind",
+          "name",
+          "subject",
+          "createdAt",
+          "createdBy",
+          "lastUsedAt",
+          "expiresAt",
+          "revokedAt"
+        ],
+        "description": "Never holds a key or its hash."
+      },
+      "SourceDelivery": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "pin": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null serves the latest release."
+          },
+          "fetchedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fetchedRelease": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "source",
+          "pin",
+          "fetchedAt",
+          "fetchedRelease"
+        ]
+      },
+      "RequestSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string",
+            "description": "A person's email, or service-account:id."
+          },
+          "at": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `pending`: Waits for a publisher.\n- `approved`: Published.\n- `changes`: Sent back for changes.\n- `withdrawn`: Taken back by whoever asked.\n- `closed`: A publish removed everything it changes.",
+            "x-extensible-enum": [
+              "pending",
+              "approved",
+              "changes",
+              "withdrawn",
+              "closed"
+            ]
+          },
+          "settledBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settledAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "description": "The publisher's reply, or why a publish closed it."
+          },
+          "preview": {
+            "type": "string",
+            "description": "The fingerprint of what it would publish when it was made."
+          },
+          "changeCount": {
+            "type": "integer"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "by",
+          "at",
+          "note",
+          "status",
+          "settledBy",
+          "settledAt",
+          "comment",
+          "preview",
+          "changeCount",
+          "scopes"
+        ]
+      },
+      "ActivityEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `publish`: A publish, or kept reviews.\n- `request`: A request to publish.\n- `delivery`: A pin or a download.\n- `people`: People or service accounts.\n- `models`: Model settings or prices.",
+            "x-extensible-enum": [
+              "publish",
+              "request",
+              "delivery",
+              "people",
+              "models"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "credential": {
+            "description": "What a service account acted with.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "by",
+          "type",
+          "title",
+          "detail",
+          "requestId",
+          "credential"
+        ]
+      },
+      "ModelCatalog": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "price": {
+                  "$ref": "#/components/schemas/ModelPrice"
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "maxTokens": {
+                "type": "number"
+              },
+              "temperature": {
+                "type": "number"
+              },
+              "timeoutMs": {
+                "type": "number"
+              },
+              "firstTokenTimeoutMs": {
+                "type": "number"
+              },
+              "idleTimeoutMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "maxTokens",
+              "temperature",
+              "timeoutMs",
+              "firstTokenTimeoutMs",
+              "idleTimeoutMs"
+            ]
+          }
+        },
+        "required": [
+          "available",
+          "limits"
+        ]
+      },
+      "ModelPrice": {
+        "type": "object",
+        "properties": {
+          "inputPerMillion": {
+            "type": "number"
+          },
+          "outputPerMillion": {
+            "type": "number"
+          },
+          "cachedInputPerMillion": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "inputPerMillion",
+          "outputPerMillion"
+        ],
+        "description": "US dollars per million tokens."
+      },
+      "ModelSettings": {
+        "type": "object",
+        "properties": {
+          "chain": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxTokens": {
+            "type": "number"
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "timeoutMs": {
+            "type": "number"
+          },
+          "firstTokenTimeoutMs": {
+            "type": "number"
+          },
+          "idleTimeoutMs": {
+            "type": "number"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "What went wrong, in words."
+          },
+          "requestId": {
+            "type": "string",
+            "description": "The same as the X-Request-Id header."
+          }
+        },
+        "required": [
+          "error",
+          "requestId"
+        ]
+      },
+      "LayerGlossary": {
+        "type": "object",
+        "properties": {
+          "publish": {
+            "type": "integer",
+            "description": "The last publish's number."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "type": "integer",
+                  "description": "Orders the entries."
+                },
+                "entity": {
+                  "$ref": "#/components/schemas/Entity"
+                }
+              },
+              "required": [
+                "position",
+                "entity"
+              ]
+            },
+            "description": "Published entries, by position."
+          },
+          "drafts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlacedDraft"
+            },
+            "description": "By at, then stored."
+          },
+          "layers": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LayerMark"
+            },
+            "description": "By project:source:locale. A layer that isn't listed has no drafts."
+          }
+        },
+        "required": [
+          "publish",
+          "entries",
+          "drafts",
+          "layers"
+        ]
+      },
+      "SameText": {
+        "type": "object",
+        "properties": {
+          "publish": {
+            "type": "integer",
+            "description": "The last publish's number."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "type": "integer",
+                  "description": "Orders the entries."
+                },
+                "entity": {
+                  "$ref": "#/components/schemas/Entity"
+                }
+              },
+              "required": [
+                "position",
+                "entity"
+              ]
+            },
+            "description": "Published entries, by position."
+          },
+          "drafts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlacedDraft"
+            },
+            "description": "By at, then stored."
+          }
+        },
+        "required": [
+          "publish",
+          "entries",
+          "drafts"
+        ]
+      },
+      "DraftList": {
+        "type": "object",
+        "properties": {
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "scope": {
+                  "$ref": "#/components/schemas/Scope"
+                },
+                "by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Who changed something here, most changes first."
+                },
+                "drafts": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "string",
+                        "description": "Renewed every time the draft is stored."
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "description": "Each draft's ref and version, oldest first."
+                },
+                "conflicts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Refs that someone published over since they were drafted."
+                }
+              },
+              "required": [
+                "scope",
+                "by",
+                "drafts",
+                "conflicts"
+              ]
+            }
+          }
+        },
+        "required": [
+          "layers"
+        ]
+      },
+      "FullDraft": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string",
+                "description": "kind:id, one pending change per entry."
+              },
+              "scope": {
+                "$ref": "#/components/schemas/Scope"
+              },
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Entity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null for a new entry."
+              },
+              "after": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Entity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null for a removed entry."
+              },
+              "by": {
+                "type": "string",
+                "description": "A person's email, or service-account:id."
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601."
+              },
+              "version": {
+                "type": "string",
+                "description": "Renewed every time the draft is stored."
+              }
+            },
+            "required": [
+              "id",
+              "ref",
+              "scope",
+              "before",
+              "after",
+              "by",
+              "at",
+              "version"
+            ]
+          },
+          "overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The layer whose entry a new one overrides, or null."
+          }
+        },
+        "required": [
+          "draft",
+          "overrides"
+        ]
+      },
+      "OpenedRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string",
+            "description": "A person's email, or service-account:id."
+          },
+          "at": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "New codes may be added, so accept others. Known codes:\n\n- `pending`: Waits for a publisher.\n- `approved`: Published.\n- `changes`: Sent back for changes.\n- `withdrawn`: Taken back by whoever asked.\n- `closed`: A publish removed everything it changes.",
+            "x-extensible-enum": [
+              "pending",
+              "approved",
+              "changes",
+              "withdrawn",
+              "closed"
+            ]
+          },
+          "settledBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settledAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "description": "The publisher's reply, or why a publish closed it."
+          },
+          "preview": {
+            "type": "string",
+            "description": "The fingerprint of what it would publish when it was made."
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            }
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "title"
+              ]
+            },
+            "description": "What to call each change, in the same order."
+          }
+        },
+        "required": [
+          "id",
+          "by",
+          "at",
+          "note",
+          "status",
+          "settledBy",
+          "settledAt",
+          "comment",
+          "preview",
+          "changes",
+          "words"
+        ]
+      },
+      "Change": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string",
+            "description": "kind:id, one pending change per entry."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Entity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a new entry."
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Entity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a removed entry."
+          },
+          "by": {
+            "type": "string",
+            "description": "A person's email, or service-account:id."
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 8601."
+          }
+        },
+        "required": [
+          "id",
+          "ref",
+          "scope",
+          "before",
+          "after",
+          "by",
+          "at"
+        ]
+      }
+    }
+  }
+}

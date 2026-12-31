@@ -29,6 +29,7 @@ import {
   ok,
   withoutBody,
 } from "./route-harness.js";
+import { conforming } from "./conforming.js";
 
 /** Pinned here, so a new limit is a change to this table. */
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -221,6 +222,7 @@ const OPTIONS: Partial<ConstellationOptions> = {
 };
 
 export function defineRouteTableScenario(host: RouteHost, where: string): void {
+  const checked: RouteHost = { ...host, createConstellation: conforming(host.createConstellation, "workspace") };
   describe(`how every route answers ${where}`, () => {
     let h: Harness;
     let app: Constellation;
@@ -234,7 +236,7 @@ export function defineRouteTableScenario(host: RouteHost, where: string): void {
 
     beforeAll(async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
-      h = harness(host);
+      h = harness(checked);
       app = h.app(OPTIONS);
       const { key } = await h.seed(app);
       const person = (email: string) => ({ "x-test-person": email });

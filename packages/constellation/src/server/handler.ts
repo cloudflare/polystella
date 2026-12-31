@@ -73,15 +73,13 @@ import {
 } from "../translation/translate.js";
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { HEADLINES_AT_ONCE } from "../labels.js";
-import { draftList, fullDraft, headlines, openedRequest } from "./drafts.js";
-import { MAX_BODY_BYTES, json, jsonText, newToken, readJson, sha256 } from "./http.js";
+import { headlines } from "./drafts.js";
+import { MAX_BODY_BYTES, json, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
   accountGrant,
   credentialFields,
   id,
-  layerKeys,
-  textQuery,
   locale,
   machineSubject,
   modelPrice,
@@ -99,7 +97,7 @@ import { OPERATIONS } from "./operations/index.js";
 import type { MachineCaller, Operation, Services } from "./operations/operation.js";
 import { type Found, operationRouter } from "./operations/router.js";
 import { TRANSLATION_STATUS } from "./operations/translate.js";
-import { atOnePublish, layerGlossary, marksOf, overviewEntries, sourcesWithEntries, textGlossary } from "./overview.js";
+import { atOnePublish, marksOf, overviewEntries, sourcesWithEntries } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
@@ -381,7 +379,6 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
       .map((old) => ({ project: project.id, source: old.id })),
   );
 
-const DRAFT_PATH = /^\/api\/drafts\/([^/]+)$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
 const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
@@ -1037,10 +1034,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return { imported: items.length, conflicts, theirs };
   }
 
-  async function exportRoute(url: URL): Promise<Response> {
-    const format = formatOf(url.searchParams.get("format"), "export");
-    const project = url.searchParams.get("project") === SHARED ? SHARED : id(url.searchParams.get("project"), "project");
-    const loc = locale(url.searchParams.get("locale"), "locale");
+  async function exportRoute(query: URLSearchParams): Promise<Response> {
+    const format = formatOf(query.get("format"), "export");
+    const project = query.get("project") === SHARED ? SHARED : id(query.get("project"), "project");
+    const loc = locale(query.get("locale"), "locale");
     const [records, shared, own, releases] = await Promise.all([
       loadEntries(db, "WHERE ref GLOB 'project:*'", []),
       loadEntriesOf(db, SHARED),
@@ -1086,18 +1083,6 @@ export function createConstellation(options: ConstellationOptions): Constellatio
         refs.map((ref, i) => string(ref, `refs[${i}]`, 300)),
       ),
     });
-  }
-
-  async function fullDraftRoute(encoded: string): Promise<Response> {
-    let ref: string;
-    try {
-      ref = decodeURIComponent(encoded);
-    } catch {
-      throw new HttpError(400, "The draft's name in the address is broken");
-    }
-    const found = await fullDraft(db, ref);
-    if (!found) throw new HttpError(404, "This draft is no longer there.");
-    return json(found);
   }
 
   /** `movePins` lists the pinned sources whose pin should follow the release this publish cuts for them. */
@@ -1823,16 +1808,6 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     const me = await signedIn(request);
     // Only a page from before an update reads this.
     if (request.method === "GET" && pathname === "/api/state") throw new HttpError(400, OLD_PAGE);
-    if (request.method === "GET" && pathname === "/api/overview") return json(await overview(me));
-    if (request.method === "GET" && pathname === "/api/glossary")
-      return jsonText(await layerGlossary(db, layerKeys(url.searchParams.getAll("layer"))));
-    if (request.method === "GET" && pathname === "/api/glossary/same") return jsonText(await textGlossary(db, textQuery(url.searchParams)));
-    if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
-    const asked = REQUEST_PATH.exec(pathname);
-    if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await openedRequest(db, await pendingRequest(asked[1])));
-    if (request.method === "GET" && pathname === "/api/drafts") return json(await draftList(db));
-    const draftAt = DRAFT_PATH.exec(pathname);
-    if (request.method === "GET" && draftAt?.[1]) return fullDraftRoute(draftAt[1]);
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
     const answer = await postRoute(me, pathname, await readJson(request));
     return answer instanceof Response ? answer : written(me, answer);
@@ -1886,6 +1861,9 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     translate: translateRoute,
     requestChanges: machineRequestRoute,
     withdrawRequest: machineWithdrawRoute,
+    overview,
+    exportGlossary: exportRoute,
+    pendingRequest,
   };
 
   return {

@@ -9,6 +9,7 @@ import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/
 import type { LayerGlossary } from "../../src/server/overview.js";
 import { type PlacedDraft, publishEntities, saveDraft, savePerson } from "../../src/server/store.js";
 import { GLOBAL, asSeenNow, at, change, previewing, readingEverything, project, rule, term, type EverythingAnswer } from "../fixtures.js";
+import { conforming } from "./conforming.js";
 
 export interface MarksHost {
   createConstellation: typeof createConstellation;
@@ -30,6 +31,7 @@ const word = (id: string, translation: string, layer = at("blog", "ja-JP")): Ent
 type SaveAnswer = EntriesNow & Marks & { drafts: PlacedDraft[]; sourcesWithEntries: Record<string, boolean>; error?: string };
 
 export function defineMarksScenario(host: MarksHost, where: string): void {
+  const create = readingEverything(previewing(conforming(host.createConstellation)));
   describe(`noticing what changed ${where}`, () => {
     let db: SqlDatabase;
     let app: ReturnType<typeof createConstellation>;
@@ -98,7 +100,7 @@ export function defineMarksScenario(host: MarksHost, where: string): void {
           await after?.();
         },
       };
-      app = readingEverything(previewing(host.createConstellation))({
+      app = create({
         db,
         snapshots,
         admins: [ADMIN],

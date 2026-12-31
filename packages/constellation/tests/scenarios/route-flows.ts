@@ -29,6 +29,7 @@ import {
   line,
   ok,
 } from "./route-harness.js";
+import { conforming } from "./conforming.js";
 
 /** Holds pt-PT of the bookshop and nothing else. */
 const EDITOR = "roberta@example.com";
@@ -53,6 +54,7 @@ const rule = (id: string, scope: ReturnType<typeof at>) => ({
 type Body = Record<string, unknown>;
 
 export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
+  const checked: RouteHost = { ...host, createConstellation: conforming(host.createConstellation, "workspace") };
   describe(`every route doing its work ${where}`, () => {
     let h: Harness;
     let app: Constellation;
@@ -89,7 +91,7 @@ export function defineRouteFlowsScenario(host: RouteHost, where: string): void {
 
     beforeAll(async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
-      h = harness(host);
+      h = harness(checked);
       app = h.app(options);
       ({ key } = await h.seed(app));
     });

@@ -22,6 +22,7 @@ import {
   term,
   type EverythingAnswer,
 } from "../fixtures.js";
+import { conforming } from "./conforming.js";
 
 export interface DraftListHost {
   createConstellation: typeof createConstellation;
@@ -41,6 +42,7 @@ const aTerm = (id: string, scope: Scope, source: string, extra = {}): Entity => 
 });
 
 export function defineDraftListScenario(host: DraftListHost, where: string): void {
+  const create = readingEverything(previewing(conforming(host.createConstellation)));
   describe(`the drafts without the state ${where}`, () => {
     let db: SqlDatabase;
     let app: ReturnType<typeof createConstellation>;
@@ -89,7 +91,7 @@ export function defineDraftListScenario(host: DraftListHost, where: string): voi
       const formats = [
         { id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] },
       ];
-      app = readingEverything(previewing(host.createConstellation))({
+      app = create({
         db,
         snapshots,
         admins: [ADMIN],

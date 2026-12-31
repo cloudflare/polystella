@@ -7,6 +7,7 @@ import type { EntriesNow } from "../../src/server/handler.js";
 import type { SnapshotStore, SqlDatabase, createConstellation } from "../../src/server/index.js";
 import { saveDraft } from "../../src/server/store.js";
 import { GLOBAL, asSeenNow, at, project, rule, term, previewing, readingEverything, type EverythingAnswer } from "../fixtures.js";
+import { conforming } from "./conforming.js";
 
 export interface SeenDraftsHost {
   createConstellation: typeof createConstellation;
@@ -26,6 +27,7 @@ const OLD_PAGE = "This page is from before an update. Reload it, then try again.
 const textItem = (text: string, id = "tone") => ({ after: { kind: "rule", value: rule(id, id, GLOBAL, text) } satisfies Entity });
 
 export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): void {
+  const create = readingEverything(previewing(conforming(host.createConstellation)));
   describe(`acting only on the drafts someone saw ${where}`, () => {
     let db: SqlDatabase;
     let app: ReturnType<typeof createConstellation>;
@@ -85,7 +87,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
       const formats = [
         { id: "entities", label: "Entities", import: ({ content }: { content: string }) => JSON.parse(content) as Entity[] },
       ];
-      app = readingEverything(previewing(host.createConstellation))({
+      app = create({
         db,
         snapshots,
         admins: [ADMIN],
@@ -428,7 +430,7 @@ export function defineSeenDraftsScenario(host: SeenDraftsHost, where: string): v
         { sql: "ALTER TABLE drafts DROP COLUMN version" },
         { sql: "DELETE FROM schema_version WHERE version >= 17" },
       ]);
-      const upgraded = readingEverything(previewing(host.createConstellation))({
+      const upgraded = create({
         db,
         snapshots: host.storage().snapshots,
         admins: [ADMIN],

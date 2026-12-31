@@ -1,5 +1,9 @@
 import * as z from "zod";
+import { type OpenedRequest, openedRequest } from "../drafts.js";
+import { json } from "../http.js";
+import { EXAMPLES } from "./examples.js";
 import { defineOperation, errorAnswer } from "./operation.js";
+import { change, describes, requestFields } from "./schemas.js";
 
 const entry = z.looseObject({ kind: z.string(), value: z.looseObject({}) });
 
@@ -8,8 +12,36 @@ const answered = (status: "pending" | "withdrawn") => z.object({ id: z.string(),
 const NO_ACCOUNT = errorAnswer("No valid service account key or machine identity.");
 const BROKE = errorAnswer("Something went wrong.");
 
-/** How a service account asks people to publish changes. */
+const opened = describes<OpenedRequest>()(
+  z
+    .object({
+      ...requestFields,
+      changes: z.array(change),
+      words: z.array(z.object({ kind: z.string(), title: z.string() })).describe("What to call each change, in the same order."),
+    })
+    .meta({ id: "OpenedRequest" }),
+);
+
+/** How people read a request that waits for them, and how a service account asks people to publish changes. */
 export const requestOperations = [
+  defineOperation({
+    id: "getRequest",
+    method: "GET",
+    path: "/api/requests/{id}",
+    params: { id: /^[A-Za-z0-9-]+$/ },
+    paramDocs: { id: { description: "The request's id." } },
+    summary: "Get a pending request with its changes",
+    audience: "workspace",
+    signIn: "person",
+    answers: {
+      200: { description: "The request.", schema: opened, example: EXAMPLES.request },
+      401: errorAnswer("Nobody is signed in."),
+      404: errorAnswer("No such request."),
+      409: errorAnswer("The request is already closed."),
+      500: errorAnswer("Something went wrong."),
+    },
+    handle: async ({ params }, { db, pendingRequest }) => json(await openedRequest(db, await pendingRequest(params.id))),
+  }),
   defineOperation({
     id: "createServiceAccountRequest",
     method: "POST",

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PolyStella Constellation API",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": "Translate content with a team's published glossaries, and fetch those glossaries for builds. The web app's own routes, and those that ask to publish glossary changes, aren't part of this document.\n\n**Signing in.** Send a service account key as `Authorization: Bearer cst_…`, or use a machine identity that the installation's sign-in verified, and no `Authorization` header. `/health` and `/ready` need neither, unless something in front of the app blocks them.\n\n**Request IDs.** Every answer from the app has an `X-Request-Id` header, and every JSON error from it has the same value as `requestId`. An unexpected error answers `500` with `error` and `requestId`. A server or proxy in front of the app can answer on its own, without either.\n\n**Compatibility.** Within version 1, answers can gain fields and codes at any time: accept the ones you don't know. Requests are strict: an option the API doesn't know is refused with `UNKNOWN_OPTION`. The keys inside `content` and `context.hints` are yours.\n\n**Partial results.** Each paragraph, message or selected text succeeds or fails alone. A translation can answer `200` with some texts in their original words, or left out of a catalog, so check `status` for each locale before you publish its `content`.\n\n**Limits of a translation request.** These are the defaults, and an installation can change them. A request over one is refused. Three refuse nothing: after `timeMs` you get what is finished, or a `504` when no locale has usable text, `replayMs` says how long an answer is kept, and `replayBytes` how much room all kept answers have. A few fixed limits also protect the app from content that is slow to read, and `error` says which one a request is over.\n\n| Limit | Default | What it counts |\n| :---- | :------ | :------------- |\n| `bytes` | 250000 | Bytes in the body of a request. |\n| `depth` | 32 | Lists and objects inside each other, in JSON, YAML, TOML and catalogs. |\n| `values` | 25000 | Everything in that data: lists, objects, texts, numbers and the rest. |\n| `locales` | 30 | Target locales. |\n| `texts` | 1000 | Texts to translate: paragraphs, messages or selected values. |\n| `translations` | 1000 | Texts × target locales. |\n| `documentBytes` | 50000 | Bytes of the texts to translate × target locales. Catalogs have no such limit. |\n| `inputTokens` | 250000 | Estimated tokens of all prompts for all target locales, before any retry. |\n| `timeMs` | 50000 | Milliseconds from the start of a request to its answer. Signing in and reading the glossary count too. What is finished by then is the answer. |\n| `replayMs` | 3600000 | Milliseconds an answer is kept to give it again for the same Idempotency-Key. |\n| `replayBytes` | 100000000 | Bytes of all these kept answers together, in the whole installation. One that finds no room isn't kept. |"
   },
   "paths": {
@@ -954,9 +954,6 @@
               "hints": {
                 "description": "Notes that explain what single texts mean, never translated or returned. Each is named by a catalog key, or by the path of one selected text such as products[0].name or a front matter field; paths can't have wildcards. A hint for a text that isn't there is refused.",
                 "type": "object",
-                "propertyNames": {
-                  "type": "string"
-                },
                 "additionalProperties": {
                   "type": "string"
                 }
@@ -1074,9 +1071,6 @@
           },
           "results": {
             "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
             "additionalProperties": {
               "$ref": "#/components/schemas/LocaleTranslation"
             },
@@ -1302,11 +1296,13 @@
             "description": "Every locale of the content source, by locale tag."
           },
           "inflectionRules": {
+            "description": "By language. Left out when there are none. A list that a language doesn't set keeps PolyStella's built-in one.",
             "type": "object",
             "additionalProperties": {
               "type": "object",
               "properties": {
                 "suffixes": {
+                  "description": "Pairs of a word ending and its replacement.",
                   "type": "array",
                   "items": {
                     "type": "array",
@@ -1320,22 +1316,20 @@
                     ],
                     "minItems": 2,
                     "maxItems": 2
-                  },
-                  "description": "Pairs of a word ending and its replacement."
+                  }
                 },
                 "words": {
+                  "description": "Groups of forms of one word.",
                   "type": "array",
                   "items": {
                     "type": "array",
                     "items": {
                       "type": "string"
                     }
-                  },
-                  "description": "Groups of forms of one word."
+                  }
                 }
               }
-            },
-            "description": "By language. Left out when there are none. A list that a language doesn't set keeps PolyStella's built-in one."
+            }
           }
         },
         "required": [
@@ -1366,16 +1360,16 @@
                       "type": "string"
                     },
                     "ignoreCase": {
-                      "type": "boolean",
-                      "description": "Match the term in any capitalisation. Default false."
+                      "description": "Match the term in any capitalisation. Default false.",
+                      "type": "boolean"
                     },
                     "inflections": {
-                      "type": "boolean",
-                      "description": "Match the term's other forms too. Default false."
+                      "description": "Match the term's other forms too. Default false.",
+                      "type": "boolean"
                     },
                     "warnOnly": {
-                      "type": "boolean",
-                      "description": "A missed entry only warns. Default: the value of inflections."
+                      "description": "A missed entry only warns. Default: the value of inflections.",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -1402,25 +1396,25 @@
                           "type": "string"
                         },
                         {
+                          "minItems": 1,
                           "type": "array",
                           "items": {
                             "type": "string"
-                          },
-                          "minItems": 1
+                          }
                         }
                       ]
                     },
                     "ignoreCase": {
-                      "type": "boolean",
-                      "description": "Match the term in any capitalisation. Default false."
+                      "description": "Match the term in any capitalisation. Default false.",
+                      "type": "boolean"
                     },
                     "inflections": {
-                      "type": "boolean",
-                      "description": "Match the term's other forms too. Default false."
+                      "description": "Match the term's other forms too. Default false.",
+                      "type": "boolean"
                     },
                     "warnOnly": {
-                      "type": "boolean",
-                      "description": "A missed entry only warns. Default: the value of inflections."
+                      "description": "A missed entry only warns. Default: the value of inflections.",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -1443,6 +1437,7 @@
                   "type": "string"
                 },
                 "when": {
+                  "description": "Absent when the rule is always sent. Otherwise it is sent only with texts that contain one of terms, or match pattern.",
                   "anyOf": [
                     {
                       "type": "object",
@@ -1470,8 +1465,7 @@
                         "pattern"
                       ]
                     }
-                  ],
-                  "description": "Absent when the rule is always sent. Otherwise it is sent only with texts that contain one of terms, or match pattern."
+                  ]
                 }
               },
               "required": [

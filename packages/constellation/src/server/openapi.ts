@@ -6,7 +6,7 @@ import { ANSWER_HEADERS, type Answer, type Operation } from "./operations/operat
  * The document's own version, apart from the package's. The major number is the one in the URL. Raise the minor number for
  * anything added (a route, option, field, status or code) or any other compatible change, and the patch for wording.
  */
-const API_VERSION = "1.2.0";
+const API_VERSION = "1.2.1";
 
 type Schema = Record<string, unknown>;
 
@@ -44,12 +44,42 @@ ${Object.entries(LIMITS)
   .map(([name, what]) => `| \`${name}\` | ${DEFAULT_TRANSLATION_LIMITS[name as keyof TranslationLimits]} | ${what} |`)
   .join("\n")}`;
 
-/** Listed exactly as Zod writes them, so that the document stays the same. */
-const UNTIDIED = new Set(["TranslationRequest", "TranslationAnswer", "LocaleTranslation", "TranslationProblem", "TranslationUsage"]);
+/** What a document says of itself, and the ways to sign in that its operations name. */
+export interface About {
+  title: string;
+  version: string;
+  description: string;
+  securitySchemes: Record<string, object>;
+}
 
-const LAST_KEYS = ["minItems", "maxItems", "description", "x-extensible-enum"];
+const PUBLIC: About = {
+  title: "PolyStella Constellation API",
+  version: API_VERSION,
+  description: DESCRIPTION,
+  securitySchemes: { serviceAccountKey: { type: "http", scheme: "bearer" } },
+};
 
-/** A JSON Schema without what Zod adds that refuses nothing JSON can hold here, and with its keys in the document's order. */
+/** The workspace's own document, committed as `workspace-openapi.json` and served by nothing. */
+export const WORKSPACE: About = {
+  title: "PolyStella Constellation workspace API",
+  version: "0.1.0",
+  description: `What the workspace, Constellation's own web app, reads. It is internal to the workspace and can change with any release, so don't build anything else on it. The public API has its own document.
+
+Every operation checks who is signed in, and what they may do, on its own, whichever page calls it. Answers can gain fields and codes at any time: accept the ones you don't know. Every answer has an \`X-Request-Id\` header, and every JSON error has the same value as \`requestId\`.`,
+  securitySchemes: {
+    personSignIn: {
+      type: "apiKey",
+      in: "cookie",
+      name: "__Host-constellation-session",
+      description:
+        "A signed-in person, never a service account key. With Constellation's own passkey sign-in, this is the session cookie it sets (named constellation-session on http://localhost). With the installation's own sign-in in front of the app, such as Cloudflare Access, the app doesn't read this cookie: it takes the person from what that sign-in adds to each request, which differs by installation.",
+    },
+  },
+};
+
+const SIGN_INS = { none: [], person: [{ personSignIn: [] }], serviceAccount: [{ serviceAccountKey: [] }] };
+
+/** A JSON Schema without what Zod adds that refuses nothing JSON can hold here. */
 function tidy(node: unknown, isSchema = true): unknown {
   if (Array.isArray(node)) return node.map((item) => tidy(item));
   if (typeof node !== "object" || node === null) return node;
@@ -63,7 +93,7 @@ function tidy(node: unknown, isSchema = true): unknown {
       !(key === "maximum" && value === Number.MAX_SAFE_INTEGER) &&
       !(key === "items" && value === false),
   );
-  return Object.fromEntries(kept.sort(([a], [b]) => LAST_KEYS.indexOf(a) - LAST_KEYS.indexOf(b)));
+  return Object.fromEntries(kept);
 }
 
 /** Writes Zod schemas as the document shows them. One with an `id` becomes a reference, and is added to `components`. */
@@ -79,7 +109,7 @@ function schemaWriter(components: Schema): (schema: z.ZodType) => unknown {
     const text = JSON.stringify(written).replaceAll('"$ref":"#/$defs/', '"$ref":"#/components/schemas/');
     const { $schema: _dialect, $defs = {}, ...own } = JSON.parse(text) as Schema & { $defs?: Schema };
     for (const [name, component] of Object.entries($defs)) {
-      const shown = UNTIDIED.has(name) ? component : tidy(component);
+      const shown = tidy(component);
       if (Object.hasOwn(components, name) && JSON.stringify(components[name]) !== JSON.stringify(shown))
         throw new Error(`Two different schemas have the id ${name}`);
       components[name] = shown;
@@ -89,25 +119,27 @@ function schemaWriter(components: Schema): (schema: z.ZodType) => unknown {
 }
 
 function documented(operation: Operation, schemaOf: (schema: z.ZodType) => unknown): Schema {
-  const { id, summary, description, signIn, params, paramDocs = {}, requestHeaders = {}, body, answers } = operation;
+  const { id, summary, description, signIn, params, paramDocs = {}, requestHeaders = {}, query = {}, body, answers } = operation;
   const parameters = [
     ...Object.entries(params).map(([name, pattern]) => {
       const { schema, ...doc } = paramDocs[name] ?? {};
       return { name, in: "path", required: true, ...doc, schema: schema ? schemaOf(schema) : { type: "string", pattern: pattern.source } };
     }),
+    ...Object.entries(query).map(([name, { description, required = false, schema }]) => {
+      return { name, in: "query", required, description, schema: schema ? schemaOf(schema) : { type: "string" } };
+    }),
     ...Object.entries(requestHeaders).map(([name, { description, pattern }]) => {
       return { name, in: "header", required: false, description, schema: { type: "string", pattern: pattern.source } };
     }),
   ];
-  const content = ({ schema, example }: Pick<Answer, "schema" | "example">) => ({
-    "application/json": { schema: schemaOf(schema), ...(example ? { example } : {}) },
+  const content = ({ schema, example, contentType = "application/json" }: Pick<Answer, "schema" | "example" | "contentType">) => ({
+    [contentType]: { schema: schemaOf(schema), ...(example ? { example } : {}) },
   });
   return {
     operationId: id,
     summary,
     ...(description === undefined ? {} : { description }),
-    // shortcut: a person's sign-in shows as none, name its scheme before a document lists such an operation.
-    security: signIn === "serviceAccount" ? [{ serviceAccountKey: [] }] : [],
+    security: SIGN_INS[signIn],
     ...(parameters.length === 0 ? {} : { parameters }),
     ...(body === undefined || body === "none" ? {} : { requestBody: { required: true, content: content(body) } }),
     responses: Object.fromEntries(
@@ -121,20 +153,22 @@ function documented(operation: Operation, schemaOf: (schema: z.ZodType) => unkno
 
 /**
  * The OpenAPI 3.1 document of `operations`, in their order. It holds nothing about an installation, so every one serves the same.
- * A change to it needs a new `API_VERSION`, and the committed `openapi.json` renewed.
+ * A change to the public one needs a new `API_VERSION`, and either committed document changes with `pnpm openapi`.
  */
-export function openapiDocument(operations: readonly Operation[]) {
+export function openapiDocument(operations: readonly Operation[], { title, version, description, securitySchemes }: About = PUBLIC) {
   const schemas: Schema = {};
   const schemaOf = schemaWriter(schemas);
   const paths: Record<string, Schema> = {};
   for (const operation of operations) (paths[operation.path] ??= {})[operation.method.toLowerCase()] = documented(operation, schemaOf);
+  const answered = operations.flatMap(({ answers }) => Object.values(answers));
+  const used = new Set(["X-Request-Id", ...answered.flatMap(({ headers = [] }) => headers)]);
   return {
     openapi: "3.1.0",
-    info: { title: "PolyStella Constellation API", version: API_VERSION, description: DESCRIPTION },
+    info: { title, version, description },
     paths,
     components: {
-      securitySchemes: { serviceAccountKey: { type: "http", scheme: "bearer" } },
-      headers: ANSWER_HEADERS,
+      securitySchemes,
+      headers: Object.fromEntries(Object.entries(ANSWER_HEADERS).filter(([name]) => used.has(name))),
       schemas,
     },
   };

@@ -1,6 +1,8 @@
 import * as z from "zod";
+import type { ApprovalRequest } from "../../changes.js";
 import type { Credential, Person, ServiceAccount } from "../../model.js";
 import type { TranslationLimits } from "../../translation/limits.js";
+import type { ConstellationOverview } from "../handler.js";
 import type { SnapshotStore } from "../ports.js";
 import type { RequestContext } from "../request-log.js";
 import type { SqlDatabase } from "../sql.js";
@@ -30,6 +32,11 @@ export interface Services {
   translate(asked: AskedByAccount): Promise<Response>;
   requestChanges(caller: MachineCaller, body: Record<string, unknown>): Promise<Response>;
   withdrawRequest(caller: MachineCaller, id: string): Promise<Response>;
+  overview(me: Person): Promise<ConstellationOverview>;
+  /** The download `GET /api/export` answers, for what `query` asks. */
+  exportGlossary(query: URLSearchParams): Promise<Response>;
+  /** Throws a 404 for a request that isn't there, and a 409 for a closed one. */
+  pendingRequest(id: string): Promise<ApprovalRequest>;
 }
 
 /** The names between braces in a path. */
@@ -62,14 +69,17 @@ export const ANSWER_HEADERS = {
     description: "Seconds to wait before sending the same request again. Only with REQUEST_IN_PROGRESS.",
     schema: { type: "integer" },
   },
+  "Content-Disposition": { required: true, description: "Says to save the file, and under which name.", schema: { type: "string" } },
 };
 
 export interface Answer {
   description: string;
   schema: z.ZodType;
+  /** Of an answer that isn't JSON. */
+  contentType?: string;
   /** Beside X-Request-Id, which every answer has. */
   headers?: (keyof typeof ANSWER_HEADERS)[];
-  example?: object;
+  example?: object | string;
 }
 
 /** The JSON object a POST takes. `readJson` reads it once the caller has signed in, and refuses anything else. */
@@ -115,6 +125,8 @@ export type Operation<Path extends string = string> = SignIn<Path> &
     paramDocs?: { [Name in NamesIn<Path>]?: { description?: string; schema?: z.ZodType } };
     /** Only for the API document: the handler reads and checks them. */
     requestHeaders?: Record<string, { description: string; pattern: RegExp }>;
+    /** Only for the API document, like `requestHeaders`. Without a `schema`, a parameter is a string. */
+    query?: Record<string, { description: string; required?: boolean; schema?: z.ZodType }>;
     /** Throws when this installation doesn't offer it. Runs once the caller has signed in, before the body is read. */
     assertOffered?: (services: Services) => void | Promise<void>;
     /** Which API document lists it, "undocumented" for none yet. It grants and refuses nothing: `signIn` and the handler do. */

@@ -2,9 +2,12 @@ import { Validator } from "@seriousme/openapi-schema-validator";
 import { describe, expect, it } from "vitest";
 
 import { createConstellation, memorySnapshots } from "../src/server/index.js";
+import { WORKSPACE, openapiDocument } from "../src/server/openapi.js";
+import { OPERATIONS } from "../src/server/operations/index.js";
 import { sqlite } from "../src/node/index.js";
 import { parseTranslationRequest } from "../src/translation/request.js";
 import openapi from "../openapi.json" with { type: "json" };
+import workspace from "../workspace-openapi.json" with { type: "json" };
 import { problemsOf } from "./scenarios/conforming.js";
 
 async function served(): Promise<Record<string, unknown>> {
@@ -109,5 +112,58 @@ describe("the OpenAPI document", () => {
       replayMs: 3_600_000,
       replayBytes: 100_000_000,
     });
+  });
+});
+
+const workspaceDocument = () =>
+  openapiDocument(
+    OPERATIONS.filter(({ audience }) => audience === "workspace"),
+    WORKSPACE,
+  );
+
+describe("the workspace document", () => {
+  // The same script renews it.
+  it("is workspace-openapi.json; renew it with `pnpm --filter @cloudflare/polystella-constellation openapi`", async () => {
+    await expect(`${JSON.stringify(workspaceDocument(), null, 2)}\n`).toMatchFileSnapshot("../workspace-openapi.json");
+  });
+
+  it("is a valid OpenAPI 3.1 document whose references all resolve", async () => {
+    const validator = new Validator();
+    expect(await validator.validate(workspaceDocument())).toEqual({ valid: true });
+    expect(() => validator.resolveRefs()).not.toThrow();
+  });
+
+  it("shares no path with the public one, and no schema but the error's", () => {
+    const shared = (a: object, b: object) => Object.keys(a).filter((key) => key in b);
+    expect(shared(workspace.paths, openapi.paths)).toEqual([]);
+    expect(shared(workspace.components.schemas, openapi.components.schemas)).toEqual(["Error"]);
+    expect(shared(workspace.components.securitySchemes, openapi.components.securitySchemes)).toEqual([]);
+  });
+
+  it("never asks for a Bearer token, or writes a date other than as a string", () => {
+    expect(JSON.stringify(workspace.components.securitySchemes)).not.toMatch(/bearer"|"http"|Authorization/i);
+    expect(JSON.stringify(workspace)).not.toContain("date-time");
+  });
+
+  it("has an example of every answer that works, which fits its schema", async () => {
+    type Content = Record<string, { example?: unknown; schema: object } | undefined>;
+    type Operation = { responses: Record<string, { content: Content; headers: object }> };
+    const paths = workspace.paths as unknown as Record<string, { get: Operation }>;
+    expect(Object.keys(paths).length).toBeGreaterThan(0);
+    for (const [path, { get }] of Object.entries(paths)) {
+      const content = get.responses["200"]?.content;
+      const file = content?.["*/*"];
+      if (file) {
+        expect(typeof file.example, path).toBe("string");
+        continue;
+      }
+      const example = content?.["application/json"]?.example;
+      expect(example, path).toBeDefined();
+      const sent = new Request(`https://constellation.test${path.replace(/\{\w+\}/g, "x")}`);
+      const answer = Response.json(example, { headers: { "x-request-id": "any" } });
+      expect(await problemsOf(sent, answer), path).toEqual([]);
+      // Or a path the checker doesn't match would pass whatever it answered.
+      expect(await problemsOf(sent, Response.json({}, { headers: { "x-request-id": "any" } })), path).not.toEqual([]);
+    }
   });
 });

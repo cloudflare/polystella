@@ -37,19 +37,13 @@ const ROUTES = [
   "/api/auth/links",
   "/api/auth/revoke",
   "/api/state",
-  "/api/overview",
-  "/api/glossary",
-  "/api/glossary/same",
-  "/api/export",
   "/api/import",
   "/api/drafts",
   "/api/drafts/discard",
   "/api/drafts/headlines",
-  "/api/drafts/{ref}",
   "/api/preview",
   "/api/publish",
   "/api/requests",
-  "/api/requests/{id}",
   "/api/requests/{id}/approve",
   "/api/requests/{id}/return",
   "/api/requests/{id}/withdraw",
@@ -67,14 +61,14 @@ const ROUTES = [
 ];
 
 /**
- * Names a path's route: the first of `defined`, then ROUTES, that it fits. Logged in place of the path, which can hold ids or
- * anything a caller typed.
+ * Names a path's route: the first of `defined`, then ROUTES, that it fits, those without a `{name}` before the rest. Logged in
+ * place of the path, which can hold ids or anything a caller typed.
  */
 export function routeNames(defined: string[]): (pathname: string) => string {
   // Several names in one segment count as one wildcard: two would take very long to refuse a long path.
-  const patterns = [...defined, ...ROUTES].map(
-    (route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{[^/]*\}/g, "[^/]+")}$`)] as const,
-  );
+  // Or `/api/drafts/{ref}` would name POST /api/drafts/discard too.
+  const byName = [...defined, ...ROUTES].sort((a, b) => Number(a.includes("{")) - Number(b.includes("{")));
+  const patterns = byName.map((route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{[^/]*\}/g, "[^/]+")}$`)] as const);
   return (pathname) => patterns.find(([, pattern]) => pattern.test(pathname))?.[0] ?? "other";
 }
 
