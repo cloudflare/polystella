@@ -5,6 +5,7 @@ export { type PasskeyOptions, type PasskeySignIn, passkeys } from "./passkeys.js
 export { HttpError, ID, canonicalLocale, parseEntity } from "./parse.js";
 export {
   type Identity,
+  type JobFiles,
   type MachineIdentity,
   type SignedInUser,
   type SnapshotStore,

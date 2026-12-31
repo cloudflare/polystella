@@ -81,7 +81,7 @@ function readBack(answer: string): TranslationResult | undefined {
  * What the caller sent, as one text, without anything the deployment sets. A new option must have no default in the schema, or a
  * retry sent after the update that adds it wouldn't match its first request.
  */
-function written(key: string, request: TranslationRequest): string {
+function written(key: string, request: object): string {
   try {
     return JSON.stringify([key, request]);
   } catch (error) {
@@ -90,10 +90,26 @@ function written(key: string, request: TranslationRequest): string {
   }
 }
 
-/**
- * Only hashes of `key` are stored. The fingerprint holds it too, so a leaked one can't confirm a guess of a short text. `db` is the
- * real one: `wait` ends with setup, and `save` and `free` come after it.
- */
+/** All that is stored of an `Idempotency-Key`: a hash that names it by its caller and operation, and one of the whole request. */
+export interface KeyHashes {
+  id: string;
+  /** Holds the key too, so a leaked one can't confirm a guess of a short text. */
+  fingerprint: string;
+}
+
+export async function hashKey(caller: string, operation: "translate" | "jobs", key: string, request: object): Promise<KeyHashes> {
+  const [id, fingerprint] = await Promise.all([sha256(JSON.stringify([caller, operation, key])), sha256(written(key, request))]);
+  return { id, fingerprint };
+}
+
+export function refuseReusedKey(): never {
+  throw new TranslationRequestError(
+    "IDEMPOTENCY_KEY_REUSED",
+    "This Idempotency-Key was sent with another request. Send this one with a new key",
+  );
+}
+
+/** `db` is the real one: `wait` ends with setup, and `save` and `free` come after it. */
 export async function openReplayKey(
   { db, requestLimits, keepRunning }: Pick<TranslationServices, "db" | "requestLimits" | "keepRunning">,
   {
@@ -105,21 +121,21 @@ export async function openReplayKey(
     wait,
   }: { key: string; account: string; request: TranslationRequest; requestId: string; startedAt: number; wait: Wait },
 ): Promise<ReplayKey> {
-  const [id, fingerprint] = await Promise.all([sha256(JSON.stringify([account, "translate", key])), sha256(written(key, request))]);
+  const { id, fingerprint } = await hashKey(account, "translate", key, request);
   const endsAt = startedAt + requestLimits.timeMs;
 
-  function inBackground(work: Promise<void>, what: string): Promise<void> {
+  function inBackground(work: Promise<unknown>, what: string): Promise<unknown> {
     const done = work.catch((error: unknown) => console.error(`Couldn't ${what} for request ${requestId}: ${errorDetail(error)}`));
     keepRunning(done);
     return done;
   }
-  async function untilTimeIsUp(done: Promise<void>): Promise<void> {
+  async function untilTimeIsUp(done: Promise<unknown>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeIsUp = new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, endsAt - Date.now()))));
     await Promise.race([done, timeIsUp]);
     clearTimeout(timer);
   }
-  const giveBack = (): Promise<void> => db.batch([freeReplay(id, requestId), sweepReplays(Date.now())]);
+  const giveBack = (): Promise<unknown> => db.batch([freeReplay(id, requestId), sweepReplays(Date.now())]);
   const FREE = "free the Idempotency-Key";
   async function keep(answer: string, bytes: number): Promise<void> {
     const most = requestLimits.replayBytes;
@@ -131,12 +147,7 @@ export async function openReplayKey(
   return {
     async holder() {
       const row = await wait(() => loadReplay(db, id, Date.now()));
-      if (row && row.fingerprint !== fingerprint)
-        throw new TranslationRequestError(
-          "IDEMPOTENCY_KEY_REUSED",
-          "This Idempotency-Key was sent with another request. Send this one with a new key",
-        );
-      return row;
+      return row && row.fingerprint !== fingerprint ? refuseReusedKey() : row;
     },
     async claim({ project, source }) {
       const row = { id, fingerprint, requestId, project, source, expiresAt: endsAt + LOCK_MARGIN_MS };

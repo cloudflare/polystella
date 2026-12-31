@@ -535,7 +535,7 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   };
 
   /** Waits for a write that only records a visit or a use. Without room for it, the request goes on and its log record has the error. */
-  async function recorded(context: RequestContext, write: Promise<void>): Promise<void> {
+  async function recorded(context: RequestContext, write: Promise<unknown>): Promise<void> {
     try {
       await write;
     } catch (error) {

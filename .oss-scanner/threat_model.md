@@ -417,6 +417,53 @@ Tests: [translating text](../packages/constellation/tests/translate-text.test.ts
 [request checks](../packages/constellation/tests/translation.test.ts),
 [repeated requests](../packages/constellation/tests/translate-replay.test.ts).
 
+### Background translation jobs (Constellation)
+
+Only their storage exists. No route makes, shows or cancels a job and nothing
+runs one, so an installation holds none yet. This says what the storage
+guarantees, and what the routes and the worker have to add.
+
+- **In the database:** ids, the project, source and target locales, the state,
+  counts, error codes with fixed words, dates, who submitted the job and the id
+  of the credential used. It holds no text, no name of a text and no glossary
+  entry. An `Idempotency-Key` is stored only as the two hashes that a
+  translation request's key has.
+- **In files,** under `jobs/{id}/` in the bucket or directory that also has the
+  releases, not encrypted: the request with its content and instructions, the
+  settings the job was accepted with, saved progress and the results. Progress
+  can hold a provider's own words about a failed text, and progress and results
+  the glossary entries that were missed. Whoever can read the bucket or the
+  directory can read them all.
+- **No credential is stored.** What is written of the settings is a fixed list
+  of fields, so another one, such as a key, is dropped.
+- **Who may read a job (not enforced yet, no route exists):** the person or
+  service account that submitted it, whichever of its keys is used; admins;
+  and service accounts with `jobs:read` for its project, source and locale,
+  texts included, or with `jobs:manage`, without its texts. No grant can hold
+  these two permissions until routes check them. The storage checks nobody's
+  rights. A route must, and must leave out `details` for an account without
+  `glossary:read`, as a translation request does.
+- **How long:** the texts can't be read from 7 days after the job ended, or
+  the time its request chose, at most 30 days unless the deployment allows
+  more. The job itself and its key last 30 days, never shorter than its texts
+  and at least an hour. A regular sweep deletes both. It only ever deletes inside
+  `jobs/{id}/`, so no release and no other file. Copies in backups and in D1's
+  own history last longer, as they do for stored answers.
+- **What isn't covered (code only):** the time starts when a job ends, so the
+  texts of a job that nothing finishes stay. The worker has to finish every
+  job once its deadline, 24 hours after acceptance by default, has passed. The
+  number and size of all jobs together have no limit yet.
+- **Two workers:** a locale belongs to one worker for a limited time. After
+  that, whether or not another has taken it over, none of its writes count: one
+  database statement decides. Files are named by their content, so a late one
+  can't change a file in use. A file left behind goes with its job at the latest.
+- **After an update:** every file has the version of its shape. One of another
+  version, older or newer, is refused and never guessed at, and so is progress
+  for texts that were split another way.
+
+Tests: [storage](../packages/constellation/tests/scenarios/job-storage.ts),
+[answers, limits and permissions](../packages/constellation/tests/job-contract.test.ts).
+
 ### Identity and tokens (Constellation)
 
 The deployment picks one identity: Cloudflare Access (`access()`), the
@@ -579,7 +626,9 @@ Observed behaviour, not retention guarantees:
   (tested). Removing someone's access, or a successful
   operator recovery, deletes that person's passkeys, sessions and sign-in
   links (tested). Expired sessions, links and challenges are deleted when new
-  ones are created (code only).
+  ones are created (code only). How long
+  [background jobs](#background-translation-jobs-constellation) are kept has its
+  own section.
 
 ## Assumptions
 
