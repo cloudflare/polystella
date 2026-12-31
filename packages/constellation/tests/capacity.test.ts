@@ -71,6 +71,11 @@ it.each([
     "pools must be a plain object",
   ],
   [
+    "pools in a prototype that has none itself",
+    { pools: Object.create(Object.assign(Object.create(null), { model: { requestsPerMinute: 4 } })) },
+    "pools must be a plain object",
+  ],
+  [
     "limits of a pool in its prototype",
     { pools: { model: { __proto__: { requestsPerMinute: 4 } } as never } },
     "pool model: must be a plain object",

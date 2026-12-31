@@ -75,7 +75,10 @@ export interface SavedCapacity {
   permits: HeldPermit[];
   /** The calls of the last minute. By model, so they count in whatever pool it is in now. */
   started: [model: string, calls: StartedCalls[]][];
-  /** The last pool of the models above and those of the permits, for one that isn't in exactly one later on. */
+  /**
+   * The last pool of every model that ever got a call, for one that isn't in exactly one later on. It stays when nothing of the model
+   * counts any more: a provider's wait can be reported after the permit is over.
+   */
   pools: [model: string, pool: string][];
   turns: [who: string, turn: number][];
   lastGrantAt: Partial<Record<CallKind, number>>;
@@ -112,6 +115,7 @@ export class CapacityDecisions {
   readonly #poolOf: (model: string) => string;
   /** The same, but the last pool it was in while there are no pools: they can come back without the model. */
   readonly #lastPoolOf: (model: string) => string;
+  readonly #lastPools: Map<string, string>;
   readonly #problemWith: CheckedLimits["problemWith"];
   #pausedAt: number | undefined;
   /** Nothing is granted before this. */
@@ -134,8 +138,8 @@ export class CapacityDecisions {
 
   constructor({ limits, poolOf, problemWith }: CheckedLimits, { state, waiting }: LoadedCapacity, now: number) {
     this.#limits = limits;
-    const lastPools = new Map(isCurrent(state) ? state.pools : []);
-    this.#lastPoolOf = (model) => poolOf(model) ?? lastPools.get(model) ?? model;
+    this.#lastPools = new Map(isCurrent(state) ? state.pools : []);
+    this.#lastPoolOf = (model) => poolOf(model) ?? this.#lastPools.get(model) ?? model;
     this.#poolOf = Object.keys(limits.pools).length === 0 ? (model) => model : this.#lastPoolOf;
     this.#problemWith = problemWith;
     if (state === undefined) return;
@@ -311,7 +315,8 @@ export class CapacityDecisions {
     this.#isChanged = false;
     this.#changedWaiting = new Set();
     const permits = [...this.#permits.values()];
-    const counted = new Set([...this.#started.keys(), ...this.#providerWaits.keys(), ...permits.map(({ model }) => model)]);
+    for (const model of [...this.#started.keys(), ...this.#providerWaits.keys(), ...permits.map(({ model }) => model)])
+      this.#lastPools.set(model, this.#lastPoolOf(model));
     return {
       waiting,
       state: {
@@ -323,7 +328,7 @@ export class CapacityDecisions {
         lastTurn: this.#lastTurn,
         permits,
         started: [...this.#started],
-        pools: [...counted].map((model) => [model, this.#lastPoolOf(model)]),
+        pools: [...this.#lastPools.keys()].map((model) => [model, this.#lastPoolOf(model)]),
         turns: [...this.#turns],
         lastGrantAt: this.#lastGrantAt,
         blocked: this.#blocked,

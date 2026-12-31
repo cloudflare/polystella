@@ -938,6 +938,35 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         }
       });
 
+      it("wait together for the provider when one that was taken out says so after its permit is over", async () => {
+        const alone = { pools: { shared: { models: [MODEL] } } };
+        for (const isTakenOutBefore of [true, false]) {
+          await begin({ pools: { shared: { models: both } } });
+          const late = await granted(user({ model: OTHER_MODEL }));
+          if (isTakenOutBefore) await world.restart(alone);
+          await world.advance(PERMIT_MS);
+          // Saves, when nothing of it counts any more.
+          await world.capacity.release(await granted(user()));
+          await world.restart(alone);
+          await world.capacity.release(late, { retryAfterMs: MINUTE });
+          expect(await user(), `taken out before: ${isTakenOutBefore}`).toMatchObject({ granted: false, reason: "provider" });
+        }
+      });
+
+      it("count together again when pools come back without one that was called meanwhile", async () => {
+        await begin({ pools: together });
+        await world.capacity.release(await granted(user({ model: OTHER_MODEL })));
+        await world.restart({ pools: {} });
+        await world.advance(MINUTE);
+        // Saves, when nothing of it counts any more.
+        await world.capacity.release(await granted(user()));
+        await world.restart({ pools: {} });
+        for (const permit of await permits(2, () => user({ model: OTHER_MODEL }))) await world.capacity.release(permit);
+        await world.restart({ pools: { shared: { models: [MODEL], requestsPerMinute: 4 } } });
+        await granted(user());
+        expect(await user()).toMatchObject({ granted: false, reason: "rate" });
+      });
+
       it("have nothing to do with each other while there are no pools", async () => {
         await begin({ pools: together });
         await world.capacity.release(await granted(user()));

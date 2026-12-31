@@ -68,7 +68,7 @@ export interface CheckedLimits {
 function isRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === null || Object.getPrototypeOf(prototype) === null;
+  return prototype === null || prototype === Object.prototype;
 }
 
 const POOL_LIMITS = ["callsAtOnce", "requestsPerMinute", "tokensPerMinute"];
