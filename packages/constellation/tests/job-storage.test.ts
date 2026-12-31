@@ -32,3 +32,10 @@ it("leaves nothing behind when it can't replace a file", async () => {
   await expect(fileSnapshots(directory).put("blocked/a.json", "x")).rejects.toThrow();
   expect(readdirSync(folder)).toEqual(["a.json"]);
 });
+
+it.each(["", "..", "jobs/", "jobs/../bundles"])("deletes nothing for the folder %j", async (folder) => {
+  const files = fileSnapshots(join(directory, "guarded"));
+  await files.put("bundles/a.json", "a release");
+  await expect(files.deleteFolder(folder)).rejects.toThrow("isn't a folder");
+  expect(await files.get("bundles/a.json")).toBe("a release");
+});

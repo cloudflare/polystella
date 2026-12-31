@@ -66,6 +66,10 @@ export function fileSnapshots(directory: string): JobFiles {
         throw error;
       }
     },
-    deleteFolder: (folder) => rm(pathOf(folder), { recursive: true, force: true }),
+    async deleteFolder(folder) {
+      // Without this, no name at all would mean every file, and dots could lead out of the directory.
+      if (folder.split("/").some((part) => ["", ".", ".."].includes(part))) throw new Error(`[constellation] "${folder}" isn't a folder`);
+      await rm(pathOf(folder), { recursive: true, force: true });
+    },
   };
 }

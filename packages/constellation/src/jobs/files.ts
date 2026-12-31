@@ -26,6 +26,8 @@ const modelSettingsSchema = z.object({
  */
 export const jobInputSchema = z.object({
   version: z.literal(1),
+  /** Random, for `segmentsFingerprint`. Only here, never in the database. */
+  salt: z.string(),
   request: translationRequestSchema,
   settings: z.object({
     project: z.string(),
@@ -40,7 +42,7 @@ export const jobInputSchema = z.object({
     models: z.record(z.string(), modelSettingsSchema),
   }),
 });
-export type JobInput = Omit<z.infer<typeof jobInputSchema>, "version">;
+export type JobInput = Omit<z.infer<typeof jobInputSchema>, "version" | "salt">;
 
 const notes = {
   attempts: z.number(),
@@ -90,12 +92,15 @@ export class UnreadableJobFile extends Error {
 
 export const jobFolder = (id: string): string => `jobs/${id}`;
 export const inputPath = (id: string): string => `${jobFolder(id)}/input.json`;
-/** `name` is the hash of what is in the file, so a file that a row names never changes. */
+/** `name` is a hash of what is in the file, so a file that a row names never changes. */
 export const localePath = (id: string, locale: string, name: string): string => `${jobFolder(id)}/${locale}/${name}.json`;
 
-/** Names the texts that content was split into. It changes when an update of the app splits the same content another way. */
-export const segmentsFingerprint = (texts: readonly Pick<SourceText, "id" | "text">[]): Promise<string> =>
-  sha256(JSON.stringify(texts.map(({ id, text }) => [id, text])));
+/**
+ * Names the texts that content was split into. It changes when an update of the app splits the same content another way. `salt` is
+ * that of the job's input: without it, someone who can only read the database could check a guess of a short text.
+ */
+export const segmentsFingerprint = (texts: readonly Pick<SourceText, "id" | "text">[], salt: string): Promise<string> =>
+  sha256(JSON.stringify([salt, texts.map(({ id, text }) => [id, text])]));
 
 const versioned = z.object({ version: z.number() });
 

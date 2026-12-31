@@ -429,7 +429,10 @@ guarantees, and what the routes and the worker have to add.
   entry, as long as the worker takes the messages from the fixed ones that a
   translation request answers with: the storage keeps what it is given. An
   `Idempotency-Key` is stored only as the two hashes that a translation
-  request's key has.
+  request's key has. The hash that says which texts the content was split into,
+  and the names of files, which are hashes of what they hold, each include a
+  random value that isn't in the database, so neither can confirm a guess of a
+  short text.
 - **In files,** under `jobs/{id}/` in the bucket or directory that also has the
   releases, not encrypted: the request with its content and instructions, the
   settings the job was accepted with, saved progress and the results. Progress

@@ -37,7 +37,6 @@ const NOW = Date.parse("2027-01-31T09:30:00.000Z");
 const at = (time: number): string => new Date(time).toISOString();
 const OWNER = "service-account:ci";
 const TEXTS = ["a", "b", "c", "d"].map((id) => ({ id, text: `Text ${id}` }));
-const FINGERPRINT = segmentsFingerprint(TEXTS);
 
 const request = (targetLocales: string[], content = "Hello"): JobInput["request"] => ({ content, targetLocales, cache: "default" });
 const inputFor = (body: JobInput["request"], place: { project?: string; source?: string } = {}): JobInput => ({
@@ -108,6 +107,8 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
     });
     const accept = async (locales?: string[], options: Parameters<typeof submission>[0] = {}, now = NOW): Promise<string> =>
       (await acceptJob(storage, await submission({ ...(locales ? { body: request(locales) } : {}), ...options }), now)).id;
+    /** As a worker gets it: from the texts and the job's input. */
+    const fingerprintOf = async (id: string, texts = TEXTS) => segmentsFingerprint(texts, (await loadInput(storage.files, id)).salt);
     const claim = async (jobId: string, locale: string, now = NOW, until = now + HOUR): Promise<LocaleClaim> => {
       const claimed = await claimLocale(storage.db, { jobId, locale }, { now, until });
       if (!claimed) throw new Error(`${locale} is not free`);
@@ -172,6 +173,19 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         expect(settings).toEqual({ ...inputFor(body).settings, models: { "fr-FR": { chain: ["alpha"] } } });
         expect(await storage.files.get(`${jobFolder(id)}/input.json`)).not.toContain("SECRET");
         expect(await rows("job_uploads")).toEqual([]);
+      });
+
+      it("keeps no hash in the database that can confirm a guess of a text", async () => {
+        for (const key of ["one", "two"]) {
+          const id = await accept(["fr-FR"], { key });
+          const progress = { outcomes: new Map([["a", done("A")]]) };
+          const mine = await saveProgress(storage, await claim(id, "fr-FR"), progress, { now: NOW, until: NOW + HOUR });
+          await finishLocale(storage, mine, FINISHED.success, NOW);
+        }
+        // The key, the request, the texts, the progress and the result of two jobs that differ in nothing but the key.
+        const hashes = JSON.stringify([await rows("jobs"), await rows("job_locales")]).match(/[0-9a-f]{64}/g) ?? [];
+        expect(hashes).toHaveLength(10);
+        expect(new Set(hashes).size).toBe(10);
       });
 
       it("makes one job of identical submissions at the same moment", async () => {
@@ -255,7 +269,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         ).rejects.toThrow("the answer was lost");
         const [stored] = await rows("jobs");
         expect(await acceptJob(storage, given, NOW)).toEqual({ id: stored?.id, isNew: false });
-        expect(await loadInput(storage.files, String(stored?.id))).toEqual(given.input);
+        expect(await loadInput(storage.files, String(stored?.id))).toEqual({ ...given.input, salt: expect.any(String) });
       });
 
       it("accepts nothing whose input a sweep took for abandoned", async () => {
@@ -303,6 +317,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
           jobId: id,
           locale: "fr-FR",
           epoch: 1,
+          salt: expect.any(String),
           saved: [],
           succeeded: 0,
           failed: 0,
@@ -313,7 +328,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
             source: "default",
             deadlineAt: NOW + DAY,
             segments: 4,
-            fingerprint: await FINGERPRINT,
+            fingerprint: await fingerprintOf(id),
           },
         });
         expect(await load(id)).toMatchObject({
@@ -362,7 +377,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
 
         const next = await claim(id, "fr-FR", NOW + MINUTE);
         const all = new Map<string, TranslationOutcome>([["a", done("A")], ...more]);
-        expect(await readProgress(storage.files, next, await FINGERPRINT)).toEqual({ outcomes: all, state: { calls: 4 } });
+        expect(await readProgress(storage.files, next, await fingerprintOf(id))).toEqual({ outcomes: all, state: { calls: 4 } });
         const last = await saveProgress(
           storage,
           next,
@@ -393,7 +408,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
           ["b", failed],
         ]);
         const saved = await saveProgress(storage, await claim(await accept(), "fr-FR"), { outcomes }, SOON);
-        expect((await readProgress(storage.files, saved, await FINGERPRINT)).outcomes).toEqual(outcomes);
+        expect((await readProgress(storage.files, saved, await fingerprintOf(saved.jobId))).outcomes).toEqual(outcomes);
       });
 
       it("counts progress once when only the answer was lost", async () => {
@@ -429,7 +444,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         await expect(finishLocale(storage, kept, FINISHED.success, late)).rejects.toThrow(ClaimLostError);
         expect([await rows("jobs"), await rows("job_locales")]).toEqual(before);
         const next = then === "nobody else has it yet" ? await claim(id, "fr-FR", late) : { ...kept, epoch: 2 };
-        expect((await readProgress(storage.files, next, await FINGERPRINT)).outcomes).toEqual(progress.outcomes);
+        expect((await readProgress(storage.files, next, await fingerprintOf(id))).outcomes).toEqual(progress.outcomes);
         expect(await finishLocale(storage, next, FINISHED.success, late + 1)).toEqual({ jobEnded: true });
       });
     });
@@ -592,7 +607,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         expect((await renewClaim(storage.db, mine, { now: NOW + 3, until: NOW + MINUTE })).job.status).toBe("cancelling");
         const next = await claim(id, "fr-FR", NOW + MINUTE);
         expect(next.job.status).toBe("cancelling");
-        expect((await readProgress(storage.files, next, await FINGERPRINT)).outcomes).toEqual(outcomes);
+        expect((await readProgress(storage.files, next, await fingerprintOf(id))).outcomes).toEqual(outcomes);
 
         expect(await finishLocale(storage, next, FINISHED.cancelled, NOW + MINUTE + 1)).toEqual({ jobEnded: true });
         expect(await load(id)).toMatchObject({
@@ -627,7 +642,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         const other = { ...(JSON.parse((await storage.files.get(path)) ?? "") as object), version, outcomes: "in another shape" };
         await storage.files.put(path, JSON.stringify(other));
 
-        const { outcomes, unreadable } = await readProgress(storage.files, mine, await FINGERPRINT);
+        const { outcomes, unreadable } = await readProgress(storage.files, mine, await fingerprintOf(id));
         expect(unreadable).toMatchObject({ reason: "version" });
         expect([...outcomes.keys()]).toEqual(["a", "c"]);
         const result = resultOf("partial", "SAVED_WORK_UNREADABLE", "SAVED_WORK_UNREADABLE");
@@ -646,7 +661,7 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         const id = await accept();
         const progress = { outcomes: new Map([["a", done("A")]]) };
         const mine = await saveProgress(storage, await claim(id, "fr-FR"), progress, { now: NOW, until: NOW + HOUR });
-        const split = await segmentsFingerprint([{ id: "a", text: "Text a Text b" }, ...TEXTS.slice(2)]);
+        const split = await fingerprintOf(id, [{ id: "a", text: "Text a Text b" }, ...TEXTS.slice(2)]);
         expect(split).not.toBe(mine.job.fingerprint);
         expect(await readProgress(storage.files, mine, split)).toMatchObject({ outcomes: new Map(), unreadable: { reason: "segments" } });
         // Also when nothing is saved: the job counts the texts of the first split.

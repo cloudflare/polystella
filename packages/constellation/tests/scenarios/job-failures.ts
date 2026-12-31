@@ -197,6 +197,8 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
     beforeEach(reset);
 
     const accept = async (options: Submit = {}, now = NOW) => (await acceptJob(storage, await submission(options), now)).id;
+    /** As a worker gets it: from the texts and the job's input. */
+    const fingerprintOf = async (id: string, texts = TEXTS) => segmentsFingerprint(texts, (await loadInput(storage.files, id)).salt);
     const claim = async (jobId: string, locale = "fr-FR", now = NOW, until = now + HOUR): Promise<LocaleClaim> => {
       const claimed = await claimLocale(storage.db, { jobId, locale }, { now, until });
       if (!claimed) throw new Error(`${locale} is not free`);
@@ -220,16 +222,27 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
       return id;
     };
 
-    /** Rows and files, with the random job ids replaced by the order the jobs were made in. */
+    /**
+     * Rows and files, without what is random: a job's id becomes its place in the order the jobs were made in, a file's name what
+     * the file holds, and every other hash and salt the same word.
+     */
     async function everything(): Promise<string[]> {
       const jobs = await storage.db.all("SELECT * FROM jobs ORDER BY created_at, id");
+      const files = await stillThere();
       const rows = [
         ...jobs,
         ...(await storage.db.all("SELECT * FROM job_locales")),
         ...(await storage.db.all("SELECT * FROM job_uploads")),
-        ...(await stillThere()),
+        ...files,
       ];
-      return rows.map((row) => jobs.reduce((line, job, n) => line.replaceAll(String(job.id), `job-${n}`), JSON.stringify(row))).sort();
+      const known = [
+        ...jobs.map((job, n) => [String(job.id), `job-${n}`] as const),
+        ...files.flatMap(([key, body]) => (key.match(/[0-9a-f]{64}/) ?? []).map((name) => [name, `file ${body}`] as const)),
+      ];
+      return rows
+        .map((row) => known.reduce((line, [random, name]) => line.replaceAll(random, name), JSON.stringify(row)))
+        .map((line) => line.replace(/[0-9a-f]{64}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "random"))
+        .sort();
     }
 
     type Run = (s: JobStorage) => Promise<unknown>;
@@ -387,7 +400,8 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
             check: async (a, b) => {
               valueOf(b);
               const jobs = await storage.db.all("SELECT id FROM jobs");
-              if (a.status === "fulfilled") expect(await loadInput(storage.files, String(jobs[0]?.id))).toEqual(given.input);
+              if (a.status === "fulfilled")
+                expect(await loadInput(storage.files, String(jobs[0]?.id))).toEqual({ ...given.input, salt: expect.any(String) });
               else expect(jobs).toEqual([]);
               await sweepJobs(storage, { now: NOW + 4 * DAY, limit: 10 });
               expect(await stillThere()).toHaveLength(jobs.length);
@@ -490,7 +504,7 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
               expect({ isNew, sameAsOld: id === old }).toEqual({ isNew: true, sameAsOld: false });
               await sweepJobs(storage, { now: METADATA_DUE, limit: 10 });
               expect(await storage.db.all("SELECT id FROM jobs")).toEqual([{ id }]);
-              expect(await loadInput(storage.files, id)).toEqual(given.input);
+              expect(await loadInput(storage.files, id)).toEqual({ ...given.input, salt: expect.any(String) });
               expect((await stillThere()).map(([key]) => key)).toEqual([inputPath(id)]);
             },
           };
@@ -547,13 +561,13 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
           result?: JobResult;
           finish?: { claim: LocaleClaim; given: typeof SUCCESS };
         }
-        const fingerprint = await segmentsFingerprint(TEXTS);
 
         for (let seed = 1; seed <= runs; seed++) {
           const random = randomFrom(seed * 104_729);
           const pick = <T>(items: readonly T[]): T => items[random(items.length)] as T;
           await reset();
           const id = await accept({ locales });
+          const fingerprint = await fingerprintOf(id);
           const model = new Map(locales.map((locale): [string, Model] => [locale, { epoch: 0, until: NOW, saved: new Map() }]));
           const modelOf = (locale: string) => model.get(locale) as Model;
           const claims = new Map<string, LocaleClaim>();
@@ -713,7 +727,7 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
         const outcomes = new Map(odd.map((text) => [text, done(text)]));
         const state = { [odd[2] as string]: odd };
         const saved = await saveProgress(storage, await claim(id, "zh-Hant-TW"), { outcomes, state }, { now: NOW, until: NOW + HOUR });
-        expect(await readProgress(storage.files, saved, await segmentsFingerprint(texts))).toEqual({ outcomes, state });
+        expect(await readProgress(storage.files, saved, await fingerprintOf(id, texts))).toEqual({ outcomes, state });
 
         const result = resultWith({ content });
         const whole = { result, succeeded: odd.length, failed: 0 };
@@ -841,9 +855,10 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
     });
 
     it("never hands progress of another split to a worker as fitting", async () => {
-      const mine = await claim(await accept());
+      const id = await accept();
+      const mine = await claim(id);
       // An updated copy of the app splits the content into one text instead of four, before anything is saved.
-      const updated = await segmentsFingerprint([{ id: "a", text: "Text a. Text b. Text c. Text d." }]);
+      const updated = await fingerprintOf(id, [{ id: "a", text: "Text a. Text b. Text c. Text d." }]);
       expect(await readProgress(storage.files, mine, updated)).toMatchObject({ outcomes: new Map(), unreadable: { reason: "segments" } });
       const kept = await save(mine, "a");
       expect(await readProgress(storage.files, kept, updated)).toMatchObject({ outcomes: new Map(), unreadable: { reason: "segments" } });

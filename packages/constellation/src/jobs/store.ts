@@ -87,10 +87,11 @@ export async function acceptJob(
   if (earlier !== undefined) return { id: earlier, isNew: false };
 
   const id = crypto.randomUUID();
+  const salt = crypto.randomUUID();
   const { project, source } = input.settings;
   const uploadEnds = iso(now + UPLOAD_MS);
   await db.batch([{ sql: "INSERT INTO job_uploads (job_id, expires_at) VALUES (?, ?)", params: [id, uploadEnds] }]);
-  await files.put(inputPath(id), JSON.stringify(jobInputSchema.parse({ version: 1, ...input }, { jitless: true })));
+  await files.put(inputPath(id), JSON.stringify(jobInputSchema.parse({ version: 1, ...input, salt }, { jitless: true })));
   const [, accepted = []] = await db.batch([
     // The key of a job whose time is over is free, also before a sweep has deleted that job.
     { sql: "UPDATE jobs SET key_hash = NULL WHERE key_hash = ? AND metadata_expires_at <= ?", params: [key?.id ?? null, iso(now)] },
@@ -102,7 +103,7 @@ export async function acceptJob(
             ON CONFLICT (key_hash) DO NOTHING RETURNING id`,
       params: [
         ...[id, owner, credential, key?.id ?? null, key?.fingerprint ?? null, project, source],
-        ...[JSON.stringify(targetLocales), texts.length, await segmentsFingerprint(texts)],
+        ...[JSON.stringify(targetLocales), texts.length, await segmentsFingerprint(texts, salt)],
         ...[iso(now), iso(now + limits.lifetimeMs), contentMs, Math.max(limits.metadataMs, contentMs)],
         ...[id, uploadEnds],
       ],
@@ -215,8 +216,8 @@ export async function listJobs(db: SqlDatabase, filter: JobFilter, now: number):
   };
 }
 
-/** For a worker: what the caller sent and the settings the job was accepted with. Throws `UnreadableJobFile`. */
-export async function loadInput(files: Pick<JobFiles, "get">, id: string): Promise<JobInput> {
+/** For a worker: what the caller sent, the settings the job was accepted with and its `salt`. Throws `UnreadableJobFile`. */
+export async function loadInput(files: Pick<JobFiles, "get">, id: string): Promise<JobInput & { salt: string }> {
   const { version: _version, ...input } = await readJobFile(files, inputPath(id), jobInputSchema);
   return input;
 }
@@ -226,6 +227,8 @@ export interface LocaleClaim {
   jobId: string;
   locale: string;
   epoch: number;
+  /** Random, and part of the names of its files: a name in the database can't confirm a guess of a text. Never stored there. */
+  salt: string;
   /** The names of the saved progress files, oldest first. */
   saved: string[];
   succeeded: number;
@@ -256,10 +259,11 @@ const claimRow = (jobId: string, locale: string): SqlStatement => ({
   params: [jobId, locale],
 });
 
-const claimOf = (row: SqlRow): LocaleClaim => ({
+const claimOf = (row: SqlRow, salt: string): LocaleClaim => ({
   jobId: text(row.job_id),
   locale: text(row.locale),
   epoch: Number(row.epoch),
+  salt,
   saved: json<string[]>(row.progress),
   succeeded: Number(row.succeeded),
   failed: Number(row.failed),
@@ -293,7 +297,7 @@ export async function claimLocale(
     },
     claimRow(jobId, locale),
   ]);
-  return claimed.length > 0 && row ? claimOf(row) : undefined;
+  return claimed.length > 0 && row ? claimOf(row, crypto.randomUUID()) : undefined;
 }
 
 /**
@@ -319,7 +323,7 @@ async function writeUnderClaim(
   const isHeld = held(claim, now);
   const { jobId, locale, epoch } = claim;
   const body = JSON.stringify(content);
-  const name = await sha256(body);
+  const name = await sha256(claim.salt + body);
   const isDone = (row: SqlRow): boolean => row.epoch === epoch && arrived(row, name);
 
   const [[before] = [], mine = []] = await db.batch([
@@ -350,7 +354,7 @@ export async function renewClaim(
     claimRow(claim.jobId, claim.locale),
   ]);
   if (renewed.length === 0 || !row) throw new ClaimLostError(claim);
-  return claimOf(row);
+  return claimOf(row, claim.salt);
 }
 
 /**
@@ -379,14 +383,14 @@ export async function saveProgress(
       },
     ],
   );
-  return claimOf(row);
+  return claimOf(row, claim.salt);
 }
 
 /**
  * All that is saved for a locale. Call it for every claim, also when nothing is saved: `fingerprint` is that of the texts as this app
- * splits them now, and the job counts them as they were split when it was accepted. With `unreadable`, another version of the app
- * split them differently or wrote some of it: then don't translate on. Finish the locale with the outcomes that are here, and
- * `SAVED_WORK_UNREADABLE` for the other texts.
+ * splits them now, with the `salt` of the job's input, and the job counts them as they were split when it was accepted. With
+ * `unreadable`, another version of the app split them differently or wrote some of it: then don't translate on. Finish the locale
+ * with the outcomes that are here, and `SAVED_WORK_UNREADABLE` for the other texts.
  */
 export async function readProgress(
   files: Pick<JobFiles, "get">,
