@@ -1,4 +1,5 @@
 import type { SqlDatabase, SqlStatement } from "../server/sql.js";
+import { LONGEST_TIMER_MS } from "./capacity.js";
 import { CapacityCoordinator, type CapacityOptions, type CapacityStore } from "./coordinator.js";
 import type { BackgroundWaiter } from "./decisions.js";
 
@@ -47,7 +48,10 @@ function sqlStore(db: SqlDatabase, tick: () => Promise<void>): CapacityStore {
     async schedule(at) {
       clearTimeout(timer);
       // It never keeps a process alive that has nothing else to do.
-      timer = at === undefined ? undefined : setTimeout(() => void tick().catch(() => undefined), at - Date.now()).unref();
+      timer =
+        at === undefined
+          ? undefined
+          : setTimeout(() => void tick().catch(() => undefined), Math.min(at - Date.now(), LONGEST_TIMER_MS)).unref();
     },
   };
 }

@@ -190,7 +190,10 @@ export class CapacityDecisions {
     const kept = this.#collectOffer(key, call.tokens, now);
     if (kept) return kept;
     const known = this.#background.get(key);
-    if (known === undefined && this.#isLineFull(call.pool)) return { granted: false, reason: "full" };
+    if (known?.pool !== call.pool && this.#isLineFull(call.pool)) {
+      this.leave(call);
+      return { granted: false, reason: "full" };
+    }
     // Asking again with nothing new saves nothing.
     if (known?.pool !== call.pool || known.tokens !== call.tokens || known.missedOffers > 0) {
       const { pool, project, tokens, jobId, locale } = call;

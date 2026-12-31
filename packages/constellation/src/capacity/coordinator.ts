@@ -7,6 +7,7 @@ import {
   type CapacityStatus,
   CapacityUnavailableError,
   type ImmediateCall,
+  LONGEST_TIMER_MS,
   type Permit,
   type WaitingLocale,
   capacityLimits,
@@ -142,6 +143,7 @@ export class CapacityCoordinator implements Capacity {
   /** Users wait on an open request, so a timer is enough for them. */
   #setTimer(at: number | undefined, now: number): void {
     clearTimeout(this.#timer);
-    this.#timer = at === undefined ? undefined : setTimeout(() => void this.tick().catch(() => undefined), at - now);
+    this.#timer =
+      at === undefined ? undefined : setTimeout(() => void this.tick().catch(() => undefined), Math.min(at - now, LONGEST_TIMER_MS));
   }
 }

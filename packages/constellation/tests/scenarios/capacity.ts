@@ -258,6 +258,19 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         expect(Math.max(longest.immediate, longest.background)).toBeLessThan(6 * MINUTE);
       });
 
+      it("make a user wait for background work's turn, without a refusal", async () => {
+        await begin({ pools: { [MODEL]: { tokensPerMinute: 1_000 } } });
+        await world.capacity.release(await granted(user({ tokens: 400 })));
+        await background("next", { tokens: 700 });
+        const waiting = user({ tokens: 500, waitMs: 3 * MINUTE });
+        expect((await world.capacity.status()).waiting).toEqual({ immediate: 1, background: 1 });
+        await world.advance(MINUTE);
+        await world.capacity.release(await granted(background("next", { tokens: 700 })));
+        expect((await world.capacity.status()).waiting).toEqual({ immediate: 1, background: 0 });
+        await world.advance(MINUTE);
+        await granted(waiting);
+      });
+
       it("never keep anybody waiting for long, whatever their sizes", { timeout: 60_000 }, async () => {
         for (let seed = 1; seed <= Math.ceil(seeds / 20); seed += 1) {
           const random = randomFrom(seed);
@@ -741,6 +754,18 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         await world.capacity.release(running);
         expect(world.woken).toEqual(["a pt-PT"]);
         expect(await background("late")).toEqual({ granted: false, reason: "busy" });
+      });
+
+      it("keeps out a locale from another pool's line too, and takes it out of that one", async () => {
+        await begin(limits);
+        const running = await granted(background("running"));
+        for (const who of ["a", "b", "c"]) await background(who);
+        await background("mover", { pool: OTHER_MODEL });
+        expect(await background("mover")).toEqual({ granted: false, reason: "full" });
+        expect((await world.capacity.status()).waiting.background).toBe(3);
+        for (const who of ["a", "b", "c"]) await world.capacity.leave({ jobId: who, locale: "pt-PT" });
+        await world.capacity.release(running);
+        expect(world.woken).toEqual([]);
       });
 
       it("keeps everybody who is in it when the limit gets lower", async () => {

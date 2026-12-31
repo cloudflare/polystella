@@ -169,6 +169,9 @@ export class CapacityUnavailableError extends Error {
   }
 }
 
+/** The longest delay a timer takes. A longer one would go off at once. */
+export const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
 /** Throws on a number that no limit could be checked against. */
 export function checkCall({ tokens, waitMs = 0 }: { tokens: number; waitMs?: number }): void {
   if (!Number.isSafeInteger(tokens) || tokens < 0) throw new RangeError("[constellation] capacity: tokens must be a whole number");

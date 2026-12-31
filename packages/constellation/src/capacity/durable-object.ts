@@ -6,6 +6,7 @@ import {
   type CapacityLimits,
   CapacityUnavailableError,
   type ImmediateCall,
+  LONGEST_TIMER_MS,
   type Permit,
   type WaitingLocale,
   checkCall,
@@ -111,7 +112,7 @@ export interface CapacityNamespace {
 export function durableCapacity(namespace: CapacityNamespace): Capacity {
   const ask = async <T>(question: (object: Capacity) => Promise<T>, waitMs = 0): Promise<T> => {
     const { promise: silence, reject } = Promise.withResolvers<never>();
-    const timer = setTimeout(() => reject(new Error("No answer from the capacity object")), waitMs + ANSWER_MS);
+    const timer = setTimeout(() => reject(new Error("No answer from the capacity object")), Math.min(waitMs + ANSWER_MS, LONGEST_TIMER_MS));
     try {
       // A stub is broken for good after some errors, so each question gets a new one.
       return await Promise.race([question(namespace.getByName("capacity")), silence]);
