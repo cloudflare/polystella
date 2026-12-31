@@ -61,8 +61,20 @@ it.each([
   ["a pool too small for both", { pools: { model: { requestsPerMinute: 1 } } }, "model: requestsPerMinute is 1, too little"],
   ["no share for users", { userSlots: 0 }, "userSlots must be a whole number from 1 up"],
   ["no slots", { slots: 0 }, "slots must be a whole number from 1 up"],
-  ["limits that aren't an object", null as never, "limits must be an object"],
-  ["a pool that isn't an object", { pools: { model: null as never } }, "pool model: must be an object"],
+  ["limits that aren't an object", null as never, "limits must be a plain object"],
+  ["a pool that isn't an object", { pools: { model: null as never } }, "pool model: must be a plain object"],
+  // Neither has entries, so without the check both would look like no pools, which only the slots hold.
+  ["pools in a Map", { pools: new Map([["model", { requestsPerMinute: 4 }]]) as never }, "pools must be a plain object"],
+  [
+    "a pool as the prototype",
+    { pools: { __proto__: { models: ["model"], requestsPerMinute: 4 } } as never },
+    "pools must be a plain object",
+  ],
+  [
+    "limits of a pool in its prototype",
+    { pools: { model: { __proto__: { requestsPerMinute: 4 } } as never } },
+    "pool model: must be a plain object",
+  ],
   ["models that aren't a list", { pools: { model: { models: "model" as never } } }, "pool model: models must be a list"],
   ["a limit that isn't a number", { pools: { model: { tokensPerMinute: Number.NaN } } }, "model: tokensPerMinute must be a whole number"],
 ])("starts no call with %s, and says why", (_, limits, message) => {

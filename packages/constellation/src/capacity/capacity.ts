@@ -64,7 +64,12 @@ export interface CheckedLimits {
   problemWith(model: string): string | undefined;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+/** Only a plain object: what a `Map` or a prototype holds isn't in its entries, so a limit in there would be missed. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
 
 const POOL_LIMITS = ["callsAtOnce", "requestsPerMinute", "tokensPerMinute"];
 
@@ -93,15 +98,15 @@ export function checkLimits(own: Partial<CapacityLimits> = {}): CheckedLimits {
   const { pools: noPools, ...defaults } = DEFAULT_CAPACITY_LIMITS;
   const numbers = { ...defaults, ...ownNumbers };
   const problem =
-    (isRecord(own) ? undefined : "limits must be an object") ??
-    ("pools" in given && !isRecord(ownPools) ? "pools must be an object" : undefined) ??
+    (isRecord(own) ? undefined : "limits must be a plain object") ??
+    ("pools" in given && !isRecord(ownPools) ? "pools must be a plain object" : undefined) ??
     wrongNumber(ownNumbers, Object.keys(defaults)) ??
     tooSmallToShare({ slots: numbers.slots }, { ...numbers, pools: noPools });
   // With a mistake here no call starts, but what still runs has to be counted somehow.
   const limits = { ...(problem === undefined ? numbers : defaults), pools: isRecord(ownPools) ? ownPools : noPools };
 
   const pools = Object.entries<unknown>(limits.pools).map(([name, pool]) => {
-    if (!isRecord(pool)) return { name, models: [name], problem: "must be an object" };
+    if (!isRecord(pool)) return { name, models: [name], problem: "must be a plain object" };
     const { models = [name], ...values } = pool;
     if (!Array.isArray(models)) return { name, models: [name], problem: "models must be a list" };
     return { name, models: models as unknown[], problem: wrongNumber(values, POOL_LIMITS) ?? tooSmallToShare(values, limits) };
