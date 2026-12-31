@@ -444,8 +444,9 @@ const endJob = (jobId: string, now: number): SqlStatement => {
 /**
  * Ends a locale with its result, and with the last one the job. `succeeded` and `failed` count all its texts, saved ones included,
  * without those that have a `CANCELLED` error in the result: any of those makes the locale `cancelled`. A text that was saved as
- * translated stays one that succeeded, also when the finished content can't be used. Safe to repeat: `jobEnded` is only true for the
- * call that ended the job.
+ * translated stays one that succeeded, also when the finished content can't be used. Each error's `message` also goes in the
+ * database, so it must be one of the fixed ones and never quote anything; `details` stay in the file. Safe to repeat: `jobEnded` is
+ * only true for the call that ended the job.
  */
 export async function finishLocale(
   storage: JobStorage,

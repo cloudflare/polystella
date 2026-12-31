@@ -424,10 +424,12 @@ runs one, so an installation holds none yet. This says what the storage
 guarantees, and what the routes and the worker have to add.
 
 - **In the database:** ids, the project, source and target locales, the state,
-  counts, error codes with fixed words, dates, who submitted the job and the id
-  of the credential used. It holds no text, no name of a text and no glossary
-  entry. An `Idempotency-Key` is stored only as the two hashes that a
-  translation request's key has.
+  counts, error codes and their messages, dates, who submitted the job and the
+  id of the credential used. It holds no text, no name of a text and no glossary
+  entry, as long as the worker takes the messages from the fixed ones that a
+  translation request answers with: the storage keeps what it is given. An
+  `Idempotency-Key` is stored only as the two hashes that a translation
+  request's key has.
 - **In files,** under `jobs/{id}/` in the bucket or directory that also has the
   releases, not encrypted: the request with its content and instructions, the
   settings the job was accepted with, saved progress and the results. Progress
