@@ -1,8 +1,9 @@
 import { applicableBySegment } from "./applicable-glossary.js";
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "./batch.js";
+import { withCheckpoints, type CheckpointOptions, type Checkpoints } from "./checkpoint.js";
 import type { TokenUsage } from "./cost.js";
 import { formatCorrections, type TranslationCorrection } from "./corrections.js";
-import { isDeadlineExceededError, withDeadline, type Deadline } from "./deadline.js";
+import { isDeadlineExceededError, type Deadline } from "./deadline.js";
 import { checkGlossaryOutput, prose, type GlossaryProblems } from "./glossary-check.js";
 import { INLINE_MARKUP_PROMPT_RULE, maskInlineMarkup, restoreInlineMarkup, type MaskedText } from "./inline-markup.js";
 import type { Logger } from "./logger.js";
@@ -22,7 +23,7 @@ import { createUntranslatedCheck, UNTRANSLATED_REASON } from "./untranslated-che
 import { blockingProblems, runTranslationValidator, type TranslationFinding, type TranslationValidator } from "./validator.js";
 
 /** Options for grouping a document's segments into provider requests. */
-export interface TranslateSegmentsOptions extends TranslateBatchOptions {
+export interface TranslateSegmentsOptions extends TranslateBatchOptions, CheckpointOptions {
   /** Ordered partition of `segments`; groups are batching hints, not new content. */
   groups?: Segment[][];
   inputTokenBudget?: number;
@@ -35,7 +36,7 @@ export interface TranslateSegmentsOptions extends TranslateBatchOptions {
   sourcePath?: string;
   /**
    * Batches sent at once; default 1. Raise it only where nothing else runs requests in parallel:
-   * the Astro build already translates several files at once.
+   * the Astro build already translates several files at once. Checkpoints need 1.
    */
   concurrency?: number;
   /**
@@ -83,13 +84,29 @@ interface SegmentProblem {
   correction: TranslationCorrection;
 }
 
-export async function translateSegments({ deadline, ...options }: TranslateSegmentsOptions): Promise<TranslateSegmentsResult> {
-  return withDeadline(deadline, options.signal, (running) => translateSegmentsUntil(running, options));
+export async function translateSegments({
+  deadline,
+  onCheckpoint,
+  continueFrom,
+  countLostAnswer,
+  ...options
+}: TranslateSegmentsOptions): Promise<TranslateSegmentsResult> {
+  if ((onCheckpoint !== undefined || continueFrom !== undefined) && (options.concurrency ?? 1) > 1) {
+    throw new Error("[polystella] checkpoints need the batches one after another: leave concurrency at 1");
+  }
+  const input = [
+    options.segments.map(({ id, text, markup, context, headingPath }) => [id, text, markup, context, headingPath]),
+    options.groups?.map((group) => group.length),
+  ];
+  return withCheckpoints({ onCheckpoint, continueFrom, countLostAnswer, deadline }, options, input, (hooks, running, checkpoints) =>
+    translateSegmentsUntil(running, { ...options, ...hooks }, checkpoints),
+  );
 }
 
 async function translateSegmentsUntil(
   deadline: Deadline | undefined,
-  options: Omit<TranslateSegmentsOptions, "deadline">,
+  options: Omit<TranslateSegmentsOptions, "deadline" | keyof CheckpointOptions>,
+  checkpoints: Checkpoints | undefined,
 ): Promise<TranslateSegmentsResult> {
   const {
     segments,
@@ -187,6 +204,7 @@ async function translateSegmentsUntil(
           instructionFor: (sent) => instructionFor(sent, corrections),
           applicable,
           budget,
+          checkpoints,
           onReply: (reply) => {
             for (const [id, text] of reply) translations.set(id, text);
           },

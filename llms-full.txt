@@ -445,7 +445,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 
 ## Ownership
 
-- **Translation protocol (root entrypoint):** the `Translator` contract, `PermanentProviderError` and `OutputExhaustedError` ([`translator.ts`](./src/translator.ts)), prompts and response parsing ([`prompt.ts`](./src/prompt.ts)), token estimates and batch packing ([`batch.ts`](./src/batch.ts)), one batch with retries and output-exhaustion splits ([`translate-batch.ts`](./src/translate-batch.ts), [`output-exhaustion.ts`](./src/output-exhaustion.ts)), document-level grouping, prompt ceiling and corrective resends ([`translate-segments.ts`](./src/translate-segments.ts)), one deadline per call ([`deadline.ts`](./src/deadline.ts), tested in [`deadline.test.ts`](./tests/deadline.test.ts)), and per-message outcomes with their failure codes ([`outcomes.ts`](./src/outcomes.ts), tested in [`failure-codes.test.ts`](./tests/failure-codes.test.ts)).
+- **Translation protocol (root entrypoint):** the `Translator` contract, `PermanentProviderError` and `OutputExhaustedError` ([`translator.ts`](./src/translator.ts)), prompts and response parsing ([`prompt.ts`](./src/prompt.ts)), token estimates and batch packing ([`batch.ts`](./src/batch.ts)), one batch with retries and output-exhaustion splits ([`translate-batch.ts`](./src/translate-batch.ts), [`output-exhaustion.ts`](./src/output-exhaustion.ts)), document-level grouping, prompt ceiling and corrective resends ([`translate-segments.ts`](./src/translate-segments.ts)), one deadline per call ([`deadline.ts`](./src/deadline.ts), tested in [`deadline.test.ts`](./tests/deadline.test.ts)), stopping and continuing ([`checkpoint.ts`](./src/checkpoint.ts), tested in [`checkpoint.test.ts`](./tests/checkpoint.test.ts)), and per-message outcomes with their failure codes ([`outcomes.ts`](./src/outcomes.ts), tested in [`failure-codes.test.ts`](./tests/failure-codes.test.ts)).
 - **Portable subpaths:** [`adapters/`](./src/adapters/) owns source syntax, [`providers/`](./src/providers/) owns model transport, [`catalog/`](./src/catalog/) owns catalog lookup, message syntax and AI fill.
 - **Node-only [`cli/`](./src/cli/):** the shared `check-ui`, `sync-ui` and `translate-ui` commands, `polystella.config.mjs` loading and glossary I/O. Astro and EmDash ship the `polystella` executables and dispatch here.
 - **Not Core:** hosts own policy. Astro owns options, cache, R2 and URLs; EmDash owns collections, model allowlist and routes ([#package-boundaries](../../ARCHITECTURE.md#package-boundaries)).
@@ -455,6 +455,7 @@ Package map for `@cloudflare/polystella-core`. Shared rules, hard invariants and
 
 - **Prompt or response format:** edit [`prompt.ts`](./src/prompt.ts); test in [`prompt.test.ts`](./tests/prompt.test.ts). [`caller-instructions.test.ts`](./tests/caller-instructions.test.ts) compares every kind of prompt with recorded bytes; update its snapshots only for an intended prompt change. The prompt is not in the cache key, so cached pages keep their old output until [a cache-key input changes](../../ARCHITECTURE.md#cache-key).
 - **Batching or retries:** packing lives in [`batch.ts`](./src/batch.ts), provider retries in `translateBatch` (p-retry, stops on `PermanentProviderError`, splits on `OutputExhaustedError` within one `maxRetries + 1` call budget), grouping, prompt-ceiling splits and corrective resends (on the same budget) in `translateSegments`. The opt-in fallback chain (`fallbackTranslators`) lives on that budget in [`output-exhaustion.ts`](./src/output-exhaustion.ts): `takeCall` picks each call's model and `switchModelAfter` moves past one confirmed unavailable ([`model-unavailable.ts`](./src/model-unavailable.ts)); test in [`fallback-models.test.ts`](./tests/fallback-models.test.ts). Test in [`batch.test.ts`](./tests/batch.test.ts), [`translate-batch.test.ts`](./tests/translate-batch.test.ts), [`output-exhaustion.test.ts`](./tests/output-exhaustion.test.ts) and [`translate-segments.test.ts`](./tests/translate-segments.test.ts). See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
+- **Option or change that shapes requests or checks:** add a new option to `fingerprintOf` in [`checkpoint.ts`](./src/checkpoint.ts), and raise the checkpoint version when the saved fixture no longer continues ([#checkpoints](../../ARCHITECTURE.md#checkpoints)).
 - **Output checks:** glossary entries in [`glossary-check.ts`](./src/glossary-check.ts), replies that are still the source text in [`untranslated-check.ts`](./src/untranslated-check.ts); both paths call them. Test in [`glossary-check.test.ts`](./tests/glossary-check.test.ts) and [`untranslated-check.test.ts`](./tests/untranslated-check.test.ts). A false alarm blocks a page on every build, so list texts that can rightly stay the same in the test. See [#translation-batching](../../ARCHITECTURE.md#translation-batching).
 - **Portable adapter:** follow the [`FileAdapter`](./src/adapters/adapter.ts) contract; [`json.ts`](./src/adapters/json.ts) is the simplest structured reference, tested in [`structured-adapters.test.ts`](./tests/adapters/structured-adapters.test.ts). Markdown and MDX live in [`adapters/markdown/`](./src/adapters/markdown/) with [`markdown.test.ts`](./tests/adapters/markdown.test.ts) and [`mdx.test.ts`](./tests/adapters/mdx.test.ts). `groupSegments` must flatten back to the same segment objects, and markers go inside `applyTranslations` ([root invariants](../../AGENTS.md#invariants) 2 and 3). A new extension also needs an Astro wrapper registered in [`registry.ts`](../astro/src/parsing/registry.ts), so run `pnpm verify astro` too. Recipe: [#add-adapter](../../skills/polystella-contributor/SKILL.md#add-adapter).
 - **Provider transport:** [`anthropic.ts`](./src/providers/anthropic.ts) is the smallest reference; [`workers-ai.ts`](./src/providers/workers-ai.ts) covers HTTP and binding transports and picks each model family's request format by model id (replies are read by shape; test in [`workers-ai-formats.test.ts`](./tests/providers/workers-ai-formats.test.ts)), and both providers collect streams under deadlines in [`stream.ts`](./src/providers/stream.ts) (test in [`workers-ai-stream.test.ts`](./tests/providers/workers-ai-stream.test.ts)); temperature, deadline defaults and the models that refuse a temperature live in [`model-settings.ts`](./src/providers/model-settings.ts) (test in [`model-settings.test.ts`](./tests/providers/model-settings.test.ts)); [`http-error.ts`](./src/providers/http-error.ts) classifies permanent statuses and gives each failure its [`providerErrorInfo`](./src/provider-error.ts) (test in [`provider-errors.test.ts`](./tests/providers/provider-errors.test.ts)); a reply stopped at the output token limit throws `OutputExhaustedError` from the provider's stop field, never from error text. Test in [`providers.test.ts`](./tests/providers/providers.test.ts) with an injected `fetchImpl` or a fake binding. Host mappings: [`cli/provider.ts`](./src/cli/provider.ts) ([test](./tests/cli/provider.test.ts)), [Astro](../astro/src/translation/provider.ts), [EmDash](../emdash/src/server/routes/provider.ts). Recipe: [#add-provider](../../skills/polystella-contributor/SKILL.md#add-provider).
@@ -801,6 +802,7 @@ In Core, the effect of requesting partial results depends on the input:
 
 - **Request ID** — the identifier an installation gives each call it answers. The caller gets it with the answer and the operator finds it in one log record, so “my publish failed, ID 0b6f…” leads to what happened.
 - <a id="deadline"></a>**Deadline** — the moment a translation request must stop. What was finished by then is kept, and the rest fails as out of time. It covers the whole request, while a provider **timeout** covers one model call and can be retried. If the bookshop asks for ten labels and time runs out after seven, it gets seven translations and three failures it can send again.
+- <a id="checkpoint"></a>**Checkpoint** — a saved place in a translation, from which it can go on later without repeating the model calls already made. A **lost answer** belongs to a call that was about to start when the translation stopped. Only that no answer was saved is certain, not whether the call was sent. If the bookshop's server restarts after seven of ten labels, the job goes on with the eighth.
 - **Job** — work that can continue after the request returns. A job may need temporary storage without creating managed content.
 
 ### Management and publication
@@ -1639,6 +1641,47 @@ the CLIs.
   loops restore that result. Cancellation wins when both happened.
 - A provider error whose retry the deadline cuts off gives
   `DEADLINE_EXCEEDED` alone; its attempt event has the error.
+- It doesn't pass while a [checkpoint](#checkpoints)'s saved answers are
+  taken, so a passed one still returns what was accepted, also when the
+  last saved call ended in a permanent error.
+
+<a id="checkpoints"></a>
+
+**Checkpoints.** `translateSegments` and the catalog calls take
+`onCheckpoint` and `continueFrom`, so a caller can stop between two
+provider calls and [go on later](./UBIQUITOUS_LANGUAGE.md#checkpoint) in
+another process. Not set by Astro, EmDash or the CLIs, and without them
+nothing changes.
+
+- [`checkpoint.ts`](./packages/core/src/checkpoint.ts) saves the calls,
+  not the state they led to. Going on runs the same code again, and
+  `sendBatch`, which every request of both paths goes through, takes the
+  saved answers before it makes a call. Calls used, the place in the
+  fallback chain, splits and corrections follow from them.
+- That works because a translation depends only on its input, options and
+  answers. Anything else that changes a request or a check would break
+  it, so the validator's findings are saved too, one list per check, also
+  without a validator, and requests go one after another. Findings from
+  after the deadline are not saved: that check may have seen only part of
+  the answers, and the rest would then pass unjudged.
+- A saved answer costs no retry delay, and the caller's `onBatchAttempt`
+  and `onRetry` don't see it. The attempt ledger does.
+- A checkpoint is refused with `CheckpointError` before any provider call
+  when its shape, version or input hash is wrong, or when the requests
+  differ from the saved ones. The hash covers everything that shapes
+  requests and Core's checks, so an option that does must be added to
+  `fingerprintOf`. It can't cover the validator, a function.
+- Whatever `onCheckpoint` throws aborts the call like a cancellation, so
+  no retry or partial result holds it up.
+- Provider errors are saved as how Core reacts to them, never their text,
+  which can quote the provider or a key. The live error is replaced the
+  same way, so stopped and uninterrupted translations end alike.
+- **Raise the version** when an earlier release's checkpoint would be read
+  wrong or no longer fit: a changed field, hash, or meaning of one. The
+  test that continues from
+  [`checkpoint-v1.json`](./packages/core/tests/fixtures/checkpoint-v1.json)
+  fails then. Save the file again under the new version, never to make
+  the test pass under the old one.
 
 **Model resolution.** `resolveModelId(spec, locale)` returns either the
 string `spec` directly or `spec[locale] ?? spec.default`. The result
