@@ -381,7 +381,9 @@ batch keeps its place in the fallback chain and its limit of
   `"not-counted"`, so you can see whether you made that exception before.
 - **What must stay the same:** the input, the languages, the models and
   their order, `maxRetries`, the glossary, contexts and instructions, and
-  the limits on batches and prompts. `deadline`, `signal`, `logger`, retry
+  the limits on batches and prompts. Set `partialResults` from the start
+  too: it gives a catalog a default prompt limit, which can split a large
+  one another way. `deadline`, `signal`, `logger`, retry
   delays, callbacks and `countLostAnswer` may change.
 - **Your `validator` can't be compared**, because it is a function. If
   you change it, the answers still to come are judged by the new one. Its

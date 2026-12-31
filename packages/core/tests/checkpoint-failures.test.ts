@@ -445,7 +445,7 @@ const PATHS: Array<[string, (options?: { maxRetries?: number }) => Run]> = [
 
 describe.each(PATHS)("edge cases: %s", (_path, path) => {
   it("throws what a save threw after the last answer, also an error Core knows", async () => {
-    for (const thrown of [new DeadlineExceededError(), new PermanentProviderError("mine"), new StopRetrying("mine")]) {
+    for (const thrown of [new DeadlineExceededError(), new PermanentProviderError("mine"), new StopRetrying("mine"), undefined]) {
       const world = providers(good);
       const run = path()(world.model, {
         deadline: Date.now() + 60_000,
@@ -456,8 +456,18 @@ describe.each(PATHS)("edge cases: %s", (_path, path) => {
     }
   });
 
+  it("refuses a lost call at the end that no request leads to", async () => {
+    const world = providers(good);
+    const { last } = await turn(path(), world.model);
+    if (last === undefined) throw new Error("no checkpoint");
+    const continueFrom = { ...last, unanswered: { modelId: "a", segmentIds: ["z"] } };
+    for (const countLostAnswer of [true, false])
+      await expect(path()(world.model, { continueFrom, countLostAnswer })).rejects.toBeInstanceOf(CheckpointError);
+    expect(world.sent).toHaveLength(1);
+  });
+
   it("keeps a translator's own choice not to retry", async () => {
-    for (const inner of [new PermanentProviderError("401"), new Error("no use")]) {
+    for (const inner of [new PermanentProviderError("401"), new StopRetrying(new PermanentProviderError("401")), new Error("no use")]) {
       const answer = ({ n, ...asked }: Asked) => {
         if (n === 1) throw new StopRetrying(inner);
         return good({ n, ...asked });

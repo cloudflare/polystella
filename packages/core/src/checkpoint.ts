@@ -170,9 +170,12 @@ export async function withCheckpoints<T>(
 
   // Whatever ends the translation from here aborts it like a cancellation, which no retry or partial result holds up.
   const stop = new AbortController();
+  // Kept apart from the abort reason, which can't be `undefined`.
+  let stopped: { error: unknown } | undefined;
   const stopWith = (error: unknown): unknown => {
+    stopped = { error };
     stop.abort(error);
-    return stop.signal.reason;
+    return error;
   };
   let takenCalls = 0;
   // A lost call that didn't count is passed over, so the same request takes what came after it.
@@ -271,7 +274,9 @@ export async function withCheckpoints<T>(
     validator: runValidator,
   };
   const checkAllTaken = (): void => {
-    if (checkpoints.replaying() || takenFindings < findings.length) throw new CheckpointError(OTHER_REQUESTS);
+    // Out of time, a lost call that didn't count was never asked for again, so nothing can tell whether it fits.
+    const leftCalls = running?.passed() === true ? checkpoints.replaying() : takenCalls < calls.length;
+    if (leftCalls || takenFindings < findings.length) throw new CheckpointError(OTHER_REQUESTS);
   };
   const runUntil = (until: Deadline | undefined): Promise<T> => {
     running = until;
@@ -281,11 +286,11 @@ export async function withCheckpoints<T>(
   try {
     result = await withDeadline(deadline, hooks.signal, runUntil, checkpoints.replaying);
   } catch (error) {
-    if (stop.signal.aborted) throw stop.signal.reason;
+    if (stopped !== undefined) throw stopped.error;
     if (signal?.aborted !== true) checkAllTaken();
     throw error;
   }
-  if (stop.signal.aborted) throw stop.signal.reason;
+  if (stopped !== undefined) throw stopped.error;
   checkAllTaken();
   return result;
 }
@@ -329,7 +334,8 @@ function savedFinding({ id, severity, message, rule }: TranslationFinding): Tran
 
 /** Keeps how Core reacts to `error`, and never its text, which can quote the provider or a key. */
 async function describeFailure(thrown: unknown): Promise<CheckpointFailure> {
-  const error = thrown instanceof StopRetrying ? thrown.originalError : thrown;
+  let error = thrown;
+  while (error instanceof StopRetrying) error = error.originalError;
   const providerError = providerErrorInfo(error);
   const common = {
     message: describeInOwnWords(error, providerError),
