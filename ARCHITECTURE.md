@@ -1031,7 +1031,9 @@ sent, with inline markup masked, so a group split by
 `packGroupsIntoBatches`, the prompt ceiling or an output-exhaustion
 split (`translateBatchPerRequest` passes the map down) keeps its
 selection in every request, a corrective resend of only some of its
-segments included; `buildBatchPrompt` and `translateBatch` (so the catalog
+segments included. A host that sends the batches of one document in
+calls of its own passes the whole groups as `glossaryContext` for the
+same selection; `buildBatchPrompt` and `translateBatch` (so the catalog
 fill) treat each segment as its own message, so a catalog key's
 selection depends only on its source. `applicableBySegment` first runs
 one pass over all the units' text joined (a term found in one text is
