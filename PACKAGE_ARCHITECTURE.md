@@ -226,11 +226,17 @@ API behind ports for SQL, snapshot storage and identity
 ([`server/handler.ts`](./packages/constellation/src/server/handler.ts)), with
 built-in passkey sign-in in
 [`server/passkeys.ts`](./packages/constellation/src/server/passkeys.ts).
+Health, readiness, glossary downloads and rule overrides are defined as
+operations in
+[`server/operations/`](./packages/constellation/src/server/operations/): each
+holds its path, who may call it, its answers as `zod` schemas and its handler,
+and Hono's router finds it. `handler.ts` answers every other route itself.
 [`server/openapi.ts`](./packages/constellation/src/server/openapi.ts) builds the
 OpenAPI document of the machine API: the translation request and answer schemas
 come from those `zod` schemas, and the bundle, error, health and readiness ones
 are written there by hand. A test keeps the document equal to the committed
-[`openapi.json`](./packages/constellation/openapi.json).
+[`openapi.json`](./packages/constellation/openapi.json), and another keeps the
+public operations' schemas equal to it.
 `/cloudflare` adapts D1, R2 and Access; `/node` (the only Node-only directory)
 adapts `node:sqlite`, the filesystem and `node:http`
 ([`node/http.ts`](./packages/constellation/src/node/http.ts)). The web UI lives in

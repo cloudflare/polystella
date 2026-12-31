@@ -430,6 +430,12 @@ built-in passkey sign-in (`passkeys()`), or a header from a sign-in proxy
   signs for a service token, is a machine identity; other names never are.
   Raw service-token headers without a verified JWT count for nothing.
 - `POST` bodies must be JSON.
+- **Sign-in per operation:** a route defined in `src/server/operations/` names
+  who may call it (a person, a service account or anyone), checked before its
+  handler runs. No sign-in depends on a path pattern. One without that rule
+  doesn't compile, and answers nobody. Its `audience` only picks the API
+  document that lists it.
+  ([tests](../packages/constellation/tests/operations.test.ts))
 - **Open checks:** `GET /health` answers without touching storage. `GET
   /ready` reads the database and the snapshot store on every call, asks
   `translator` for every offered model, makes no model call and answers only

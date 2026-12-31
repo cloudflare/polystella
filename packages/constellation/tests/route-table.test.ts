@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import openapi from "../openapi.json" with { type: "json" };
 import { sqlite } from "../src/node/index.js";
 import { createConstellation, memorySnapshots, passkeys } from "../src/server/index.js";
+import { OPERATIONS } from "../src/server/operations/index.js";
 import { TABLE_PATHS, TABLE_ROUTES, defineRouteTableScenario } from "./scenarios/route-table.js";
 
 // tests/workerd/route-table.test.ts runs the same scenario on the built package with D1 and R2.
@@ -24,6 +25,7 @@ describe("the route table", () => {
     ...found(/["'`](\/(?:api|glossaries|health|ready)(?:[/@][^"'`\s?#$]*)?)["'`]/g).filter((path) => !PREFIXES.includes(path)),
     ...found(/\broute === "([^"]+)"/g).map((name) => `/api/auth/${name}`),
     ...Object.keys(openapi.paths),
+    ...OPERATIONS.map(({ path }) => path),
   ];
   const patterns = found(/\/\^(\\\/(?:api|glossaries|health|ready).*?)\$\//g);
 

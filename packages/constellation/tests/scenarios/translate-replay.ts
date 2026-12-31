@@ -1350,7 +1350,9 @@ export function defineTranslateReplayScenario(host: TranslateReplayHost, where: 
           const sent = send(body(), "k", { on: coldApp(), as });
           // The body hangs from the start, and is only read after the credential's last use.
           const isReached = () => hung.reached && (step !== "the body" || waits.some((wait) => /^UPDATE credentials/.test(wait)));
-          while (!isReached()) await new Promise((resume) => setTimeout(resume, 0));
+          // Waits at least once: a new stream starts on its body by itself, which isn't a wait the app started.
+          do await new Promise((resume) => setTimeout(resume, 0));
+          while (!isReached());
           const started = waits.length;
           vi.setSystemTime(Date.now() + stopAt);
           hung.finish();

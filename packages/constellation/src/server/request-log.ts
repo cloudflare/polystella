@@ -26,11 +26,8 @@ const printRecord: RequestLog = (record) => console.log(JSON.stringify(record));
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 
-// Logged in place of the path, which can hold ids or anything a caller typed. A new route belongs here too.
+// The routes without an operation definition.
 const ROUTES = [
-  "/health",
-  "/ready",
-  "/glossaries/{project}/{source}.json",
   "/api/v1/openapi.json",
   "/api/v1/translate",
   "/api/v1/requests",
@@ -47,7 +44,6 @@ const ROUTES = [
   "/api/overview",
   "/api/glossary",
   "/api/glossary/same",
-  "/api/rules/{rule}/overrides",
   "/api/export",
   "/api/import",
   "/api/drafts",
@@ -72,7 +68,19 @@ const ROUTES = [
   "/api/service-accounts/{id}/keys",
   "/api/service-accounts/{id}/identities",
   "/api/service-accounts/{id}/credentials/{credential}/revoke",
-].map((route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{\w+\}/g, "[^/]+")}$`)] as const);
+];
+
+/**
+ * Names a path's route: the first of `defined`, then ROUTES, that it fits. Logged in place of the path, which can hold ids or
+ * anything a caller typed.
+ */
+export function routeNames(defined: string[]): (pathname: string) => string {
+  // Several names in one segment count as one wildcard: two would take very long to refuse a long path.
+  const patterns = [...defined, ...ROUTES].map(
+    (route) => [route, new RegExp(`^${route.replaceAll(".", "\\.").replace(/\{[^/]*\}/g, "[^/]+")}$`)] as const,
+  );
+  return (pathname) => patterns.find(([, pattern]) => pattern.test(pathname))?.[0] ?? "other";
+}
 
 /** An error for the log: its name, message and stack frames, then the same for its cause. */
 export function errorDetail(error: unknown, depth = 0): string {
@@ -104,6 +112,7 @@ export function errorDetail(error: unknown, depth = 0): string {
 export async function answerLogged(
   request: Request,
   log: RequestLog = printRecord,
+  routeName: (pathname: string) => string,
   answer: (context: RequestContext) => Promise<Response>,
 ): Promise<Response> {
   const started = Date.now();
@@ -119,11 +128,10 @@ export async function answerLogged(
       response = json({ error: "Something went wrong" }, 500);
     }
   }
-  const { pathname } = new URL(request.url);
   const record: RequestRecord = {
     ...context,
     method: METHODS.has(request.method) ? request.method : "OTHER",
-    route: ROUTES.find(([, pattern]) => pattern.test(pathname))?.[0] ?? "other",
+    route: routeName(new URL(request.url).pathname),
     status: response.status,
     durationMs: Date.now() - started,
   };

@@ -68,7 +68,7 @@ describe.each(PACKAGE_NAMES)("packages/%s boundary", (packageName) => {
 });
 
 describe("packages/constellation web app", () => {
-  it("never bundles zod or the translation code", async () => {
+  it("never bundles zod, hono or the translation code", async () => {
     const root = join(ROOT, "packages/constellation");
     const uiFiles = (await listTypeScriptFiles(join(root, "ui/src"))).filter((file) => !file.includes(".test."));
     // The root export and parse.ts are what the app shares with the server.
@@ -81,7 +81,7 @@ describe("packages/constellation web app", () => {
       for (const { specifier, runtime } of collectModuleReferences(await readFile(file, "utf8"), file)) {
         if (!runtime) continue;
         const target = resolve(dirname(file), specifier);
-        if (packageNameFromSpecifier(specifier) === "zod" || target.startsWith(join(root, "src/translation/")))
+        if (["zod", "hono"].includes(packageNameFromSpecifier(specifier) ?? "") || target.startsWith(join(root, "src/translation/")))
           violations.push(`${relative(ROOT, file)}: ${specifier}`);
         if (!specifier.startsWith(".")) continue;
         const source = [target.replace(/\.js$/, ".ts"), target.replace(/\.js$/, ".tsx")].find((candidate) => ts.sys.fileExists(candidate));

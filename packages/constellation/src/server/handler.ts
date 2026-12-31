@@ -69,7 +69,6 @@ import { type TranslatorFactory, makeTranslator, translateContent, translatorLim
 import { type DatabaseSize, NO_ROOM_LEFT, databaseSize, isOutOfRoom } from "./database-size.js";
 import { HEADLINES_AT_ONCE } from "../labels.js";
 import { draftList, fullDraft, headlines, openedRequest } from "./drafts.js";
-import { healthRoute } from "./health.js";
 import { json, jsonText, newToken, readJson, sha256 } from "./http.js";
 import {
   HttpError,
@@ -91,11 +90,14 @@ import {
 import { openapiDocument } from "./openapi.js";
 import { type PasskeySignIn, authRoute, sessionIdentity } from "./passkeys.js";
 import { type ModelPriceSources, type ModelPrices, type PriceOrigin, SCREEN, modelPrices } from "./prices.js";
-import { atOnePublish, layerGlossary, marksOf, overviewEntries, ruleLayers, sourcesWithEntries, textGlossary } from "./overview.js";
+import { OPERATIONS } from "./operations/index.js";
+import type { MachineCaller, Services } from "./operations/operation.js";
+import { type Found, operationRouter } from "./operations/router.js";
+import { atOnePublish, layerGlossary, marksOf, overviewEntries, sourcesWithEntries, textGlossary } from "./overview.js";
 import { digestOfParts, loadChanged, projectParts, releasePart } from "./project-parts.js";
 import { type PreviewContext, previewDrafts, previewProject, previewRequest, publishFingerprint } from "./preview.js";
 import { type RemovalImpact, impactIn, loadRemovalState, removalStatements } from "./removal.js";
-import { type RequestContext, type RequestLog, answerLogged, errorDetail } from "./request-log.js";
+import { type RequestContext, type RequestLog, answerLogged, errorDetail, routeNames } from "./request-log.js";
 import type { Identity, SnapshotStore } from "./ports.js";
 import { REVOKED, SETTLED, type SqlDatabase, type SqlStatement, TOO_MANY_REQUESTS, migrate } from "./sql.js";
 import {
@@ -403,11 +405,8 @@ const removedSources = (before: Workspace, after: Workspace): RetiredSource[] =>
       .map((old) => ({ project: project.id, source: old.id })),
   );
 
-// Exactly two segments. Ids never contain "@" or ".", so the optional release suffix can't be mistaken for part of the source.
-const BUNDLE_PATH = /^\/glossaries\/([A-Za-z0-9_-]{1,100})\/([A-Za-z0-9_-]{1,100})(?:@(\d+))?\.json$/;
 const DRAFT_PATH = /^\/api\/drafts\/([^/]+)$/;
 const PIN_PATH = /^\/api\/projects\/([A-Za-z0-9_-]+)\/pin$/;
-const RULE_PATH = /^\/api\/rules\/([A-Za-z0-9_-]{1,100})\/overrides$/;
 const REQUEST_PATH = /^\/api\/requests\/([A-Za-z0-9-]+)(?:\/(approve|return|withdraw))?$/;
 const ACCOUNT_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)(?:\/(keys|identities))?$/;
 const REVOKE_PATH = /^\/api\/service-accounts\/([A-Za-z0-9-]+)\/credentials\/([A-Za-z0-9-]+)\/revoke$/;
@@ -424,12 +423,6 @@ const LAST_USED_EVERY_MS = 60_000;
 const newKey = (): string => `cst_${newToken()}`;
 
 const isServiceAccount = (by: string): boolean => by.startsWith(SERVICE_ACCOUNT_PREFIX);
-
-/** A service account and the key or linked identity it proved itself with. */
-interface MachineCaller {
-  account: ServiceAccount;
-  credential: Credential;
-}
 
 /** Whoever acts: a person, or a service account with the credential it used, which activity records next to it. */
 type Actor = Person & { credential?: string | undefined };
@@ -475,6 +468,9 @@ function accountFields(body: Record<string, unknown>): { name: string; grants: A
   if (name === "") throw new HttpError(400, "name can't be empty");
   return { name, grants: grants.map((g, i) => accountGrant(g, `grants[${i}]`)) };
 }
+
+const findOperation = operationRouter(OPERATIONS);
+const routeName = routeNames(OPERATIONS.map(({ path }) => path));
 
 export function createConstellation(options: ConstellationOptions): Constellation {
   const { db, snapshots } = options;
@@ -1658,13 +1654,12 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   async function bundleRoute(
-    request: Request,
+    caller: MachineCaller,
     context: RequestContext,
     project: string,
     source: string,
-    pinned: string | undefined,
+    pinned?: string,
   ): Promise<Response> {
-    const caller = await machineCaller(request, context);
     const { account } = caller;
     const [config, retired] = await Promise.all([loadProject(db, project), loadRetiredSources(db)]);
     const scope = { project, source, locale: ALL_LOCALES };
@@ -1766,10 +1761,10 @@ export function createConstellation(options: ConstellationOptions): Constellatio
   }
 
   /** People who save something learn that there is no room left. A failed read, a service account or signed-out caller gets the 500 of any other error. */
-  async function routeWithRoom(request: Request, context: RequestContext): Promise<Response> {
+  async function routeWithRoom(request: Request, context: RequestContext, found: Found | undefined): Promise<Response> {
     const caller = { isPerson: false };
     try {
-      return await route(request, context, async (from) => {
+      return await route(request, context, found, async (from) => {
         const me = await signedIn(from, context);
         caller.isPerson = true;
         return me;
@@ -1783,7 +1778,19 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     }
   }
 
-  async function route(request: Request, context: RequestContext, signedIn: (request: Request) => Promise<Person>): Promise<Response> {
+  async function route(
+    request: Request,
+    context: RequestContext,
+    found: Found | undefined,
+    signedIn: (request: Request) => Promise<Person>,
+  ): Promise<Response> {
+    if (found) {
+      const { operation, params } = found;
+      const asked = { request, context, params };
+      if (operation.signIn === "person") return operation.handle({ ...asked, me: await signedIn(request) }, services);
+      if (operation.signIn === "serviceAccount")
+        return operation.handle({ ...asked, caller: await machineCaller(request, context) }, services);
+    }
     const url = new URL(request.url);
     const { pathname } = url;
     // A page from before an update doesn't ask for the overview and couldn't show it, so it's refused before anything changes.
@@ -1792,8 +1799,6 @@ export function createConstellation(options: ConstellationOptions): Constellatio
       const answer = await write();
       return answer instanceof Response ? answer : json({ ...(await overview(me)), ...answer });
     };
-    const bundle = BUNDLE_PATH.exec(pathname);
-    if (bundle?.[1] && bundle[2] && request.method === "GET") return bundleRoute(request, context, bundle[1], bundle[2], bundle[3]);
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     if (pathname.startsWith("/api/v1/")) return machineRoute(request, context, pathname);
     if (passkeys && pathname.startsWith("/api/auth/")) {
@@ -1818,8 +1823,6 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     if (request.method === "GET" && pathname === "/api/glossary")
       return jsonText(await layerGlossary(db, layerKeys(url.searchParams.getAll("layer"))));
     if (request.method === "GET" && pathname === "/api/glossary/same") return jsonText(await textGlossary(db, textQuery(url.searchParams)));
-    const overridden = RULE_PATH.exec(pathname);
-    if (request.method === "GET" && overridden?.[1]) return json({ layers: await ruleLayers(db, overridden[1]) });
     if (request.method === "GET" && pathname === "/api/export") return exportRoute(url);
     const asked = REQUEST_PATH.exec(pathname);
     if (request.method === "GET" && asked?.[1] && !asked[2]) return json(await openedRequest(db, await pendingRequest(asked[1])));
@@ -1864,20 +1867,31 @@ export function createConstellation(options: ConstellationOptions): Constellatio
     return json({ error: "Not found" }, 404);
   }
 
+  const services: Services = {
+    db,
+    snapshots,
+    get admins() {
+      return options.admins;
+    },
+    migrated,
+    makeTranslators,
+    bundle: bundleRoute,
+  };
+
   return {
     async fetch(request) {
-      const response = await answerLogged(request, options.log, async (context) => {
-        // Before migrating, so /health answers while storage is down.
-        const health = await healthRoute(request, context, { db, snapshots, admins: options.admins, migrated, makeTranslators });
-        if (health) return health;
-        // Public, so ahead of the service account check, and needs no database.
+      const response = await answerLogged(request, options.log, routeName, async (context) => {
         const { pathname } = new URL(request.url);
+        const found = findOperation(request.method, pathname);
+        // Before migrating, so /health answers while storage is down.
+        if (found?.operation.signIn === "none") return found.operation.handle({ request, context, params: found.params }, services);
+        // Public, so ahead of the service account check, and needs no database.
         if (pathname === "/api/v1/openapi.json" && (request.method === "GET" || request.method === "HEAD"))
           return json((openapi ??= openapiDocument(TRANSLATION_STATUS)));
         if (pathname === "/api/v1/translate" && request.method === "POST")
           return translateRoute(request, context).finally(() => size.warn());
         await migrated();
-        return routeWithRoom(request, context);
+        return routeWithRoom(request, context, found);
       });
       // Only once the answer is ready, so reading prices can't slow it down, and only for callers who proved who they are.
       if (response.status === 200 && SHOWS_PRICES.has(new URL(request.url).pathname)) prices?.refreshWhenDue();
