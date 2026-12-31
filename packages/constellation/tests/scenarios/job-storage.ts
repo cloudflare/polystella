@@ -211,6 +211,15 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         expect(await acceptJob(storage, await submission({ key: "order-1", contentMs: 30 * DAY }), NOW)).toMatchObject({ isNew: true });
       });
 
+      it.each([["../../other"], ["fr-FR/.."], ["fr-fr"], ["fr-FR", "fr-FR"]])(
+        "stores nothing for the locales %s %s",
+        async (...locales) => {
+          const given = await submission({ body: request(locales.filter(Boolean)) });
+          await expect(acceptJob(storage, given, NOW)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+          expect([await rows("jobs"), await rows("job_uploads")]).toEqual([[], []]);
+        },
+      );
+
       it.each([
         ["its row", "INTO job_uploads"],
         ["the file", "put "],
@@ -717,16 +726,16 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
             { now: due, limit: 10 },
           ),
         ).rejects.toThrow("lost");
-        expect((await rows("jobs")).map((row) => row.content_deleted).sort()).toEqual([0, 1]);
+        expect((await rows("jobs")).map((row) => row.content_deleted).sort()).toEqual([1, 2]);
         await sweepJobs(storage, { now: due, limit: 10 });
         for (const id of ids) expect(await filesOf(id)).toEqual([null, null, null]);
-        expect((await rows("jobs")).map((row) => row.content_deleted)).toEqual([1, 1]);
+        expect((await rows("jobs")).map((row) => row.content_deleted)).toEqual([2, 2]);
       });
 
       it("deletes at most as many at once as it is told", async () => {
         for (let i = 0; i < 3; i++) await finishedJob();
         await sweepJobs(storage, { now: NOW + 7 * DAY, limit: 2 });
-        expect((await rows("jobs")).filter((row) => row.content_deleted === 1)).toHaveLength(2);
+        expect((await rows("jobs")).filter((row) => row.content_deleted === 2)).toHaveLength(2);
       });
 
       it("deletes texts early only when the job is over", async () => {
@@ -737,6 +746,17 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
         for (let i = 0; i < 2; i++) expect(await deleteJobContent(storage, over, NOW + 5 + i)).toBe(true);
         expect(await filesOf(over)).toEqual([null, null, null]);
         expect(await load(over, NOW + 6)).toMatchObject({ status: "success", contentExpired: true, contentExpiresAt: at(NOW + 5) });
+      });
+
+      it.each(["early", "by a sweep"])("gives no result, and no error, to a reader whose texts are deleted meanwhile: %s", async (how) => {
+        const id = await finishedJob();
+        const last = NOW + 7 * DAY - 1;
+        const remove = () => (how === "early" ? deleteJobContent(storage, id, last) : sweepJobs(storage, { now: last + 1, limit: 10 }));
+        // Between the reader's row and its file, with the clock of just before the end.
+        const files = { ...storage.files, get: (key: string) => remove().then(() => storage.files.get(key)) };
+        expect(await loadResult({ db: storage.db, files }, id, "fr-FR", last)).toBeUndefined();
+        expect(await loadResult(storage, id, "fr-FR", last)).toBeUndefined();
+        expect(await load(id, last)).toMatchObject({ contentExpired: true });
       });
 
       it("forgets the job later, with a file that a late worker left", async () => {

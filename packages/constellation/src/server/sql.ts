@@ -161,6 +161,7 @@ const MIGRATIONS: string[][] = [
   [
     // Background translation jobs. Their texts are files in jobs/{id}/. key_hash and request_hash are what is stored of an
     // Idempotency-Key, and fingerprint names the texts the job was split into. Expiry dates come when a job ends.
+    // content_deleted is 1 from when the deletion of its texts begins, and 2 once they are gone.
     `CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, credential TEXT, key_hash TEXT UNIQUE, request_hash TEXT, project TEXT NOT NULL, source TEXT NOT NULL, target_locales TEXT NOT NULL, status TEXT NOT NULL, segments INTEGER NOT NULL, fingerprint TEXT NOT NULL, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, deadline_at TEXT NOT NULL, started_at TEXT, ended_at TEXT, content_ms INTEGER NOT NULL, metadata_ms INTEGER NOT NULL, content_expires_at TEXT, content_deleted INTEGER NOT NULL DEFAULT 0, metadata_expires_at TEXT) WITHOUT ROWID`,
     // One for each set of filters that listJobs takes, so that no list reads a job it leaves out.
     ...["", "owner"].flatMap((owner) =>
@@ -171,8 +172,8 @@ const MIGRATIONS: string[][] = [
         }),
       ),
     ),
-    `CREATE INDEX IF NOT EXISTS jobs_content ON jobs (content_expires_at) WHERE content_deleted = 0`,
-    `CREATE INDEX IF NOT EXISTS jobs_metadata ON jobs (metadata_expires_at) WHERE content_deleted = 1`,
+    `CREATE INDEX IF NOT EXISTS jobs_content ON jobs (content_expires_at) WHERE content_deleted < 2`,
+    `CREATE INDEX IF NOT EXISTS jobs_metadata ON jobs (metadata_expires_at) WHERE content_deleted = 2`,
     // epoch counts how often the locale was claimed. Only the last claim may write, and only until held_until. progress lists
     // the names of its saved files, in order, and result is the name of the last one.
     `CREATE TABLE IF NOT EXISTS job_locales (job_id TEXT NOT NULL, locale TEXT NOT NULL, status TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 0, held_until TEXT NOT NULL, succeeded INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, errors TEXT NOT NULL DEFAULT '[]', progress TEXT NOT NULL DEFAULT '[]', result TEXT, ended_at TEXT, PRIMARY KEY (job_id, locale)) WITHOUT ROWID`,

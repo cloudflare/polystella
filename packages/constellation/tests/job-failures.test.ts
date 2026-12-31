@@ -51,7 +51,7 @@ const { workerData: { dist, directory, me, gate, claims }, parentPort } = requir
     together();
     const accepted = await jobs.acceptJob(storage, given, now).catch((error) => ({ error: error.code ?? error.message }));
     together();
-    const claimed = await jobs.claimLocale(storage.db, { jobId: claims[round][0].jobId, locale: "late" }, { now, until: now + 1000 });
+    const claimed = await jobs.claimLocale(storage.db, { jobId: claims[round][0].jobId, locale: "nl-NL" }, { now, until: now + 1000 });
     const result = { status: "success", content: "x", modelsUsed: [], warnings: [], errors: [], usage: { calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningTokens: 0, complete: true }, cache: { hits: 0, misses: 1, bypassed: 0 } };
     together();
     const { jobEnded } = await jobs.finishLocale(storage, claims[round][me], { result, succeeded: 1, failed: 0 }, now);
@@ -72,7 +72,7 @@ describe("several threads with their own connections to one database", () => {
     const storage = { db: sqlite(join(directory, "race.db")), files: fileSnapshots(join(directory, "race-files")) };
     await migrate(storage.db);
     const now = Date.parse("2027-01-31T09:30:00.000Z");
-    const locales = ["de-DE", "fr-FR", "pt-PT", "sv-SE", "late"];
+    const locales = ["de-DE", "fr-FR", "pt-PT", "sv-SE", "nl-NL"];
     const settings = { project: "p", source: "default", sourceLocale: "en-US", format: "text" as const, fields: [], release: null };
     const claims: (LocaleClaim | undefined)[][] = [];
     for (let round = 0; round < ROUNDS; round++) {

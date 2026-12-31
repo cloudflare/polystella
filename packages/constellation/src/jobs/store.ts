@@ -1,4 +1,5 @@
 import type { TranslationOutcome } from "@cloudflare/polystella-core";
+import { canonicalLocale } from "../server/parse.js";
 import type { JobFiles } from "../server/ports.js";
 import type { SqlDatabase, SqlRow, SqlStatement, SqlValue } from "../server/sql.js";
 import { sha256 } from "../sha256.js";
@@ -46,9 +47,9 @@ export interface JobSubmission {
   owner: string;
   /** The id of the credential that was used; null for a person. */
   credential: string | null;
-  /** From `hashKey(owner, "jobs", …)`, when the request had an `Idempotency-Key`. */
+  /** From `hashKey(owner, "jobs", …)`, when the request had an `Idempotency-Key`. Hash all that the caller chose, `contentMs` too. */
   key?: KeyHashes | undefined;
-  /** Its `request` comes from `parseTranslationRequest`: every target locale names a folder, so it must be checked and only be there once. */
+  /** Its `request` comes from `parseTranslationRequest`. */
   input: JobInput;
   /** What the content was split into. */
   texts: readonly Pick<SourceText, "id" | "text">[];
@@ -78,6 +79,10 @@ export async function acceptJob(
 ): Promise<{ id: string; isNew: boolean }> {
   if (!Number.isSafeInteger(contentMs) || contentMs < 1 || contentMs > limits.maxContentMs)
     throw new TranslationRequestError("INVALID_REQUEST", `The texts of a job can be kept for at most ${limits.maxContentMs} milliseconds`);
+  const { targetLocales } = input.request;
+  // Each one names a folder, so anything else could lead out of the job's.
+  if (targetLocales.some((tag, i) => canonicalLocale(tag) !== tag || targetLocales.indexOf(tag) !== i))
+    throw new TranslationRequestError("INVALID_REQUEST", "targetLocales must be different locale tags like pt-PT");
   const earlier = key && (await findJobByKey(db, key, now));
   if (earlier !== undefined) return { id: earlier, isNew: false };
 
@@ -97,7 +102,7 @@ export async function acceptJob(
             ON CONFLICT (key_hash) DO NOTHING RETURNING id`,
       params: [
         ...[id, owner, credential, key?.id ?? null, key?.fingerprint ?? null, project, source],
-        ...[JSON.stringify(input.request.targetLocales), texts.length, await segmentsFingerprint(texts)],
+        ...[JSON.stringify(targetLocales), texts.length, await segmentsFingerprint(texts)],
         ...[iso(now), iso(now + limits.lifetimeMs), contentMs, Math.max(limits.metadataMs, contentMs)],
         ...[id, uploadEnds],
       ],
@@ -139,7 +144,7 @@ function summaryOf(row: SqlRow, now: number): JobSummary {
     deadlineAt: text(row.deadline_at),
     startedAt: textOrNone(row.started_at),
     endedAt: textOrNone(row.ended_at),
-    contentExpired: isOver(row.content_expires_at, now),
+    contentExpired: Number(row.content_deleted) > 0 || isOver(row.content_expires_at, now),
     contentExpiresAt: textOrNone(row.content_expires_at),
     metadataExpiresAt: textOrNone(row.metadata_expires_at),
   };
@@ -509,25 +514,34 @@ export async function findFreeLocales(
  * without `glossary:read`.
  */
 export async function loadResult({ db, files }: JobStorage, id: string, locale: string, now: number): Promise<JobResult | undefined> {
-  const [row] = await db.all(
-    `SELECT l.result, j.content_expires_at FROM job_locales l JOIN jobs j ON j.id = l.job_id
-     WHERE l.job_id = ? AND l.locale = ? AND l.result IS NOT NULL`,
-    [id, locale],
-  );
+  const find = () =>
+    db.all(
+      `SELECT l.result, j.content_expires_at FROM job_locales l JOIN jobs j ON j.id = l.job_id
+       WHERE l.job_id = ? AND l.locale = ? AND l.result IS NOT NULL AND j.content_deleted = 0`,
+      [id, locale],
+    );
+  const [row] = await find();
   if (!row || isOver(row.content_expires_at, now)) return undefined;
-  return (await readJobFile(files, localePath(id, locale, text(row.result)), resultFileSchema)).result;
+  try {
+    return (await readJobFile(files, localePath(id, locale, text(row.result)), resultFileSchema)).result;
+  } catch (error) {
+    // The texts may have been deleted since the row was read.
+    if (error instanceof UnreadableJobFile && error.reason === "missing" && (await find()).length === 0) return undefined;
+    throw error;
+  }
 }
 
 /** Deletes the texts of a job that is over, and keeps the job. False while it isn't over, and when there is no such job. */
 export async function deleteJobContent({ db, files }: JobStorage, id: string, now: number): Promise<boolean> {
   // Out of reach first. If the rest fails, a sweep finds the job as an expired one.
   const over = await db.all(
-    "UPDATE jobs SET content_expires_at = MIN(content_expires_at, ?) WHERE id = ? AND ended_at IS NOT NULL RETURNING id",
+    `UPDATE jobs SET content_expires_at = MIN(content_expires_at, ?), content_deleted = MAX(content_deleted, 1)
+     WHERE id = ? AND ended_at IS NOT NULL RETURNING id`,
     [iso(now), id],
   );
   if (over.length === 0) return false;
   await files.deleteFolder(jobFolder(id));
-  await db.batch([{ sql: "UPDATE jobs SET content_deleted = 1 WHERE id = ?", params: [id] }]);
+  await db.batch([{ sql: "UPDATE jobs SET content_deleted = 2 WHERE id = ?", params: [id] }]);
   return true;
 }
 
@@ -539,12 +553,12 @@ export async function sweepJobs(storage: JobStorage, { now, limit }: { now: numb
   const { db, files } = storage;
   const [contents = [], uploads = [], jobs = []] = await db.batch([
     {
-      sql: "SELECT id FROM jobs WHERE content_deleted = 0 AND content_expires_at <= ? ORDER BY content_expires_at LIMIT ?",
+      sql: "SELECT id FROM jobs WHERE content_deleted < 2 AND content_expires_at <= ? ORDER BY content_expires_at LIMIT ?",
       params: [iso(now), limit],
     },
     { sql: "SELECT job_id AS id FROM job_uploads WHERE expires_at <= ? ORDER BY expires_at LIMIT ?", params: [iso(now), limit] },
     {
-      sql: "SELECT id FROM jobs WHERE metadata_expires_at <= ? AND content_deleted = 1 ORDER BY metadata_expires_at LIMIT ?",
+      sql: "SELECT id FROM jobs WHERE metadata_expires_at <= ? AND content_deleted = 2 ORDER BY metadata_expires_at LIMIT ?",
       params: [iso(now), limit],
     },
   ]);

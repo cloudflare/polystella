@@ -698,7 +698,10 @@ export function defineJobFailureScenario(host: () => JobStorage, where: string, 
           "zh-Hant-TW",
           "sr-Latn-RS",
           "es-419",
-          ...Array.from({ length: 47 }, (_, i) => `fr-${String.fromCharCode(65 + Math.floor(i / 26), 65 + (i % 26))}`),
+          // Without those that are another name of a region, such as fr-DD.
+          ...Array.from({ length: 99 }, (_, i) => `fr-${String.fromCharCode(65 + Math.floor(i / 26), 65 + (i % 26))}`)
+            .filter((tag) => Intl.getCanonicalLocales(tag)[0] === tag)
+            .slice(0, 47),
         ];
         const odd = ["__proto__", "constructor", 'say "hi" \\ {x}', "👩🏽‍🚀 ｆ", "line\u2028next\u2029", "half \ud800", "\u0000"];
         const content = Object.fromEntries(odd.map((text) => [text, text])) as object;
