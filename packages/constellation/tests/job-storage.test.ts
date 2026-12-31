@@ -1,4 +1,4 @@
-import { linkSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -24,4 +24,11 @@ it("replaces a file as a whole, so a crash while writing it again leaves the one
   expect(await files.get("again/a.json")).toBe("second");
   expect(readFileSync(join(directory, "again/before"), "utf8")).toBe("first");
   expect(readdirSync(join(directory, "again")).sort()).toEqual(["a.json", "before"]);
+});
+
+it("leaves nothing behind when it can't replace a file", async () => {
+  const folder = join(directory, "blocked");
+  mkdirSync(join(folder, "a.json"), { recursive: true });
+  await expect(fileSnapshots(directory).put("blocked/a.json", "x")).rejects.toThrow();
+  expect(readdirSync(folder)).toEqual(["a.json"]);
 });

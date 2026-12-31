@@ -48,6 +48,7 @@ export interface JobSubmission {
   credential: string | null;
   /** From `hashKey(owner, "jobs", …)`, when the request had an `Idempotency-Key`. */
   key?: KeyHashes | undefined;
+  /** Its `request` comes from `parseTranslationRequest`: every target locale names a folder, so it must be checked and only be there once. */
   input: JobInput;
   /** What the content was split into. */
   texts: readonly Pick<SourceText, "id" | "text">[];

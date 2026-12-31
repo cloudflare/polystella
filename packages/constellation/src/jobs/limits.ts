@@ -12,6 +12,8 @@ export interface JobLimits {
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+/** 100 years. The database can't write a date after the year 9999, and a job without an expiry date would never be deleted. */
+const MOST_MS = 100 * 365 * DAY_MS;
 
 export const DEFAULT_JOB_LIMITS: Readonly<JobLimits> = {
   lifetimeMs: DAY_MS,
@@ -28,8 +30,8 @@ export function jobLimits(own: Partial<JobLimits> = {}): JobLimits {
     if (!key) throw new Error(`[constellation] jobLimits: ${name} is not a limit`);
     if (value === undefined) continue;
     const least = key === "metadataMs" ? HOUR_MS : 1;
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < least)
-      throw new Error(`[constellation] jobLimits: ${key} must be a whole number of at least ${least}`);
+    if (typeof value !== "number" || !Number.isInteger(value) || value < least || value > MOST_MS)
+      throw new Error(`[constellation] jobLimits: ${key} must be a whole number from ${least} to ${MOST_MS}`);
     limits[key] = value;
   }
   if (limits.contentMs > limits.maxContentMs) throw new Error("[constellation] jobLimits: contentMs can't be more than maxContentMs");

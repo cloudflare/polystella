@@ -49,8 +49,14 @@ export function fileSnapshots(directory: string): JobFiles {
       await mkdir(dirname(path), { recursive: true });
       // Whole and on the disk before it has its name, so that a crash can't leave a row without its file, or with half of it.
       const unfinished = `${path}.${randomUUID()}.tmp`;
-      await writeFile(unfinished, body, { flush: true });
-      await rename(unfinished, path);
+      try {
+        await writeFile(unfinished, body, { flush: true });
+        await rename(unfinished, path);
+      } catch (error) {
+        // Only the first error says what went wrong.
+        await rm(unfinished, { force: true }).catch(() => {});
+        throw error;
+      }
     },
     async get(key) {
       try {

@@ -97,9 +97,11 @@ describe("limits of background jobs", () => {
   });
 
   it.each([
-    [{ metadataMs: HOUR - 1 }, /metadataMs must be a whole number of at least 3600000/],
+    [{ metadataMs: HOUR - 1 }, /metadataMs must be a whole number from 3600000 to/],
     [{ lifetimeMs: 0 }, /lifetimeMs/],
     [{ contentMs: 1.5 }, /contentMs/],
+    // Past the last date the database can write, a job would never expire.
+    [{ metadataMs: Number.MAX_SAFE_INTEGER }, /metadataMs/],
     [{ contentMs: 31 * DAY }, /contentMs can't be more than maxContentMs/],
     [{ contentDays: 7 }, /contentDays is not a limit/],
   ])("refuses %j", (own, message) => {
