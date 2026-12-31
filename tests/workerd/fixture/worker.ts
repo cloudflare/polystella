@@ -4,11 +4,26 @@ import { buildTranslateFn } from "@cloudflare/polystella-core/catalog";
 import { extractTokens } from "@cloudflare/polystella-core/catalog/translate";
 import { createWorkersAIBindingTranslator } from "@cloudflare/polystella-core/providers";
 import { access, d1, r2 } from "@cloudflare/polystella-constellation/cloudflare";
-import { createConstellation } from "@cloudflare/polystella-constellation/server";
+import { CapacityObject } from "@cloudflare/polystella-constellation/cloudflare/jobs";
+import { type CapacityLimits, type WaitingLocale, createConstellation } from "@cloudflare/polystella-constellation/server";
 
 interface Env {
   DB: Parameters<typeof d1>[0];
   SNAPSHOTS: Parameters<typeof r2>[0];
+}
+
+/** Its limits and wake-ups are shared with the tests, which run in the same isolate. */
+export class TestCapacity extends CapacityObject<Env> {
+  static testLimits: Partial<CapacityLimits> = {};
+  static wakeForTest: (locale: WaitingLocale) => void = () => undefined;
+
+  protected override limits(): Partial<CapacityLimits> {
+    return TestCapacity.testLimits;
+  }
+
+  protected override wake(locale: WaitingLocale): void {
+    TestCapacity.wakeForTest(locale);
+  }
 }
 
 export default {

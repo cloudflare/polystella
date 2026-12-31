@@ -39,6 +39,10 @@
       "types": "./dist/cloudflare.d.ts",
       "default": "./dist/cloudflare.js"
     },
+    "./cloudflare/jobs": {
+      "types": "./dist/cloudflare/jobs.d.ts",
+      "default": "./dist/cloudflare/jobs.js"
+    },
     "./node": {
       "types": "./dist/node/index.d.ts",
       "default": "./dist/node/index.js"
