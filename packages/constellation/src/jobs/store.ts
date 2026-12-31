@@ -30,7 +30,10 @@ export interface JobStorage {
   files: JobFiles;
 }
 
-/** How long a job's input may wait for its job before it counts as abandoned. No upload may take longer: its file would stay. */
+/**
+ * How long a job's input may wait for its job before it counts as abandoned.
+ * shortcut: the file of an upload that takes longer, and whose process then stops, stays. Keep its row if uploads can ever be that slow.
+ */
 const UPLOAD_MS = 24 * 3_600_000;
 
 const iso = (time: number): string => new Date(time).toISOString();
@@ -289,10 +292,10 @@ export async function claimLocale(
 
 /**
  * Only the last claim may write, and only while its time lasts. The database adds what went by since `held` was called, so waiting
- * for a file or for the database itself can't hide that the time is over.
+ * for a file or for the database itself can't hide that the time is over. Never less than nothing, should its clock be behind.
  */
 const HELD = `job_id = ? AND locale = ? AND epoch = ? AND ended_at IS NULL AND held_until >
-  strftime('%Y-%m-%dT%H:%M:%fZ', ?, printf('%.3f seconds', (julianday('now') - julianday(?)) * 86400))`;
+  strftime('%Y-%m-%dT%H:%M:%fZ', ?, printf('%.3f seconds', MAX(0, julianday('now') - julianday(?)) * 86400))`;
 const held = ({ jobId, locale, epoch }: LocaleClaim, now: number): SqlValue[] => [jobId, locale, epoch, iso(now), iso(Date.now())];
 
 /**

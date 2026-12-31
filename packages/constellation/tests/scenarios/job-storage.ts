@@ -1,6 +1,6 @@
 // Web APIs only: tests/job-storage.test.ts runs this with SQLite and files, and tests/workerd/job-storage.test.ts with D1 and R2.
 import type { TranslationOutcome } from "@cloudflare/polystella-core";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type JobResult, jobResultSchema, jobSchema } from "../../src/jobs/contract.js";
 import { type JobInput, jobFolder, localePath, segmentsFingerprint } from "../../src/jobs/files.js";
@@ -411,16 +411,32 @@ export function defineJobStorageScenario(host: () => JobStorage, where: string):
       ["a result that waited for the database", "UPDATE job_locales", (at, mine) => finishLocale(at, mine, FINISHED.success, NOW)],
       ["a renewal that waited for the database", "UPDATE job_locales", (at, mine) => renewClaim(at.db, mine, SOON)],
     ])("refuses %s until the claim was over", async (_, slowCall, write) => {
-      const id = await accept(["fr-FR"]);
-      const mine = await claim(id, "fr-FR", NOW, NOW + 200);
-      const before = [await rows("jobs"), await rows("job_locales")];
-      const wait = (what: string) => new Promise<void>((resolve) => (what.includes(slowCall) ? setTimeout(resolve, 250) : resolve()));
+      const mine = await claim(await accept(["fr-FR"]), "fr-FR");
+      let before: unknown[] = [];
+      // The claim ends inside the slow call, so a slow machine can't end it any earlier.
+      const wait = async (what: string): Promise<void> => {
+        if (!what.includes(slowCall)) return;
+        await storage.db.batch([{ sql: "UPDATE job_locales SET held_until = ?", params: [at(NOW + 20)] }]);
+        before = [await rows("jobs"), await rows("job_locales")];
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      };
       const slow: JobStorage = {
         db: { ...storage.db, batch: (all) => wait(all.map(({ sql }) => sql).join()).then(() => storage.db.batch(all)) },
         files: { ...storage.files, put: (key, body) => wait("put").then(() => storage.files.put(key, body)) },
       };
       await expect(write(slow, mine)).rejects.toThrow(ClaimLostError);
+      expect(before).toHaveLength(2);
       expect([await rows("jobs"), await rows("job_locales")]).toEqual(before);
+    });
+
+    it("refuses a write after the claim when the database's clock is behind the worker's", async () => {
+      const mine = await claim(await accept(["fr-FR"]), "fr-FR", NOW, NOW + MINUTE);
+      const ahead = vi.spyOn(Date, "now").mockReturnValue(Date.now() + HOUR);
+      try {
+        await expect(renewClaim(storage.db, mine, { now: NOW + MINUTE, until: NOW + HOUR })).rejects.toThrow(ClaimLostError);
+      } finally {
+        ahead.mockRestore();
+      }
     });
 
     describe("ending", () => {

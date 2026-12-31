@@ -453,7 +453,8 @@ guarantees, and what the routes and the worker have to add.
 - **What isn't covered (code only):** the time starts when a job ends, so the
   texts of a job that nothing finishes stay. The worker has to finish every
   job once its deadline, 24 hours after acceptance by default, has passed. The
-  number and size of all jobs together have no limit yet.
+  number and size of all jobs together have no limit yet. Should storing what
+  was sent take over a day, and the app stop right after it, that file stays.
 - **Two workers:** a locale belongs to one worker for a limited time. After
   that, whether or not another has taken it over, none of its writes count: one
   database statement decides. A worker that is late is refused before it stores
