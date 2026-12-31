@@ -201,7 +201,9 @@ export class CapacityDecisions {
       this.#line({ pool, project, tokens, jobId, locale, turn, since, missedOffers: 0 });
     }
     this.#handOut(now);
-    return this.#collectOffer(key, call.tokens, now) ?? this.#refusal(call, "background", now);
+    const offered = this.#collectOffer(key, call.tokens, now);
+    if (offered) return offered;
+    return this.#pausedAt === undefined ? this.#refusal(call, "background", now) : { granted: false, reason: "paused" };
   }
 
   leave(locale: WaitingLocale): void {
@@ -452,7 +454,6 @@ export class CapacityDecisions {
   }
 
   #refusal(call: Pick<Call, "pool" | "tokens">, kind: CallKind, now: number): CapacityAnswer {
-    if (kind === "background" && this.#pausedAt !== undefined) return { granted: false, reason: "paused" };
     const opensAt = this.#opensAt(call, kind, now, this.#rivalOf(call.pool, kind));
     if (opensAt === now) return { granted: false, reason: "busy" };
     const isBlocked = (this.#providerWaits.get(call.pool) ?? 0) > now;

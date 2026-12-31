@@ -640,6 +640,14 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         expect((await world.capacity.status()).pausedSince).toBeUndefined();
       });
 
+      it("tells a turn that runs what its next call waits for", async () => {
+        await begin();
+        const turn = await granted(background("job"));
+        await world.capacity.pause();
+        const answer = await world.capacity.renew(turn, 1, { retryAfterMs: MINUTE });
+        expect(answer).toEqual({ granted: false, reason: "provider", retryAfterMs: MINUTE });
+      });
+
       it("takes back a slot that was offered and not taken yet", async () => {
         await begin({ slots: 3 });
         const running = await granted(background("running"));
@@ -688,11 +696,14 @@ export function defineCapacityScenario(start: StartCapacity, where: string, seed
         const turns = await permits(6, (index) => background(`job${index}`, { tokens: index ? 1 : 45 }));
         await background("next", { tokens: 100 });
         const large = user({ tokens: 850, waitMs: 10 * SECOND });
+        const small = user({ tokens: 10, waitMs: 5 * MINUTE });
         await settle();
         for (const turn of turns) await world.capacity.release(turn);
+        expect((await world.capacity.status()).waiting).toEqual({ immediate: 2, background: 1 });
         expect(world.woken).toEqual([]);
         await world.advance(10 * SECOND);
         expect(await large).toMatchObject({ granted: false });
+        await granted(small);
         expect(world.woken).toEqual(["next pt-PT"]);
       });
 
