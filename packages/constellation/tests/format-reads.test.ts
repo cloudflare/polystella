@@ -108,6 +108,21 @@ describe("what a format gets", { timeout: Math.max(60_000, SEEDS * 100) }, () =>
     expect(entries).toBeGreaterThan(SEEDS * 5);
   });
 
+  it("exports a language that only another content source uses, unless the format needs the default one", async () => {
+    const db = sqlite(":memory:");
+    await migrate(db);
+    const sources = [
+      { id: "default", name: "Default", locales: ["ja-JP"] },
+      { id: "mobile", name: "Mobile" },
+    ];
+    const blog: Entity = { kind: "project", value: project("blog", ["de-DE", "ja-JP"], { sources }) };
+    await db.batch([...publishEntities([change(null, blog)], 1), insertPublish(1)]);
+    const call = appOn(db, spy().format, polystellaYaml);
+    expect((await call("/api/export?format=spy&project=blog&locale=de-DE")).status).toBe(200);
+    const yaml = await call("/api/export?format=polystella-yaml&project=blog&locale=de-DE");
+    expect(yaml).toMatchObject({ status: 400, code: "NOTHING_TO_EXPORT" });
+  });
+
   it("imports from the same with the drafts applied, also an entry a draft moved in or out", async () => {
     let moved = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
