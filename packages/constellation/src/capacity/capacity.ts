@@ -106,10 +106,17 @@ export function checkLimits(own: Partial<CapacityLimits> = {}): CheckedLimits {
   const limits = { ...(problem === undefined ? numbers : defaults), pools: isRecord(ownPools) ? ownPools : noPools };
 
   const pools = Object.entries<unknown>(limits.pools).map(([name, pool]) => {
-    if (!isRecord(pool)) return { name, models: [name], problem: "must be a plain object" };
-    const { models = [name], ...values } = pool;
-    if (!Array.isArray(models)) return { name, models: [name], problem: "models must be a list" };
-    return { name, models: models as unknown[], problem: wrongNumber(values, POOL_LIMITS) ?? tooSmallToShare(values, limits) };
+    // Read from a broken pool too: a model it names must not run on another entry alone.
+    const { models = [name], ...values } = Object(pool) as Record<string, unknown>;
+    return {
+      name,
+      models: Array.isArray(models) ? (models as unknown[]) : [name, models],
+      problem:
+        (isRecord(pool) ? undefined : "must be a plain object") ??
+        (Array.isArray(models) ? undefined : "models must be a list") ??
+        wrongNumber(values, POOL_LIMITS) ??
+        tooSmallToShare(values, limits),
+    };
   });
   const poolNames = new Map<unknown, string | undefined>();
   for (const { name, models } of pools) for (const model of new Set(models)) poolNames.set(model, poolNames.has(model) ? undefined : name);

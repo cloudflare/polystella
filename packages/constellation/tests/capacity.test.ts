@@ -80,6 +80,16 @@ it.each([
     { pools: { model: { __proto__: { requestsPerMinute: 4 } } as never } },
     "pool model: must be a plain object",
   ],
+  [
+    "an entry of its own beside a broken pool that lists it",
+    { pools: { model: {}, shared: Object.assign(Object.create({}), { models: ["model"], requestsPerMinute: 4 }) } },
+    "model is in two pools: model and shared",
+  ],
+  [
+    "an entry of its own beside a pool that names it without a list",
+    { pools: { model: {}, shared: { models: "model" as never, requestsPerMinute: 4 } } },
+    "model is in two pools: model and shared",
+  ],
   ["models that aren't a list", { pools: { model: { models: "model" as never } } }, "pool model: models must be a list"],
   ["a limit that isn't a number", { pools: { model: { tokensPerMinute: Number.NaN } } }, "model: tokensPerMinute must be a whole number"],
 ])("starts no call with %s, and says why", (_, limits, message) => {
