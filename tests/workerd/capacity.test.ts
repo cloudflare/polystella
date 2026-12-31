@@ -6,6 +6,7 @@ import { defineCapacityScenario } from "../../packages/constellation/tests/scena
 import { startInWorkerd } from "./capacity-world.js";
 
 const DAY_MS = 86_400_000;
+const LOCALE = { jobId: "job", locale: "pt-PT" };
 
 // Every step is a call to the object, and a busy CI machine takes ten times as long.
 vi.setConfig({ testTimeout: 60_000 });
@@ -77,6 +78,27 @@ describe("the way to the capacity object", () => {
     const [one, other] = [durableCapacity(env.CAPACITY), durableCapacity(env.CAPACITY)];
     await one.pause();
     expect((await other.status()).pausedSince).toBe(Date.now());
+  });
+
+  it.each(["immediate", "background"] as const)("gives a slot back that is granted after nobody waits for it: %s", async (kind) => {
+    const { capacity } = await startInWorkerd({});
+    const { promise: isLate, resolve: arrive } = Promise.withResolvers<void>();
+    const slow = durableCapacity({
+      getByName: () => ({
+        ...capacity,
+        acquireImmediate: (call) => capacity.acquireImmediate(call).then((answer) => isLate.then(() => answer)),
+        acquireBackground: (call) => capacity.acquireBackground(call).then((answer) => isLate.then(() => answer)),
+      }),
+    });
+    const inUse = async () => (await capacity.status()).inUse[kind];
+    const call = { model: "model", project: "bookshop", tokens: 1 };
+    const asked = kind === "immediate" ? slow.acquireImmediate({ ...call, waitMs: 5_000 }) : slow.acquireBackground({ ...call, ...LOCALE });
+    const refused = expect(asked).rejects.toMatchObject({ name: "CapacityUnavailableError" });
+    expect(await inUse()).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await refused;
+    arrive();
+    await vi.waitFor(async () => expect(await inUse()).toBe(0));
   });
 
   it("ends in a clear, retriable error when nobody answers", async () => {

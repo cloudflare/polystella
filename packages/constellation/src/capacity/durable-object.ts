@@ -1,8 +1,9 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, waitUntil } from "cloudflare:workers";
 import {
   type BackgroundCall,
   type CallReport,
   type Capacity,
+  type CapacityAnswer,
   type CapacityLimits,
   CapacityUnavailableError,
   type ImmediateCall,
@@ -110,26 +111,37 @@ export interface CapacityNamespace {
 
 /** The installation's coordinator, for a Worker. Whatever goes wrong on the way there is a `CapacityUnavailableError`. */
 export function durableCapacity(namespace: CapacityNamespace): Capacity {
-  const ask = async <T>(question: (object: Capacity) => Promise<T>, waitMs = 0): Promise<T> => {
+  const ask = async <T>(question: (object: Capacity) => Promise<T>, waitMs = 0, whenLate?: (answer: T) => unknown): Promise<T> => {
     const { promise: silence, reject } = Promise.withResolvers<never>();
-    const timer = setTimeout(() => reject(new Error("No answer from the capacity object")), Math.min(waitMs + ANSWER_MS, LONGEST_TIMER_MS));
+    let answer: Promise<T> | undefined;
+    const giveUp = (): void => {
+      reject(new Error("No answer from the capacity object"));
+      // The Worker's own answer may be out before this one comes.
+      if (answer && whenLate) waitUntil(answer.then(whenLate).catch(() => undefined));
+    };
+    const timer = setTimeout(giveUp, Math.min(waitMs + ANSWER_MS, LONGEST_TIMER_MS));
     try {
       // A stub is broken for good after some errors, so each question gets a new one.
-      return await Promise.race([question(namespace.getByName("capacity")), silence]);
+      answer = question(namespace.getByName("capacity"));
+      return await Promise.race([answer, silence]);
     } catch (cause) {
       throw new CapacityUnavailableError({ cause });
     } finally {
       clearTimeout(timer);
     }
   };
+  /** For a permit nobody hears of any more: only its end would free the slot. */
+  const giveBack = async (answer: CapacityAnswer): Promise<void> => {
+    if (answer.granted) await ask((object) => object.release(answer.permit));
+  };
   return {
     async acquireImmediate(call) {
       checkCall(call);
-      return ask((object) => object.acquireImmediate(call), call.waitMs);
+      return ask((object) => object.acquireImmediate(call), call.waitMs, giveBack);
     },
     async acquireBackground(call) {
       checkCall(call);
-      return ask((object) => object.acquireBackground(call));
+      return ask((object) => object.acquireBackground(call), 0, giveBack);
     },
     leave: (locale) => ask((object) => object.leave(locale)),
     async renew(permit, tokens, last) {
