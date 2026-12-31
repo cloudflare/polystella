@@ -131,6 +131,7 @@ In Core, the effect of requesting partial results depends on the input:
 
 - **Request ID** — the identifier an installation gives each call it answers. The caller gets it with the answer and the operator finds it in one log record, so “my publish failed, ID 0b6f…” leads to what happened.
 - <a id="deadline"></a>**Deadline** — the moment a translation request must stop. What was finished by then is kept, and the rest fails as out of time. It covers the whole request, while a provider **timeout** covers one model call and can be retried. If the bookshop asks for ten labels and time runs out after seven, it gets seven translations and three failures it can send again.
+- <a id="checkpoint"></a>**Checkpoint** — a saved place in a translation, from which it can go on later without repeating the model calls already made. A **lost answer** is one that was asked for but never saved, because the process ended first. If the bookshop's server restarts after seven of ten labels, the job goes on with the eighth.
 - **Job** — work that can continue after the request returns. A job may need temporary storage without creating managed content.
 
 ### Management and publication

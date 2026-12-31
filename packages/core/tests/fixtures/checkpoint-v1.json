@@ -1,0 +1,109 @@
+{
+  "document": {
+    "version": 1,
+    "input": "263fb83efe57ef79a290f5113ac240da3e57590694831751d5fcd33a531bdc89",
+    "calls": [
+      {
+        "modelId": "a",
+        "segmentIds": ["s0", "s1"],
+        "lost": "not-counted"
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["s0", "s1"],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 2
+        },
+        "failure": {
+          "type": "output-exhausted",
+          "message": "[polystella] the provider call failed",
+          "maxTokens": 512
+        }
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["s0"],
+        "usage": {
+          "inputTokens": 30,
+          "outputTokens": 3
+        },
+        "translations": ["PT:Read {{ps_1}}this{{ps_2}} page now."]
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["s1"],
+        "usage": {
+          "inputTokens": 40,
+          "outputTokens": 4
+        },
+        "translations": ["texto simples"]
+      }
+    ],
+    "findings": [],
+    "unanswered": {
+      "modelId": "a",
+      "segmentIds": ["s2", "s3"]
+    }
+  },
+  "catalog": {
+    "version": 1,
+    "input": "f1bc1e94df0389f65839462cbf94aace295670315e879344d37d04bf6884d0d4",
+    "calls": [
+      {
+        "modelId": "a",
+        "segmentIds": ["catalog:0", "catalog:1"],
+        "lost": "not-counted"
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["catalog:0", "catalog:1"],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 2
+        },
+        "failure": {
+          "type": "other",
+          "message": "[polystella] the provider call failed (busy, status 429)",
+          "providerError": {
+            "kind": "busy",
+            "status": 429,
+            "retryAfterMs": 5
+          }
+        }
+      },
+      {
+        "modelId": "a",
+        "segmentIds": ["catalog:0", "catalog:1"],
+        "usage": {
+          "inputTokens": 30,
+          "outputTokens": 3
+        },
+        "translations": ["PT:Hello {{name}}, item number 0", "texto simples"]
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["catalog:1"],
+        "usage": {
+          "inputTokens": 40,
+          "outputTokens": 4
+        },
+        "translations": ["texto simples"]
+      },
+      {
+        "modelId": "b",
+        "segmentIds": ["catalog:1"],
+        "usage": {
+          "inputTokens": 50,
+          "outputTokens": 5
+        },
+        "translations": ["PT:Hello {{name}}, item number 1"]
+      }
+    ],
+    "findings": [[], []],
+    "unanswered": {
+      "modelId": "a",
+      "segmentIds": ["catalog:2", "catalog:3"]
+    }
+  }
+}

@@ -2,6 +2,7 @@ import { isLiteralElement, isPluralElement, isSelectElement, type MessageFormatE
 import pRetry, { AbortError as StopRetrying } from "p-retry";
 
 import { DEFAULT_MAX_PROMPT_TOKENS, estimatePromptTokens, packGroupsIntoBatches } from "../batch.js";
+import { withCheckpoints, type CheckpointOptions, type Checkpoints } from "../checkpoint.js";
 import { formatCorrections, type TranslationCorrection } from "../corrections.js";
 import { isDeadlineExceededError, withDeadline, type Deadline } from "../deadline.js";
 import type { Glossary, GlossaryInflectionRules } from "../glossary.js";
@@ -13,7 +14,7 @@ import { assertUniqueSegmentIds, type Segment } from "../segment.js";
 import {
   buildBatchPrompt,
   splitToPromptCeiling,
-  translateBatch,
+  translateBatchPerRequest,
   type TranslateBatchAttemptEvent,
   type TranslateBatchRetryEvent,
 } from "../translate-batch.js";
@@ -360,7 +361,7 @@ export function withTokenPreservationRule(glossary: Glossary, syntax: MessageSyn
   };
 }
 
-export interface CatalogTranslationOptions {
+export interface CatalogTranslationOptions extends CheckpointOptions {
   translator: Translator;
   /** The models tried after `translator`, in order: see `TranslateBatchOptions.fallbackTranslators`. */
   fallbackTranslators?: readonly Translator[] | undefined;
@@ -450,14 +451,30 @@ export interface TranslateUiStringsResult {
 
 export async function translateCatalogEntries({
   deadline,
-  ...opts
+  onCheckpoint,
+  continueFrom,
+  countLostAnswer,
+  ...options
 }: TranslateCatalogEntriesOptions): Promise<TranslateCatalogEntriesResult> {
-  return withDeadline(deadline, opts.signal, (running) => translateCatalogEntriesUntil(running, opts));
+  const maxPromptTokens = options.maxPromptTokens ?? (options.partialResults === true ? DEFAULT_MAX_PROMPT_TOKENS : undefined);
+  const opts = { ...options, maxPromptTokens };
+  const input = opts.entries.map(({ key, source }) => [key, source, contextOf(opts.messageContext, key)]);
+  return withCheckpoints({ onCheckpoint, continueFrom, countLostAnswer }, opts, input, (hooks, checkpoints) => {
+    const hooked = { ...opts, ...hooks };
+    const run = (running: Deadline | undefined) => translateCatalogEntriesUntil(running, hooked, checkpoints);
+    return withDeadline(deadline, hooked.signal, run, checkpoints?.replaying);
+  });
+}
+
+function contextOf(hints: CatalogTranslationOptions["messageContext"], key: string): string | undefined {
+  const context: unknown = hints !== undefined && Object.hasOwn(hints, key) ? hints[key] : undefined;
+  return typeof context === "string" ? context : undefined;
 }
 
 async function translateCatalogEntriesUntil(
   deadline: Deadline | undefined,
-  opts: Omit<TranslateCatalogEntriesOptions, "deadline">,
+  opts: Omit<TranslateCatalogEntriesOptions, "deadline" | keyof CheckpointOptions>,
+  checkpoints: Checkpoints | undefined,
 ): Promise<TranslateCatalogEntriesResult> {
   assertUniqueSegmentIds(opts.entries.map(({ key }) => key));
   const syntax = opts.messageSyntax ?? DEFAULT_MESSAGE_SYNTAX;
@@ -485,16 +502,15 @@ async function translateCatalogEntriesUntil(
   });
   if (entries.length === 0) return finish(0);
 
-  const hints = opts.messageContext;
   const segments = entries.map(({ key, source }, index): Segment => {
     const id = `catalog:${index}`;
     keysById.set(id, key);
-    const context: unknown = hints !== undefined && Object.hasOwn(hints, key) ? hints[key] : undefined;
-    return { id, text: source, ...(typeof context === "string" ? { context } : {}) };
+    const context = contextOf(opts.messageContext, key);
+    return { id, text: source, ...(context === undefined ? {} : { context }) };
   });
   const promptTokens = (batch: Segment[]) =>
     estimatePromptTokens(buildBatchPrompt({ ...opts, segments: batch, ...segmentRules(opts, batch, syntax) }));
-  const maxPromptTokens = opts.maxPromptTokens ?? (opts.partialResults === true ? DEFAULT_MAX_PROMPT_TOKENS : undefined);
+  const { maxPromptTokens } = opts;
   const packed = packUiStringBatches(segments, opts);
   const batches =
     maxPromptTokens === undefined
@@ -514,7 +530,8 @@ async function translateCatalogEntriesUntil(
   for (const segments of batches) {
     opts.signal?.throwIfAborted();
     if (deadline?.passed() !== true) batchCount += 1;
-    const result = await translateUiBatchWithRetries({ ...opts, deadline, onBatchAttempt, segments, keysById, messageSyntax: syntax });
+    const batch = { ...opts, deadline, checkpoints, onBatchAttempt, segments, keysById, messageSyntax: syntax };
+    const result = await translateUiBatchWithRetries(batch);
     const failedKeys = new Set(result.tokenFailures.map(({ key }) => key));
     for (const [id, text] of result.translations) {
       const key = keysById.get(id);
@@ -535,7 +552,7 @@ async function translateCatalogEntriesUntil(
 
 /** One outcome per message with a source, in entry order. */
 function catalogOutcomes(
-  opts: TranslateCatalogEntriesOptions,
+  opts: Pick<TranslateCatalogEntriesOptions, "entries" | "translator">,
   state: {
     translations: ReadonlyMap<string, string>;
     tokenFailures: readonly TokenValidationIssue[];
@@ -655,6 +672,7 @@ type TranslateUiBatchOptions = Pick<
   keysById: ReadonlyMap<string, string>;
   messageSyntax: MessageSyntax;
   deadline: Deadline | undefined;
+  checkpoints: Checkpoints | undefined;
 };
 
 interface TranslateUiBatchResult {
@@ -825,7 +843,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
             const correctionText = formatCorrections(corrections.filter(({ id }) => ids.has(id)));
             // Rules follow the messages each request sends, so a retry or a smaller request of plain messages drops the ICU rule.
             const { glossary, promptInstruction } = segmentRules(opts, segments, opts.messageSyntax);
-            const result = await translateBatch({
+            const request = {
               translator: call.translator,
               segments,
               glossary,
@@ -840,7 +858,8 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
               ...(opts.matchInflections === undefined ? {} : { matchInflections: opts.matchInflections }),
               ...(opts.inflectionRules === undefined ? {} : { inflectionRules: opts.inflectionRules }),
               ...(requestSignal === undefined ? {} : { signal: requestSignal }),
-            }).catch((error: unknown) => {
+            };
+            const result = await translateBatchPerRequest(request, { checkpoints: opts.checkpoints }).catch((error: unknown) => {
               switchedModel = opts.signal?.aborted !== true && switchModelAfter(budget, call, error, segments.length);
               throw error;
             });
@@ -875,7 +894,7 @@ async function translateUiBatchWithRetries(opts: TranslateUiBatchOptions): Promi
         randomize: opts.retryRandomize ?? false,
         ...(requestSignal === undefined ? {} : { signal: requestSignal }),
         // The next model gets its call without the backoff meant for this one; the budget still counts it.
-        shouldConsumeRetry: () => !switchedModel,
+        shouldConsumeRetry: () => !switchedModel && opts.checkpoints?.replayed() !== true,
         shouldRetry: ({ error }) => willRetry(error),
         onFailedAttempt: ({ error, retriesLeft }) => {
           if (retriesLeft > 0 && willRetry(error) && opts.deadline?.passed() !== true) {

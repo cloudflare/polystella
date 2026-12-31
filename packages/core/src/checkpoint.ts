@@ -1,0 +1,456 @@
+import pRetry from "p-retry";
+
+import type { CatalogTranslationOptions } from "./catalog/translate.js";
+import { IncompleteReplyError, isIncompleteReplyError } from "./incomplete-reply.js";
+import { confirmsModelUnavailable, ModelUnavailableError } from "./model-unavailable.js";
+import { providerErrorInfo, withProviderError, type ProviderErrorInfo } from "./provider-error.js";
+import { ProviderTimeoutError } from "./providers/timeout.js";
+import type { Segment } from "./segment.js";
+import type { TranslateSegmentsOptions } from "./translate-segments.js";
+import {
+  isOutputExhaustedError,
+  isPermanentProviderError,
+  OutputExhaustedError,
+  PermanentProviderError,
+  type ProviderResponseInfo,
+} from "./translator.js";
+import type { TranslationFinding, TranslationValidator } from "./validator.js";
+
+/** How a translation is stopped between two provider calls and goes on later, also in another process. */
+export interface CheckpointOptions {
+  /**
+   * Called before each provider call and after each answer, and waited for: the call goes out only once a save is done.
+   * To stop, throw from it. No other call is made, no retry delay is waited for, and the translation throws that error
+   * as it is, also with `partialResults`. To stop before a call, throw without saving, since the checkpoint already
+   * names the call as `unanswered`. With it, or with `continueFrom`, a provider failure's reason is in Core's own
+   * words, because a checkpoint never holds the provider's.
+   */
+  onCheckpoint?: ((checkpoint: TranslationCheckpoint) => void | Promise<void>) | undefined;
+  /**
+   * The last saved checkpoint, to go on from there. Pass the same input and options with it; only `deadline`, `signal`,
+   * retry delays and callbacks may differ. One that doesn't fit throws `CheckpointError` before any provider call.
+   */
+  continueFrom?: TranslationCheckpoint | undefined;
+  /**
+   * What to do with the `unanswered` call of `continueFrom`. Default `true`: it counts as a failed call, so the batch
+   * never makes more calls than its limit. `false` makes the call again without counting it, also in the outcomes and
+   * usage. Either way it stays in the checkpoint as a `lost` call.
+   */
+  countLostAnswer?: boolean | undefined;
+}
+
+/**
+ * Where a translation is, as plain JSON data. It holds translated text, rejected answers included, and the validator's
+ * findings, but no key, prompt or provider error text. `calls` and `unanswered` can be read, such as to count the calls
+ * made; save it all as it is.
+ */
+export interface TranslationCheckpoint {
+  version: 1;
+  /** Hash of the input and options, so that a checkpoint of another translation is refused. */
+  input: string;
+  /** Every provider call made so far, in order, except `unanswered`. */
+  calls: EndedCall[];
+  /** The validator's findings, one list per run. */
+  findings: TranslationFinding[][];
+  /** The call that is about to start. In a saved checkpoint it means the process ended before its answer was saved. */
+  unanswered?: CheckpointCall | undefined;
+}
+
+/** One provider call: its model and the segments it carries. Catalog messages are numbered, as `catalog:0`. */
+export interface CheckpointCall {
+  modelId: string;
+  segmentIds: string[];
+}
+
+/** A provider call that ended in one of three ways: with `translations`, with a `failure`, or with its answer `lost`. */
+export interface EndedCall extends CheckpointCall {
+  usage?: Partial<Record<TokenCount, number>> | undefined;
+  /** In the order of `segmentIds`. */
+  translations?: string[] | undefined;
+  failure?: CheckpointFailure | undefined;
+  /** The process ended before the answer was saved. Whether the call counted is what `countLostAnswer` said when going on. */
+  lost?: "counted" | "not-counted" | undefined;
+}
+
+/** What Core needs to know about a failed call to go on as it did then. */
+export interface CheckpointFailure {
+  type: (typeof FAILURE_TYPES)[number];
+  /** In Core's own words. */
+  message: string;
+  modelUnavailable?: true | undefined;
+  /** For `output-exhausted`. */
+  maxTokens?: number | undefined;
+  segmentId?: string | undefined;
+  providerError?: ProviderErrorInfo | undefined;
+}
+
+/** `continueFrom` can't be used: it is damaged, of another version, or from another input or other options. No provider call was made. */
+export class CheckpointError extends Error {
+  constructor(reason: string) {
+    super(`[polystella] can't continue from this checkpoint: ${reason}`);
+    this.name = "CheckpointError";
+  }
+}
+
+const VERSION = 1;
+const FAILURE_TYPES = ["permanent", "output-exhausted", "incomplete-reply", "type-error", "other"] as const;
+const TOKEN_COUNTS = ["inputTokens", "cachedInputTokens", "outputTokens", "reasoningTokens"] as const;
+type TokenCount = (typeof TOKEN_COUNTS)[number];
+
+const LOST: CheckpointFailure = { type: "other", message: "[polystella] the answer to this provider call was lost" };
+const OTHER_REQUESTS = "its calls are not the ones this input and these options lead to";
+
+/** A saved answer, given back in place of a provider call. */
+interface SavedAnswer {
+  usage: ProviderResponseInfo | undefined;
+  answer: Map<string, string> | Error;
+}
+
+/**
+ * The calls of one translation. Going on runs the same code again and gives it the saved answers first, so the calls
+ * used, the place in the fallback chain, splits and corrections follow from them. Not part of the public API.
+ */
+export interface Checkpoints {
+  /** Whether saved answers are left. The deadline waits for them, since taking them costs nothing and keeps finished work. */
+  readonly replaying: () => boolean;
+  /** Whether the last answer was a saved one: its retry needs no delay, and its events were already reported. */
+  readonly replayed: () => boolean;
+  /** The saved answer to the next call, or `undefined` once the caller let a real one start. */
+  next(modelId: string, segments: readonly Segment[], signal: AbortSignal | undefined): Promise<SavedAnswer | undefined>;
+  /** Saves the answer to the call `next` let start. */
+  answered(translations: ReadonlyMap<string, string>, usage: ProviderResponseInfo | undefined): Promise<void>;
+  /** Saves that this call failed, and returns the error a later run will see for it. */
+  failed(error: unknown, usage: ProviderResponseInfo | undefined): Promise<Error>;
+}
+
+type Hooks = Pick<CatalogTranslationOptions, "signal" | "onRetry" | "onBatchAttempt" | "validator">;
+
+type FingerprintedOptions = Pick<
+  CatalogTranslationOptions,
+  | "translator"
+  | "fallbackTranslators"
+  | "maxRetries"
+  | "sourceLocale"
+  | "targetLocale"
+  | "glossary"
+  | "matchInflections"
+  | "inflectionRules"
+  | "context"
+  | "documentContext"
+  | "callerInstructions"
+  | "messageSyntax"
+  | "inputTokenBudget"
+  | "maxSegmentsPerBatch"
+  | "maxPromptTokens"
+> &
+  Pick<TranslateSegmentsOptions, "promptInstruction">;
+
+/** Runs `run`, with checkpoints when the caller asked for them. `hooks` replace the caller's own options then. */
+export async function withCheckpoints<T>(
+  { onCheckpoint, continueFrom, countLostAnswer = true }: CheckpointOptions,
+  options: FingerprintedOptions & Hooks,
+  input: unknown,
+  run: (hooks: Hooks, checkpoints: Checkpoints | undefined) => Promise<T>,
+): Promise<T> {
+  if (onCheckpoint === undefined && continueFrom === undefined) return run({}, undefined);
+  const fingerprint = await fingerprintOf(options, input);
+  const calls: EndedCall[] = [];
+  const findings: TranslationFinding[][] = [];
+  if (continueFrom !== undefined) {
+    const saved = readCheckpoint(continueFrom, fingerprint);
+    calls.push(...saved.calls);
+    findings.push(...saved.findings);
+    if (saved.unanswered !== undefined) calls.push({ ...saved.unanswered, lost: countLostAnswer ? "counted" : "not-counted" });
+  }
+
+  // Whatever ends the translation from here aborts it like a cancellation, which no retry or partial result holds up.
+  const stop = new AbortController();
+  const stopWith = (error: unknown): unknown => {
+    stop.abort(error);
+    return stop.signal.reason;
+  };
+  // Position in `calls`. A lost call that didn't count is passed over, so the same request takes what came after it.
+  const firstFrom = (index: number): number => (calls[index]?.lost === "not-counted" ? firstFrom(index + 1) : index);
+  let takenCalls = firstFrom(0);
+  let takenFindings = 0;
+  let replayed = false;
+  let current: CheckpointCall = { modelId: "", segmentIds: [] };
+
+  const save = async (unanswered?: CheckpointCall): Promise<void> => {
+    try {
+      await onCheckpoint?.({
+        version: VERSION,
+        input: fingerprint,
+        calls: [...calls],
+        findings: [...findings],
+        ...(unanswered === undefined ? {} : { unanswered }),
+      });
+    } catch (error) {
+      throw stopWith(error);
+    }
+  };
+  const add = async (call: EndedCall): Promise<void> => {
+    calls.push(call);
+    takenCalls = calls.length;
+    await save();
+  };
+  const checkpoints: Checkpoints = {
+    replaying: () => takenCalls < calls.length,
+    replayed: () => replayed,
+    async next(modelId, segments, signal) {
+      const segmentIds = segments.map(({ id }) => id);
+      const saved = calls[takenCalls];
+      if (saved !== undefined) {
+        const same = saved.segmentIds.length === segmentIds.length && saved.segmentIds.every((id, index) => id === segmentIds[index]);
+        if (!same || saved.modelId !== modelId) throw stopWith(new CheckpointError(OTHER_REQUESTS));
+        takenCalls = firstFrom(takenCalls + 1);
+        replayed = true;
+        const { usage, translations, failure = LOST } = saved;
+        const answer =
+          translations === undefined
+            ? restoreFailure(failure, modelId)
+            : new Map(segmentIds.map((id, index) => [id, translations[index] ?? ""]));
+        return { usage, answer };
+      }
+      if (takenFindings < findings.length) throw stopWith(new CheckpointError(OTHER_REQUESTS));
+      replayed = false;
+      current = { modelId, segmentIds };
+      await save(current);
+      if (signal?.aborted === true) {
+        // Cancelled or out of time while saving, so the call never starts and must not look lost.
+        await save();
+        throw signal.reason;
+      }
+      return undefined;
+    },
+    answered: (translations, usage) =>
+      add({ ...current, ...usageField(usage), translations: current.segmentIds.map((id) => translations.get(id) ?? "") }),
+    async failed(error, usage) {
+      const failure = await describeFailure(error);
+      const { modelId } = current;
+      await add({ ...current, ...usageField(usage), failure });
+      return restoreFailure(failure, modelId);
+    },
+  };
+
+  const { signal, onRetry, onBatchAttempt, validator } = options;
+  const runValidator: TranslationValidator | undefined =
+    validator &&
+    (async (checked) => {
+      const saved = findings[takenFindings];
+      if (saved !== undefined) {
+        const ids = new Set(checked.translations.map(({ segment }) => segment.id));
+        if (saved.some(({ id }) => !ids.has(id))) throw stopWith(new CheckpointError(OTHER_REQUESTS));
+      }
+      // The same answer can be judged differently the next time, which would undo what was accepted, so it is judged once.
+      const found = saved ?? (await validator(checked)).map(savedFinding);
+      if (saved === undefined) findings.push(found);
+      takenFindings += 1;
+      return found;
+    });
+  const hooks: Hooks = {
+    signal: signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]),
+    onRetry: onRetry && ((event) => (replayed ? undefined : onRetry(event))),
+    onBatchAttempt: onBatchAttempt && ((event) => (replayed ? undefined : onBatchAttempt(event))),
+    validator: runValidator,
+  };
+  const checkAllTaken = (): void => {
+    if (takenCalls < calls.length || takenFindings < findings.length) throw new CheckpointError(OTHER_REQUESTS);
+  };
+  let result: T;
+  try {
+    result = await run(hooks, checkpoints);
+  } catch (error) {
+    if (stop.signal.aborted) throw stop.signal.reason;
+    if (signal?.aborted !== true) checkAllTaken();
+    throw error;
+  }
+  checkAllTaken();
+  return result;
+}
+
+/** Hash of everything that shapes the requests and Core's checks. */
+async function fingerprintOf(options: FingerprintedOptions, input: unknown): Promise<string> {
+  const data = JSON.stringify([
+    input,
+    [options.translator, ...(options.fallbackTranslators ?? [])].map(({ modelId }) => modelId),
+    options.maxRetries,
+    options.sourceLocale,
+    options.targetLocale,
+    options.glossary,
+    options.matchInflections,
+    options.inflectionRules,
+    options.context,
+    options.documentContext,
+    options.promptInstruction,
+    options.callerInstructions,
+    options.inputTokenBudget,
+    options.maxPromptTokens,
+    options.messageSyntax,
+    options.maxSegmentsPerBatch,
+  ]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function usageField(info: ProviderResponseInfo | undefined): Pick<EndedCall, "usage"> {
+  const counts = TOKEN_COUNTS.flatMap((name) => (isCount(info?.[name]) ? [[name, info[name]] as const] : []));
+  return counts.length === 0 ? {} : { usage: Object.fromEntries(counts) };
+}
+
+function savedFinding({ id, severity, message, rule }: TranslationFinding): TranslationFinding {
+  return { id, severity, message, ...(rule === undefined ? {} : { rule }) };
+}
+
+/** Keeps how Core reacts to `error`, and never its text, which can quote the provider or a key. */
+async function describeFailure(error: unknown): Promise<CheckpointFailure> {
+  const providerError = savedProviderError(providerErrorInfo(error));
+  const common = {
+    message: describeInOwnWords(error, providerError),
+    ...(confirmsModelUnavailable(error) ? { modelUnavailable: true as const } : {}),
+    ...(providerError === undefined ? {} : { providerError }),
+  };
+  if (isPermanentProviderError(error)) return { type: "permanent", ...common };
+  if (isOutputExhaustedError(error)) {
+    const { maxTokens, segmentId } = error;
+    return {
+      type: "output-exhausted",
+      ...common,
+      ...(isCount(maxTokens) ? { maxTokens } : {}),
+      ...(segmentId === undefined ? {} : { segmentId }),
+    };
+  }
+  if (isIncompleteReplyError(error)) return { type: "incomplete-reply", ...common };
+  return { type: (await isRetriable(error)) ? "other" : "type-error", ...common };
+}
+
+/** p-retry gives up on a `TypeError` that isn't about the network, and on a thrown value that isn't an error. Only it can tell. */
+async function isRetriable(error: unknown): Promise<boolean> {
+  let retriable = false;
+  const probe = pRetry(() => Promise.reject(error), {
+    retries: 1,
+    minTimeout: 0,
+    shouldRetry: () => {
+      retriable = true;
+      return false;
+    },
+  });
+  await probe.catch(() => undefined);
+  return retriable;
+}
+
+function describeInOwnWords(error: unknown, info: ProviderErrorInfo | undefined): string {
+  if (isIncompleteReplyError(error) || error instanceof ProviderTimeoutError) return error.message.split("\n", 1)[0] ?? "";
+  const details = [
+    info?.kind,
+    info?.status === undefined ? undefined : `status ${info.status}`,
+    info?.code === undefined ? undefined : `code ${info.code}`,
+  ].filter((detail) => detail !== undefined);
+  return `[polystella] the provider call failed${details.length === 0 ? "" : ` (${details.join(", ")})`}`;
+}
+
+/** Only the documented fields, and only with usable values, since a custom translator sets them itself. */
+function savedProviderError(info: ProviderErrorInfo | undefined): ProviderErrorInfo | undefined {
+  if (info === undefined) return undefined;
+  const { kind, status, code, retryAfterMs } = info;
+  return {
+    kind,
+    ...(isCount(status) ? { status } : {}),
+    ...(typeof code === "string" ? { code } : {}),
+    ...(isCount(retryAfterMs) ? { retryAfterMs } : {}),
+  };
+}
+
+function restoreFailure(failure: CheckpointFailure, modelId: string): Error {
+  const { type, message, maxTokens, segmentId, providerError } = failure;
+  const options = failure.modelUnavailable === true ? { cause: new ModelUnavailableError(modelId) } : undefined;
+  const error =
+    type === "permanent"
+      ? new PermanentProviderError(message, options)
+      : type === "output-exhausted"
+        ? new OutputExhaustedError({ modelId, maxTokens, segmentId }, options)
+        : type === "incomplete-reply"
+          ? new IncompleteReplyError(message, options)
+          : type === "type-error"
+            ? new TypeError(message, options)
+            : new Error(message, options);
+  return providerError === undefined ? error : withProviderError(error, providerError);
+}
+
+function readCheckpoint(value: unknown, fingerprint: string): TranslationCheckpoint {
+  if (!isRecord(value) || value.version === undefined) throw new CheckpointError("it is damaged");
+  if (value.version !== VERSION) throw new CheckpointError("its version is unknown");
+  if (!isCheckpoint(value)) throw new CheckpointError("it is damaged");
+  if (value.input !== fingerprint) throw new CheckpointError("it belongs to another input or other options");
+  return value;
+}
+
+function isCheckpoint(value: Record<string, unknown>): value is Record<string, unknown> & TranslationCheckpoint {
+  return (
+    isText(value.input) &&
+    isListOf(value.calls, isEndedCall) &&
+    isListOf(value.findings, (findings) => isListOf(findings, isFinding)) &&
+    isOptional(value.unanswered, isCall)
+  );
+}
+
+function isCall(value: unknown): value is Record<string, unknown> & CheckpointCall {
+  return isRecord(value) && isText(value.modelId) && isListOf(value.segmentIds, isText) && value.segmentIds.length > 0;
+}
+
+function isEndedCall(value: unknown): boolean {
+  if (!isCall(value) || !isOptional(value.usage, isUsage)) return false;
+  const { translations, failure, lost, segmentIds } = value;
+  if ([translations, failure, lost].filter((end) => end !== undefined).length !== 1) return false;
+  if (lost !== undefined) return lost === "counted" || lost === "not-counted";
+  if (failure !== undefined) return isFailure(failure);
+  return isListOf(translations, (text) => isText(text) && text !== "") && translations.length === segmentIds.length;
+}
+
+function isUsage(value: unknown): boolean {
+  return isRecord(value) && TOKEN_COUNTS.every((name) => isOptional(value[name], isCount));
+}
+
+function isFailure(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    FAILURE_TYPES.some((type) => type === value.type) &&
+    isText(value.message) &&
+    isOptional(value.modelUnavailable, (unavailable) => unavailable === true) &&
+    isOptional(value.maxTokens, isCount) &&
+    isOptional(value.segmentId, isText) &&
+    isOptional(value.providerError, isSavedProviderError)
+  );
+}
+
+function isSavedProviderError(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    providerErrorInfo({ providerError: value }) !== undefined &&
+    isOptional(value.status, isCount) &&
+    isOptional(value.code, isText) &&
+    isOptional(value.retryAfterMs, isCount)
+  );
+}
+
+function isFinding(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isText(value.id) &&
+    (value.severity === "advisory" || value.severity === "blocking") &&
+    isText(value.message) &&
+    isOptional(value.rule, isText)
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isListOf(value: unknown, check: (item: unknown) => boolean): value is unknown[] {
+  return Array.isArray(value) && value.every(check);
+}
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const isOptional = (value: unknown, check: (value: unknown) => boolean): boolean => value === undefined || check(value);
